@@ -1,0 +1,56 @@
+# lens — 个人智能体应用中心
+
+把分散在各个智能体客户端里的使用数据收拢到本机，既能实时看到“刚才这次请求花了多少、首字多快、输出多快”，也能事后按时间、来源、模型、项目、会话做多维度分析。
+
+## 当前阶段
+
+M0 数据基座已完成并通过验收：SQLite schema 与幂等迁移、适配器协议、fixture 源、CLI（init / ingest / query / report / status）、10 项单元测试与 6 项验收检查全绿。下一步是 M1 WorkBuddy 日志适配器。
+
+## 数据源结论
+
+| 来源 | 能否采集 | 说明 |
+|---|---|---|
+| WorkBuddy | 能，字段最全 | 主源是 `~/.workbuddy-ai/logs/**/*.log` 的 `qua.end` 请求指标行，含 TTFT、总时长、输入/输出 token、分片间隔；数据库只有会话级上下文占用与积分 |
+| ZCode | 能，精确 | `~/.zcode/cli/db/db.sqlite` 的 `model_usage`，含首 token 时间、耗时、四类 token、错误与子代理 |
+| Qoder CN | 能，但 token 是估算 | 会话 JSONL 只有积分真实，token 靠上下文估算；首字与时长只能近似 |
+| Codex | 能，精确但量小 | rollout 里的 `token_usage_record`；10-19 后已停更 |
+| Trae | 第一阶段不做 | 会话库是加密或私有格式，日志没有用量字段；官方用量接口需要登录态，粒度未知 |
+| Claude Code / QWork / Qoder 国际版 | 本机暂无数据 | 留适配器位 |
+
+## 第一阶段目标
+
+| 做 | 不做 |
+|---|---|
+| 请求级采集，落本机 SQLite | agent 编排、任务分发 |
+| 实时层：请求结束后秒级更新 | 逐 token 流式监控（需要网络拦截，暂不做） |
+| 桌面悬浮框（Electron）：当前会话、最近请求、今日累计 | 完整 Web 应用 |
+| 开机自启：设置开关控制，默认关闭 | 安装后静默自启 |
+| 事后多维度：时间 / 来源 / 模型 / 项目 / 会话 / 子代理 | 云端同步、多人共享 |
+| 首字、输出速率、响应时长、token、积分分列 | 把积分折算成金额 |
+| 增量、幂等、可重复刷新 | 修改任何客户端的数据文件 |
+
+## 文档
+
+- [跨智能体 Token 用量统计：分析报告](docs/01-token-usage-analysis.md)
+- [第一阶段排期与验收](docs/02-roadmap-token-usage.md)
+
+## 开发
+
+- 运行环境：Node.js 24，使用内置 `node:sqlite`，无第三方运行时依赖。
+- 初始化数据库：`node src/cli.mjs init`
+- 采集（M0 只有 fixture 源）：`node src/cli.mjs ingest --source fixture`
+- 查询：`node src/cli.mjs query --range 7d --json`
+- 报表：`node src/cli.mjs report source --json`
+- 状态：`node src/cli.mjs status`
+- 测试：`npm test`
+- M0 验收：`npm run verify:m0`
+- 配置：复制 `lens.config.example.json` 为 `lens.config.json` 做本地覆盖（已被忽略）。数据库默认在 `~/.lens/lens.db`，可用 `LENS_HOME` 或 `--db` 覆盖。
+
+## 约定
+
+- 所有数据留在本机，不上传。
+- 对各客户端的数据文件只读，不修改、不迁移。
+- 中心库默认只存用量与标识，不复制会话正文；悬浮框只显示数字。
+- 统计数字标注实测日期与口径，估算值不冒充真实计费值。
+- 实时口径是“请求结束后的秒级更新”，不是逐 token 流式。
+- 开机自启默认关闭，由设置开关控制；只用当前用户启动项，不写系统级服务。
