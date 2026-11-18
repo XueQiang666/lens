@@ -1,0 +1,29 @@
+{
+  "dataDir": "~/.lens",
+  "timezone": "Asia/Shanghai",
+  "realtime": {
+    "port": 8787
+  },
+  "sources": {
+    "fixture": {
+      "enabled": false
+    },
+    "workbuddy": {
+      "enabled": true,
+      "logsDir": "~/.workbuddy-ai/logs"
+    },
+    "zcode": {
+      "enabled": true,
+      "dbPath": "~/.zcode/cli/db/db.sqlite"
+    },
+    "qoder": {
+      "enabled": true,
+      "projectsDir": "~/.qoder-cn/projects"
+    },
+    "codex": {
+      "enabled": false,
+      "sessionsDir": "~/.codex/sessions",
+      "archivedDir": "~/.codex/archived_sessions"
+    }
+  }
+}

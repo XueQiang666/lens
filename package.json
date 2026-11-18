@@ -1,0 +1,18 @@
+{
+  "name": "lens",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal agent hub: cross-agent token usage collection, realtime monitoring and multi-dimensional analysis",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "bin": {
+    "lens": "src/cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "verify:m0": "node scripts/verify-m0.mjs",
+    "lens": "node src/cli.mjs"
+  }
+}

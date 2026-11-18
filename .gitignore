@@ -1,0 +1,11 @@
+node_modules/
+coverage/
+dist/
+.lens/
+data/
+*.db
+*.db-shm
+*.db-wal
+*.log
+lens.config.json
+.DS_Store
