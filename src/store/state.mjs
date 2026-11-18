@@ -1,0 +1,61 @@
+export function loadSourceState(db, source) {
+  const row = db.prepare('SELECT * FROM source_state WHERE source = ?').get(source);
+  if (!row) return null;
+  return {
+    source: row.source,
+    cursor: row.cursor_json ? safeParse(row.cursor_json) : null,
+    lastOkAt: row.last_ok_at,
+    lastError: row.last_error,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function saveSourceState(db, source, { cursor = null, error = null } = {}) {
+  const now = new Date().toISOString();
+  const cursorJson = cursor === null || cursor === undefined ? null : JSON.stringify(cursor);
+  const errorText = error === null || error === undefined ? null : String(error?.message ?? error);
+
+  db.prepare(
+    `INSERT INTO source_state(source, cursor_json, last_ok_at, last_error, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(source) DO UPDATE SET
+       cursor_json = COALESCE(excluded.cursor_json, source_state.cursor_json),
+       last_ok_at = CASE WHEN excluded.last_error IS NULL THEN excluded.updated_at ELSE source_state.last_ok_at END,
+       last_error = excluded.last_error,
+       updated_at = excluded.updated_at`,
+  ).run(source, cursorJson, errorText ? null : now, errorText, now);
+}
+
+export function recordIngestRun(db, run) {
+  const result = db.prepare(
+    `INSERT INTO ingest_run(source, started_at, finished_at, files_scanned, bytes_read, rows_new, rows_dup, rows_bad, error)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    run.source,
+    run.startedAt,
+    run.finishedAt ?? null,
+    run.filesScanned ?? 0,
+    run.bytesRead ?? 0,
+    run.rowsNew ?? 0,
+    run.rowsDup ?? 0,
+    run.rowsBad ?? 0,
+    run.error ?? null,
+  );
+  return result.lastInsertRowid;
+}
+
+export function recentIngestRuns(db, { limit = 10, source = null } = {}) {
+  const sql = source
+    ? 'SELECT * FROM ingest_run WHERE source = ? ORDER BY id DESC LIMIT ?'
+    : 'SELECT * FROM ingest_run ORDER BY id DESC LIMIT ?';
+  const params = source ? [source, limit] : [limit];
+  return db.prepare(sql).all(...params);
+}
+
+function safeParse(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}

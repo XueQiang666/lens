@@ -1,0 +1,33 @@
+import { fixtureAdapter } from './fixture.mjs';
+
+const registry = new Map();
+
+export function registerAdapter(adapter) {
+  registry.set(adapter.id, adapter);
+  return adapter;
+}
+
+export function getAdapter(id) {
+  return registry.get(id) ?? null;
+}
+
+export function listAdapters() {
+  return [...registry.values()].map((adapter) => adapter.id);
+}
+
+export function resolveAdapters(config, { only = null, includeDisabled = false } = {}) {
+  const wanted = only ? [only] : Object.keys(config?.sources ?? {});
+  const resolved = [];
+
+  for (const id of wanted) {
+    const adapter = registry.get(id);
+    if (!adapter) continue;
+    const sourceConfig = config?.sources?.[id] ?? {};
+    if (!includeDisabled && !sourceConfig.enabled) continue;
+    resolved.push({ adapter, config: sourceConfig });
+  }
+
+  return resolved;
+}
+
+registerAdapter(fixtureAdapter);

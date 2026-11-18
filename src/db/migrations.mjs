@@ -1,0 +1,128 @@
+export const CURRENT_SCHEMA_VERSION = 1;
+
+export const migrations = [
+  {
+    version: 1,
+    name: 'init',
+    up(db) {
+      db.exec(`
+CREATE TABLE usage_event (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  session_id TEXT,
+  project_key TEXT,
+  project_path TEXT,
+  agent_role TEXT,
+  model_raw TEXT,
+  model_display TEXT,
+  provider TEXT,
+  ts_utc TEXT NOT NULL,
+  ts_local_day TEXT,
+  input_tokens INTEGER,
+  cache_read_tokens INTEGER,
+  cache_write_tokens INTEGER,
+  output_tokens INTEGER,
+  reasoning_tokens INTEGER,
+  text_output_tokens INTEGER,
+  think_output_tokens INTEGER,
+  total_tokens INTEGER,
+  token_quality TEXT NOT NULL DEFAULT 'unknown',
+  ttft_ms INTEGER,
+  text_ttft_ms INTEGER,
+  think_ttft_ms INTEGER,
+  sse_connect_ms INTEGER,
+  duration_ms INTEGER,
+  generation_ms INTEGER,
+  output_tps REAL,
+  timing_quality TEXT NOT NULL DEFAULT 'unknown',
+  chunk_stats_json TEXT,
+  credits REAL,
+  credit_unit TEXT,
+  status TEXT,
+  stop_reason TEXT,
+  raw_ref TEXT,
+  ingested_at TEXT NOT NULL,
+  UNIQUE(source, event_id)
+);
+
+CREATE INDEX idx_event_ts ON usage_event(ts_utc);
+CREATE INDEX idx_event_day ON usage_event(ts_local_day);
+CREATE INDEX idx_event_source_ts ON usage_event(source, ts_utc);
+CREATE INDEX idx_event_project_ts ON usage_event(project_key, ts_utc);
+CREATE INDEX idx_event_model_ts ON usage_event(model_display, ts_utc);
+CREATE INDEX idx_event_session ON usage_event(session_id);
+
+CREATE TABLE session (
+  source TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  project_key TEXT,
+  project_path TEXT,
+  title TEXT,
+  agent_role TEXT,
+  started_at TEXT,
+  updated_at TEXT,
+  meta_json TEXT,
+  PRIMARY KEY(source, session_id)
+);
+
+CREATE TABLE project (
+  key TEXT PRIMARY KEY,
+  path TEXT,
+  display_name TEXT,
+  aliases_json TEXT
+);
+
+CREATE TABLE source_state (
+  source TEXT PRIMARY KEY,
+  cursor_json TEXT,
+  last_ok_at TEXT,
+  last_error TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE ingest_run (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  files_scanned INTEGER NOT NULL DEFAULT 0,
+  bytes_read INTEGER NOT NULL DEFAULT 0,
+  rows_new INTEGER NOT NULL DEFAULT 0,
+  rows_dup INTEGER NOT NULL DEFAULT 0,
+  rows_bad INTEGER NOT NULL DEFAULT 0,
+  error TEXT
+);
+
+CREATE INDEX idx_ingest_source_time ON ingest_run(source, started_at);
+
+CREATE TABLE model_price (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  model_key TEXT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'CNY',
+  unit TEXT NOT NULL DEFAULT '1M tokens',
+  input_price REAL,
+  output_price REAL,
+  cache_read_price REAL,
+  cache_write_price REAL,
+  peak_rule_json TEXT,
+  version TEXT,
+  source_url TEXT,
+  fetched_at TEXT NOT NULL,
+  UNIQUE(model_key, version)
+);
+
+CREATE TABLE calibration (
+  model_raw TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  factor REAL NOT NULL,
+  sample_count INTEGER NOT NULL DEFAULT 0,
+  sample_tokens INTEGER NOT NULL DEFAULT 0,
+  version TEXT NOT NULL,
+  computed_at TEXT NOT NULL,
+  PRIMARY KEY(model_raw, direction, version)
+);
+`);
+    },
+  },
+];
