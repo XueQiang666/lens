@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 — 2026-11-19
+
+M3 Qoder CN 适配器。
+
+- `src/qoder/`：从 token-panel 迁移同口径核心——`estimate.mjs`（ASCII/4 + CJK/1.6 启发式估算与文本抽取）、`scan.mjs`（projects 递归扫描，跳过 node_modules/.git/canvases/memory）、`parse.mjs`（parentUuid 链式片段合并，链尾 usage 产请求记录，输入快照 + 输出累计）、`models.mjs`（本地模型目录缓存 + 静态回退真名映射）、`calibration.mjs`（按模型桶级学习因子，阈值 estIn≥2000 / estOut≥500，clamp 0.5–2，扩展 sample_count）。
+- `parse.mjs` 时序扩展：记录链首 assistant 时间戳与触发提问时间戳，派生近似首字（提问→链首）与响应时长（链首→链尾），`timing_quality=approx`。
+- `src/adapters/qoder.mjs`：文件 offset 增量 + 滚动状态游标；`input/output` 取校准后估算，`token_quality=estimated`，积分真实单列（`credit_unit=qoder-credit`），不混 recorded 缓存子集；校准因子变化或文件轮转触发全量重建（DELETE + 重扫），保证历史事件口径与最新因子一致。
+- `src/store/calibration.mjs`：校准因子落 `calibration` 表（model_raw / direction / factor / sample_count / sample_tokens / version）。
+- CLI `ingest` 审计行新增 `rebuild`、`calibration_written`；rebuild 时按源清理旧事件。
+- 测试：`test/qoder.test.mjs` 覆盖估算 / 链合并 / 校准阈值 / 近似时序 / 增量幂等 / 轮转重建。
+- `scripts/verify-m3.mjs`：与 token-panel `index.json` 快照按 id 交集全量对账（逐事件校准估算 / 总量 / 因子 / sample_count / 质量标记）+ 合成副本时序复算 / 增量 / 重建，11 项检查。
+
 ## 0.3.0 — 2026-11-19
 
 M2 ZCode 适配器。

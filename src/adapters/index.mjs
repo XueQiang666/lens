@@ -1,6 +1,7 @@
 import { fixtureAdapter } from './fixture.mjs';
 import { workbuddyAdapter } from './workbuddy.mjs';
 import { zcodeAdapter } from './zcode.mjs';
+import { qoderAdapter } from './qoder.mjs';
 
 const registry = new Map();
 
@@ -35,3 +36,4 @@ export function resolveAdapters(config, { only = null, includeDisabled = false }
 registerAdapter(fixtureAdapter);
 registerAdapter(workbuddyAdapter);
 registerAdapter(zcodeAdapter);
+registerAdapter(qoderAdapter);

@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M2 ZCode 适配器已完成并通过验收：只读打开 `~/.zcode/cli/db/db.sqlite` 的 `model_usage`，按 `completed_at` 毫秒水位增量采集（边界重读 + 唯一键幂等去重），`event_id` 用 `logical_request_id:attempt_index`，join `session` 取项目维度。全量逐字段与源库独立复算对账一致，`input + output = computed_total` 零误差，`cache_read <= input` 全成立，`turn_usage` 轮级总量交叉校验通过，源文件 mtime 不变。18 项单元测试与 11 项验收检查全绿。下一步是 M3 Qoder CN 适配器。
+M3 Qoder CN 适配器已完成并通过验收：迁移 token-panel 的文件扫描、链式片段合并（parentUuid）、启发式估算（ASCII/4 + CJK/1.6）与按模型校准（桶级阈值 estIn≥2000 / estOut≥500，因子 clamp 0.5–2），并扩展近似时序（提问到链首为首字、链首到链尾为时长）。与 token-panel 索引快照按 id 交集全量对账：36,675 条逐事件校准估算一致，总量零误差，校准因子 1.662 / 1.233 与 sample_count 69 落库，全部标 estimated / approx。校准因子变化或文件轮转触发全量重建以保证口径一致。23 项单元测试与 11 项验收检查全绿。下一步是 M5 实时层。
 
 ## 数据源结论
 
@@ -40,6 +40,7 @@ M2 ZCode 适配器已完成并通过验收：只读打开 `~/.zcode/cli/db/db.sq
 - 初始化数据库：`node src/cli.mjs init`
 - 采集 WorkBuddy（只读日志，增量幂等）：`node src/cli.mjs ingest --source workbuddy`
 - 采集 ZCode（只读数据库，水位增量）：`node src/cli.mjs ingest --source zcode`
+- 采集 Qoder CN（只读 JSONL，估算 + 校准）：`node src/cli.mjs ingest --source qoder`
 - 采集 fixture（合成验收源）：`node src/cli.mjs ingest --source fixture`
 - 查询：`node src/cli.mjs query --range 7d --json`
 - 报表：`node src/cli.mjs report source --json`
@@ -48,6 +49,7 @@ M2 ZCode 适配器已完成并通过验收：只读打开 `~/.zcode/cli/db/db.sq
 - M0 验收：`npm run verify:m0`
 - M1 验收（真实日志只读对账 + 临时副本增量/坏行/轮转）：`npm run verify:m1`
 - M2 验收（真实库只读独立复算对账 + 轮级交叉校验）：`npm run verify:m2`
+- M3 验收（与 token-panel 索引同口径对账 + 时序/增量/重建）：`npm run verify:m3`
 - 配置：复制 `lens.config.example.json` 为 `lens.config.json` 做本地覆盖（已被忽略）。数据库默认在 `~/.lens/lens.db`，可用 `LENS_HOME` 或 `--db` 覆盖。
 
 ## 约定

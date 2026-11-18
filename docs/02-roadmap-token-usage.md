@@ -104,10 +104,10 @@
 
 ### 验收标准
 
-1. 请求数与 `~/.qoder-cn/token-meter/index.json` 的 `requests.length` 一致（写卡时 36,675）。
+1. lens 库内包含 `~/.qoder-cn/token-meter/index.json` 快照的全部请求 id（写卡时 36,675；index.json 是 token-panel 历史快照，JSONL 持续增长，验收以同一时刻独立复算为准）；快照之后新增的请求显式报数。
 2. 再次运行 `rows_new` 为 0；`rows_dup` 与现有条数一致。
-3. 估算总量与 token-panel 同口径一致；差异为 0 或有明确规则说明。
-4. 校准因子可复算：`group/auto-deepseek-v4-1-flash` 输入/输出因子为 1.662 / 1.233（写卡时），且 `sample_count` 落库。
+3. 交集内（index.json 快照 id）校准估算总量与 token-panel `calibratedEstimate` 同口径一致（ASCII/4 + CJK/1.6，因子 clamp 0.5–2，桶级阈值 estIn≥2000 / estOut≥500）；差异为 0 或有明确规则说明，新增请求另计。
+4. 校准因子可复算：`group/auto-deepseek-v4-1-flash` 输入/输出因子为 1.662 / 1.233（写卡时，现值以扫描 records 复算为准），且 `sample_count` 落库。
 5. 任选 3 个会话，用源 jsonl 手工复算请求数，与库内一致。
 6. 追加一条请求后重跑，`rows_new` 为 1；再跑一次为 0。
 7. 截断文件后重跑，旧记录被清除并重扫，总数一致。

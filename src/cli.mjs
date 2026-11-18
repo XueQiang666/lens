@@ -10,6 +10,7 @@ import {
 } from './db/index.mjs';
 import { resolveAdapters, listAdapters } from './adapters/index.mjs';
 import { deleteEventsByRawRefPrefix, insertEvents, upsertProject, upsertSession } from './store/events.mjs';
+import { upsertCalibration } from './store/calibration.mjs';
 import { loadSourceState, recentIngestRuns, recordIngestRun, saveSourceState } from './store/state.mjs';
 import { parseRange } from './time.mjs';
 
@@ -210,6 +211,8 @@ async function commandIngest(flags) {
       rowsBad: 0,
       rowsRemoved: 0,
       rotatedFiles: [],
+      rebuild: false,
+      calibrationWritten: 0,
       coverage: null,
       error: null,
     };
@@ -220,8 +223,13 @@ async function commandIngest(flags) {
       const discovery = await adapter.discover(sourceCfg);
       const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
 
-      for (const relPath of result?.rotatedFiles ?? []) {
-        run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
+      if (result?.rebuild) {
+        run.rowsRemoved += db.prepare('DELETE FROM usage_event WHERE source = ?').run(adapter.id).changes;
+        run.rebuild = true;
+      } else {
+        for (const relPath of result?.rotatedFiles ?? []) {
+          run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
+        }
       }
 
       const events = (result?.events ?? [])
@@ -236,6 +244,9 @@ async function commandIngest(flags) {
       run.bytesRead = Number(result?.bytesRead ?? 0);
       run.coverage = result?.coverage ?? null;
       run.rotatedFiles = result?.rotatedFiles ?? [];
+      if (result?.calibration) {
+        run.calibrationWritten = upsertCalibration(db, result.calibration, { version: `${adapter.id}-m3` });
+      }
 
       deriveDimensions(db, events);
       saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null });
