@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M1 WorkBuddy 日志适配器已完成并通过验收：按文件 offset 增量 tail `qua.end` 请求指标行，`event_id` 用每次调用唯一的 `message_id`，TTFT / 总时长 / 输入输出 token 逐字段与源日志独立复算对账一致，日志轮转自动重扫并清理旧事件，坏行计数不中断，`qua.start` 与 `qua.end` 的覆盖差额显式报告。15 项单元测试与 12 项验收检查全绿（含真实日志只读对账）。下一步是 M2 ZCode 适配器。
+M2 ZCode 适配器已完成并通过验收：只读打开 `~/.zcode/cli/db/db.sqlite` 的 `model_usage`，按 `completed_at` 毫秒水位增量采集（边界重读 + 唯一键幂等去重），`event_id` 用 `logical_request_id:attempt_index`，join `session` 取项目维度。全量逐字段与源库独立复算对账一致，`input + output = computed_total` 零误差，`cache_read <= input` 全成立，`turn_usage` 轮级总量交叉校验通过，源文件 mtime 不变。18 项单元测试与 11 项验收检查全绿。下一步是 M3 Qoder CN 适配器。
 
 ## 数据源结论
 
@@ -39,6 +39,7 @@ M1 WorkBuddy 日志适配器已完成并通过验收：按文件 offset 增量 t
 - 运行环境：Node.js 24，使用内置 `node:sqlite`，无第三方运行时依赖。
 - 初始化数据库：`node src/cli.mjs init`
 - 采集 WorkBuddy（只读日志，增量幂等）：`node src/cli.mjs ingest --source workbuddy`
+- 采集 ZCode（只读数据库，水位增量）：`node src/cli.mjs ingest --source zcode`
 - 采集 fixture（合成验收源）：`node src/cli.mjs ingest --source fixture`
 - 查询：`node src/cli.mjs query --range 7d --json`
 - 报表：`node src/cli.mjs report source --json`
@@ -46,6 +47,7 @@ M1 WorkBuddy 日志适配器已完成并通过验收：按文件 offset 增量 t
 - 测试：`npm test`
 - M0 验收：`npm run verify:m0`
 - M1 验收（真实日志只读对账 + 临时副本增量/坏行/轮转）：`npm run verify:m1`
+- M2 验收（真实库只读独立复算对账 + 轮级交叉校验）：`npm run verify:m2`
 - 配置：复制 `lens.config.example.json` 为 `lens.config.json` 做本地覆盖（已被忽略）。数据库默认在 `~/.lens/lens.db`，可用 `LENS_HOME` 或 `--db` 覆盖。
 
 ## 约定

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 — 2026-11-19
+
+M2 ZCode 适配器。
+
+- `src/adapters/zcode.mjs`：只读打开 `db.sqlite`（`DatabaseSync` readOnly，每次采集开闭连接），查询 `model_usage` 并 LEFT JOIN `session` 取 `project_id` / `directory` 形成项目维度；不取会话标题，避免落入用户输入片段。
+- 增量水位 `completed_at`（毫秒 epoch）：`>= watermark` 重读边界毫秒，靠 `(source, event_id)` 唯一去重，避免同毫秒后续插入被漏；`completed_at IS NULL` 的未完成行不采，计入 `coverage.nullCompleted`。
+- `event_id = logical_request_id:attempt_index`（实测唯一）；`input_tokens` 含缓存，`cache_read_input_tokens` / `cache_creation_input_tokens` / `reasoning_tokens` 单列；`total_tokens` 取 `computed_total_tokens`（实测 = input + output）。
+- 时序 `time_to_first_token_ms → ttft`、`duration_ms → duration`，派生 `generation_ms` 与 `output_tps`；`token_quality=recorded`、`timing_quality=exact`；`agent_role` 映射 `query_source`（main_turn / subagent / compact / session_title）。
+- `turn_usage` 只用于轮级总量交叉校验，不写事件表；不采 `model-io-*.jsonl` 避免重复。
+- 测试：`test/zcode.test.mjs` 合成 sqlite 覆盖 discover / 字段映射 / 水位增量 / 幂等去重 / null-completed 排除。
+- `scripts/verify-m2.mjs`：独立复算真实库（不导入适配器）全量逐事件 / 按日 / 按会话 / 按 query_source 对账 + token 总量 / 缓存子集 / 轮级交叉 / 源文件 mtime 不变，11 项检查。
+
 ## 0.2.0 — 2026-11-19
 
 M1 WorkBuddy 日志适配器。

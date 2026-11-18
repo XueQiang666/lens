@@ -83,7 +83,7 @@
 
 ### 验收标准
 
-1. 首次采集后请求数为 `count(*)`（写卡时 5,871）；会话数 23；项目数 8。
+1. 首次采集后请求数为 `count(*)`（写卡时 5,871，源库持续增长，验收以同一时刻复算为准）；会话数与项目数按源库 distinct 复算（写卡时 23 / 8）。
 2. 总量校验：`sum(input_tokens) + sum(output_tokens) = sum(computed_total_tokens)`（写卡时 1,419,380,511）；库内 `total_tokens` 复算一致。
 3. 对任意 3 条事件，`cache_read_tokens <= input_tokens`。
 4. 按 `query_source` 聚合与源库一致（main_turn 5,602 / subagent 255 / compact 8 / session_title 6）。
