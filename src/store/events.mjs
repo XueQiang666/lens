@@ -199,3 +199,10 @@ export function upsertProject(db, project) {
   );
   return true;
 }
+
+export function deleteEventsByRawRefPrefix(db, source, prefix) {
+  const result = db
+    .prepare('DELETE FROM usage_event WHERE source = ? AND substr(raw_ref, 1, ?) = ?')
+    .run(source, prefix.length, prefix);
+  return result.changes;
+}

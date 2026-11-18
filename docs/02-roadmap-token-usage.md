@@ -53,21 +53,22 @@
 - 扫描 `~/.workbuddy-ai/logs/<日期>/*.log`，按文件 offset 增量 tail；只解析含 `qua.end` 的行。
 - 解析行前缀 `[时间] [Info] [pid] [ModelProvider] [SseMonitor#...] qua.end: {JSON}`，提取 JSON。
 - 字段映射：`conversation_id`、`conversation_request_id`、`message_id`、`model`、`agent_name`、`scene`、`finish_reason`、`total_cost_ms`、`sse_connect_cost_ms`、`ttft_ms`、`text_first_cost_ms`、`text_total_cost_ms`、`think_first_cost_ms`、`think_total_cost_ms`、`prompt_tokens`、`completion_tokens`、`total_tokens`、`text_total_tokens`、`think_total_tokens`、分片间隔分布。
-- 事件 id 用 `conversation_request_id`，缺失时用 `message_id`。
+- 事件 id 用 `message_id`（单次模型调用唯一）；`conversation_request_id` 是轮级 id，一轮可含多次调用，不能当事件键（2026-11-19 实测修正：7 条 qua.end 行有 7 个唯一 message_id、但只有 6 个轮级 id）。缺失时兜底 `relPath:lineNo`。
 - 写 `ttft_ms`、`duration_ms`、`generation_ms`、`output_tps`；`timing_quality=exact`，`token_quality=recorded`。
 - 日志轮转/缺失/坏行处理：不崩溃，坏行计数。
 - 可选：读取 `~/.workbuddy/workbuddy.db` 的 `session_usage`，只作为会话上下文占比参考，不当作累计 token。
 
 ### 验收标准
 
-1. 扫描当前日志目录，文件数与目录一致（写卡时 236 个 `.log`）；入库事件数等于 `qua.end` 行数。
-2. 对 11-15 至 11-18 的 7 条样本逐条比对：`ttft_ms`、`total_cost_ms`、`prompt_tokens`、`completion_tokens`、`total_tokens` 全部一致。
-3. 11-18 当天聚合：5 条请求、4 个会话、prompt 98,283、completion 1,035、total 99,318；平均 TTFT 2,731ms、平均时长 4,269ms；与日志直接复算一致。
+1. 扫描当前日志目录，文件数与目录一致（写卡时 236 个 `.log`）；入库事件数等于 `qua.end` 行的唯一 `message_id` 数；原始行数与去重差额显式报告，不静默。
+2. 对全部 `qua.end` 样本逐条比对：`ttft_ms`、`total_cost_ms`、`prompt_tokens`、`completion_tokens`、`total_tokens` 全部一致（写卡时 7 行 / 7 个唯一 message_id）。
+3. 按本地日聚合与日志动态复算一致：请求数、会话数、prompt / completion / total、平均 TTFT、平均时长（写卡时 11-18 为 5 条 / 4 会话 / 98,283 / 1,035 / 99,318 / 2,731ms / 4,269ms，数字会漂移，以同一时刻复算为准）。
 4. 会话聚合：按 `conversation_id` 汇总的 token 与请求明细求和一致。
 5. 二次运行 `rows_new` 为 0；追加一行日志后 `rows_new` 为 1；再跑一次为 0。
 6. 手工构造一行坏 JSON，采集不中断，`rows_bad` 为 1。
 7. 覆盖率审计：统计时间窗内 `qua.end` 行数与入库事件数；若存在请求但无 `qua.end`，输出差额，不静默。
 8. 不读取日志中的正文内容；入库字段只有指标、模型、会话标识。
+9. 日志轮转（文件变小）触发整文件重扫，并删除该文件旧事件；重扫后总数与源一致。
 
 ## 五、M2 ZCode 适配器
 

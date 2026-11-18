@@ -9,7 +9,7 @@ import {
   schemaVersion,
 } from './db/index.mjs';
 import { resolveAdapters, listAdapters } from './adapters/index.mjs';
-import { insertEvents, upsertProject, upsertSession } from './store/events.mjs';
+import { deleteEventsByRawRefPrefix, insertEvents, upsertProject, upsertSession } from './store/events.mjs';
 import { loadSourceState, recentIngestRuns, recordIngestRun, saveSourceState } from './store/state.mjs';
 import { parseRange } from './time.mjs';
 
@@ -208,23 +208,34 @@ async function commandIngest(flags) {
       rowsNew: 0,
       rowsDup: 0,
       rowsBad: 0,
+      rowsRemoved: 0,
+      rotatedFiles: [],
+      coverage: null,
       error: null,
     };
     const previous = loadSourceState(db, adapter.id);
+    const sourceCfg = { ...sourceConfig, timezone: config.timezone };
 
     try {
-      const discovery = await adapter.discover(sourceConfig);
-      const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceConfig, discovery);
+      const discovery = await adapter.discover(sourceCfg);
+      const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
+
+      for (const relPath of result?.rotatedFiles ?? []) {
+        run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
+      }
+
       const events = (result?.events ?? [])
-        .map((raw) => adapter.normalize(raw, sourceConfig))
+        .map((raw) => adapter.normalize(raw, sourceCfg))
         .filter(Boolean);
 
       const inserted = insertEvents(db, events, { timezone: config.timezone });
       run.rowsNew = inserted.inserted;
       run.rowsDup = inserted.duplicates;
-      run.rowsBad = inserted.bad.length;
+      run.rowsBad = inserted.bad.length + Number(result?.badLines ?? 0);
       run.filesScanned = Number(result?.filesScanned ?? 0);
       run.bytesRead = Number(result?.bytesRead ?? 0);
+      run.coverage = result?.coverage ?? null;
+      run.rotatedFiles = result?.rotatedFiles ?? [];
 
       deriveDimensions(db, events);
       saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null });

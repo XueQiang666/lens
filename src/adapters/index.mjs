@@ -1,4 +1,5 @@
 import { fixtureAdapter } from './fixture.mjs';
+import { workbuddyAdapter } from './workbuddy.mjs';
 
 const registry = new Map();
 
@@ -31,3 +32,4 @@ export function resolveAdapters(config, { only = null, includeDisabled = false }
 }
 
 registerAdapter(fixtureAdapter);
+registerAdapter(workbuddyAdapter);

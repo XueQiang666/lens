@@ -66,3 +66,17 @@ function localOffsetMs(date, timezone) {
 function shiftDays(date, days) {
   return new Date(date.getTime() + days * 24 * 60 * 60 * 1000);
 }
+
+export function wallTimeToUtc(parts, timezone = 'Asia/Shanghai') {
+  const guess = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour ?? 0,
+    parts.minute ?? 0,
+    parts.second ?? 0,
+    parts.millisecond ?? 0,
+  );
+  const offset = localOffsetMs(new Date(guess), timezone);
+  return new Date(guess - offset).toISOString();
+}
