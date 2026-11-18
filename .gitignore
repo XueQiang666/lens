@@ -9,3 +9,8 @@ data/
 *.log
 lens.config.json
 .DS_Store
+.keep-memory/local/
+.keep-memory/.kom-writer.json
+.keep-memory/.kom-lastver.json
+.keep-memory/batches/.current
+.*.tmp-*
