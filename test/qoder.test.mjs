@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { estimateTokens } from '../src/qoder/estimate.mjs';
 import { parseSessionChunk, initialFileState } from '../src/qoder/parse.mjs';
 import { recomputeCalibration, calibratedEstimate } from '../src/qoder/calibration.mjs';
-import { normalizeQoder, qoderAdapter } from '../src/adapters/qoder.mjs';
+import { normalizeQoder, qoderAdapter, qoderDesktopAdapter } from '../src/adapters/qoder.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { makeTempHome } from './helpers.mjs';
@@ -192,4 +192,89 @@ test('new format chain split across chunks emits once at tail', () => {
   const second = parseSessionChunk(jsonl(entries.slice(3)), first.state, META);
   assert.equal(second.records.length, 1);
   assert.equal(second.records[0].tokensOutEst, estimateTokens('think') + estimateTokens('answer'));
+});
+
+test('qoder-desktop normalize uses its own source and provider', () => {
+  const raw = {
+    id: 'n2', file: REL, sessionId: 'sess-1', project: 'proj-a',
+    ts: '2026-11-19T10:00:03.000Z', model: 'qmodel_latest_preview', credits: null,
+    tokensInEst: 3, tokensOutEst: 3, calibratedIn: 3, calibratedOut: 3,
+    stopReason: 'end_turn', chainStartTs: '2026-11-19T10:00:01.000Z', promptTs: '2026-11-19T10:00:00.000Z',
+  };
+  const event = qoderDesktopAdapter.normalize(raw);
+  assert.equal(event.source, 'qoder-desktop');
+  assert.equal(event.provider, 'qoder-desktop');
+  assert.equal(event.token_quality, 'estimated');
+  assert.equal(event.credits, null);
+  assert.equal(event.credit_unit, null);
+  assert.equal(normalizeQoder(raw).source, 'qoder');
+});
+
+test('qoder-desktop adapter reads new format files end to end', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const projectsDir = join(dir, 'projects');
+    const full = join(projectsDir, REL);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, jsonl(newFormatEntries()), 'utf8');
+    const cfg = { projectsDir };
+    const discovery = await qoderDesktopAdapter.discover(cfg);
+    assert.equal(discovery.available, true);
+    const first = await qoderDesktopAdapter.readIncremental({}, cfg, discovery);
+    assert.equal(first.events.length, 1);
+    assert.equal(first.coverage.estimatedOnlyRecords, 1);
+    assert.equal(first.coverage.recordedRecords, 0);
+    assert.equal(first.cursor.parserVersion, 2);
+    const event = qoderDesktopAdapter.normalize(first.events[0]);
+    assert.equal(event.source, 'qoder-desktop');
+    assert.equal(event.input_tokens, estimateTokens('hello world'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('stale cursor without parserVersion triggers full rebuild', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir } = setupProjects(dir);
+    const cfg = { projectsDir };
+    const discovery = await qoderAdapter.discover(cfg);
+    const first = await qoderAdapter.readIncremental({}, cfg, discovery);
+    assert.equal(first.rebuild, true);
+    const staleCursor = { ...first.cursor };
+    delete staleCursor.parserVersion;
+    const second = await qoderAdapter.readIncremental(staleCursor, cfg, discovery);
+    assert.equal(second.rebuild, true);
+    assert.equal(second.events.length, 1);
+    const third = await qoderAdapter.readIncremental(second.cursor, cfg, discovery);
+    assert.equal(third.rebuild, false);
+    assert.equal(third.events.length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('coverage reports interrupted chains as skippedNoEnd delta', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const projectsDir = join(dir, 'projects');
+    const full = join(projectsDir, REL);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, jsonl([
+      { type: 'user', promptId: 'p1', timestamp: '2026-11-19T10:00:00.000Z', message: { content: 'first' } },
+      { type: 'assistant', uuid: 'x1', parentUuid: null, timestamp: '2026-11-19T10:00:01.000Z', message: { model: 'auto', content: [{ type: 'text', text: 'partial' }] } },
+    ]), 'utf8');
+    const cfg = { projectsDir };
+    const first = await qoderDesktopAdapter.readIncremental({}, cfg, await qoderDesktopAdapter.discover(cfg));
+    assert.equal(first.events.length, 0);
+    writeFileSync(full, jsonl([
+      { type: 'user', promptId: 'p2', timestamp: '2026-11-19T10:01:00.000Z', message: { content: 'second' } },
+      { type: 'assistant', uuid: 'x2', parentUuid: null, timestamp: '2026-11-19T10:01:02.000Z', message: { model: 'auto', content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn' } },
+    ]), { flag: 'a' });
+    const second = await qoderDesktopAdapter.readIncremental(first.cursor, cfg, await qoderDesktopAdapter.discover(cfg));
+    assert.equal(second.events.length, 1);
+    assert.equal(second.coverage.skippedNoEnd, 1);
+  } finally {
+    cleanup();
+  }
 });

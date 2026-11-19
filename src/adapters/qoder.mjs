@@ -6,6 +6,10 @@ import { initialFileState, parseSessionChunk } from '../qoder/parse.mjs';
 import { resolveModelName } from '../qoder/models.mjs';
 import { accumulateRecords, calibratedEstimate, emptySums, factorsFromSums } from '../qoder/calibration.mjs';
 
+// Bump when parse semantics change: cursors written by older parsers trigger
+// a one-time full rebuild so history is re-emitted under the new caliber.
+const PARSER_VERSION = 2;
+
 function factorSignature(calibration) {
   const sig = {};
   for (const [model, cal] of Object.entries(calibration ?? {})) {
@@ -32,7 +36,7 @@ function metaOf(file) {
   return { relPath: file.relPath, sessionId: file.sessionId, project: file.project };
 }
 
-export function normalizeQoder(raw) {
+export function normalizeQoder(raw, { source = 'qoder', provider = 'qoder-cn' } = {}) {
   const chainStart = raw.chainStartTs ? Date.parse(raw.chainStartTs) : NaN;
   const prompt = raw.promptTs ? Date.parse(raw.promptTs) : NaN;
   const tail = raw.ts ? Date.parse(raw.ts) : NaN;
@@ -40,7 +44,7 @@ export function normalizeQoder(raw) {
   const duration = Number.isFinite(tail) && Number.isFinite(chainStart) ? Math.max(0, tail - chainStart) : null;
 
   return {
-    source: 'qoder',
+    source,
     event_id: raw.id,
     session_id: raw.sessionId || null,
     project_key: raw.project || null,
@@ -48,7 +52,7 @@ export function normalizeQoder(raw) {
     agent_role: 'main',
     model_raw: raw.model || null,
     model_display: resolveModelName(raw.model),
-    provider: 'qoder-cn',
+    provider,
     ts_utc: raw.ts || null,
     input_tokens: raw.calibratedIn ?? null,
     cache_read_tokens: null,
@@ -70,93 +74,108 @@ export function normalizeQoder(raw) {
   };
 }
 
-export const qoderAdapter = defineAdapter({
-  id: 'qoder',
+export function createQoderAdapter({ id, provider }) {
+  return defineAdapter({
+    id,
 
-  async discover(sourceConfig = {}) {
-    const projectsDir = sourceConfig.projectsDir;
-    if (!projectsDir) return { available: false, reason: 'projectsDir not configured', files: [] };
-    const files = await scanSessionFiles(projectsDir);
-    return { available: files.length > 0, projectsDir, files };
-  },
+    async discover(sourceConfig = {}) {
+      const projectsDir = sourceConfig.projectsDir;
+      if (!projectsDir) return { available: false, reason: 'projectsDir not configured', files: [] };
+      const files = await scanSessionFiles(projectsDir);
+      return { available: files.length > 0, projectsDir, files };
+    },
 
-  async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
-    const files = discovery.files ?? (await scanSessionFiles(sourceConfig.projectsDir));
-    const prevFiles = cursor?.files ?? {};
-    const prevSums = cursor?.sums ?? {};
-    const prevCalibration = cursor?.calibration ?? {};
+    async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
+      const files = discovery.files ?? (await scanSessionFiles(sourceConfig.projectsDir));
+      const prevFiles = cursor?.files ?? {};
+      const prevSums = cursor?.sums ?? {};
+      const prevCalibration = cursor?.calibration ?? {};
+      const staleParser = (cursor?.parserVersion ?? 1) < PARSER_VERSION;
 
-    const rotatedFiles = files
-      .filter((file) => prevFiles[file.relPath] && file.size < prevFiles[file.relPath].offset)
-      .map((file) => file.relPath);
+      const rotatedFiles = files
+        .filter((file) => prevFiles[file.relPath] && file.size < prevFiles[file.relPath].offset)
+        .map((file) => file.relPath);
 
-    let nextFiles = {};
-    let sums = { ...prevSums };
-    let records = [];
-    let bytesRead = 0;
+      let nextFiles = {};
+      let sums = { ...prevSums };
+      let records = [];
+      let bytesRead = 0;
 
-    for (const file of files) {
-      const prev = prevFiles[file.relPath];
-      const unchanged = prev && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size;
-      if (unchanged) {
-        nextFiles[file.relPath] = { ...prev };
-        continue;
-      }
-      if (prev && file.size < prev.offset) {
-        nextFiles[file.relPath] = { ...prev };
-        continue;
-      }
-      const offset = prev?.offset ?? 0;
-      const text = await readChunk(file, offset);
-      bytesRead += Buffer.byteLength(text, 'utf8');
-      const parsed = parseSessionChunk(text, prev?.state ?? initialFileState(), metaOf(file));
-      records.push(...parsed.records);
-      accumulateRecords(sums, parsed.records);
-      nextFiles[file.relPath] = { offset: parsed.state.offset, size: file.size, mtimeMs: file.mtimeMs, state: parsed.state };
-    }
-
-    let calibration = factorsFromSums(sums);
-    const factorsChanged = factorSignature(calibration) !== factorSignature(prevCalibration);
-    const rebuild = rotatedFiles.length > 0 || factorsChanged;
-
-    if (rebuild) {
-      nextFiles = {};
-      sums = emptySums();
-      records = [];
       for (const file of files) {
-        const text = await readChunk(file, 0);
-        const parsed = parseSessionChunk(text, initialFileState(), metaOf(file));
+        const prev = prevFiles[file.relPath];
+        const unchanged = prev && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size;
+        if (unchanged) {
+          nextFiles[file.relPath] = { ...prev };
+          continue;
+        }
+        if (prev && file.size < prev.offset) {
+          nextFiles[file.relPath] = { ...prev };
+          continue;
+        }
+        const offset = prev?.offset ?? 0;
+        const text = await readChunk(file, offset);
+        bytesRead += Buffer.byteLength(text, 'utf8');
+        const parsed = parseSessionChunk(text, prev?.state ?? initialFileState(), metaOf(file));
         records.push(...parsed.records);
         accumulateRecords(sums, parsed.records);
         nextFiles[file.relPath] = { offset: parsed.state.offset, size: file.size, mtimeMs: file.mtimeMs, state: parsed.state };
       }
-      calibration = factorsFromSums(sums);
-    }
 
-    const events = records.map((rec) => {
-      const est = calibratedEstimate(calibration, rec);
-      return { ...rec, calibratedIn: est.tokensInEst, calibratedOut: est.tokensOutEst };
-    });
+      let calibration = factorsFromSums(sums);
+      const factorsChanged = factorSignature(calibration) !== factorSignature(prevCalibration);
+      const rebuild = rotatedFiles.length > 0 || factorsChanged || staleParser;
 
-    return {
-      events,
-      cursor: { files: nextFiles, sums, calibration },
-      filesScanned: files.length,
-      bytesRead,
-      badLines: 0,
-      rotatedFiles,
-      rebuild,
-      calibration,
-      coverage: {
+      if (rebuild) {
+        nextFiles = {};
+        sums = emptySums();
+        records = [];
+        for (const file of files) {
+          const text = await readChunk(file, 0);
+          const parsed = parseSessionChunk(text, initialFileState(), metaOf(file));
+          records.push(...parsed.records);
+          accumulateRecords(sums, parsed.records);
+          nextFiles[file.relPath] = { offset: parsed.state.offset, size: file.size, mtimeMs: file.mtimeMs, state: parsed.state };
+        }
+        calibration = factorsFromSums(sums);
+      }
+
+      const events = records.map((rec) => {
+        const est = calibratedEstimate(calibration, rec);
+        return { ...rec, calibratedIn: est.tokensInEst, calibratedOut: est.tokensOutEst };
+      });
+
+      let skippedNoEnd = 0;
+      for (const [relPath, fileState] of Object.entries(nextFiles)) {
+        const prevCount = rebuild ? 0 : (prevFiles[relPath]?.state?.skippedNoEnd ?? 0);
+        skippedNoEnd += (fileState.state?.skippedNoEnd ?? 0) - prevCount;
+      }
+      const recordedRecords = records.filter((rec) => rec.tokensIn !== null || rec.tokensOut !== null).length;
+
+      return {
+        events,
+        cursor: { files: nextFiles, sums, calibration, parserVersion: PARSER_VERSION },
         filesScanned: files.length,
-        recordsProduced: events.length,
-        recordedRecords: records.filter((rec) => rec.tokensIn !== null || rec.tokensOut !== null).length,
+        bytesRead,
+        badLines: 0,
+        rotatedFiles,
         rebuild,
-      },
-    };
-  },
+        calibration,
+        coverage: {
+          filesScanned: files.length,
+          recordsProduced: events.length,
+          recordedRecords,
+          estimatedOnlyRecords: events.length - recordedRecords,
+          skippedNoEnd,
+          rebuild,
+        },
+      };
+    },
 
-  normalize(raw) {
-    return normalizeQoder(raw);
-  },
-});
+    normalize(raw) {
+      return normalizeQoder(raw, { source: id, provider });
+    },
+  });
+}
+
+export const qoderAdapter = createQoderAdapter({ id: 'qoder', provider: 'qoder-cn' });
+export const qoderDesktopAdapter = createQoderAdapter({ id: 'qoder-desktop', provider: 'qoder-desktop' });
