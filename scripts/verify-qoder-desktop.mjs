@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
@@ -86,21 +86,35 @@ function replay(file) {
     if (!usage && !stop) continue;
     const u = usage ?? {};
     const mm = typeof m.model === 'string' && m.model ? m.model : null;
+    // Mirror lens positiveOrNull: recorded sample = finite usage token count > 0.
+    const recIn = Number(u.input_tokens);
+    const recOut = Number(u.output_tokens);
+    const recorded = (Number.isFinite(recIn) && recIn > 0) || (Number.isFinite(recOut) && recOut > 0);
     out.set(d.uuid, {
       inputEst: snapshot,
       outputEst: pending,
       model: (mm && mm !== 'auto' ? mm : null) || model || mm || 'unknown',
       ts: d.timestamp ?? null,
       credits: Number.isFinite(u.credits) ? u.credits : null,
+      recorded,
     });
     pending = 0;
   }
   return out;
 }
 
+// Walker parity with src/qoder/scan.mjs: same MAX_DEPTH semantics (walk stops
+// when depth > 4), same SKIP_DIRS (only below the root), same final ordering
+// (relative path with '/' separators, localeCompare).
+const MAX_DEPTH = 4;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'canvases', 'memory']);
 
+function relPathOf(root, full) {
+  return relative(root, full).split(sep).join('/');
+}
+
 function walkFiles(root, dir = root, depth = 0, acc = []) {
+  if (depth > MAX_DEPTH) return acc;
   let entries;
   try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return acc; }
   for (const e of entries) {
@@ -111,16 +125,21 @@ function walkFiles(root, dir = root, depth = 0, acc = []) {
     }
     if (e.isFile() && e.name.endsWith('.jsonl')) acc.push(full);
   }
+  if (depth === 0) acc.sort((a, b) => relPathOf(root, a).localeCompare(relPathOf(root, b)));
   return acc;
 }
 
 function baselineFor(projectsDir) {
   const perEvent = new Map();
+  const recordedModels = new Set();
   const files = walkFiles(projectsDir);
   for (const file of files) {
-    for (const [id, rec] of replay(file)) perEvent.set(id, rec);
+    for (const [id, rec] of replay(file)) {
+      perEvent.set(id, rec);
+      if (rec.recorded) recordedModels.add(rec.model);
+    }
   }
-  return { files, perEvent };
+  return { files, perEvent, recordedModels };
 }
 
 // Live-source race: the editor appends to the real projects dirs while this
@@ -140,13 +159,17 @@ function mtimes(files) {
   return map;
 }
 
-function sameMtimes(before, files) {
+function mtimeDiff(before, files) {
+  const changed = [];
+  const vanished = [];
   for (const f of files) {
     const was = before.get(f);
     if (was === undefined) continue;
-    try { if (statSync(f).mtimeMs !== was) return false; } catch { return false; }
+    let now;
+    try { now = statSync(f).mtimeMs; } catch { vanished.push(f); continue; }
+    if (now !== was) changed.push(f);
   }
-  return true;
+  return { ok: changed.length === 0 && vanished.length === 0, changed, vanished };
 }
 
 // ---- Part A: CN source recovered from the usage-less format regression.
@@ -154,7 +177,7 @@ function sameMtimes(before, files) {
 async function partA() {
   const config = loadConfig();
   const projectsDir = config.sources.qoder.projectsDir;
-  const { files, perEvent } = baselineFor(projectsDir);
+  const { files, perEvent, recordedModels } = baselineFor(projectsDir);
   if (files.length === 0) {
     check('QD-A CN source available', true, { skipped: true, projectsDir });
     return;
@@ -168,20 +191,34 @@ async function partA() {
     const run = cli(['ingest', '--source', 'qoder', '--json', '--db', dbPath], env).runs[0];
     const after = baselineFor(projectsDir);
     const union = unionBaselines({ perEvent }, after);
+    // Independent calibration exemption: models with at least one tail carrying
+    // recorded positive usage tokens in the replay (union of both baselines to
+    // tolerate live appends). NOT the DB's own calibration table — that would
+    // be self-referential. lens only creates factors once estIn>=2000/estOut>=500
+    // samples accumulate, so the DB calibrated set may be a strict subset.
+    const exemptSet = new Set([...recordedModels, ...after.recordedModels]);
     const db = openDatabase(dbPath);
-    const rows = db.prepare("SELECT event_id, model_raw, input_tokens, output_tokens, credits, token_quality, timing_quality FROM usage_event WHERE source = 'qoder'").all();
-    const calibrated = new Set(db.prepare("SELECT DISTINCT model_raw FROM calibration WHERE version = 'qoder-m3'").all().map((r) => r.model_raw));
-    closeDatabase(db);
+    let rows;
+    let calibrated;
+    try {
+      rows = db.prepare("SELECT event_id, model_raw, input_tokens, output_tokens, credits, token_quality, timing_quality FROM usage_event WHERE source = 'qoder'").all();
+      calibrated = new Set(db.prepare("SELECT DISTINCT model_raw FROM calibration WHERE version = 'qoder-m3'").all().map((r) => r.model_raw));
+    } finally {
+      closeDatabase(db);
+    }
 
     const dbIds = new Set(rows.map((r) => r.event_id));
     const missing = [...perEvent.keys()].filter((id) => !dbIds.has(id));
     const notInBaseline = rows.filter((r) => !union.has(r.event_id)).map((r) => r.event_id);
-    const uncalibratedRows = rows.filter((r) => !calibrated.has(r.model_raw));
+    const tokenCheckedRows = rows.filter((r) => !exemptSet.has(r.model_raw));
     const mismatches = [];
-    for (const row of uncalibratedRows) {
+    for (const row of rows) {
       const exp = union.get(row.event_id);
       if (!exp) continue;
-      if (row.input_tokens !== exp.inputEst || row.output_tokens !== exp.outputEst || row.model_raw !== exp.model) {
+      // Token equality is strict for non-exempt rows only; model_raw is
+      // reconciled for ALL rows regardless of exemption.
+      const tokensDiffer = !exemptSet.has(row.model_raw) && (row.input_tokens !== exp.inputEst || row.output_tokens !== exp.outputEst);
+      if (tokensDiffer || row.model_raw !== exp.model) {
         mismatches.push({ event_id: row.event_id, db: { input: row.input_tokens, output: row.output_tokens, model: row.model_raw }, expected: exp });
       }
     }
@@ -190,13 +227,17 @@ async function partA() {
       return exp && exp.credits !== null && r.credits !== exp.credits;
     });
     const qualityBad = rows.filter((r) => r.token_quality !== 'estimated' || r.timing_quality !== 'approx').length;
+    const estimateOnlyRows = rows.filter((r) => r.credits === null).length;
+    const calibratedWithoutSamples = [...calibrated].filter((m) => !exemptSet.has(m));
+    const mtime = mtimeDiff(before, files);
 
     check('QD-A1 CN chain count matches independent replay', missing.length === 0 && notInBaseline.length === 0, { db: rows.length, firstBaseline: perEvent.size, union: union.size, missing: missing.slice(0, 10), notInBaseline: notInBaseline.slice(0, 10), rowsNew: run.rowsNew });
-    check('QD-A2 new-format history recovered (rows beyond old 36675 era)', run.rowsNew > 0, { rowsNew: run.rowsNew, rebuild: run.rebuild });
-    check('QD-A3 uncalibrated estimates match independent replay', mismatches.length === 0, { checked: uncalibratedRows.length, mismatches: mismatches.slice(0, 10) });
+    check('QD-A2 new-format history recovered (rows beyond old 36675 era)', run.rowsNew > 0 && estimateOnlyRows > 0, { rowsNew: run.rowsNew, rebuild: run.rebuild, estimateOnlyRows });
+    check('QD-A3 uncalibrated estimates match independent replay', mismatches.length === 0, { checked: tokenCheckedRows.length, calibratedModels: [...calibrated].slice(0, 20), mismatches: mismatches.slice(0, 10) });
     check('QD-A4 recorded credits preserved', creditMismatch.length === 0, { creditMismatch: creditMismatch.slice(0, 10) });
     check('QD-A5 quality labels estimated/approx', qualityBad === 0, { qualityBad });
-    check('QD-A6 CN source files untouched', sameMtimes(before, files), { files: files.length });
+    check('QD-A6 CN source files untouched', mtime.ok, { files: files.length, changed: mtime.changed.slice(0, 10), vanished: mtime.vanished.slice(0, 10) });
+    check('QD-A7 calibration membership matches recorded samples', calibratedWithoutSamples.length === 0, { calibratedModels: [...calibrated].slice(0, 20), recordedSampleModels: [...exemptSet].slice(0, 20), calibratedWithoutSamples: calibratedWithoutSamples.slice(0, 10) });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -207,7 +248,7 @@ async function partA() {
 async function partB() {
   const config = loadConfig();
   const projectsDir = config.sources['qoder-desktop'].projectsDir;
-  const { files, perEvent } = baselineFor(projectsDir);
+  const { files, perEvent, recordedModels } = baselineFor(projectsDir);
   if (files.length === 0) {
     check('QD-B Desktop source available', true, { skipped: true, projectsDir });
     return;
@@ -221,17 +262,28 @@ async function partB() {
     const first = cli(['ingest', '--source', 'qoder-desktop', '--json', '--db', dbPath], env).runs[0];
     const after = baselineFor(projectsDir);
     const union = unionBaselines({ perEvent }, after);
+    // Independent recorded-sample derivation (as in Part A) guards the
+    // membership assertion below; the token filter keeps the DB-derived set.
+    const exemptSet = new Set([...recordedModels, ...after.recordedModels]);
     const db = openDatabase(dbPath);
-    const rows = db.prepare("SELECT event_id, model_raw, input_tokens, output_tokens, credits, provider, token_quality, timing_quality, ts_utc FROM usage_event WHERE source = 'qoder-desktop'").all();
-    const calibrated = new Set(db.prepare("SELECT DISTINCT model_raw FROM calibration WHERE version = 'qoder-desktop-m3'").all().map((r) => r.model_raw));
-    closeDatabase(db);
+    let rows;
+    let calibrated;
+    try {
+      rows = db.prepare("SELECT event_id, model_raw, input_tokens, output_tokens, credits, provider, token_quality, timing_quality, ts_utc FROM usage_event WHERE source = 'qoder-desktop'").all();
+      calibrated = new Set(db.prepare("SELECT DISTINCT model_raw FROM calibration WHERE version = 'qoder-desktop-m3'").all().map((r) => r.model_raw));
+    } finally {
+      closeDatabase(db);
+    }
 
     const mismatches = [];
     for (const row of rows) {
       const exp = union.get(row.event_id);
       if (!exp) { mismatches.push({ event_id: row.event_id, reason: 'not in baseline' }); continue; }
       const tokensDiffer = !calibrated.has(row.model_raw) && (row.input_tokens !== exp.inputEst || row.output_tokens !== exp.outputEst);
-      if (tokensDiffer || row.model_raw !== exp.model || Date.parse(row.ts_utc) !== Date.parse(exp.ts)) {
+      // Object.is so NaN/NaN (both timestamps unparseable/null) does not
+      // false-mismatch the way NaN !== NaN would.
+      const tsDiffer = !Object.is(Date.parse(row.ts_utc), Date.parse(exp.ts));
+      if (tokensDiffer || row.model_raw !== exp.model || tsDiffer) {
         mismatches.push({ event_id: row.event_id, db: { input: row.input_tokens, output: row.output_tokens, model: row.model_raw, ts: row.ts_utc }, expected: exp });
       }
     }
@@ -252,11 +304,14 @@ async function partB() {
     const qualityBad = rows.filter((r) => r.token_quality !== 'estimated' || r.timing_quality !== 'approx').length;
 
     const second = cli(['ingest', '--source', 'qoder-desktop', '--json', '--db', dbPath], env).runs[0];
+    const calibratedWithoutSamples = [...calibrated].filter((m) => !exemptSet.has(m));
+    const mtime = mtimeDiff(before, files);
 
     check('QD-B1 Desktop per-event tokens/model/ts match independent replay', missing.length === 0 && mismatches.length === 0, { db: rows.length, firstBaseline: perEvent.size, union: union.size, calibratedModels: [...calibrated], mismatches: mismatches.slice(0, 10), missing: missing.slice(0, 10) });
     check('QD-B2 credits match replay, provider qoder-desktop, estimated/approx', creditsMismatch.length === 0 && providerBad === 0 && qualityBad === 0, { recordedCreditsRows, creditsMismatch: creditsMismatch.slice(0, 10), providerBad, qualityBad });
     check('QD-B3 second ingest adds zero rows', second.rowsNew === 0 && second.rebuild === false, { rowsNew: second.rowsNew, rebuild: second.rebuild });
-    check('QD-B4 Desktop source files untouched', sameMtimes(before, files), { files: files.length });
+    check('QD-B4 Desktop source files untouched', mtime.ok, { files: files.length, changed: mtime.changed.slice(0, 10), vanished: mtime.vanished.slice(0, 10) });
+    check('QD-B5 calibration membership matches recorded samples', calibratedWithoutSamples.length === 0, { calibratedModels: [...calibrated].slice(0, 20), recordedSampleModels: [...exemptSet].slice(0, 20), calibratedWithoutSamples: calibratedWithoutSamples.slice(0, 10) });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -296,8 +351,12 @@ async function partC() {
     cli(['init', '--json', '--db', dbPath, '--config', configPath], env);
     const run = cli(args, env).runs[0];
     const db = openDatabase(dbPath);
-    const rows = db.prepare("SELECT event_id, credits FROM usage_event WHERE source = 'qoder-desktop' ORDER BY event_id").all();
-    closeDatabase(db);
+    let rows;
+    try {
+      rows = db.prepare("SELECT event_id, credits FROM usage_event WHERE source = 'qoder-desktop' ORDER BY event_id").all();
+    } finally {
+      closeDatabase(db);
+    }
     check('QD-C1 mixed formats: old credits kept, new estimate-only', rows.length === 2 && rows.find((r) => r.event_id === 'a2')?.credits === 0.5 && rows.find((r) => r.event_id === 'c1')?.credits === null, { rows, coverage: run.coverage });
     check('QD-C2 coverage reports interrupted chain', run.coverage?.skippedNoEnd === 1 && run.coverage?.estimatedOnlyRecords === 1 && run.coverage?.recordedRecords === 1, { coverage: run.coverage });
 
@@ -323,4 +382,5 @@ await partC();
 
 const failed = results.filter((r) => !r.pass);
 process.stdout.write(`${JSON.stringify({ ok: failed.length === 0, results }, null, 2)}\n`);
-process.exit(failed.length === 0 ? 0 : 1);
+// exitCode (not exit) so stdout flushes fully on Windows pipes.
+process.exitCode = failed.length === 0 ? 0 : 1;
