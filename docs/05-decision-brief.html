@@ -240,7 +240,7 @@ footer { margin: 54px 0 30px; padding-top: 16px; border-top: 1px solid var(--lin
       <div>
         <div class="eyebrow">LENS · 决策建议简报 · 2026-11-20</div>
         <h1>八项悬而未决，<em>今天给齐建议与重启触发器</em></h1>
-        <p class="lede">每条建议带实测证据、等待成本与行动成本、以及"什么时候该重新提起"的触发器。采纳开关直接联动第二阶段日历：右侧收口日期与下方甘特随范围即时重算，让"拍板"第一次有价格标签。证据来自只读探针：中心库快照、WorkBuddy 库结构与日志事件清点、Codex 源文件时间。</p>
+        <p class="lede">每条建议带实测证据、等待成本与行动成本、以及“什么时候该重新提起”的触发器。采纳开关直接联动第二阶段日历：右侧收口日期与下方甘特随范围即时重算，让“拍板”第一次有价格标签。证据来自只读探针：中心库快照、WorkBuddy 库结构与日志事件清点、Codex 源文件时间。</p>
         <div class="chips">
           <span class="chip">现在做 <b>1</b></span>
           <span class="chip">限时调研 <b>1</b></span>
@@ -298,7 +298,7 @@ footer { margin: 54px 0 30px; padding-top: 16px; border-top: 1px solid var(--lin
 
   <section id="impact">
     <div class="sec-head"><span class="no">02</span><h2>拍板的价格标签：排期影响</h2></div>
-    <p class="sec-sub">左表对比"04 基线范围"与"当前采纳范围"在同一组参数下的排布；右图为当前范围的工作日甘特（琥珀描边 = 关键路径）。贪心双轨排布对插入敏感：加入小作业有时反而填平轨道空窗，数字是模型估计而非承诺。</p>
+    <p class="sec-sub">左表对比“04 基线范围”与“当前采纳范围”在同一组参数下的排布；右图为当前范围的工作日甘特（琥珀描边 = 关键路径）。贪心双轨排布对插入敏感：加入小作业有时反而填平轨道空窗，数字是模型估计而非承诺。</p>
     <div class="impact">
       <div class="delta-panel">
         <h4>基线 vs 当前采纳</h4>
@@ -377,7 +377,7 @@ const DEC = [
     ev: '实测全日志窗 qua.enqueue 10 = qua.start 10、qua.end 6；workbuddy.db 无请求计数表（session_usage 53 行是上下文占比，session_turn_interruptions 0 行）。',
     why: 'enqueue 可作覆盖分母：start 对 enqueue 的覆盖已被实测证明相等，缺的只是 enqueue 自身覆盖与 4 条缺 end 的归因。0.5 人日限时把 enqueue 纳入覆盖审计并写结论，足以关闭这项悬案，又不阻塞主线。',
     wait: 2, waitNote: 'reconcile 可信度悬着', do: 1, doNote: '0.5 人日限时',
-    trigger: '无需触发——建议直接立 M26；若限时内找不到更早标记，结论冻结为"enqueue 即本地可得最早基准"。' },
+    trigger: '无需触发——建议直接立 M26；若限时内找不到更早标记，结论冻结为“enqueue 即本地可得最早基准”。' },
   { id: 'codex', title: 'M4 Codex 适配器做或不做', status: '待拍板', verdict: 'defer', map: 'codex',
     ev: '最新 rollout 文件 mtime 2026-10-19 03:33，32 天无更新；547 条历史请求仍在盘，无轮转清理迹象。',
     why: '源停更则边际价值低；lens 定位历史档案，文件在盘就不丢历史，何时补都来得及（0.5 人日）。现在做等于给停更源付维护成本。',
@@ -390,7 +390,7 @@ const DEC = [
     trigger: '决定开源，或需要向英文同事 / 社区分享——届时 0.5 人日补齐并对齐隐私声明。' },
   { id: 'trae', title: 'Trae 官方接口是否调研', status: '待授权', verdict: 'reject', map: 'trae',
     ev: 'ide_user_ent_usage 需登录态、粒度未知；护栏要求无网络请求、数据不出本机。',
-    why: '登录态 + 远端接口与"只读本地"定位正面冲突；隐私评审与凭据边界成本远高于一个源的收益。不调研不是放弃 Trae，而是拒绝用破坏护栏的方式采它。',
+    why: '登录态 + 远端接口与“只读本地”定位正面冲突；隐私评审与凭据边界成本远高于一个源的收益。不调研不是放弃 Trae，而是拒绝用破坏护栏的方式采它。',
     wait: 1, waitNote: '少一个源而已', do: 4, doNote: '1.5 人日 + 隐私评审 + 凭据风险',
     trigger: '你明确授权，且官方提供本地导出或免登录态粒度接口——两者同时成立才重启。' },
   { id: 'compact', title: 'compactUsage 真实 token 样本是否采集', status: '已搁置', verdict: 'hold', map: null,
@@ -404,7 +404,7 @@ const DEC = [
     wait: 0, waitNote: '无场景则无成本', do: 2, doNote: '维度与口径改造',
     trigger: '你主动提起多账号需求。' },
   { id: 'sync', title: '多机汇聚 / 同步', status: '观察', verdict: 'watch', map: 'sync',
-    ev: '当前单机回环架构；护栏"数据不出本机"；预估 4 人日 + 端到端加密设计。',
+    ev: '当前单机回环架构；护栏“数据不出本机”；预估 4 人日 + 端到端加密设计。',
     why: '架构级方向，收益目前只有想象空间；与隐私护栏冲突需先出设计评审。维持观察，不排期不占工期。',
     wait: 1, waitNote: '单机够用', do: 5, doNote: '4 人日 + 隐私设计评审',
     trigger: '明确跨机需求，且隐私设计文档评审通过（默认关、显式开启、可一键清除远端）。' },
