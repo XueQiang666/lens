@@ -8,6 +8,7 @@ import { todayTotals, activeSessions, lastRequest } from '../src/realtime/aggreg
 import { createCollector } from '../src/realtime/collector.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
+import { saveSourceState } from '../src/store/state.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -92,6 +93,37 @@ test('collector ingests incrementally, pushes new events and isolates a failing 
     closeDatabase(db);
     assert.equal(count, 2);
     assert.ok(zcodeError, 'failing zcode source should record an error while workbuddy keeps ingesting');
+  } finally {
+    cleanup();
+  }
+});
+
+test('collector skips unavailable source with stale cursor instead of wiping history', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const seed = openDatabase(dbPath);
+    insertEvents(seed, [{ source: 'qoder', event_id: 'keep-me', session_id: 's1', ts_utc: '2026-11-18T10:00:00.000Z', input_tokens: 10, output_tokens: 5 }]);
+    saveSourceState(seed, 'qoder', { cursor: { files: {}, sums: {}, calibration: {} } });
+    closeDatabase(seed);
+
+    const config = {
+      timezone: 'Asia/Shanghai',
+      sources: {
+        qoder: { enabled: true, projectsDir: join(dir, 'missing-projects') },
+        workbuddy: { enabled: false }, zcode: { enabled: false }, fixture: { enabled: false },
+      },
+    };
+    const collector = createCollector({ config, dbPath, ring: new RingBuffer(10), activeIntervalMs: 40, idleIntervalMs: 120 });
+    collector.start();
+    await wait(120);
+    collector.stop();
+
+    const db = openDatabase(dbPath);
+    const count = db.prepare("SELECT COUNT(*) c FROM usage_event WHERE source='qoder'").get().c;
+    const errorRun = db.prepare("SELECT error FROM ingest_run WHERE source='qoder' AND error IS NOT NULL LIMIT 1").get();
+    closeDatabase(db);
+    assert.equal(count, 1, 'stale cursor + unavailable dir must not delete existing rows');
+    assert.ok(errorRun, 'unavailable source should record an error run');
   } finally {
     cleanup();
   }

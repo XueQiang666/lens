@@ -66,6 +66,11 @@ export function createCollector({
       const previous = loadSourceState(db, adapter.id);
       try {
         const discovery = await adapter.discover(sourceCfg);
+        if (discovery?.available === false) {
+          run.error = discovery.reason ?? 'source unavailable';
+          saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null });
+          continue;
+        }
         const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
 
         if (result?.rebuild) {
