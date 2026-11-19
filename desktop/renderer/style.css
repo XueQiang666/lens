@@ -1,9 +1,9 @@
-/* lens 悬浮框 — 与主界面同一套「光学观测台」语言：墨色玻璃、发丝线、
-   琥珀 accent、连接状态脉冲。窗口本身透明（Electron transparent）。 */
+/* lens 悬浮框 — 「棱镜控制台 PRISM CONSOLE」的随身仪表：墨蓝玻璃、光谱发丝线、
+   电青交互色、HUD 角标。窗口透明（Electron transparent），面板自绘阴影与圆角。
+   标题栏可拖动移动，右下角/右/下边缘可缩放；点击穿透为可选模式（悬停标题仍可操作）。 */
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
-/* 字体本地内置（与主界面同一份，OFL 许可证在 vendor/fonts/） */
 @font-face {
   font-family: "Space Grotesk";
   src: url("vendor/fonts/SpaceGrotesk-var.woff2") format("woff2");
@@ -17,47 +17,223 @@
   font-display: swap;
 }
 
-html, body { background: transparent; }
+:root {
+  --bg: #070a12;
+  --panel: #0d1120;
+  --panel-2: #131a2e;
+  --panel-3: #1a2340;
+  --line: rgba(150, 165, 200, 0.13);
+  --text: #e9edf6;
+  --text-dim: #b6bdd0;
+  --muted: #8b93a7;
+  --faint: #626b80;
+  --cyan: #6fd6ff;
+  --cyan-bright: #9defff;
+  --cyan-dim: rgba(111, 214, 255, 0.12);
+  --green: #63d3a6;
+  --violet: #b18cff;
+  --amber: #ffd97a;
+  --coral: #f28b82;
+  --spectrum: linear-gradient(100deg, #b18cff, #6fd6ff 38%, #63d3a6 68%, #ffd97a);
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-data: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html, body { height: 100%; background: transparent; }
 body {
-  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  font-family: var(--font);
   font-size: 12px;
-  color: #e9edf6;
+  color: var(--text);
+  overflow: hidden;
   -webkit-user-select: none;
   user-select: none;
 }
-#app {
-  background: rgba(11, 13, 19, 0.84);
-  border: 1px solid rgba(150, 165, 200, 0.18);
+
+.float {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: calc(100% - 12px);
+  margin: 6px;
+  min-height: 0;
+  background: linear-gradient(160deg, rgba(13, 17, 32, 0.92), rgba(7, 10, 18, 0.9));
+  border: 1px solid rgba(111, 214, 255, 0.22);
   border-radius: 14px;
-  padding: 11px 13px 9px;
-  margin: 5px;
-  backdrop-filter: blur(14px);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(150, 165, 200, 0.09);
+  backdrop-filter: blur(16px) saturate(1.25);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(157, 239, 255, 0.1);
+  overflow: hidden;
 }
-.header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 9px; }
-.title {
-  font-weight: 700; letter-spacing: 0.04em; font-size: 14px;
-  font-family: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", sans-serif;
-  display: flex; align-items: center; gap: 7px;
+/* 光谱发丝线：品牌签名，沿面板顶边 */
+.float::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 2px;
+  background: var(--spectrum);
+  opacity: 0.85;
+  z-index: 4;
+  pointer-events: none;
 }
-.title::before {
-  content: ''; width: 8px; height: 8px; border-radius: 50%; flex: none;
-  background: conic-gradient(from 210deg, #b18cff, #6fd6ff, #ffd97a, #b18cff);
+/* HUD 角标 */
+.corners { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
+.corners::before, .corners::after {
+  content: '';
+  position: absolute;
+  width: 12px; height: 12px;
+  border: 1.5px solid rgba(111, 214, 255, 0.5);
 }
-.status { font-size: 11px; color: #8b93a7; display: inline-flex; align-items: center; gap: 5px; }
-.status::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: #626b80; flex: none; }
-.status.on { color: #63d3a6; }
-.status.on::before { background: #63d3a6; box-shadow: 0 0 0 0 rgba(99, 211, 166, 0.45); animation: pulse 2.4s ease-out infinite; }
-.status.bad { color: #f28b82; }
-.status.bad::before { background: #f28b82; }
+.corners::before { top: 5px; left: 5px; border-right: 0; border-bottom: 0; border-top-left-radius: 7px; }
+.corners::after { bottom: 5px; right: 5px; border-left: 0; border-top: 0; border-bottom-right-radius: 7px; }
+
+/* 标题栏 = 拖动把手 */
+.f-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px 8px;
+  border-bottom: 1px solid var(--line);
+  cursor: move;
+  background: linear-gradient(180deg, rgba(111, 214, 255, 0.05), transparent);
+}
+.f-brand { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.iris {
+  width: 9px; height: 9px; border-radius: 50%; flex: none;
+  background: conic-gradient(from 210deg, #b18cff, #6fd6ff, #63d3a6, #ffd97a, #b18cff);
+  box-shadow: 0 0 8px rgba(111, 214, 255, 0.55);
+  animation: spin 14s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.wordmark {
+  font-family: var(--font-display);
+  font-weight: 700; font-size: 14px; letter-spacing: 0.04em;
+  color: var(--text); flex: none;
+}
+.status {
+  font-family: var(--font-data);
+  font-size: 10px; color: var(--muted);
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 7px; border-radius: 20px;
+  border: 1px solid var(--line); background: rgba(7, 10, 18, 0.4);
+  white-space: nowrap;
+}
+.status::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--faint); flex: none; }
+.status.on { color: var(--green); border-color: rgba(99, 211, 166, 0.3); }
+.status.on::before { background: var(--green); animation: pulse 2.4s ease-out infinite; }
+.status.bad { color: var(--coral); border-color: rgba(242, 139, 130, 0.3); }
+.status.bad::before { background: var(--coral); }
 @keyframes pulse {
   0% { box-shadow: 0 0 0 0 rgba(99, 211, 166, 0.45); }
   70% { box-shadow: 0 0 0 5px rgba(99, 211, 166, 0); }
   100% { box-shadow: 0 0 0 0 rgba(99, 211, 166, 0); }
 }
-.section { margin-bottom: 8px; padding-left: 9px; border-left: 2px solid rgba(150, 165, 200, 0.14); }
-.label { font-size: 9px; color: #8b93a7; letter-spacing: 0.14em; margin-bottom: 3px; }
-.value div { line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei", monospace; font-variant-numeric: tabular-nums; font-size: 11px; }
+
+.f-controls { display: flex; align-items: center; gap: 4px; flex: none; }
+.f-btn {
+  width: 22px; height: 22px; flex: none;
+  display: grid; place-items: center;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: rgba(111, 214, 255, 0.06);
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: color 0.15s var(--ease), border-color 0.15s var(--ease), background 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+.f-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.f-btn:hover { color: var(--cyan-bright); border-color: rgba(111, 214, 255, 0.5); background: var(--cyan-dim); box-shadow: 0 0 10px rgba(111, 214, 255, 0.25); }
+.f-btn:active { transform: translateY(0.5px); }
+.f-btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+.f-btn.active { color: var(--cyan); border-color: rgba(111, 214, 255, 0.55); background: var(--cyan-dim); }
+.i-eyeoff { display: none; }
+body.through .i-eye { display: none; }
+body.through .i-eyeoff { display: block; }
+
+/* 穿透状态徽标 */
+.through-badge {
+  flex: none;
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 11px;
+  font-family: var(--font-data); font-size: 9.5px; letter-spacing: 0.02em;
+  color: var(--cyan);
+  background: var(--cyan-dim);
+  border-bottom: 1px solid var(--line);
+}
+.through-badge[hidden] { display: none; }
+.tb-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--cyan); flex: none; animation: pulse-cyan 2.4s ease-out infinite; }
+@keyframes pulse-cyan {
+  0% { box-shadow: 0 0 0 0 rgba(111, 214, 255, 0.45); }
+  70% { box-shadow: 0 0 0 5px rgba(111, 214, 255, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(111, 214, 255, 0); }
+}
+body.through .float { border-color: rgba(111, 214, 255, 0.4); }
+
+/* 读数主体 */
+.f-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.f-body::-webkit-scrollbar { width: 8px; }
+.f-body::-webkit-scrollbar-track { background: rgba(7, 10, 18, 0.4); border-radius: 4px; }
+.f-body::-webkit-scrollbar-thumb { background: rgba(111, 214, 255, 0.28); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+.f-body::-webkit-scrollbar-thumb:hover { background: rgba(111, 214, 255, 0.5); background-clip: padding-box; }
+
+.readout { padding-left: 9px; border-left: 2px solid rgba(111, 214, 255, 0.28); }
+.r-label {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  font-family: var(--font-data); font-size: 9px; letter-spacing: 0.14em;
+  color: var(--muted); text-transform: uppercase; margin-bottom: 4px;
+}
+.r-en { color: var(--faint); font-size: 8px; letter-spacing: 0.18em; }
+.r-value { font-family: var(--font-data); font-size: 11px; color: var(--text-dim); line-height: 1.5; font-variant-numeric: tabular-nums; }
+.value div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.lr-model { font-family: var(--font-display); font-size: 12.5px; font-weight: 600; color: var(--text); }
+.lr-metrics { color: var(--muted); font-size: 10.5px; }
+.lr-io { color: var(--text-dim); }
+.lr-gauge { display: flex; height: 4px; border-radius: 2px; overflow: hidden; margin-top: 5px; background: var(--panel-3); }
+.lr-gauge .seg { height: 100%; }
+.lr-gauge .seg.in { background: linear-gradient(90deg, rgba(111, 214, 255, 0.9), var(--cyan)); }
+.lr-gauge .seg.out { background: linear-gradient(90deg, var(--violet), var(--amber)); }
+.est { color: var(--violet); }
+
+.src-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.src-name { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src-num { color: var(--cyan); flex: none; }
+.sess-row { color: var(--text-dim); font-size: 10.5px; }
+
+.f-foot { flex: none; padding: 5px 11px 7px; border-top: 1px solid var(--line); }
+.hint { font-family: var(--font-data); font-size: 8.5px; letter-spacing: 0.03em; color: var(--faint); }
+
+/* 缩放手柄与边缘 */
+.grip-se {
+  position: absolute; right: 2px; bottom: 2px;
+  width: 16px; height: 16px;
+  cursor: nwse-resize;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  background: repeating-linear-gradient(135deg, rgba(111, 214, 255, 0.55) 0 1.5px, transparent 1.5px 4px);
+  opacity: 0.7; z-index: 6;
+  transition: opacity 0.15s var(--ease);
+}
+.grip-se:hover { opacity: 1; }
+.edge { position: absolute; z-index: 5; }
+.edge-e { right: 0; top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.edge-s { bottom: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.edge-e:hover { background: linear-gradient(90deg, transparent, rgba(111, 214, 255, 0.25)); }
+.edge-s:hover { background: linear-gradient(0deg, transparent, rgba(111, 214, 255, 0.25)); }
+
+body.dragging, body.dragging .f-header { cursor: grabbing; }
+body.resizing, body.resizing .grip-se { cursor: nwse-resize; }
+body.dragging .float, body.resizing .float { transition: none; }
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }

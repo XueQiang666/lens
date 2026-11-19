@@ -2,19 +2,60 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src http://127.0.0.1:*; style-src 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:" />
     <link rel="stylesheet" href="style.css" />
     <title>lens</title>
   </head>
   <body>
-    <div id="app">
-      <div class="header">
-        <span class="title">lens</span>
-        <span id="status" class="status">连接中</span>
+    <div id="app" class="float">
+      <span class="corners" aria-hidden="true"></span>
+
+      <header class="f-header" id="f-drag" data-drag>
+        <div class="f-brand">
+          <span class="iris" aria-hidden="true"></span>
+          <span class="wordmark">lens</span>
+          <span id="status" class="status">连接中</span>
+        </div>
+        <div class="f-controls" data-nodrag>
+          <button id="btn-through" class="f-btn" data-nodrag type="button" aria-pressed="false" title="点击穿透：关 · 点击开启">
+            <svg class="i-eye" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5z"/><circle cx="8" cy="8" r="2.2"/></svg>
+            <svg class="i-eyeoff" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.3A7.6 7.6 0 0 1 8 3c4.5 0 7 5 7 5a12 12 0 0 1-2.2 2.9M9.8 12.7A7.6 7.6 0 0 1 8 13c-4.5 0-7-5-7-5a12 12 0 0 1 2.2-2.9"/><path d="M2 2l12 12"/></svg>
+          </button>
+          <button id="btn-dash" class="f-btn" data-nodrag type="button" title="打开主界面">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg>
+          </button>
+          <button id="btn-hide" class="f-btn" data-nodrag type="button" title="隐藏悬浮框（托盘可恢复）">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="through-badge" class="through-badge" hidden>
+        <span class="tb-dot" aria-hidden="true"></span>穿透中 · 悬停标题栏可操作 · 托盘可关闭
       </div>
-      <div id="last" class="section"><div class="label">最近请求</div><div class="value">—</div></div>
-      <div id="today" class="section"><div class="label">今日累计</div><div class="value">—</div></div>
-      <div id="sessions" class="section"><div class="label">活跃会话</div><div class="value">—</div></div>
+
+      <main class="f-body" id="f-body">
+        <section class="readout" id="last">
+          <div class="r-label">最近请求<span class="r-en">LAST</span></div>
+          <div class="r-value value">—</div>
+        </section>
+        <section class="readout" id="today">
+          <div class="r-label">今日累计<span class="r-en">TODAY</span></div>
+          <div class="r-value value">—</div>
+        </section>
+        <section class="readout" id="sessions">
+          <div class="r-label">活跃会话<span class="r-en">SESSIONS</span></div>
+          <div class="r-value value">—</div>
+        </section>
+      </main>
+
+      <footer class="f-foot">
+        <span class="hint">拖动标题移动 · 拖右下角缩放</span>
+      </footer>
+
+      <div class="grip grip-se" data-resize="se" title="调整大小" aria-hidden="true"></div>
+      <div class="edge edge-e" data-resize="e" aria-hidden="true"></div>
+      <div class="edge edge-s" data-resize="s" aria-hidden="true"></div>
     </div>
     <script src="renderer.js"></script>
   </body>

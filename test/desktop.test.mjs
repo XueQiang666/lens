@@ -11,13 +11,13 @@ test('desktop settings default autostart off and persist across reload', () => {
   try {
     const defaults = loadSettings();
     assert.equal(defaults.autostart, false);
-    assert.equal(defaults.clickThrough, true);
+    assert.equal(defaults.clickThrough, false);
     assert.equal(defaults.port, 8787);
 
-    saveSettings({ ...defaults, autostart: true, clickThrough: false });
+    saveSettings({ ...defaults, autostart: true, clickThrough: true });
     const reloaded = loadSettings();
     assert.equal(reloaded.autostart, true);
-    assert.equal(reloaded.clickThrough, false);
+    assert.equal(reloaded.clickThrough, true);
   } finally {
     if (prev === undefined) delete process.env.LENS_HOME;
     else process.env.LENS_HOME = prev;

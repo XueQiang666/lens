@@ -10,9 +10,9 @@ function settingsFile() {
 export function loadSettings() {
   try {
     const parsed = JSON.parse(readFileSync(settingsFile(), 'utf8'));
-    return { autostart: false, clickThrough: true, port: 8787, ...parsed };
+    return { autostart: false, clickThrough: false, port: 8787, ...parsed };
   } catch {
-    return { autostart: false, clickThrough: true, port: 8787 };
+    return { autostart: false, clickThrough: false, port: 8787 };
   }
 }
 

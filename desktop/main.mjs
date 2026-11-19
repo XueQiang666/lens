@@ -15,19 +15,37 @@ const ASSETS = path.join(__dirname, 'assets');
 const APP_ICON = path.join(ASSETS, 'icon.ico');
 const TRAY_ICON = nativeImage.createFromPath(path.join(ASSETS, 'tray.png'));
 
+const FLOAT_MIN = { width: 260, height: 220 };
+const FLOAT_MAX = { width: 720, height: 680 };
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
 function createWindow() {
   const area = screen.getPrimaryDisplay().workAreaSize;
+  const saved = settings.floatBounds;
+  const bounds = saved && Number.isFinite(saved.width) && Number.isFinite(saved.height)
+    ? {
+        width: clamp(saved.width, FLOAT_MIN.width, FLOAT_MAX.width),
+        height: clamp(saved.height, FLOAT_MIN.height, FLOAT_MAX.height),
+        x: Number.isFinite(saved.x) ? saved.x : area.width - 340,
+        y: Number.isFinite(saved.y) ? saved.y : 40,
+      }
+    : { width: 320, height: 380, x: area.width - 340, y: 40 };
   win = new BrowserWindow({
-    width: 320,
-    height: 280,
-    x: area.width - 340,
-    y: 40,
+    width: bounds.width,
+    height: bounds.height,
+    x: bounds.x,
+    y: bounds.y,
+    minWidth: FLOAT_MIN.width,
+    minHeight: FLOAT_MIN.height,
+    maxWidth: FLOAT_MAX.width,
+    maxHeight: FLOAT_MAX.height,
     frame: false,
     transparent: true,
+    hasShadow: false,
     alwaysOnTop: true,
     skipTaskbar: true,
-    resizable: false,
-    focusable: false,
+    resizable: true,
+    focusable: true,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -45,6 +63,16 @@ function createWindow() {
   win.on('closed', () => {
     win = null;
   });
+}
+
+// Single path for the pass-through toggle so the tray, the settings window and
+// the float's own button all stay in sync (the float shows a live badge).
+function applyClickThrough(value) {
+  settings.clickThrough = Boolean(value);
+  saveSettings(settings);
+  win?.setIgnoreMouseEvents(settings.clickThrough, { forward: true });
+  win?.webContents.send('click-through-changed', settings.clickThrough);
+  return settings.clickThrough;
 }
 
 function createMainWindow() {
@@ -124,11 +152,7 @@ function createTray() {
     { label: '设置', click: createSettingsWindow },
     {
       label: '切换点击穿透',
-      click: () => {
-        settings.clickThrough = !settings.clickThrough;
-        saveSettings(settings);
-        win?.setIgnoreMouseEvents(settings.clickThrough, { forward: true });
-      },
+      click: () => applyClickThrough(!settings.clickThrough),
     },
     { type: 'separator' },
     { label: '退出', click: () => app.quit() },
@@ -147,7 +171,7 @@ app.whenReady().then(() => {
     event: 'desktop-ready',
     autostart: settings.autostart === true,
     clickThrough: settings.clickThrough,
-    window: { alwaysOnTop: true, transparent: true, focusable: false, frame: false, skipTaskbar: true },
+    window: { alwaysOnTop: true, transparent: true, focusable: true, resizable: true, frame: false, skipTaskbar: true },
     mainWindow: { created: true, focusable: true, frame: true, resizable: true },
   }));
 });
@@ -160,15 +184,45 @@ ipcMain.handle('set-autostart', (_event, value) => {
   app.setLoginItemSettings({ openAtLogin: settings.autostart });
   return settings.autostart;
 });
-ipcMain.handle('toggle-click-through', () => {
-  settings.clickThrough = !settings.clickThrough;
-  saveSettings(settings);
-  win?.setIgnoreMouseEvents(settings.clickThrough, { forward: true });
-  return settings.clickThrough;
-});
+ipcMain.handle('toggle-click-through', () => applyClickThrough(!settings.clickThrough));
+ipcMain.handle('set-click-through', (_event, value) => applyClickThrough(value));
 ipcMain.handle('open-settings', () => {
   createSettingsWindow();
   return true;
+});
+
+// Float move/resize: the renderer drives frameless drag + corner/edge grips and
+// streams absolute bounds here (fire-and-forget for low latency); size is
+// clamped authoritatively in main. Bounds persist on drag/resize end.
+ipcMain.handle('float-get-bounds', () => (win ? win.getBounds() : null));
+// Raw cursor point shares the coordinate space of win.getBounds() (both DIP, or
+// both physical under Windows DPI virtualization). Using the main-process cursor
+// instead of renderer MouseEvent.screenX keeps the drag delta in the same unit as
+// the bounds, so high-DPI displays never desync the move.
+ipcMain.handle('float-get-cursor', () => screen.getCursorScreenPoint());
+ipcMain.on('float-set-bounds', (_event, b) => {
+  if (!win || !b) return;
+  const next = win.getBounds();
+  if (Number.isFinite(b.x)) next.x = Math.round(b.x);
+  if (Number.isFinite(b.y)) next.y = Math.round(b.y);
+  if (Number.isFinite(b.width)) next.width = clamp(Math.round(b.width), FLOAT_MIN.width, FLOAT_MAX.width);
+  if (Number.isFinite(b.height)) next.height = clamp(Math.round(b.height), FLOAT_MIN.height, FLOAT_MAX.height);
+  win.setBounds(next, false);
+});
+ipcMain.handle('float-persist', () => {
+  if (!win) return null;
+  settings.floatBounds = win.getBounds();
+  saveSettings(settings);
+  return settings.floatBounds;
+});
+ipcMain.handle('float-hide', () => {
+  win?.hide();
+  return true;
+});
+// Transient hover-aware pass-through: while click-through is on, the renderer
+// makes the header/grips clickable on hover without changing the saved setting.
+ipcMain.on('float-set-ignore', (_event, value) => {
+  win?.setIgnoreMouseEvents(Boolean(value), { forward: true });
 });
 ipcMain.handle('open-dashboard', (_event, which) => {
   if (which === 'float') {
