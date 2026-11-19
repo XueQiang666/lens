@@ -9,7 +9,7 @@ import { recomputeCalibration, calibratedEstimate } from '../src/qoder/calibrati
 import { normalizeQoder, qoderAdapter, qoderDesktopAdapter } from '../src/adapters/qoder.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
-import { makeTempHome } from './helpers.mjs';
+import { makeTempHome, runCli } from './helpers.mjs';
 
 const REL = 'proj-a/sess-1.jsonl';
 
@@ -274,6 +274,76 @@ test('coverage reports interrupted chains as skippedNoEnd delta', async () => {
     const second = await qoderDesktopAdapter.readIncremental(first.cursor, cfg, await qoderDesktopAdapter.discover(cfg));
     assert.equal(second.events.length, 1);
     assert.equal(second.coverage.skippedNoEnd, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('CJK session cursor offsets are byte-based and incremental reads stay idempotent', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const projectsDir = join(dir, 'projects');
+    const rel = 'proj-cjk/sess-cjk.jsonl';
+    const full = join(projectsDir, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, jsonl([
+      { type: 'runtime-config', model: 'qfmodel', contextWindow: 200000 },
+      { type: 'user', promptId: 'p1', timestamp: '2026-11-19T10:00:00.000Z', message: { content: '你好，世界' } },
+      { type: 'assistant', uuid: 'c1', parentUuid: null, timestamp: '2026-11-19T10:00:01.000Z', message: { model: 'qfmodel', content: [{ type: 'thinking', thinking: '思考过程' }] } },
+      { type: 'assistant', uuid: 'c2', parentUuid: 'c1', timestamp: '2026-11-19T10:00:03.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: '回答内容' }], usage: { credits: 0.5 }, stop_reason: 'stop' } },
+    ]), 'utf8');
+    const cfg = { projectsDir };
+    const discovery = await qoderAdapter.discover(cfg);
+    assert.equal(discovery.available, true);
+
+    const first = await qoderAdapter.readIncremental({}, cfg, discovery);
+    assert.ok(first.events.length > 0);
+    assert.equal(first.cursor.files[rel].offset, statSync(full).size);
+
+    const second = await qoderAdapter.readIncremental(first.cursor, cfg, await qoderAdapter.discover(cfg));
+    assert.equal(second.events.length, 0);
+    assert.equal(second.rebuild, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('ingest skips unavailable source, preserving history and cursor', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    const { projectsDir } = setupProjects(dir);
+    const configPath = join(dir, 'lens.config.json');
+    writeFileSync(configPath, JSON.stringify({ sources: { qoder: { enabled: true, projectsDir } } }), 'utf8');
+    const args = ['ingest', '--source', 'qoder', '--json', '--db', dbPath, '--config', configPath];
+
+    const init = runCli(['init', '--json', '--db', dbPath, '--config', configPath], { env });
+    assert.equal(init.status, 0, init.stderr);
+    const first = runCli(args, { env });
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(JSON.parse(first.stdout).runs[0].rowsNew, 1);
+
+    // Simulate a cursor written by an older parser (no parserVersion) so the
+    // stale-parser rebuild path is armed when the source becomes unavailable.
+    const db = openDatabase(dbPath);
+    const row = db.prepare('SELECT cursor_json FROM source_state WHERE source = ?').get('qoder');
+    const staleCursor = JSON.parse(row.cursor_json);
+    delete staleCursor.parserVersion;
+    db.prepare('UPDATE source_state SET cursor_json = ? WHERE source = ?').run(JSON.stringify(staleCursor), 'qoder');
+    closeDatabase(db);
+
+    writeFileSync(configPath, JSON.stringify({ sources: { qoder: { enabled: true, projectsDir: join(dir, 'nonexistent') } } }), 'utf8');
+    const second = runCli(args, { env });
+    const run = JSON.parse(second.stdout).runs[0];
+    assert.ok(run.error, 'unavailable source must report an error');
+    assert.equal(run.rowsRemoved, 0);
+    assert.equal(run.rebuild, false);
+
+    const check = openDatabase(dbPath);
+    const count = check.prepare("SELECT COUNT(*) AS n FROM usage_event WHERE source = 'qoder'").get().n;
+    const preserved = check.prepare('SELECT cursor_json FROM source_state WHERE source = ?').get('qoder');
+    closeDatabase(check);
+    assert.equal(count, 1);
+    assert.deepEqual(JSON.parse(preserved.cursor_json), staleCursor);
   } finally {
     cleanup();
   }

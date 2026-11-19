@@ -68,7 +68,7 @@ export function parseSessionChunk(chunkText, prevState, fileMeta) {
     }
   }
 
-  state.offset = (prevState?.offset ?? 0) + consumed;
+  state.offset = (prevState?.offset ?? 0) + Buffer.byteLength(chunkText.slice(0, consumed), 'utf8');
   return { records, state };
 }
 
