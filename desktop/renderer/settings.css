@@ -1,6 +1,14 @@
 /* lens 设置窗 — 与主界面/悬浮框同一套「光学观测台」语言 */
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
+
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("vendor/fonts/SpaceGrotesk-var.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+
 body {
   font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   font-size: 13px;
@@ -12,6 +20,7 @@ body {
 }
 h1 {
   font-size: 15px; margin-bottom: 15px; display: flex; align-items: center; gap: 8px;
+  font-family: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", sans-serif;
 }
 h1::before { content: ''; width: 10px; height: 2px; border-radius: 1px; background: linear-gradient(100deg, #b18cff, #6fd6ff 48%, #ffd97a); flex: none; }
 .row {

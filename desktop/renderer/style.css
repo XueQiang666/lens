@@ -2,6 +2,21 @@
    琥珀 accent、连接状态脉冲。窗口本身透明（Electron transparent）。 */
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
+
+/* 字体本地内置（与主界面同一份，OFL 许可证在 vendor/fonts/） */
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("vendor/fonts/SpaceGrotesk-var.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("vendor/fonts/JetBrainsMono-var.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
 html, body { background: transparent; }
 body {
   font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
@@ -21,7 +36,8 @@ body {
 }
 .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 9px; }
 .title {
-  font-weight: 700; letter-spacing: 0.04em; font-size: 13px;
+  font-weight: 700; letter-spacing: 0.04em; font-size: 14px;
+  font-family: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", sans-serif;
   display: flex; align-items: center; gap: 7px;
 }
 .title::before {
@@ -41,7 +57,7 @@ body {
 }
 .section { margin-bottom: 8px; padding-left: 9px; border-left: 2px solid rgba(150, 165, 200, 0.14); }
 .label { font-size: 9px; color: #8b93a7; letter-spacing: 0.14em; margin-bottom: 3px; }
-.value div { line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.value div { line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei", monospace; font-variant-numeric: tabular-nums; font-size: 11px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; }
 }

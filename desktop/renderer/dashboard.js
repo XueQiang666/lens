@@ -120,6 +120,7 @@ const CHART_THEME = {
   output: '#63d3a6',
   est: '#b18cff',
   warn: '#f28b82',
+  dataFont: 'JetBrains Mono, Cascadia Mono, Consolas, monospace',
   series: ['#6fd6ff', '#f2b558', '#63d3a6', '#b18cff', '#f28b82', '#7ee0d2', '#d9a9ff'],
 };
 
@@ -152,7 +153,7 @@ function baseTooltip() {
     backgroundColor: 'rgba(13,16,24,0.96)',
     borderColor: 'rgba(150,165,200,0.25)',
     borderRadius: 8,
-    textStyle: { color: CHART_THEME.text, fontSize: 12 },
+    textStyle: { color: CHART_THEME.text, fontSize: 12, fontFamily: CHART_THEME.dataFont },
     extraCssText: 'box-shadow: 0 10px 28px rgba(0,0,0,0.45);',
   };
 }
@@ -165,7 +166,7 @@ function axisCommon() {
   return {
     axisLine: { lineStyle: { color: CHART_THEME.axis } },
     axisTick: { show: false },
-    axisLabel: { color: CHART_THEME.muted, fontSize: 11 },
+    axisLabel: { color: CHART_THEME.muted, fontSize: 11, fontFamily: CHART_THEME.dataFont },
     splitLine: { lineStyle: { color: CHART_THEME.grid } },
   };
 }
@@ -201,10 +202,11 @@ function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '' 
       axisLabel: {
         color: CHART_THEME.muted,
         fontSize: 10,
+        fontFamily: CHART_THEME.dataFont,
         formatter: (v) => (String(v).length > 12 ? `${String(v).slice(0, 11)}…` : v),
       },
     },
-    yAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, formatter: (v) => fmt(v) } },
+    yAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, fontFamily: CHART_THEME.dataFont, formatter: (v) => fmt(v) } },
     series: [
       {
         name: seriesName,
@@ -217,6 +219,9 @@ function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '' 
             { offset: 0, color: 'rgba(242,181,88,0.95)' },
             { offset: 1, color: 'rgba(242,181,88,0.22)' },
           ]),
+          shadowBlur: 9,
+          shadowColor: 'rgba(242,181,88,0.30)',
+          shadowOffsetY: 2,
         },
         emphasis: { itemStyle: { color: CHART_THEME.accent } },
       },
@@ -250,12 +255,13 @@ function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
       axisLabel: {
         color: CHART_THEME.muted,
         fontSize: 10,
+        fontFamily: CHART_THEME.dataFont,
         interval: 0,
         rotate: rows.length > 6 ? 24 : 0,
         formatter: (v) => (String(v).length > 14 ? `${String(v).slice(0, 13)}…` : v),
       },
     },
-    yAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, formatter: (v) => fmt(v) } },
+    yAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, fontFamily: CHART_THEME.dataFont, formatter: (v) => fmt(v) } },
     series: [
       { name: '输入', type: 'bar', stack: 'tok', data: rows.map((r) => Number(a(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.input, borderRadius: [0, 0, 0, 0] } },
       { name: '输出', type: 'bar', stack: 'tok', data: rows.map((r) => Number(b(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.output, borderRadius: [4, 4, 0, 0] } },
@@ -272,7 +278,7 @@ function renderHBarChart(el, rows, { label, value, fmt = fmtInt }) {
     animationDuration: 420,
     grid: { left: 8, right: 56, top: 10, bottom: 10, containLabel: true },
     tooltip: { ...baseTooltip(), axisPointer: { type: 'shadow' }, valueFormatter: (v) => fmt(v) },
-    xAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, formatter: (v) => fmt(v) } },
+    xAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, fontFamily: CHART_THEME.dataFont, formatter: (v) => fmt(v) } },
     yAxis: { type: 'category', data: ordered.map((r) => String(label(r))), ...axisCommon(), splitLine: { show: false } },
     series: [
       {

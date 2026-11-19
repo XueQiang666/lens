@@ -5,6 +5,22 @@
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
+/* 与内置 ECharts 同纪律：字体本地内置（OFL 许可证同目录），无远程加载。
+   Space Grotesk = 品牌/大数字（几何、科技感），JetBrains Mono = 表格与坐标轴
+   的数据数字（观测台仪表味）；中文一律回退系统微软雅黑。 */
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("vendor/fonts/SpaceGrotesk-var.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("vendor/fonts/JetBrainsMono-var.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
 :root {
   --bg: #0a0c12;
   --panel: #11141d;
@@ -26,6 +42,8 @@
   --est: #b18cff;
   --spectrum: linear-gradient(100deg, #b18cff, #6fd6ff 48%, #ffd97a);
   --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-data: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -35,11 +53,22 @@ body {
   font-size: 13px;
   color: var(--text);
   overflow: hidden;
+  position: relative;
   /* 环境光：两束极淡的「透过透镜的光」落在对角，其余是墨色 */
   background:
     radial-gradient(1100px 700px at 78% -12%, rgba(111, 214, 255, 0.055), transparent 60%),
     radial-gradient(900px 650px at -8% 108%, rgba(177, 140, 255, 0.05), transparent 55%),
     var(--bg);
+}
+/* 观测台点阵：只透出在面板之间的留白处，给墨底一层仪器台面的肌理 */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background-image: radial-gradient(rgba(150, 165, 200, 0.055) 1px, transparent 1px);
+  background-size: 26px 26px;
+  pointer-events: none;
 }
 
 ::selection { background: rgba(242, 181, 88, 0.28); }
@@ -69,7 +98,7 @@ body {
 }
 .brand svg { width: 22px; height: 22px; flex: none; }
 .brand-name-wrap { display: flex; flex-direction: column; min-width: 0; }
-.brand-name { font-size: 19px; font-weight: 700; letter-spacing: 0.04em; line-height: 1; }
+.brand-name { font-size: 20px; font-weight: 700; letter-spacing: 0.04em; line-height: 1; font-family: var(--font-display); }
 .brand-sub { display: block; font-size: 10px; font-weight: 400; color: var(--muted); letter-spacing: 0.22em; margin-top: 4px; }
 
 nav { display: flex; flex-direction: column; gap: 2px; }
@@ -159,14 +188,15 @@ select:focus-visible, input[type="date"]:focus-visible { outline: none; border-c
 }
 .card:hover { border-color: var(--line-strong); transform: translateY(-2px); }
 .card .k { font-size: 10px; color: var(--muted); letter-spacing: 0.1em; margin-bottom: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card .v { font-size: 25px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
+.card .v { font-size: 25px; font-weight: 700; line-height: 1.1; font-family: var(--font-display); font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
 .card .s { font-size: 11px; color: var(--faint); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Token 行：总量是头牌，输入/输出/缓存是它的分解 */
 .token-cards { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 .token-card .v { font-size: 21px; }
 .token-card.primary { border-color: rgba(242, 181, 88, 0.4); background: linear-gradient(180deg, rgba(242, 181, 88, 0.09), transparent 55%), var(--panel); }
-.token-card.primary .v { color: var(--accent); }
+/* 主 token 卡是整页英雄：更大的数字 + 光谱顶边 + 琥珀高亮 */
+.token-card.primary .v { color: var(--accent); font-size: 30px; letter-spacing: 0.02em; }
 /* 主 token 卡顶边：光谱条——品牌时刻 */
 .token-card.primary::before {
   content: ''; position: absolute; top: 0; left: 14px; right: 14px; height: 2px;
@@ -200,7 +230,7 @@ select:focus-visible, input[type="date"]:focus-visible { outline: none; border-c
 /* ---------- 表格 ---------- */
 
 .table-wrap { overflow-x: auto; }
-table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
 th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th {
   color: var(--faint); font-weight: 500; font-size: 10px;
@@ -241,7 +271,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .live-strip { display: flex; flex-direction: column; gap: 11px; font-size: 12px; }
 .live-strip .item { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
 .live-strip .item .k { color: var(--muted); font-size: 11px; }
-.live-strip .item .v { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.live-strip .item .v { font-size: 15px; font-weight: 600; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
 .compact table { font-size: 11px; }
 .compact th, .compact td { padding: 4px 7px; }
 
