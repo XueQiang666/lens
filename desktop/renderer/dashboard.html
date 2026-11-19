@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src http://127.0.0.1:*; style-src 'self'; img-src 'self' data:" />
+    <link rel="stylesheet" href="dashboard.css" />
+    <title>lens · 用量分析</title>
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <div class="brand">lens<span class="brand-sub">用量分析</span></div>
+        <nav>
+          <button class="nav-item active" data-view="overview">总览</button>
+          <button class="nav-item" data-view="time">时间</button>
+          <button class="nav-item" data-view="source">编辑器</button>
+          <button class="nav-item" data-view="model">模型</button>
+          <button class="nav-item" data-view="latency">时延</button>
+          <button class="nav-item" data-view="live">实时</button>
+        </nav>
+        <div class="side-foot">
+          <div id="conn" class="conn">连接中…</div>
+          <button id="open-float" class="ghost-btn">悬浮框</button>
+          <button id="open-settings" class="ghost-btn">设置</button>
+        </div>
+      </aside>
+      <main id="main">
+        <header id="filterbar">
+          <div class="filters">
+            <label>时间
+              <select id="f-range">
+                <option value="today">今天</option>
+                <option value="7d" selected>近 7 天</option>
+                <option value="30d">近 30 天</option>
+                <option value="all">全部</option>
+                <option value="custom">自定义…</option>
+              </select>
+            </label>
+            <label id="custom-since" class="hidden">起 <input type="date" id="f-since" /></label>
+            <label id="custom-until" class="hidden">止 <input type="date" id="f-until" /></label>
+            <label>编辑器 <select id="f-source"><option value="">全部</option></select></label>
+            <label>模型 <select id="f-model"><option value="">全部</option></select></label>
+            <label>口径
+              <select id="f-quality">
+                <option value="">全部</option>
+                <option value="recorded">真实</option>
+                <option value="estimated">估算</option>
+                <option value="mixed">混合</option>
+              </select>
+            </label>
+            <button id="f-apply" class="primary-btn">应用</button>
+          </div>
+          <div id="filter-note" class="filter-note"></div>
+        </header>
+        <section id="view-overview" class="view">
+          <div id="ov-cards" class="cards"></div>
+          <div class="panel-row">
+            <div class="panel grow">
+              <div class="panel-title">每日请求数 <span class="panel-sub" id="ov-daily-sub"></span></div>
+              <div id="ov-daily-chart" class="chart"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-title">编辑器分布 <span class="panel-sub">按请求数</span></div>
+              <div id="ov-source-chart" class="chart"></div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-title">今日实时 <span class="panel-sub" id="ov-live-sub"></span></div>
+            <div id="ov-live" class="live-strip"></div>
+          </div>
+        </section>
+        <section id="view-time" class="view hidden">
+          <div class="panel">
+            <div class="panel-title">用量趋势
+              <span class="granularity">
+                <button class="gran-btn active" data-gran="daily">日</button>
+                <button class="gran-btn" data-gran="weekly">周</button>
+                <button class="gran-btn" data-gran="monthly">月</button>
+              </span>
+            </div>
+            <div class="metric-switch" id="time-metric">
+              <button class="metric-btn active" data-metric="requests">请求数</button>
+              <button class="metric-btn" data-metric="total_tokens">总 token</button>
+              <button class="metric-btn" data-metric="input_tokens">输入</button>
+              <button class="metric-btn" data-metric="output_tokens">输出</button>
+              <button class="metric-btn" data-metric="credits">积分</button>
+            </div>
+            <div id="time-chart" class="chart tall"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-title">分期明细</div>
+            <div id="time-table" class="table-wrap"></div>
+          </div>
+        </section>
+        <section id="view-source" class="view hidden">
+          <div class="panel">
+            <div class="panel-title">按编辑器（来源）</div>
+            <div id="source-table" class="table-wrap"></div>
+            <div id="source-chart" class="chart"></div>
+            <div class="caliber-note">跨源 token 不直接加总（口径不同）；估算占比单独列出。点击行可下钻请求明细。</div>
+          </div>
+          <div class="panel">
+            <div class="panel-title">时延与质量（按编辑器）</div>
+            <div id="source-latency" class="table-wrap"></div>
+          </div>
+        </section>
+        <section id="view-model" class="view hidden">
+          <div class="panel">
+            <div class="panel-title">按模型 <span class="panel-sub">点击行下钻</span></div>
+            <div id="model-table" class="table-wrap"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-title">模型 token 对比 <span class="panel-sub">输入 / 输出堆叠</span></div>
+            <div id="model-chart" class="chart tall"></div>
+          </div>
+        </section>
+        <section id="view-latency" class="view hidden">
+          <div class="panel">
+            <div class="panel-title">首字 / 速率 / 时长（均值与 P50/P90）</div>
+            <div id="latency-table" class="table-wrap"></div>
+            <div class="caliber-note">分位数为 nearest-rank 口径；缓存命中率 = sum(cache_read) / sum(input)；Qoder 时序为近似。</div>
+          </div>
+        </section>
+        <section id="view-live" class="view hidden">
+          <div class="panel-row">
+            <div class="panel grow">
+              <div class="panel-title">今日累计（按编辑器）</div>
+              <div id="live-today" class="table-wrap"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-title">活跃会话 <span class="panel-sub">最近 5 分钟</span></div>
+              <div id="live-sessions"></div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-title">实时请求流 <span class="panel-sub" id="live-stream-sub"></span></div>
+            <div id="live-stream" class="table-wrap stream"></div>
+          </div>
+        </section>
+        <section id="view-drill" class="view hidden">
+          <div class="panel">
+            <div class="panel-title"><button id="drill-back" class="ghost-btn">← 返回</button> <span id="drill-title">请求明细</span></div>
+            <div id="drill-summary" class="drill-summary"></div>
+            <div id="drill-table" class="table-wrap"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script src="dashboard.js"></script>
+  </body>
+</html>

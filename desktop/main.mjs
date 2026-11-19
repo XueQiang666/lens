@@ -7,6 +7,7 @@ import { loadSettings, saveSettings } from './settings.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let settings = loadSettings();
 let win = null;
+let mainWin = null;
 let settingsWin = null;
 let tray = null;
 
@@ -46,6 +47,42 @@ function createWindow() {
   });
 }
 
+function createMainWindow() {
+  if (mainWin) {
+    mainWin.focus();
+    return mainWin;
+  }
+  mainWin = new BrowserWindow({
+    width: 1200,
+    height: 800,
+    minWidth: 860,
+    minHeight: 560,
+    frame: true,
+    transparent: false,
+    alwaysOnTop: false,
+    skipTaskbar: false,
+    resizable: true,
+    focusable: true,
+    show: false,
+    title: 'lens · 用量分析',
+    backgroundColor: '#14161c',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      // Same trusted-local tradeoff as the floating window: the file:// renderer
+      // talks to the 127.0.0.1 collector while the server stays CORS-tight.
+      webSecurity: false,
+    },
+  });
+  mainWin.loadFile(path.join(__dirname, 'renderer', 'dashboard.html'));
+  mainWin.once('ready-to-show', () => mainWin.show());
+  mainWin.on('closed', () => {
+    mainWin = null;
+  });
+  return mainWin;
+}
+
 function createSettingsWindow() {
   if (settingsWin) {
     settingsWin.focus();
@@ -73,8 +110,9 @@ function createSettingsWindow() {
 function createTray() {
   tray = new Tray(ICON);
   const menu = Menu.buildFromTemplate([
+    { label: '打开主界面', click: createMainWindow },
     {
-      label: '显示/隐藏',
+      label: '显示/隐藏悬浮框',
       click: () => {
         if (!win) return createWindow();
         if (win.isVisible()) win.hide();
@@ -101,12 +139,14 @@ app.whenReady().then(() => {
   // Autostart defaults to off; only the persisted user choice is applied.
   app.setLoginItemSettings({ openAtLogin: settings.autostart === true });
   createWindow();
+  createMainWindow();
   createTray();
   console.log(JSON.stringify({
     event: 'desktop-ready',
     autostart: settings.autostart === true,
     clickThrough: settings.clickThrough,
     window: { alwaysOnTop: true, transparent: true, focusable: false, frame: false, skipTaskbar: true },
+    mainWindow: { created: true, focusable: true, frame: true, resizable: true },
   }));
 });
 
@@ -127,6 +167,15 @@ ipcMain.handle('toggle-click-through', () => {
 ipcMain.handle('open-settings', () => {
   createSettingsWindow();
   return true;
+});
+ipcMain.handle('open-dashboard', (_event, which) => {
+  if (which === 'float') {
+    if (!win) createWindow();
+    else win.show();
+    return 'float';
+  }
+  createMainWindow();
+  return 'main';
 });
 
 // The tray keeps the app resident; closing the floating window does not quit.

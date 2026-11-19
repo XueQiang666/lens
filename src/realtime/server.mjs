@@ -6,6 +6,7 @@
 import http from 'node:http';
 
 import { closeDatabase, openDatabase } from '../db/index.mjs';
+import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
 import { buildSnapshot } from './aggregate.mjs';
 
 function sseFrame(item) {
@@ -38,9 +39,36 @@ export function createRealtimeServer({ dbPath, config, ring, port = 8787, replay
     req.on('close', () => clients.delete(res));
   }
 
-  function sendJson(res, data) {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+  function sendJson(res, data, status = 200) {
+    res.writeHead(status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(data));
+  }
+
+  // Read-only analysis API shared with the CLI engine. Query params use the
+  // same flag names as the CLI (source/model/range/since/until/quality/...).
+  function apiFlags(url) {
+    const flags = {};
+    for (const [key, value] of url.searchParams.entries()) {
+      flags[key] = key === 'rows' ? value !== '0' && value !== 'false' : value;
+    }
+    return flags;
+  }
+
+  function handleApi(url, res) {
+    const flags = apiFlags(url);
+    try {
+      if (url.pathname === '/api/report') {
+        const kind = typeof flags.kind === 'string' ? flags.kind : 'source';
+        return sendJson(res, buildReport(db, { kind, flags, config }));
+      }
+      if (url.pathname === '/api/query') return sendJson(res, buildQuery(db, { flags, config }));
+      if (url.pathname === '/api/dimensions') return sendJson(res, listDimensions(db));
+    } catch (error) {
+      const message = String(error?.message ?? error);
+      const badInput = message.startsWith('unknown report kind') || message.includes('Invalid time value') || message.includes('Invalid Date');
+      return sendJson(res, { error: message }, badInput ? 400 : 500);
+    }
+    return sendJson(res, { error: 'not found' }, 404);
   }
 
   const server = http.createServer((req, res) => {
@@ -48,6 +76,7 @@ export function createRealtimeServer({ dbPath, config, ring, port = 8787, replay
     if (url.pathname === '/events') return handleEvents(req, res);
     if (url.pathname === '/snapshot') return sendJson(res, buildSnapshot(db, { timezone: config.timezone, ring }));
     if (url.pathname === '/health') return sendJson(res, { ok: true, lastSeq: ring.lastSeq, clients: clients.size });
+    if (url.pathname.startsWith('/api/')) return handleApi(url, res);
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'not found' }));
   });

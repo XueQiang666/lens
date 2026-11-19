@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { test } from 'node:test';
+
+import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
+import { createRealtimeServer } from '../src/realtime/server.mjs';
+import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { insertEvents } from '../src/store/events.mjs';
+import { makeTempHome } from './helpers.mjs';
+
+const TZ = 'Asia/Shanghai';
+
+function get(port, path) {
+  return new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => (body += chunk));
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    }).on('error', reject);
+  });
+}
+
+async function withServer(events, fn) {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  insertEvents(db, events, { timezone: TZ });
+  closeDatabase(db);
+  const server = createRealtimeServer({ dbPath, config: { timezone: TZ }, ring: new RingBuffer(100), port: 0 });
+  const port = await server.listen();
+  try {
+    await fn(port, dbPath);
+  } finally {
+    await server.close();
+    cleanup();
+  }
+}
+
+const SEED = [
+  { source: 'zcode', event_id: 'a1', session_id: 's1', project_key: 'p1', ts_utc: '2026-11-18T02:00:00.000Z', model_raw: 'glm-4.6', model_display: 'GLM-4.6', input_tokens: 100, output_tokens: 10, token_quality: 'recorded', timing_quality: 'exact' },
+  { source: 'zcode', event_id: 'a2', session_id: 's1', project_key: 'p1', ts_utc: '2026-11-18T03:00:00.000Z', model_raw: 'glm-4.6', model_display: 'GLM-4.6', input_tokens: 200, output_tokens: 20, token_quality: 'recorded', timing_quality: 'exact' },
+  { source: 'qoder', event_id: 'a3', session_id: 's2', project_key: 'p2', ts_utc: '2026-11-18T04:00:00.000Z', model_raw: 'auto-x', model_display: 'Auto X', input_tokens: 300, output_tokens: 30, token_quality: 'estimated', timing_quality: 'approx' },
+];
+
+test('api report returns the same grouped rows as the engine with filters applied', async () => {
+  await withServer(SEED, async (port) => {
+    const res = await get(port, '/api/report?kind=source');
+    assert.equal(res.status, 200);
+    const data = JSON.parse(res.body);
+    assert.equal(data.kind, 'source');
+    assert.equal(data.summary.totalRequests, 3);
+    assert.equal(data.summary.crossSourceTokenSum, null);
+    const zcode = data.rows.find((r) => r.source === 'zcode');
+    assert.equal(zcode.requests, 2);
+    assert.equal(zcode.total_tokens, 330);
+
+    const filtered = JSON.parse((await get(port, '/api/report?kind=model&source=zcode')).body);
+    assert.equal(filtered.rows.length, 1);
+    assert.equal(filtered.rows[0].model_display, 'GLM-4.6');
+    assert.equal(filtered.rows[0].requests, 2);
+
+    const daily = JSON.parse((await get(port, '/api/report?kind=daily')).body);
+    assert.equal(daily.rows.length, 1);
+    assert.equal(daily.rows[0].ts_local_day, '2026-11-18');
+    assert.equal(daily.rows[0].requests, 3);
+  });
+});
+
+test('api query returns aggregate and request rows for drill-down', async () => {
+  await withServer(SEED, async (port) => {
+    const res = await get(port, '/api/query?source=zcode&rows=1&limit=5');
+    assert.equal(res.status, 200);
+    const data = JSON.parse(res.body);
+    assert.equal(data.aggregate.requests, 2);
+    assert.equal(data.aggregate.total_tokens, 330);
+    assert.equal(data.rows.length, 2);
+    assert.equal(data.rows[0].event_id, 'a2');
+    assert.equal(data.rows[0].model_display, 'GLM-4.6');
+  });
+});
+
+test('api dimensions lists sources and models', async () => {
+  await withServer(SEED, async (port) => {
+    const res = await get(port, '/api/dimensions');
+    assert.equal(res.status, 200);
+    const data = JSON.parse(res.body);
+    assert.deepEqual(data.sources, ['qoder', 'zcode']);
+    assert.equal(data.models.length, 2);
+    assert.equal(data.models[0].requests, 2);
+  });
+});
+
+test('api report rejects unknown kind with 400 and keeps existing endpoints intact', async () => {
+  await withServer(SEED, async (port) => {
+    const bad = await get(port, '/api/report?kind=bogus');
+    assert.equal(bad.status, 400);
+    assert.ok(JSON.parse(bad.body).error);
+    const badRange = await get(port, '/api/report?kind=source&since=not-a-date');
+    assert.equal(badRange.status, 400);
+    assert.match(JSON.parse(badRange.body).error, /Invalid time value/);
+    const health = JSON.parse((await get(port, '/health')).body);
+    assert.equal(health.ok, true);
+    const snap = JSON.parse((await get(port, '/snapshot')).body);
+    // Seeds are dated yesterday, so today's totals are legitimately zero.
+    assert.equal(snap.today.total.requests, 0);
+    assert.equal(snap.lastRequest.event_id, 'a3');
+    const missing = await get(port, '/api/nope');
+    assert.equal(missing.status, 404);
+  });
+});

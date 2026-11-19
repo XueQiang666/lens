@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { percentile, summarize, ratio, weekStart, monthKey } from '../src/report/stats.mjs';
+import { parseRange } from '../src/time.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { makeTempHome, runCli } from './helpers.mjs';
@@ -24,6 +25,17 @@ test('ratio guards zero denominator; weekStart returns Monday; monthKey truncate
   assert.equal(weekStart('2026-11-19'), '2026-11-16');
   assert.equal(weekStart('2026-11-16'), '2026-11-16');
   assert.equal(monthKey('2026-11-19'), '2026-11');
+});
+
+test('custom date-only bounds are wall-clock days in the reporting timezone', () => {
+  const r = parseRange({ since: '2026-11-18', until: '2026-11-18', timezone: 'Asia/Shanghai' });
+  assert.equal(r.label, 'custom');
+  assert.equal(r.since, '2026-11-17T16:00:00.000Z');
+  assert.equal(r.until, '2026-11-18T15:59:59.999Z');
+  const full = parseRange({ since: '2026-11-18T02:00:00.000Z', timezone: 'Asia/Shanghai' });
+  assert.equal(full.since, '2026-11-18T02:00:00.000Z');
+  const wall = parseRange({ until: '2026-11-18T23:59:59', timezone: 'Asia/Shanghai' });
+  assert.equal(wall.until, '2026-11-18T15:59:59.000Z');
 });
 
 test('cross-midnight UTC event lands on the correct local day', () => {

@@ -14,3 +14,7 @@ lens.config.json
 .keep-memory/.kom-lastver.json
 .keep-memory/batches/.current
 .*.tmp-*
+.box-agent/
+.box-agent-scratch/
+.playwright-mcp/
+qa-*.png

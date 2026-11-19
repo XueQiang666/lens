@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.10 — 2026-11-19
+
+M8 完整程序界面：主窗口多维用量分析 + 实时数据（时间 / 编辑器 / 模型三维 + 下钻 + 实时页）。
+
+- `src/report/engine.mjs`：把 CLI 的过滤与十种报表逻辑抽为共用纯函数（`buildFilters` / `buildQuery` / `buildReport` / `listDimensions`），CLI 与 serve 共用同一引擎，界面与 `lens report` 永不漂移；输出 JSON 契约不变（verify:m7 回归全绿）。
+- `src/realtime/server.mjs`：新增只读分析 API——`/api/report?kind=…`、`/api/query`（下钻明细）、`/api/dimensions`（筛选下拉的来源/模型清单）；查询参数与 CLI flag 同名（source/model/range/since/until/quality/…）；未知 kind 返回 400；仍只绑 127.0.0.1、无 CORS 头。
+- `desktop/renderer/dashboard.{html,css,js}`：零依赖 vanilla JS + 内联 SVG 图表的主界面。六视图：总览（卡片 + 每日请求柱状图 + 编辑器分布 + 今日实时条）、时间（日/周/月粒度 × 请求数/总token/输入/输出/积分指标切换 + 分期明细表）、编辑器（分源表 + 时延质量表，行点击下钻）、模型（分模型表 + 输入/输出堆叠图，行点击下钻）、时延（均值/P50/P90、缓存命中率、错误率）、实时（今日累计 + 活跃会话 + 请求流，SSE 秒级推送，打开即用 snapshot 最近窗口预填）。筛选条：时间（今天/7天/30天/全部/自定义日期）× 编辑器 × 模型 × 口径。下钻视图显示请求级明细（最多 200 条）与聚合摘要。
+- 口径纪律沿用：跨源不给单一 token 加总（`crossSourceTokenSum=null`）、Qoder 标“估”、时序近似标“近似”、积分单列不折金额；所有动态字符串经 `esc()`，只显示数字与模型名。
+- `desktop/main.mjs`：启动即开主窗口（普通可聚焦窗口，1200×800，最小 860×560），悬浮框保留；托盘加“打开主界面”；`open-dashboard` IPC 支持主窗口/悬浮框互开；`desktop-ready` 诊断加 `mainWindow` 字段。
+- `scripts/verify-m8.mjs`：9 项验收——serve API 启动 / source 报表与 CLI 及独立 SQL 三方一致 / 日周月请求求和等于总数 / model 报表匹配独立 SQL / 组合筛选下钻条数一致 / 跨源口径保留 / dimensions 匹配 SQL distinct / 非法 kind 400 / Electron 主窗口 live 连接（clients≥2、无 preload 报错）。真实源全量入库独立复算。
+- `scripts/verify-m6.mjs`：补 live 连接断言（M6-6：临时 serve + Electron，clients>0 且无 preload 报错），关闭“verify:m6 漏掉 preload 硬伤”的悬而未决项。
+- 测试：`test/engine.test.mjs`（引擎与 CLI 输出一致、已知字面量复算分位数/缓存命中率）、`test/api.test.mjs`（API 分组/过滤/下钻/维度/400 与非法输入语义）、`test/dashboard.test.mjs`（模板插值转义审计、无正文、CSP 仅回环、六视图与三筛选覆盖、主窗口与进程分离）、`test/report.test.mjs` 增自定义日期墙钟边界断言。46 项单测全绿。
+- 视觉验收：内置浏览器经同源代理对真实库截图六视图（总览/时间/编辑器/模型/下钻/实时）+ 438px 窄屏堆叠，布局与图表渲染正常。
+- 双轴 code-review 修复：自定义区间日期边界改按报告时区墙钟解释（修 `wallTimeToUtc` 毫秒往返误差）；总览平均首字按 ttft 样本数加权（不再按全部请求数高估）；下钻标题改 textContent 绑定去双重转义；模型下钻用 model_raw 精确键；编辑器视图补分布图；实时流去重键改 JSON 数组防分隔符撞键；API 非法输入 400 / 内部错误 500 分流；清理 cli 死导入与 CRLF 噪音。
+
 ## 0.1.9 — 2026-11-19
 
 修复 M6 悬浮框无法连接采集器的硬伤（把项目跑起来时暴露）。

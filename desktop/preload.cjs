@@ -5,5 +5,6 @@ contextBridge.exposeInMainWorld('lens', {
   setAutostart: (value) => ipcRenderer.invoke('set-autostart', value),
   toggleClickThrough: () => ipcRenderer.invoke('toggle-click-through'),
   openSettings: () => ipcRenderer.invoke('open-settings'),
+  openDashboard: (which) => ipcRenderer.invoke('open-dashboard', which),
   getPort: () => ipcRenderer.invoke('get-port'),
 });

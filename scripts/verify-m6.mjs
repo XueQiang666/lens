@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import electronPath from 'electron';
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
 const results = [];
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -17,7 +19,7 @@ function check(name, pass, evidence) {
 async function waitFor(predicate, timeoutMs, stepMs = 100) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    if (predicate()) return true;
+    if (await predicate()) return true;
     await wait(stepMs);
   }
   return false;
@@ -28,15 +30,38 @@ function killTree(pid) {
   else process.kill(pid, 'SIGTERM');
 }
 
-// M6-A: launch the Electron shell, capture the ready diagnostic, assert window
-// configuration and autostart default. Visual traits (transparency rendering,
-// click-through feel, multi-DPI layout) require manual verification.
+function getJson(port, path) {
+  return new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => (body += chunk));
+      res.on('end', () => resolve(JSON.parse(body)));
+    }).on('error', reject);
+  });
+}
+
+// M6-A: launch the Electron shell against a live local serve, capture the ready
+// diagnostic, assert window configuration, autostart default AND that the
+// renderer really connects (SSE clients > 0, no preload errors). Visual traits
+// (transparency rendering, click-through feel, multi-DPI layout) stay manual.
 const home = mkdtempSync(join(tmpdir(), 'lens-verify-m6-'));
+const dbPath = join(home, 'lens.db');
+const env = { ...process.env, LENS_HOME: home };
+let serve = null;
 let child = null;
 let stdout = '';
 let stderr = '';
 try {
-  child = spawn(electronPath, ['.'], { cwd: projectRoot, env: { ...process.env, LENS_HOME: home } });
+  spawnSync(process.execPath, [CLI_PATH, 'init', '--json', '--db', dbPath], { env, encoding: 'utf8' });
+  spawnSync(process.execPath, [CLI_PATH, 'ingest', '--source', 'fixture', '--json', '--db', dbPath], { env, encoding: 'utf8' });
+  serve = spawn(process.execPath, [CLI_PATH, 'serve', '--port', '0', '--source', 'fixture', '--db', dbPath], { env });
+  let serveOut = '';
+  serve.stdout.on('data', (chunk) => (serveOut += chunk.toString('utf8')));
+  const serveReady = await waitFor(() => /port: \d+/.test(serveOut), 15000);
+  const port = serveReady ? Number(serveOut.match(/port: (\d+)/)[1]) : 0;
+  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port }), 'utf8');
+
+  child = spawn(electronPath, ['.'], { cwd: projectRoot, env });
   child.stdout.on('data', (chunk) => (stdout += chunk.toString('utf8')));
   child.stderr.on('data', (chunk) => (stderr += chunk.toString('utf8')));
   const ready = await waitFor(() => stdout.includes('desktop-ready'), 30000);
@@ -50,10 +75,29 @@ try {
   check('M6-1 Electron shell starts without crashing', ready && Boolean(diag) && child.exitCode === null, { ready, exitCode: child.exitCode, stderrTail: stderr.slice(-300) });
   check('M6-2 window is frameless/transparent/always-on-top/non-focusable', Boolean(diag) && diag.window.alwaysOnTop === true && diag.window.transparent === true && diag.window.focusable === false && diag.window.frame === false, { window: diag?.window });
   check('M6-3 autostart defaults to off', Boolean(diag) && diag.autostart === false, { autostart: diag?.autostart });
+
+  // M6-6 (live regression guard): the renderer must actually connect to serve.
+  // This catches the preload ESM class of bugs that window-property checks miss.
+  const connected = port > 0 && await waitFor(async () => {
+    try {
+      const h = await getJson(port, '/health');
+      return h.clients >= 1;
+    } catch {
+      return false;
+    }
+  }, 20000);
+  const health = port > 0 ? await getJson(port, '/health').catch(() => null) : null;
+  const noPreloadError = !/Cannot use import statement|window\.lens|getPort/.test(stderr);
+  check('M6-6 renderer connects live to serve (clients>0, no preload errors)', connected && noPreloadError, { port, clients: health?.clients, noPreloadError, stderrTail: stderr.slice(-300) });
 } finally {
   if (child && child.pid) killTree(child.pid);
+  if (serve && serve.pid) killTree(serve.pid);
   await wait(300);
-  rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  try {
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch {
+    // Windows may briefly lock SQLite WAL files; leftover temp dir is harmless.
+  }
 }
 
 // M6-B: static privacy/separation checks on the renderer and main process.

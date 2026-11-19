@@ -4,7 +4,9 @@
 
 ## 当前阶段
 
-M7 事后多维报表已完成：`report` 支持 daily / weekly / monthly / source / model / project / session / agent / reconcile / latency 十种报表，`--format md` 输出 Markdown 表格，`--quality` / `--timing-quality` 按口径过滤；分位数用 nearest-rank（P50/P90）可独立复算，缓存命中率 = sum(cache_read) / sum(input)，跨源总表不给单一 token 加总（`crossSourceTokenSum=null`）只报估算占比，Qoder 全标 estimated/approx、积分单列。32 项单元测试（含跨零点本地日归属）与 8 项自动化验收全绿（来源求和等于总数 / 口径标签 / 分位数与缓存命中率独立复算 / WorkBuddy 速率公式 / 跨源估算占比 / 对账匹配 SQL / 会话与项目下钻条数一致 / JSON 字段稳定）。至此第一阶段主线 M0–M3、M5–M7 全部落地，剩可选的 M4 Codex（10-19 后已停更，不阻塞主线）。M6 悬浮框的透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 仍需手工验证（`npm run desktop`）。
+M8 完整程序界面已完成：`npm run desktop` 启动即开主窗口（总览 / 时间 / 编辑器 / 模型 / 时延 / 实时六视图），按时间 × 编辑器 × 模型 × 口径筛选，行点击下钻到请求级明细；实时页 SSE 秒级推送请求流。主界面与 CLI 共用 `src/report/engine.mjs` 报表引擎，serve 新增只读 `/api/report`、`/api/query`、`/api/dimensions` 端点，界面数字与 `lens report` 同口径永不漂移。46 项单元测试与 M6（含 live 连接断言）/ M7 / M8 三套自动化验收全绿；六视图真实数据截图 + 窄屏堆叠视觉验收通过。悬浮框保留，托盘可互开主界面与悬浮框。
+
+此前 M7 事后多维报表：`report` 支持 daily / weekly / monthly / source / model / project / session / agent / reconcile / latency 十种报表，`--format md` 输出 Markdown 表格，`--quality` / `--timing-quality` 按口径过滤；分位数用 nearest-rank（P50/P90）可独立复算，缓存命中率 = sum(cache_read) / sum(input)，跨源总表不给单一 token 加总（`crossSourceTokenSum=null`）只报估算占比，Qoder 全标 estimated/approx、积分单列。第一阶段主线 M0–M3、M5–M8 全部落地，剩可选的 M4 Codex（10-19 后已停更，不阻塞主线）。M6 悬浮框的透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 仍需手工验证（`npm run desktop`）。
 
 ## 数据源结论
 
@@ -23,7 +25,8 @@ M7 事后多维报表已完成：`report` 支持 daily / weekly / monthly / sour
 |---|---|
 | 请求级采集，落本机 SQLite | agent 编排、任务分发 |
 | 实时层：请求结束后秒级更新 | 逐 token 流式监控（需要网络拦截，暂不做） |
-| 桌面悬浮框（Electron）：当前会话、最近请求、今日累计 | 完整 Web 应用 |
+| 桌面悬浮框（Electron）：当前会话、最近请求、今日累计 | 云端 Web 应用（界面仍是本机 Electron） |
+| 完整主界面：时间 / 编辑器 / 模型多维分析 + 下钻 + 实时页 | 前端框架与第三方图表库（零依赖 vanilla + SVG） |
 | 开机自启：设置开关控制，默认关闭 | 安装后静默自启 |
 | 事后多维度：时间 / 来源 / 模型 / 项目 / 会话 / 子代理 | 云端同步、多人共享 |
 | 首字、输出速率、响应时长、token、积分分列 | 把积分折算成金额 |
@@ -49,7 +52,8 @@ M7 事后多维报表已完成：`report` 支持 daily / weekly / monthly / sour
 - 下钻明细：`node src/cli.mjs query --session <id> --rows --json`
 - 状态：`node src/cli.mjs status`
 - 实时层（常驻采集器 + 本地 HTTP/SSE，默认端口 8787）：`node src/cli.mjs serve`
-- 桌面悬浮框（先启动 serve，再开界面）：`npm run desktop`
+- 分析 API（serve 自带，只读）：`/api/report?kind=source&range=7d`、`/api/query?source=zcode&rows=1`、`/api/dimensions`
+- 桌面（先启动 serve，再开界面；主窗口 + 悬浮框）：`npm run desktop`
 - 测试：`npm test`
 - M0 验收：`npm run verify:m0`
 - M1 验收（真实日志只读对账 + 临时副本增量/坏行/轮转）：`npm run verify:m1`
@@ -58,6 +62,7 @@ M7 事后多维报表已完成：`report` 支持 daily / weekly / monthly / sour
 - M5 验收（SSE 计时 / 断线补发 / 聚合对账 / 重启恢复 / 单源隔离）：`npm run verify:m5`
 - M6 验收（Electron 启动 / 窗口属性 / 自启默认关 / 无正文 / 进程分离；视觉项手工）：`npm run verify:m6`
 - M7 验收（来源求和 / 口径标签 / 分位数与缓存命中率独立复算 / 对账 / 下钻 / JSON 字段稳定）：`npm run verify:m7`
+- M8 验收（API 与 CLI/SQL 三方一致 / 时间求和 / 下钻 / 口径保留 / 主窗口 live 连接）：`npm run verify:m8`
 - 配置：复制 `lens.config.example.json` 为 `lens.config.json` 做本地覆盖（已被忽略）。数据库默认在 `~/.lens/lens.db`，可用 `LENS_HOME` 或 `--db` 覆盖。
 
 ## 约定
