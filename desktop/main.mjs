@@ -65,7 +65,7 @@ function createMainWindow() {
     focusable: true,
     show: false,
     title: 'lens · 用量分析',
-    backgroundColor: '#14161c',
+    backgroundColor: '#0a0c12',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

@@ -1,11 +1,25 @@
+/* lens 设置窗 — 与主界面/悬浮框同一套「光学观测台」语言 */
+
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body {
-  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   font-size: 13px;
-  color: #222;
-  background: #f6f7f9;
+  color: #e9edf6;
+  background:
+    radial-gradient(700px 420px at 85% -15%, rgba(111, 214, 255, 0.05), transparent 60%),
+    #0a0c12;
   padding: 18px;
 }
-h1 { font-size: 16px; margin-bottom: 14px; }
-.row { display: block; margin-bottom: 12px; }
-.hint { font-size: 11px; color: #777; line-height: 1.6; margin-top: 10px; }
+h1 {
+  font-size: 15px; margin-bottom: 15px; display: flex; align-items: center; gap: 8px;
+}
+h1::before { content: ''; width: 10px; height: 2px; border-radius: 1px; background: linear-gradient(100deg, #b18cff, #6fd6ff 48%, #ffd97a); flex: none; }
+.row {
+  display: flex; align-items: center; gap: 9px;
+  margin-bottom: 10px; padding: 10px 12px;
+  background: #11141d; border: 1px solid rgba(150, 165, 200, 0.13);
+  border-radius: 9px;
+}
+input[type="checkbox"] { accent-color: #f2b558; width: 15px; height: 15px; cursor: pointer; flex: none; }
+#port { color: #f2b558; font-variant-numeric: tabular-nums; font-weight: 600; }
+.hint { font-size: 11px; color: #8b93a7; line-height: 1.7; margin-top: 12px; }

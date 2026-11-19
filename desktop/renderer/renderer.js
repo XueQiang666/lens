@@ -44,7 +44,10 @@ function render(snap) {
     ? sessions.slice(0, 3).map((s) => `<div>${esc(s.source)} · ${esc(s.project_key || String(s.session_id).slice(0, 8))} · ${s.requests}次 · ${fmtTokens(s.total_tokens)}</div>`).join('')
     : '无';
 
-  $('status').textContent = lastEventTs && now - lastEventTs < 5000 ? '活跃' : '空闲';
+  const statusEl = $('status');
+  const active = lastEventTs && now - lastEventTs < 5000;
+  statusEl.textContent = active ? '活跃' : '空闲';
+  statusEl.className = 'status' + (active ? ' on' : '');
 }
 
 async function refresh() {
@@ -52,7 +55,9 @@ async function refresh() {
     const res = await fetch(`${base}/snapshot`);
     render(await res.json());
   } catch {
-    $('status').textContent = '重连中';
+    const statusEl = $('status');
+    statusEl.textContent = '重连中';
+    statusEl.className = 'status bad';
   }
 }
 
@@ -67,7 +72,9 @@ async function main() {
   });
   es.onopen = () => refresh();
   es.onerror = () => {
-    $('status').textContent = '重连中';
+    const statusEl = $('status');
+    statusEl.textContent = '重连中';
+    statusEl.className = 'status bad';
   };
   setInterval(refresh, 5000);
 }

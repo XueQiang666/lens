@@ -107,17 +107,20 @@ function rangeLabel() {
 
 // ---------- charts (ECharts, vendored locally) ----------
 
-// One theme object keeps every chart visually consistent; colors follow the
-// sidebar accents so charts and UI read as one surface.
+// One theme object keeps every chart visually consistent; the series palette
+// walks the spectral hues (lens = a lens splits light), amber is the instrument
+// accent shared with the UI chrome.
 const CHART_THEME = {
-  text: '#e8eaf0',
-  muted: '#9aa3b2',
-  grid: 'rgba(255,255,255,0.06)',
-  accent: '#7fb4ff',
-  accent2: '#63d3a6',
-  warn: '#e8b45a',
-  est: '#c792ea',
-  series: ['#7fb4ff', '#63d3a6', '#e8b45a', '#c792ea', '#f28b82', '#8fbcbb', '#b48ead'],
+  text: '#e9edf6',
+  muted: '#8b93a7',
+  grid: 'rgba(150,165,200,0.08)',
+  axis: 'rgba(150,165,200,0.20)',
+  accent: '#f2b558',
+  input: '#6fd6ff',
+  output: '#63d3a6',
+  est: '#b18cff',
+  warn: '#f28b82',
+  series: ['#6fd6ff', '#f2b558', '#63d3a6', '#b18cff', '#f28b82', '#7ee0d2', '#d9a9ff'],
 };
 
 const chartInstances = new Map();
@@ -145,10 +148,12 @@ window.addEventListener('resize', () => {
 function baseTooltip() {
   return {
     trigger: 'axis',
-    axisPointer: { type: 'shadow' },
-    backgroundColor: 'rgba(20,22,28,0.95)',
-    borderColor: 'rgba(255,255,255,0.12)',
+    axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(150,165,200,0.07)' } },
+    backgroundColor: 'rgba(13,16,24,0.96)',
+    borderColor: 'rgba(150,165,200,0.25)',
+    borderRadius: 8,
     textStyle: { color: CHART_THEME.text, fontSize: 12 },
+    extraCssText: 'box-shadow: 0 10px 28px rgba(0,0,0,0.45);',
   };
 }
 
@@ -158,7 +163,7 @@ function baseGrid() {
 
 function axisCommon() {
   return {
-    axisLine: { lineStyle: { color: 'rgba(255,255,255,0.12)' } },
+    axisLine: { lineStyle: { color: CHART_THEME.axis } },
     axisTick: { show: false },
     axisLabel: { color: CHART_THEME.muted, fontSize: 11 },
     splitLine: { lineStyle: { color: CHART_THEME.grid } },
@@ -182,6 +187,7 @@ function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '' 
   if (!chart) return;
   chart.setOption({
     animationDuration: 420,
+    animationEasing: 'quarticOut',
     grid: baseGrid(),
     tooltip: {
       ...baseTooltip(),
@@ -204,12 +210,12 @@ function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '' 
         name: seriesName,
         type: 'bar',
         data: rows.map((r) => Number(value(r)) || 0),
-        barMaxWidth: 26,
+        barMaxWidth: 24,
         itemStyle: {
           borderRadius: [4, 4, 0, 0],
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: 'rgba(127,180,255,0.95)' },
-            { offset: 1, color: 'rgba(127,180,255,0.35)' },
+            { offset: 0, color: 'rgba(242,181,88,0.95)' },
+            { offset: 1, color: 'rgba(242,181,88,0.22)' },
           ]),
         },
         emphasis: { itemStyle: { color: CHART_THEME.accent } },
@@ -224,6 +230,7 @@ function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
   if (!chart) return;
   chart.setOption({
     animationDuration: 420,
+    animationEasing: 'quarticOut',
     grid: { ...baseGrid(), bottom: 46 },
     tooltip: { ...baseTooltip(), valueFormatter: (v) => fmt(v) },
     legend: {
@@ -231,6 +238,7 @@ function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
       right: 0,
       itemWidth: 10,
       itemHeight: 10,
+      icon: 'roundRect',
       textStyle: { color: CHART_THEME.muted, fontSize: 11 },
       data: ['输入', '输出'],
     },
@@ -249,8 +257,8 @@ function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
     },
     yAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, formatter: (v) => fmt(v) } },
     series: [
-      { name: '输入', type: 'bar', stack: 'tok', data: rows.map((r) => Number(a(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.accent, borderRadius: [0, 0, 0, 0] } },
-      { name: '输出', type: 'bar', stack: 'tok', data: rows.map((r) => Number(b(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.accent2, borderRadius: [4, 4, 0, 0] } },
+      { name: '输入', type: 'bar', stack: 'tok', data: rows.map((r) => Number(a(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.input, borderRadius: [0, 0, 0, 0] } },
+      { name: '输出', type: 'bar', stack: 'tok', data: rows.map((r) => Number(b(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.output, borderRadius: [4, 4, 0, 0] } },
     ],
   }, true);
 }
@@ -300,7 +308,57 @@ function table(el, columns, rows, { onRowClick = null, emptyText = '暂无数据
       tr.addEventListener('click', () => onRowClick(rows[Number(tr.dataset.idx)]));
     });
   }
-}// ---------- views ----------
+}// ---------- metric cards (instrument tiles with count-up) ----------
+
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+// Previous raw values per card key: a refresh animates only the numbers that
+// actually changed, instead of replaying every card on each 5s auto-refresh.
+const cardRaws = new Map();
+
+function setCardValue(vEl, key, raw, fmt) {
+  const prev = cardRaws.get(key);
+  cardRaws.set(key, raw);
+  const canAnimate = typeof raw === 'number' && typeof prev === 'number' && prev !== raw && !reduceMotion;
+  if (vEl._raf) cancelAnimationFrame(vEl._raf);
+  if (!canAnimate) {
+    vEl.textContent = fmt(raw);
+    return;
+  }
+  const from = prev;
+  const t0 = performance.now();
+  const dur = 480;
+  const tick = (t) => {
+    const p = Math.min(1, (t - t0) / dur);
+    const eased = 1 - Math.pow(1 - p, 4);
+    vEl.textContent = fmt(from + (raw - from) * eased);
+    if (p < 1) vEl._raf = requestAnimationFrame(tick);
+  };
+  vEl._raf = requestAnimationFrame(tick);
+}
+
+// Cards are built with DOM APIs + textContent (no HTML interpolation): the
+// labels and sub-lines are static app strings, values go through formatters.
+function renderCards(host, cards, { tokenMode = false } = {}) {
+  const frag = document.createDocumentFragment();
+  for (const c of cards) {
+    const el = document.createElement('div');
+    el.className = 'card' + (tokenMode ? ' token-card' : '') + (c.cls ? ' ' + c.cls : '');
+    const k = document.createElement('div');
+    k.className = 'k';
+    k.textContent = c.k;
+    const v = document.createElement('div');
+    v.className = 'v';
+    const s = document.createElement('div');
+    s.className = 's';
+    s.textContent = c.s;
+    el.append(k, v, s);
+    setCardValue(v, host.id + '|' + c.k, c.raw, c.fmt);
+    frag.appendChild(el);
+  }
+  host.replaceChildren(frag);
+}
+
+// ---------- views ----------
 
 async function loadDimensions() {
   try {
@@ -358,25 +416,25 @@ async function renderOverview() {
     ? latency.rows.reduce((a, r) => a + (r.ttft?.avg ?? 0) * (r.ttft?.count ?? 0), 0) / ttftSamples
     : null;
   const cards = [
-    { k: '请求数', v: fmtInt(totalReq), s: rangeLabel() },
-    { k: '编辑器数', v: String(source.rows.length), s: '有数据的来源' },
-    { k: '模型数', v: String(model.rows.length), s: '有调用的模型' },
-    { k: '估算占比', v: pct(estRatio), s: '按请求数（Qoder 为估算）' },
-    { k: '积分合计', v: fmtInt(totalCredits), s: '真实积分，不折算金额' },
-    { k: '平均首字', v: fmtMs(avgTtft), s: '按请求数加权' },
+    { k: '请求数', raw: totalReq, fmt: fmtInt, s: rangeLabel() },
+    { k: '编辑器数', raw: source.rows.length, fmt: fmtInt, s: '有数据的来源' },
+    { k: '模型数', raw: model.rows.length, fmt: fmtInt, s: '有调用的模型' },
+    { k: '估算占比', raw: estRatio, fmt: pct, s: '按请求数（Qoder 为估算）' },
+    { k: '积分合计', raw: totalCredits, fmt: fmtInt, s: '真实积分，不折算金额' },
+    { k: '平均首字', raw: avgTtft, fmt: fmtMs, s: '按请求数加权' },
   ];
-  $('ov-cards').innerHTML = cards.map((c) => `<div class="card"><div class="k">${esc(c.k)}</div><div class="v">${esc(c.v)}</div><div class="s">${esc(c.s)}</div></div>`).join('');
+  renderCards($('ov-cards'), cards);
 
   const tokenCards = [
-    { k: '总 token', v: fmtTokens(totalTokens), s: `输入 + 输出 · ${rangeLabel()}`, cls: 'primary' },
-    { k: '输入', v: fmtTokens(inputTokens), s: inputTokens ? `${pct(inputTokens / (totalTokens || 1))} 占比` : '无数据' },
-    { k: '输出', v: fmtTokens(outputTokens), s: outputTokens ? `${pct(outputTokens / (totalTokens || 1))} 占比` : '无数据' },
+    { k: '总 token', raw: totalTokens, fmt: fmtTokens, s: '输入 + 输出 · ' + rangeLabel(), cls: 'primary' },
+    { k: '输入', raw: inputTokens, fmt: fmtTokens, s: inputTokens ? pct(inputTokens / (totalTokens || 1)) + ' 占比' : '无数据' },
+    { k: '输出', raw: outputTokens, fmt: fmtTokens, s: outputTokens ? pct(outputTokens / (totalTokens || 1)) + ' 占比' : '无数据' },
   ];
   if (hasCache) {
-    tokenCards.push({ k: '缓存读', v: fmtTokens(cacheRead), s: `命中率 ${pct(cacheHitRate)}（占输入）` });
-    if (cacheWrite > 0) tokenCards.push({ k: '缓存写', v: fmtTokens(cacheWrite), s: '写入缓存的 token' });
+    tokenCards.push({ k: '缓存读', raw: cacheRead, fmt: fmtTokens, s: '命中率 ' + pct(cacheHitRate) + '（占输入）' });
+    if (cacheWrite > 0) tokenCards.push({ k: '缓存写', raw: cacheWrite, fmt: fmtTokens, s: '写入缓存的 token' });
   }
-  $('ov-token-cards').innerHTML = tokenCards.map((c) => `<div class="card token-card${c.cls ? ` ${c.cls}` : ''}"><div class="k">${esc(c.k)}</div><div class="v">${esc(c.v)}</div><div class="s">${esc(c.s)}</div></div>`).join('');
+  renderCards($('ov-token-cards'), tokenCards, { tokenMode: true });
   const dailyRows = [...daily.rows].sort((a, b) => String(a.ts_local_day).localeCompare(String(b.ts_local_day)));
   const metric = state.ovMetric === 'total_tokens' ? 'total_tokens' : 'requests';
   const metricFmt = metric === 'requests' ? fmtInt : fmtTokens;
@@ -666,10 +724,20 @@ function syncNav() {
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === state.view);
   });
+  let shown = null;
   document.querySelectorAll('.view').forEach((sec) => {
-    sec.classList.toggle('hidden', sec.id !== `view-${state.view}`);
+    const show = sec.id === `view-${state.view}`;
+    sec.classList.toggle('hidden', !show);
+    if (show) shown = sec;
   });
   $('filterbar').classList.toggle('hidden', state.view === 'live');
+  // Entrance choreography plays on view switches only (not on data refresh):
+  // restart the animation even when the section was already visible.
+  if (shown && !reduceMotion) {
+    shown.classList.remove('view-enter');
+    void shown.offsetWidth;
+    shown.classList.add('view-enter');
+  }
 }
 
 const RENDERERS = {
@@ -831,6 +899,7 @@ function applyAutoRefresh() {
     $('filter-note').dataset.auto = 'off';
     return;
   }
+  delete $('filter-note').dataset.auto;
   state.refreshTimer = setInterval(() => {
     // A drill-down is a frozen slice of one filter at one moment; refreshing it
     // under the user's cursor would be disorienting, so auto-refresh skips it.
