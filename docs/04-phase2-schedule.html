@@ -288,10 +288,10 @@ footer { margin: 54px 0 30px; padding-top: 16px; border-top: 1px solid var(--lin
       <div>
         <div class="eyebrow">LENS · 第二阶段排期 · M12 起</div>
         <h1>方向已评完，现在把它钉在日历上：<em id="hero-span">M12 起跑</em></h1>
-        <p class="lede">本排期承接 03 方向评估的 15 个候选：10 个主线里程碑默认纳入，4 个可选项由你开关，1 个受阻项隔离展示。拖动控制台任何参数，甘特、依赖连线、关键路径与收口日期即时重算；导出即得可提交的 Markdown 排期文档。</p>
+        <p class="lede">本排期承接 03 方向评估的 15 个候选：11 个主线里程碑默认纳入（含 2026-11-20 已拍板的 M26 覆盖基准限时调研），4 个可选项由你开关，1 个受阻项隔离展示。拖动控制台任何参数，甘特、依赖连线、关键路径与收口日期即时重算；导出即得可提交的 Markdown 排期文档。</p>
         <div class="chips">
           <span class="chip">基线快照 <b>2026-11-20</b></span>
-          <span class="chip">主线 <b id="chip-count">10</b> 项</span>
+          <span class="chip">主线 <b id="chip-count">11</b> 项</span>
           <span class="chip">工作日日历 <b>周一至周五</b></span>
           <span class="chip">依赖 <b>完成→开始 +1 工作日</b></span>
         </div>
@@ -455,6 +455,11 @@ const ITEMS = [
     why: '常驻采集器的资源承诺需要真实测量背书；顺带验证 5s 轮询在 7 源下的开销。',
     acc: ['serve 空闲 / 活跃两态 CPU 与 RSS 采样脚本', '验收阈值写入 verify 脚本', '悬浮框渲染帧率抽查'],
     note: '上线前硬化清单成员，成本低，建议随下一批顺手做。' },
+  { code: 'M26', id: 'wb', name: 'WorkBuddy 覆盖基准限时调研', cat: 'trust', value: 3, effort: 0.5, risk: 1, deps: [],
+    ev: '实测全日志窗 qua.enqueue 10 = qua.start 10、qua.end 6；workbuddy.db 无请求计数表（session_usage 53 行是上下文占比，session_turn_interruptions 0 行）。',
+    why: 'enqueue 可作覆盖分母：start 对 enqueue 的覆盖已被实测证明相等；0.5 人日限时把 enqueue 纳入覆盖审计并写结论，关闭计数基准悬案，不阻塞主线。',
+    acc: ['覆盖审计纳入 qua.enqueue 作分母，start / end / enqueue 三计数同报', '缺 end 归因结论落 reconcile（中断 / 无 usage / 轮转）', '限时 0.5 人日；找不到更早标记则结论冻结为“enqueue 即本地可得最早基准”'],
+    note: '2026-11-20 用户按 05 简报建议采纳立入基线；证据探针只读，留档当日 log。' },
   { code: 'M16', id: 'price', name: '定价与成本视图', cat: 'cost', value: 4, effort: 2, risk: 3, deps: [],
     ev: 'model_price 表已建但 0 行；qoder 系真实积分 27,914.23 已在库；缓存读 22.7 亿 token 无计价。',
     why: '从“用了多少 token”到“花了多少钱”是产品价值跃迁；积分源可先算真实成本，其余按定价表估算并标口径。',
@@ -765,7 +770,7 @@ function exportMarkdown() {
   const L = [];
   L.push('# 第二阶段排期：从方向评估到日历（M12 起）');
   L.push('');
-  L.push(`> 状态：基线排期，待拍板项见第五节。由 docs/04-phase2-schedule.html 排期控制台生成（生成时刻 ${fmtD(new Date())}）；承接 docs/03-direction-assessment.html 的 2026-11-20 只读快照。调整参数后重新导出即可覆盖本基线。`);
+  L.push(`> 状态：基线排期（2026-11-20 用户按 05 简报建议拍板：M26 纳入基线，Codex / README.en / Trae / 多机维持不纳入）。由 docs/04-phase2-schedule.html 排期控制台生成（生成时刻 ${fmtD(new Date())}）；承接 docs/03-direction-assessment.html 的 2026-11-20 只读快照。调整参数后重新导出即可覆盖本基线。`);
   L.push('');
   L.push('## 一、基线参数');
   L.push('');
