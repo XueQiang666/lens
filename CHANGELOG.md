@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.13 — 2026-11-19
+
+主界面图表升级为 ECharts，并加自动刷新。
+
+- `desktop/renderer/vendor/echarts.min.js`：**本地内置** Apache ECharts 6.1.0（1.07 MB，保留许可证头）。不用 CDN——本项目要求无网络请求、界面只连回环。构建内 `fetch`/`XMLHttpRequest` 计数为 0，出现的 http 字符串仅是许可证注释与 SVG/XML 命名空间。
+- 图表重写：柱状图（每日/分期请求数与各指标）、堆叠柱（模型输入/输出）、横向条形（编辑器分布）统一走 ECharts canvas 渲染，带渐变、圆角、tooltip、数值格式化与自适应 resize；替换原先手绘 SVG。
+- **自动刷新**：筛选条新增“自动刷新”复选框与间隔下拉（5 秒 / 30 秒 / 1 分钟 / 5 分钟），**默认勾选 5 秒**；取消勾选后间隔选择框禁用且停止轮询；切换间隔会先 `clearInterval` 再建新定时器，不会残留旧频率。
+- 刷新策略：只重绘当前视图并同步刷新筛选下拉；页面隐藏（`document.hidden`）时跳过；**下钻视图跳过自动刷新**（避免正在看的明细在光标下跳动）。
+- 修复（本轮实测发现的两个真问题）：
+  - 图表容器只有宽度没有高度，ECharts 初始化时高度为 0 → 只在标题下留白。改为 CSS 固定高度（200px / tall 280px）。
+  - `showEmpty()` 用 `innerHTML` 留了个空 `div`，zrender 把它当成“已有渲染层”，于是再也不创建 canvas，图表静默空白。改为：`showEmpty` 时 `dispose()` 实例并清理宿主；`chartOf()` 初始化前始终清空宿主。
+- CSP 调整：`style-src` 放宽为 `'self' 'unsafe-inline'`（ECharts 运行时需写内联样式，否则每条样式注入都会报 CSP 违规）；`script-src` 保持 `'self'`（禁止内联脚本），`connect-src` 仍只允许回环。
+- 测试：`test/dashboard.test.mjs` 增 2 项（自动刷新默认值与选项顺序、ECharts 本地内置且无 CDN 引用 + CSP 边界），共 5 项；全量 62 项单测绿。
+
 ## 0.1.12 — 2026-11-19
 
 M10 数据库备份：一致快照 + 保留策略。

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -56,5 +56,49 @@ test('dashboard covers time/source/model dimensions and realtime view', () => {
   assert.ok(js.includes('EventSource'));
   for (const id of ['range', 'source', 'model']) {
     assert.ok(js.includes(id), `missing filter ${id}`);
+  }
+});
+test('auto-refresh control defaults to checked every 5s and offers 30s/1min', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+
+  // The checkbox sits before the interval selector and starts checked.
+  const toggle = html.match(/<input[^>]*id="f-autorefresh"[^>]*>/);
+  assert.ok(toggle, 'auto-refresh checkbox must exist');
+  assert.match(toggle[0], /checked/, 'auto-refresh must be checked by default');
+  const toggleAt = html.indexOf('f-autorefresh');
+  const selectAt = html.indexOf('f-interval');
+  assert.ok(toggleAt >= 0 && selectAt > toggleAt, 'the checkbox must precede the interval selector');
+
+  const selectStart = html.indexOf('<select id="f-interval"');
+  const select = html.slice(selectStart, html.indexOf('</select>', selectStart));
+  const options = [...select.matchAll(/<option value="(\d+)"([^>]*)>([^<]*)</g)];
+  assert.deepEqual(options.map((o) => Number(o[1])), [5000, 30000, 60000, 300000], 'intervals: 5s, 30s, 1min, 5min');
+  const defaultOption = options.find((o) => /selected/.test(o[2]));
+  assert.equal(Number(defaultOption[1]), 5000, 'default interval must be 5s');
+
+  // The renderer must drive the timer from those controls, not hardcode it.
+  assert.ok(js.includes('f-autorefresh') && js.includes('f-interval'), 'renderer must read both controls');
+  assert.match(js, /setInterval\(/, 'auto refresh must schedule a timer');
+  assert.match(js, /\brefreshView\(\)/, 'auto refresh must re-render the current view');
+  assert.match(js, /clearInterval\(/, 'the previous timer must be cleared when the setting changes');
+});
+
+test('charts render through the locally bundled ECharts build without remote loads', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const vendor = join(desktopDir, 'renderer', 'vendor', 'echarts.min.js');
+  assert.ok(existsSync(vendor), 'ECharts must be vendored locally (no CDN in a private local app)');
+  assert.ok(html.includes('vendor/echarts.min.js'), 'the page must load the vendored build');
+  assert.ok(!/https?:\/\/cdn\.|unpkg|jsdelivr|cdnjs/.test(html), 'no CDN references allowed');
+  // CSP stays loopback-only: the chart library must not need a remote origin.
+  assert.match(html, /connect-src http:\/\/127\.0\.0\.1:\*/);
+  // ECharts needs inline styles at runtime; scripts must still be self-only.
+  assert.match(html, /style-src 'self' 'unsafe-inline'/);
+  assert.ok(!/script-src[^;]*'unsafe-inline'/.test(html), 'inline scripts must stay forbidden');
+  // The renderer uses ECharts rather than hand-drawn SVG for the main charts.
+  assert.match(js, /echarts\.init/, 'renderer must initialize ECharts');
+  for (const id of ['ov-daily-chart', 'ov-source-chart', 'time-chart', 'model-chart']) {
+    assert.ok(html.includes(`id="${id}"`) || js.includes(`'${id}'`), `chart container ${id} must exist`);
   }
 });

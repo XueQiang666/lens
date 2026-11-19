@@ -15,7 +15,8 @@ const state = {
   lastReport: null,
   streamEvents: [],
   streamKeys: new Set(),
-  liveTimer: null,
+  refreshTimer: null,
+  autoRefresh: { enabled: true, intervalMs: 5000 },
 };
 
 function esc(value) {
@@ -100,88 +101,181 @@ function rangeLabel() {
   return { today: '今天', '7d': '近 7 天', '30d': '近 30 天', all: '全部' }[f.range] || f.range;
 }
 
-// ---------- SVG charts ----------
+// ---------- charts (ECharts, vendored locally) ----------
 
-function barChart(el, rows, { label, value, color = '#7fb4ff', fmt = fmtInt, height = 200 }) {
-  if (!rows.length) { el.innerHTML = '<div class="empty">暂无数据</div>'; return; }
-  const width = Math.max(el.clientWidth || 600, 320);
-  const padL = 46, padR = 8, padT = 10, padB = 26;
-  const plotW = width - padL - padR, plotH = height - padT - padB;
-  const max = Math.max(...rows.map((r) => Number(value(r)) || 0), 1);
-  const gap = Math.min(8, plotW / rows.length / 4);
-  const barW = Math.max(2, (plotW - gap * (rows.length - 1)) / rows.length);
-  const labelStep = Math.ceil(rows.length / Math.floor(plotW / 56));
-  let svg = `<svg viewBox="0 0 ${width} ${height}" role="img">`;
-  for (let g = 0; g <= 4; g += 1) {
-    const y = padT + plotH - (plotH * g) / 4;
-    const v = (max * g) / 4;
-    svg += `<line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" stroke="#2c313c" stroke-width="1"/>`;
-    svg += `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#9aa3b2">${esc(fmt(v))}</text>`;
+// One theme object keeps every chart visually consistent; colors follow the
+// sidebar accents so charts and UI read as one surface.
+const CHART_THEME = {
+  text: '#e8eaf0',
+  muted: '#9aa3b2',
+  grid: 'rgba(255,255,255,0.06)',
+  accent: '#7fb4ff',
+  accent2: '#63d3a6',
+  warn: '#e8b45a',
+  est: '#c792ea',
+  series: ['#7fb4ff', '#63d3a6', '#e8b45a', '#c792ea', '#f28b82', '#8fbcbb', '#b48ead'],
+};
+
+const chartInstances = new Map();
+
+function chartOf(el) {
+  if (typeof echarts === 'undefined') return null;
+  let chart = chartInstances.get(el);
+  if (!chart) {
+    // zrender treats leftover markup inside the host as an existing layer and
+    // then never creates its <canvas> (charts silently render nothing). Always
+    // hand it an empty host.
+    el.innerHTML = '';
+    chart = echarts.init(el, null, { renderer: 'canvas' });
+    chartInstances.set(el, chart);
   }
-  rows.forEach((r, i) => {
-    const v = Number(value(r)) || 0;
-    const h = (v / max) * plotH;
-    const x = padL + i * (barW + gap);
-    const y = padT + plotH - h;
-    svg += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(h, v > 0 ? 1 : 0).toFixed(1)}" rx="2" fill="${color}"><title>${esc(label(r))}: ${esc(fmt(v))}</title></rect>`;
-    if (i % labelStep === 0) {
-      const text = String(label(r));
-      const short = /^\d{4}-\d{2}-\d{2}$/.test(text) ? text.slice(5) : text;
-      svg += `<text x="${(x + barW / 2).toFixed(1)}" y="${height - 8}" text-anchor="middle" font-size="10" fill="#9aa3b2">${esc(short)}</text>`;
-    }
-  });
-  svg += '</svg>';
-  el.innerHTML = svg;
+  return chart;
 }
 
-function stackedBarChart(el, rows, { label, a, b, fmt = fmtTokens, height = 260 }) {
-  if (!rows.length) { el.innerHTML = '<div class="empty">暂无数据</div>'; return; }
-  const width = Math.max(el.clientWidth || 600, 320);
-  const padL = 56, padR = 8, padT = 10, padB = 40;
-  const plotW = width - padL - padR, plotH = height - padT - padB;
-  const max = Math.max(...rows.map((r) => (Number(a(r)) || 0) + (Number(b(r)) || 0)), 1);
-  const gap = Math.min(10, plotW / rows.length / 4);
-  const barW = Math.max(4, (plotW - gap * (rows.length - 1)) / rows.length);
-  let svg = `<svg viewBox="0 0 ${width} ${height}" role="img">`;
-  for (let g = 0; g <= 4; g += 1) {
-    const y = padT + plotH - (plotH * g) / 4;
-    svg += `<line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" stroke="#2c313c"/>`;
-    svg += `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#9aa3b2">${esc(fmt((max * g) / 4))}</text>`;
+// Resize every live chart when the window changes; ECharts needs an explicit
+// nudge because the canvas is created at a fixed pixel size.
+window.addEventListener('resize', () => {
+  for (const chart of chartInstances.values()) chart.resize();
+});
+
+function baseTooltip() {
+  return {
+    trigger: 'axis',
+    axisPointer: { type: 'shadow' },
+    backgroundColor: 'rgba(20,22,28,0.95)',
+    borderColor: 'rgba(255,255,255,0.12)',
+    textStyle: { color: CHART_THEME.text, fontSize: 12 },
+  };
+}
+
+function baseGrid() {
+  return { left: 52, right: 18, top: 24, bottom: 30, containLabel: false };
+}
+
+function axisCommon() {
+  return {
+    axisLine: { lineStyle: { color: 'rgba(255,255,255,0.12)' } },
+    axisTick: { show: false },
+    axisLabel: { color: CHART_THEME.muted, fontSize: 11 },
+    splitLine: { lineStyle: { color: CHART_THEME.grid } },
+  };
+}
+
+function showEmpty(el, text = '暂无数据') {
+  // Drop the instance entirely: leaving a disposed/empty zrender dom behind is
+  // exactly the state that later makes a fresh init skip canvas creation.
+  const chart = chartInstances.get(el);
+  if (chart) {
+    chart.dispose();
+    chartInstances.delete(el);
   }
-  rows.forEach((r, i) => {
-    const va = Number(a(r)) || 0, vb = Number(b(r)) || 0;
-    const ha = (va / max) * plotH, hb = (vb / max) * plotH;
-    const x = padL + i * (barW + gap);
-    svg += `<rect x="${x.toFixed(1)}" y="${(padT + plotH - ha).toFixed(1)}" width="${barW.toFixed(1)}" height="${ha.toFixed(1)}" fill="#7fb4ff"><title>${esc(label(r))} 输入: ${esc(fmt(va))}</title></rect>`;
-    svg += `<rect x="${x.toFixed(1)}" y="${(padT + plotH - ha - hb).toFixed(1)}" width="${barW.toFixed(1)}" height="${hb.toFixed(1)}" fill="#63d3a6"><title>${esc(label(r))} 输出: ${esc(fmt(vb))}</title></rect>`;
-    const text = String(label(r));
-    svg += `<text x="${(x + barW / 2).toFixed(1)}" y="${height - 24}" text-anchor="middle" font-size="10" fill="#9aa3b2">${esc(text.length > 14 ? `${text.slice(0, 13)}…` : text)}</text>`;
-  });
-  svg += `<rect x="${padL}" y="${height - 12}" width="10" height="10" fill="#7fb4ff"/><text x="${padL + 14}" y="${height - 3}" font-size="10" fill="#9aa3b2">输入</text>`;
-  svg += `<rect x="${padL + 50}" y="${height - 12}" width="10" height="10" fill="#63d3a6"/><text x="${padL + 64}" y="${height - 3}" font-size="10" fill="#9aa3b2">输出</text>`;
-  svg += '</svg>';
-  el.innerHTML = svg;
+  el.innerHTML = `<div class="empty">${esc(text)}</div>`;
 }
 
-function hbarChart(el, rows, { label, value, fmt = fmtInt, height = 180 }) {
-  if (!rows.length) { el.innerHTML = '<div class="empty">暂无数据</div>'; return; }
-  const width = Math.max(el.clientWidth || 320, 240);
-  const padL = 90, padR = 46, padT = 6, padB = 6;
-  const rowH = Math.min(30, (height - padT - padB) / rows.length);
-  const max = Math.max(...rows.map((r) => Number(value(r)) || 0), 1);
-  const colors = ['#7fb4ff', '#63d3a6', '#e8b45a', '#c792ea', '#f28b82'];
-  let svg = `<svg viewBox="0 0 ${width} ${padT + padB + rowH * rows.length}" role="img">`;
-  rows.forEach((r, i) => {
-    const v = Number(value(r)) || 0;
-    const y = padT + i * rowH;
-    const w = ((width - padL - padR) * v) / max;
-    svg += `<text x="${padL - 8}" y="${y + rowH / 2 + 4}" text-anchor="end" font-size="11" fill="#e8eaf0">${esc(label(r))}</text>`;
-    svg += `<rect x="${padL}" y="${y + 4}" width="${Math.max(w, v > 0 ? 2 : 0).toFixed(1)}" height="${rowH - 8}" rx="3" fill="${colors[i % colors.length]}"><title>${esc(label(r))}: ${esc(fmt(v))}</title></rect>`;
-    svg += `<text x="${padL + w + 6}" y="${y + rowH / 2 + 4}" font-size="10" fill="#9aa3b2">${esc(fmt(v))}</text>`;
-  });
-  svg += '</svg>';
-  el.innerHTML = svg;
+function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '' }) {
+  if (!rows.length) return showEmpty(el);
+  const chart = chartOf(el);
+  if (!chart) return;
+  chart.setOption({
+    animationDuration: 420,
+    grid: baseGrid(),
+    tooltip: {
+      ...baseTooltip(),
+      valueFormatter: (v) => fmt(v),
+    },
+    xAxis: {
+      type: 'category',
+      data: rows.map((r) => String(label(r))),
+      ...axisCommon(),
+      splitLine: { show: false },
+      axisLabel: {
+        color: CHART_THEME.muted,
+        fontSize: 10,
+        formatter: (v) => (String(v).length > 12 ? `${String(v).slice(0, 11)}…` : v),
+      },
+    },
+    yAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, formatter: (v) => fmt(v) } },
+    series: [
+      {
+        name: seriesName,
+        type: 'bar',
+        data: rows.map((r) => Number(value(r)) || 0),
+        barMaxWidth: 26,
+        itemStyle: {
+          borderRadius: [4, 4, 0, 0],
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: 'rgba(127,180,255,0.95)' },
+            { offset: 1, color: 'rgba(127,180,255,0.35)' },
+          ]),
+        },
+        emphasis: { itemStyle: { color: CHART_THEME.accent } },
+      },
+    ],
+  }, true);
 }
+
+function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
+  if (!rows.length) return showEmpty(el);
+  const chart = chartOf(el);
+  if (!chart) return;
+  chart.setOption({
+    animationDuration: 420,
+    grid: { ...baseGrid(), bottom: 46 },
+    tooltip: { ...baseTooltip(), valueFormatter: (v) => fmt(v) },
+    legend: {
+      top: 0,
+      right: 0,
+      itemWidth: 10,
+      itemHeight: 10,
+      textStyle: { color: CHART_THEME.muted, fontSize: 11 },
+      data: ['输入', '输出'],
+    },
+    xAxis: {
+      type: 'category',
+      data: rows.map((r) => String(label(r))),
+      ...axisCommon(),
+      splitLine: { show: false },
+      axisLabel: {
+        color: CHART_THEME.muted,
+        fontSize: 10,
+        interval: 0,
+        rotate: rows.length > 6 ? 24 : 0,
+        formatter: (v) => (String(v).length > 14 ? `${String(v).slice(0, 13)}…` : v),
+      },
+    },
+    yAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, formatter: (v) => fmt(v) } },
+    series: [
+      { name: '输入', type: 'bar', stack: 'tok', data: rows.map((r) => Number(a(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.accent, borderRadius: [0, 0, 0, 0] } },
+      { name: '输出', type: 'bar', stack: 'tok', data: rows.map((r) => Number(b(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.accent2, borderRadius: [4, 4, 0, 0] } },
+    ],
+  }, true);
+}
+
+function renderHBarChart(el, rows, { label, value, fmt = fmtInt }) {
+  if (!rows.length) return showEmpty(el);
+  const chart = chartOf(el);
+  if (!chart) return;
+  const ordered = [...rows].slice().reverse();
+  chart.setOption({
+    animationDuration: 420,
+    grid: { left: 8, right: 56, top: 10, bottom: 10, containLabel: true },
+    tooltip: { ...baseTooltip(), axisPointer: { type: 'shadow' }, valueFormatter: (v) => fmt(v) },
+    xAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, formatter: (v) => fmt(v) } },
+    yAxis: { type: 'category', data: ordered.map((r) => String(label(r))), ...axisCommon(), splitLine: { show: false } },
+    series: [
+      {
+        type: 'bar',
+        data: ordered.map((r, i) => ({
+          value: Number(value(r)) || 0,
+          itemStyle: { color: CHART_THEME.series[(ordered.length - 1 - i) % CHART_THEME.series.length], borderRadius: [0, 4, 4, 0] },
+        })),
+        barMaxWidth: 18,
+        label: { show: true, position: 'right', color: CHART_THEME.muted, fontSize: 10, formatter: (p) => fmt(p.value) },
+      },
+    ],
+  }, true);
+}
+
 
 // ---------- tables ----------
 
@@ -252,8 +346,8 @@ async function renderOverview() {
   $('ov-cards').innerHTML = cards.map((c) => `<div class="card"><div class="k">${esc(c.k)}</div><div class="v">${esc(c.v)}</div><div class="s">${esc(c.s)}</div></div>`).join('');
   const dailyRows = [...daily.rows].sort((a, b) => String(a.ts_local_day).localeCompare(String(b.ts_local_day)));
   $('ov-daily-sub').textContent = `${rangeLabel()} · ${dailyRows.length} 天`;
-  barChart($('ov-daily-chart'), dailyRows, { label: (r) => r.ts_local_day, value: (r) => r.requests });
-  hbarChart($('ov-source-chart'), source.rows, { label: (r) => r.source, value: (r) => r.requests });
+  renderBarChart($('ov-daily-chart'), dailyRows, { label: (r) => r.ts_local_day, value: (r) => r.requests, seriesName: '请求数' });
+  renderHBarChart($('ov-source-chart'), source.rows, { label: (r) => r.source, value: (r) => r.requests });
   await renderLiveStrip();
 }
 
@@ -283,7 +377,7 @@ async function renderTime() {
   const rows = [...data.rows].sort((a, b) => String(keyOf(a)).localeCompare(String(keyOf(b))));
   const metric = state.metric;
   const fmt = metric === 'requests' ? fmtInt : metric === 'credits' ? fmtInt : fmtTokens;
-  barChart($('time-chart'), rows, { label: keyOf, value: (r) => r[metric], fmt, height: 260 });
+  renderBarChart($('time-chart'), rows, { label: keyOf, value: (r) => r[metric], fmt, seriesName: metric });
   table($('time-table'), [
     { title: kind === 'daily' ? '日期' : '周期', render: (r) => esc(keyOf(r)) },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
@@ -310,7 +404,7 @@ async function renderSource() {
     { title: '积分', render: (r) => fmtInt(r.credits) },
     { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
   ], source.rows, { onRowClick: (r) => openDrill({ source: r.source }, '编辑器 ' + r.source + ' · 请求明细') });
-  hbarChart($('source-chart'), source.rows, { label: (r) => r.source, value: (r) => r.requests });
+  renderHBarChart($('source-chart'), source.rows, { label: (r) => r.source, value: (r) => r.requests });
   table($('source-latency'), [
     { title: '编辑器', render: (r) => esc(r.source) },
     { title: '首字均值', render: (r) => fmtMs(r.ttft?.avg) },
@@ -336,7 +430,7 @@ async function renderModel() {
     { title: '平均首字', render: (r) => fmtMs(r.avg_ttft_ms) },
     { title: '平均速率 t/s', render: (r) => fmtTps(r.avg_output_tps) },
   ], data.rows, { onRowClick: (r) => openDrill({ model: r.model_raw || r.model_display }, '模型 ' + (r.model_display || r.model_raw) + ' · 请求明细') });
-  stackedBarChart($('model-chart'), data.rows.slice(0, 12), {
+  renderStackedChart($('model-chart'), data.rows.slice(0, 12), {
     label: (r) => r.model_display || r.model_raw || '(未知)',
     a: (r) => r.input_tokens,
     b: (r) => r.output_tokens,
@@ -563,11 +657,36 @@ async function main() {
   syncNav();
   await refreshView();
   connectStream();
-  state.liveTimer = setInterval(() => {
-    if (state.view === 'live' || state.view === 'overview') refreshView();
+  $('f-autorefresh').addEventListener('change', () => applyAutoRefresh());
+  $('f-interval').addEventListener('change', () => applyAutoRefresh());
+  applyAutoRefresh();
+}
+
+// Automatic refresh: one timer for the active view. Re-created whenever the
+// checkbox or the interval changes, so switching 5s -> 30s never leaves the
+// old fast timer running. When disabled the page only updates on user actions
+// (nav, filters, apply) plus the SSE stream on the live view.
+function applyAutoRefresh() {
+  const enabled = $('f-autorefresh').checked;
+  const intervalMs = Number($('f-interval').value) || 5000;
+  $('f-interval').disabled = !enabled;
+
+  if (state.refreshTimer !== null) {
+    clearInterval(state.refreshTimer);
+    state.refreshTimer = null;
+  }
+  if (!enabled) {
+    $('filter-note').dataset.auto = 'off';
+    return;
+  }
+  state.refreshTimer = setInterval(() => {
+    // A drill-down is a frozen slice of one filter at one moment; refreshing it
+    // under the user's cursor would be disorienting, so auto-refresh skips it.
+    if (state.view === 'drill') return;
+    if (document.hidden) return;
+    refreshView();
     loadDimensions();
-  }, 5000);
-  window.addEventListener('resize', () => { if (RENDERERS[state.view]) refreshView(); });
+  }, intervalMs);
 }
 
 main();
