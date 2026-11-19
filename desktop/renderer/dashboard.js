@@ -812,6 +812,9 @@ async function resolveBase() {
   } catch {
     // Plain-browser context (e.g. visual QA behind a same-origin proxy):
     // use relative URLs when served over http(s); fall back to the default port.
+    // Note the serve is CORS-tight by design, so a non-forwarding origin (e.g.
+    // a static preview host) will render the shell but cannot load data —
+    // the real surface is the Electron window.
     if (location.protocol === 'http:' || location.protocol === 'https:') return '';
     return 'http://127.0.0.1:8787';
   }
