@@ -89,7 +89,7 @@
 
 ### 3.4 Qoder CN：量最大，但只有积分是真的
 
-> **2026-11-19 订正（格式断流与新源）**：Qoder 1.1.86 起会话 JSONL 的 assistant 条目不再携带 `message.usage`（CN 与 Desktop 皆然），真实 token/积分落盘断供；链尾仍带非空 `stop_reason`，解析器据此发射纯估算记录，CN 源恢复采集（估算口径、无新增校准样本）。Qoder Desktop（当前编辑器，数据根 `~/.qoder/projects`）新增为独立源 `qoder-desktop`，与 CN 同管线同口径；其目录内早期旧格式会话的历史 credits 照常保留。偶发的真实 token 仅见于压缩边界 `compactUsage`，暂未采集。
+> **2026-11-19 订正（格式断流与新源）**：Qoder 1.1.86 起会话 JSONL 的 assistant 条目不再携带 `message.usage`（CN 与 Desktop 皆然），真实 token/积分落盘断供；链尾仍带非空 `stop_reason`，解析器据此发射纯估算记录，CN 源恢复采集（估算口径、无新增校准样本）。Qoder Desktop（当前编辑器，数据根 `~/.qoder/projects`）新增为独立源 `qoder-desktop`，与 CN 同管线同口径；其目录内早期旧格式会话的历史 credits 照常保留。偶发的真实 token 仅见于压缩边界 `compactUsage`，暂未采集。自 0.1.24 起，重建只清除在盘文件对应的事件；上游已删除会话文件的历史在库中保留。
 
 - 会话文件在 `~/.qoder-cn/projects` 下，一个项目一个目录，一个会话一个 jsonl，追加写。
 - 一次模型请求会拆成 thinking、text、tool_use 多个 assistant 片段，只有链尾带 `message.usage`；需要按 `parentUuid` 合并。
