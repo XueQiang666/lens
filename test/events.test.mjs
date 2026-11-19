@@ -68,6 +68,25 @@ test('invalid events are counted as bad and do not abort the batch', () => {
   }
 });
 
+test('normalizeEvent canonicalizes stop_reason aliases across sources', () => {
+  const cases = [
+    ['tool-calls', 'tool_use'],
+    ['tool_calls', 'tool_use'],
+    ['stop', 'end_turn'],
+    ['tool_use', 'tool_use'],
+    ['end_turn', 'end_turn'],
+    ['max_tokens', 'max_tokens'],
+    ['stop_sequence', 'stop_sequence'],
+    ['future_reason', 'future_reason'],
+  ];
+  for (const [input, expected] of cases) {
+    const normalized = normalizeEvent(sampleEvent({ stop_reason: input }));
+    assert.equal(normalized.ok, true);
+    assert.equal(normalized.row.stop_reason, expected, `stop_reason ${input}`);
+  }
+  assert.equal(normalizeEvent(sampleEvent({ stop_reason: null })).row.stop_reason, null);
+});
+
 test('normalizeEvent derives local day, total tokens and output rate', () => {
   const normalized = normalizeEvent(
     sampleEvent({ event_id: 'derived', total_tokens: null, output_tps: null }),

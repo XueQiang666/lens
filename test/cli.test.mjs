@@ -12,7 +12,7 @@ test('cli init creates the database and reports schema', () => {
 
     const payload = JSON.parse(result.stdout);
     assert.equal(payload.ok, true);
-    assert.equal(payload.schemaVersion, 2);
+    assert.equal(payload.schemaVersion, 3);
     assert.ok(payload.tables.includes('usage_event'));
     assert.ok(payload.indexes.some((index) => index.name === 'idx_event_source_ts'));
   } finally {

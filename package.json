@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -27,7 +27,8 @@
     "verify:qoder-desktop": "node scripts/verify-qoder-desktop.mjs",
     "backup": "node src/cli.mjs backup",
     "lens": "node src/cli.mjs",
-    "desktop": "electron ."
+    "desktop": "electron .",
+    "verify:m12": "node scripts/verify-m12.mjs"
   },
   "devDependencies": {
     "electron": "^45.3.4"

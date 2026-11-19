@@ -34,6 +34,19 @@ test('main window renderer escapes dynamic strings and never renders message bod
   assert.ok(/connect-src http:\/\/127\.0\.0\.1:\*/.test(html), 'CSP must only allow loopback connections');
 });
 
+test('missing duration renders as 未记录 instead of a fake zero or dash', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  assert.match(js, /function fmtDuration\(n\)\s*{\s*if \(n === null \|\| n === undefined\) return '未记录';/, 'dashboard must define fmtDuration with explicit 未记录');
+  const cols = [...js.matchAll(/title: '(时长[^']*)', render: \(r\) => (\w+)\(/g)];
+  assert.ok(cols.length >= 6, 'duration columns must exist');
+  for (const [, title, helper] of cols) {
+    assert.equal(helper, 'fmtDuration', `${title} must render through fmtDuration`);
+  }
+  const float = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  assert.match(float, /function fmtDuration\(n\)\s*{\s*if \(n === null \|\| n === undefined\) return '未记录';/, 'float box must define fmtDuration');
+  assert.ok(/时长 \$\{fmtDuration\(lr\.duration_ms\)\}/.test(float), 'float box duration must use fmtDuration');
+});
+
 test('collectors management view exposes per-source switches wired to the toggle API', () => {
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');

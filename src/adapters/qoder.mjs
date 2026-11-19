@@ -41,7 +41,9 @@ export function normalizeQoder(raw, { source = 'qoder', provider = 'qoder-cn' } 
   const prompt = raw.promptTs ? Date.parse(raw.promptTs) : NaN;
   const tail = raw.ts ? Date.parse(raw.ts) : NaN;
   const ttft = Number.isFinite(chainStart) && Number.isFinite(prompt) ? Math.max(0, chainStart - prompt) : null;
-  const duration = Number.isFinite(tail) && Number.isFinite(chainStart) ? Math.max(0, tail - chainStart) : null;
+  // No positive span between chain start and tail means the log carries no
+  // duration measurement (single-message chains land on the same timestamp).
+  const duration = Number.isFinite(tail) && Number.isFinite(chainStart) && tail > chainStart ? tail - chainStart : null;
 
   return {
     source,

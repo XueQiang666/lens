@@ -22,6 +22,11 @@ function fmtMs(n) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}s` : `${Math.round(n)}ms`;
 }
 
+function fmtDuration(n) {
+  if (n === null || n === undefined) return '未记录';
+  return fmtMs(n);
+}
+
 const NUM_FMT = new Intl.NumberFormat('en-US');
 const COL_STATE_TEXT = { ok: '正常', error: '错误', unavailable: '不可用', idle: '待采集', disabled: '已停用' };
 
@@ -194,7 +199,7 @@ function render(snap) {
       : '';
     lastValue.innerHTML =
       `<div class="lr-model">${esc(lr.model_display || lr.model_raw || '—')}</div>` +
-      `<div class="lr-metrics">首字 ${fmtMs(lr.ttft_ms)} · 时长 ${fmtMs(lr.duration_ms)}${rate}</div>` +
+      `<div class="lr-metrics">首字 ${fmtMs(lr.ttft_ms)} · 时长 ${fmtDuration(lr.duration_ms)}${rate}</div>` +
       `<div class="lr-io">入 ${fmtTokens(inTok)} / 出 ${fmtTokens(outTok)}${est}</div>` +
       gauge;
   } else {

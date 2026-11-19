@@ -46,6 +46,11 @@ function fmtMs(n) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}s` : `${Math.round(n)}ms`;
 }
 
+function fmtDuration(n) {
+  if (n === null || n === undefined) return '未记录';
+  return fmtMs(n);
+}
+
 function fmtTps(n) {
   if (n === null || n === undefined) return '—';
   return `${Number(n).toFixed(1)}`;
@@ -594,7 +599,7 @@ function renderRecentRequests(extraRows = null) {
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
     { title: '首字', render: (r) => fmtMs(r.ttft_ms) },
-    { title: '时长', render: (r) => fmtMs(r.duration_ms) },
+    { title: '时长', render: (r) => fmtDuration(r.duration_ms) },
     { title: '速率 t/s', render: (r) => fmtTps(r.output_tps) },
   ], rows, { emptyText: '暂无新请求（有人发请求后会即时出现在这里）' });
 }
@@ -659,7 +664,7 @@ async function renderSource() {
     { title: '首字 P50', render: (r) => fmtMs(r.ttft?.p50) },
     { title: '首字 P90', render: (r) => fmtMs(r.ttft?.p90) },
     { title: '速率均值 t/s', render: (r) => fmtTps(r.output_tps?.avg) },
-    { title: '时长 P90', render: (r) => fmtMs(r.duration?.p90) },
+    { title: '时长 P90', render: (r) => fmtDuration(r.duration?.p90) },
     { title: '缓存命中率', render: (r) => pct(r.cache_hit_rate) },
     { title: '错误率', render: (r) => pct(r.error_rate) },
   ], latency.rows);
@@ -744,9 +749,9 @@ async function renderLatency() {
     { title: '速率均值', render: (r) => fmtTps(r.output_tps?.avg) },
     { title: '速率 P50', render: (r) => fmtTps(r.output_tps?.p50) },
     { title: '速率 P90', render: (r) => fmtTps(r.output_tps?.p90) },
-    { title: '时长均值', render: (r) => fmtMs(r.duration?.avg) },
-    { title: '时长 P50', render: (r) => fmtMs(r.duration?.p50) },
-    { title: '时长 P90', render: (r) => fmtMs(r.duration?.p90) },
+    { title: '时长均值', render: (r) => fmtDuration(r.duration?.avg) },
+    { title: '时长 P50', render: (r) => fmtDuration(r.duration?.p50) },
+    { title: '时长 P90', render: (r) => fmtDuration(r.duration?.p90) },
     { title: '缓存命中率', render: (r) => pct(r.cache_hit_rate) },
     { title: '错误率', render: (r) => pct(r.error_rate) },
     { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
@@ -1224,7 +1229,7 @@ function renderStream() {
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
     { title: '首字', render: (r) => fmtMs(r.ttft_ms) },
-    { title: '时长', render: (r) => fmtMs(r.duration_ms) },
+    { title: '时长', render: (r) => fmtDuration(r.duration_ms) },
     { title: '速率 t/s', render: (r) => fmtTps(r.output_tps) },
     { title: '状态', render: (r) => esc(r.status || '—') },
   ], rows, { emptyText: '等待新请求…（请求结束后秒级出现在这里）' });
@@ -1258,7 +1263,7 @@ async function openDrill(extra, title, from = null) {
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
     { title: '首字', render: (r) => fmtMs(r.ttft_ms) },
-    { title: '时长', render: (r) => fmtMs(r.duration_ms) },
+    { title: '时长', render: (r) => fmtDuration(r.duration_ms) },
     { title: '速率 t/s', render: (r) => fmtTps(r.output_tps) },
     { title: '积分', render: (r) => r.credits ? fmtInt(r.credits) : '—' },
     { title: '状态', render: (r) => esc(r.status || '—') },

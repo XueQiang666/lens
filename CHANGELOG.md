@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.32 — 2026-11-20
+
+M12 stop_reason 与字段归一化：同义异拼折叠为统一词表，qoder 系假 0 时长改标“未记录”。
+
+- **归一映射表**：新增 src/store/stop-reason.mjs——规范词表取 Anthropic 风格（end_turn / tool_use / stop_sequence / max_tokens，qoder 系为最大源且原生如此）；tool-calls / tool_calls → tool_use，stop → end_turn；未知值原样通过不吞新词表，null 保持 null。normalizeEvent 在入库前统一套用，覆盖全部源。
+- **迁移 v3（normalize-stop-reason）**：回填历史异拼（实测 8,739 行：stop 152 / tool-calls 7,265 / tool_calls 1,322），分组不再分裂假类别；qoder / qoder-desktop 的 duration_ms=0 → NULL（实测 40,248 行）——其日志无真实跨度测量，0 是“瞬间完成”假象；其他源的 0 值视为真实测量不动。迁移幂等，真实库快照升级行数零丢失。
+- **qoder 适配器**：链首尾时间戳无正跨度（单消息链同戳 / 倒挂）时 duration 记 null 不再造 0；时延统计只平均有测量的样本，qoder 时长均值从被 4 万个假 0 稀释的约 0.03ms 恢复为真实 1ms 级跨度。
+- **界面**：主窗口 7 处时长列与悬浮框最近请求改用 fmtDuration，缺失显式渲染“未记录”（不再是 0 或含糊的“—”）。
+- **测试**：132 项单测全绿——新增 stop_reason 别名归一 / 迁移 v3 回填与幂等 / qoder 无跨度记 null / 时长“未记录”渲染审计四项，schema 版本断言升 3；schema 测试 close 移入 finally，断言失败不再被 Windows EPERM 清理错误掩盖。
+- **验收**：新增 verify:m12 八项证据——真实库 VACUUM INTO 快照升级（行数保持 / 异拼清零 / 分组仅规范词表 / qoder 零值回填且他源不动 / 真实库 mtime 不变 / 重复打开幂等）、v2→v3 合成升级路径、fixture 端到端入库归一、时延报表独立复算一致、双端 UI 源码审计。CDP 真窗实测：总览最近请求与悬浮框显示“时长 未记录”、时延视图 qoder 均值恢复真实跨度、两窗控制台零报错。
+
 ## 0.1.31 — 2026-11-20
 
 英雄读数大数字旁新增“每次刷新增量”徽标，一眼可辨。

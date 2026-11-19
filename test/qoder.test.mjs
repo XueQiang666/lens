@@ -94,6 +94,20 @@ test('normalizeQoder derives approximate timing and estimated tokens', () => {
   assert.equal(event.raw_ref, `${REL}:a2`);
 });
 
+test('normalizeQoder reports absent duration as null, not a fake zero', () => {
+  const base = {
+    id: 'a3', file: REL, sessionId: 'sess-1', project: 'proj-a',
+    model: 'qfmodel', credits: null, tokensInEst: 3, tokensOutEst: 3,
+    stopReason: 'end_turn', promptTs: '2026-11-18T10:00:00.000Z',
+  };
+  const sameTs = normalizeQoder({ ...base, ts: '2026-11-18T10:00:01.000Z', chainStartTs: '2026-11-18T10:00:01.000Z' });
+  assert.equal(sameTs.duration_ms, null, 'single-message chain has no measured span');
+  const inverted = normalizeQoder({ ...base, id: 'a4', ts: '2026-11-18T10:00:00.000Z', chainStartTs: '2026-11-18T10:00:01.000Z' });
+  assert.equal(inverted.duration_ms, null, 'negative span is not a measurement');
+  const spanning = normalizeQoder({ ...base, id: 'a5', ts: '2026-11-18T10:00:03.000Z', chainStartTs: '2026-11-18T10:00:01.000Z' });
+  assert.equal(spanning.duration_ms, 2000);
+});
+
 test('qoder adapter incremental, idempotent and rotation rebuild', async () => {
   const { dir, dbPath: lensDbPath, cleanup } = makeTempHome();
   try {

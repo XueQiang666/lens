@@ -1,4 +1,5 @@
 import { localDayKey } from '../time.mjs';
+import { normalizeStopReason } from './stop-reason.mjs';
 
 export const EVENT_COLUMNS = [
   'source',
@@ -99,6 +100,7 @@ export function normalizeEvent(raw, { timezone = 'Asia/Shanghai', ingestedAt = n
 
   row.token_quality = row.token_quality ?? 'unknown';
   row.timing_quality = row.timing_quality ?? 'unknown';
+  row.stop_reason = normalizeStopReason(row.stop_reason);
 
   for (const column of INTEGER_COLUMNS) row[column] = toInteger(raw[column]);
 

@@ -1,4 +1,6 @@
-export const CURRENT_SCHEMA_VERSION = 2;
+import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
+
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export const migrations = [
   {
@@ -138,6 +140,24 @@ UPDATE usage_event SET source = 'workbuddy-intl' WHERE source = 'workbuddy';
 UPDATE session SET source = 'workbuddy-intl' WHERE source = 'workbuddy';
 UPDATE source_state SET source = 'workbuddy-intl' WHERE source = 'workbuddy';
 UPDATE ingest_run SET source = 'workbuddy-intl' WHERE source = 'workbuddy';
+`);
+    },
+  },
+  {
+    version: 3,
+    name: 'normalize-stop-reason',
+    // Backfill history written before ingest-time normalization: map synonym
+    // spellings onto the canonical vocabulary, and turn qoder-family zero
+    // durations into NULL — their logs carry no measured span, so 0 was a
+    // fake "instant request" reading, not a measurement.
+    up(db) {
+      const mapReason = db.prepare('UPDATE usage_event SET stop_reason = ? WHERE stop_reason = ?');
+      for (const [alias, canonical] of Object.entries(STOP_REASON_ALIASES)) {
+        mapReason.run(canonical, alias);
+      }
+      db.exec(`
+UPDATE usage_event SET duration_ms = NULL
+ WHERE duration_ms = 0 AND source IN ('qoder', 'qoder-desktop');
 `);
     },
   },
