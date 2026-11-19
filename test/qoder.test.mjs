@@ -133,3 +133,63 @@ test('qoder adapter incremental, idempotent and rotation rebuild', async () => {
     cleanup();
   }
 });
+
+const META = { relPath: REL, sessionId: 'sess-1', project: 'proj-a' };
+
+function newFormatEntries() {
+  return [
+    { type: 'runtime-config', model: 'qmodel_latest_preview', contextWindow: 200000 },
+    { type: 'user', promptId: 'p1', timestamp: '2026-11-19T10:00:00.000Z', message: { content: 'hello world' } },
+    { type: 'assistant', uuid: 'n1', parentUuid: null, timestamp: '2026-11-19T10:00:01.000Z', message: { model: 'auto', content: [{ type: 'thinking', thinking: 'think' }] } },
+    { type: 'assistant', uuid: 'n2', parentUuid: 'n1', timestamp: '2026-11-19T10:00:03.000Z', message: { model: 'auto', content: [{ type: 'text', text: 'answer' }], stop_reason: 'end_turn' } },
+  ];
+}
+
+test('new format without usage emits estimate-only record at stop_reason tail', () => {
+  const { records, state } = parseSessionChunk(jsonl(newFormatEntries()), initialFileState(), META);
+  assert.equal(records.length, 1);
+  const rec = records[0];
+  assert.equal(rec.id, 'n2');
+  assert.equal(rec.tokensIn, null);
+  assert.equal(rec.tokensOut, null);
+  assert.equal(rec.credits, null);
+  assert.equal(rec.stopReason, 'end_turn');
+  assert.equal(rec.model, 'qmodel_latest_preview');
+  assert.equal(rec.tokensInEst, estimateTokens('hello world'));
+  assert.equal(rec.tokensOutEst, estimateTokens('think') + estimateTokens('answer'));
+  assert.equal(rec.chainStartTs, '2026-11-19T10:00:01.000Z');
+  assert.equal(rec.promptTs, '2026-11-19T10:00:00.000Z');
+  assert.equal(state.requests, 1);
+  assert.equal(state.skippedNoEnd, 0);
+});
+
+test('interrupted chain without stop_reason is skipped and counted', () => {
+  const entries = [
+    { type: 'user', promptId: 'p1', timestamp: '2026-11-19T10:00:00.000Z', message: { content: 'first' } },
+    { type: 'assistant', uuid: 'x1', parentUuid: null, timestamp: '2026-11-19T10:00:01.000Z', message: { model: 'auto', content: [{ type: 'text', text: 'partial' }] } },
+    { type: 'user', promptId: 'p2', timestamp: '2026-11-19T10:01:00.000Z', message: { content: 'second' } },
+    { type: 'assistant', uuid: 'x2', parentUuid: null, timestamp: '2026-11-19T10:01:02.000Z', message: { model: 'auto', content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn' } },
+  ];
+  const { records, state } = parseSessionChunk(jsonl(entries), initialFileState(), META);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].id, 'x2');
+  assert.equal(state.skippedNoEnd, 1);
+});
+
+test('old and new format chains coexist in one file', () => {
+  const { records } = parseSessionChunk(jsonl([...sampleEntries(), ...newFormatEntries()]), initialFileState(), META);
+  assert.equal(records.length, 2);
+  assert.equal(records[0].id, 'a2');
+  assert.equal(records[0].credits, 0.5);
+  assert.equal(records[1].id, 'n2');
+  assert.equal(records[1].credits, null);
+});
+
+test('new format chain split across chunks emits once at tail', () => {
+  const entries = newFormatEntries();
+  const first = parseSessionChunk(jsonl(entries.slice(0, 3)), initialFileState(), META);
+  assert.equal(first.records.length, 0);
+  const second = parseSessionChunk(jsonl(entries.slice(3)), first.state, META);
+  assert.equal(second.records.length, 1);
+  assert.equal(second.records[0].tokensOutEst, estimateTokens('think') + estimateTokens('answer'));
+});

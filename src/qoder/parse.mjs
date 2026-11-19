@@ -3,7 +3,8 @@
 // prompt that triggered the chain) let lens derive approximate TTFT/duration.
 //
 // One API request is a chain of assistant entries (thinking / text / tool_use
-// fragments linked by parentUuid); only the last entry carries message.usage.
+// fragments linked by parentUuid). The tail carries message.usage (Qoder
+// <=1.1.79) or at least a non-empty stop_reason (Qoder >=1.1.86, usage gone).
 // The output estimate sums the whole chain; the input estimate is snapshotted
 // before the chain's first fragment.
 
@@ -25,6 +26,8 @@ export function initialFileState() {
     chainStartTs: null,
     lastPromptTs: null,
     promptTs: null,
+    chainOpen: false,
+    skippedNoEnd: 0,
   };
 }
 
@@ -105,6 +108,7 @@ function processEntry(entry, state, records, fileMeta) {
   // assistant fragment chain
   const continuesChain = entry.parentUuid && entry.parentUuid === state.lastAssistantUuid;
   if (!continuesChain) {
+    if (state.chainOpen) state.skippedNoEnd += 1;
     state.pendingOut = 0;
     state.inputSnapshot = state.ctxTokens;
     state.chainStartTs = ts;
@@ -113,13 +117,19 @@ function processEntry(entry, state, records, fileMeta) {
   state.pendingOut += contentTokens;
   state.ctxTokens += contentTokens;
   state.lastAssistantUuid = entry.uuid ?? null;
+  state.chainOpen = true;
 
   const usage = message.usage && typeof message.usage === 'object' ? message.usage : null;
-  if (!usage) return;
+  const stopReason = typeof message.stop_reason === 'string' && message.stop_reason ? message.stop_reason : null;
+  // Qoder 1.1.86+ drops message.usage; a non-empty stop_reason still marks
+  // the chain tail, so emit an estimate-only record instead of losing it.
+  if (!usage && !stopReason) return;
+  const u = usage ?? {};
 
-  const tokensIn = positiveOrNull(usage.input_tokens);
-  const tokensOut = positiveOrNull(usage.output_tokens);
+  const tokensIn = positiveOrNull(u.input_tokens);
+  const tokensOut = positiveOrNull(u.output_tokens);
   const hasRecordedTokens = tokensIn !== null || tokensOut !== null;
+  const messageModel = typeof message.model === 'string' && message.model ? message.model : null;
 
   records.push({
     id: typeof entry.uuid === 'string' ? entry.uuid : `${fileMeta.sessionId}:${state.offset}:${records.length}`,
@@ -127,22 +137,23 @@ function processEntry(entry, state, records, fileMeta) {
     sessionId: fileMeta.sessionId,
     project: fileMeta.project,
     ts,
-    model: (typeof message.model === 'string' && message.model) || state.model || 'unknown',
-    credits: Number.isFinite(usage.credits) ? usage.credits : null,
-    originalCredits: Number.isFinite(usage.original_credits) ? usage.original_credits : null,
-    billable: usage.billable !== false,
+    model: (messageModel && messageModel !== 'auto' ? messageModel : null) || state.model || messageModel || 'unknown',
+    credits: Number.isFinite(u.credits) ? u.credits : null,
+    originalCredits: Number.isFinite(u.original_credits) ? u.original_credits : null,
+    billable: u.billable !== false,
     tokensIn: hasRecordedTokens ? tokensIn : null,
     tokensOut: hasRecordedTokens ? tokensOut : null,
-    cacheRead: positiveOrNull(usage.cache_read_input_tokens),
-    cacheCreate: positiveOrNull(usage.cache_creation_input_tokens),
+    cacheRead: positiveOrNull(u.cache_read_input_tokens),
+    cacheCreate: positiveOrNull(u.cache_creation_input_tokens),
     tokensInEst: state.inputSnapshot ?? state.ctxTokens - state.pendingOut,
     tokensOutEst: state.pendingOut,
-    ctxRatio: Number.isFinite(usage.context_usage_ratio) ? usage.context_usage_ratio : null,
-    stopReason: typeof message.stop_reason === 'string' ? message.stop_reason : null,
+    ctxRatio: Number.isFinite(u.context_usage_ratio) ? u.context_usage_ratio : null,
+    stopReason,
     promptId: state.lastPromptId,
     chainStartTs: state.chainStartTs,
     promptTs: state.promptTs,
   });
   state.requests += 1;
   state.pendingOut = 0;
+  state.chainOpen = false;
 }
