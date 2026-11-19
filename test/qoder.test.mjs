@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, truncateSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 import { estimateTokens } from '../src/qoder/estimate.mjs';
@@ -365,4 +367,39 @@ test('qoder-desktop is configured, registered and resolvable', () => {
 test('model resolution keeps working for known keys', () => {
   assert.equal(resolveModelName('dfmodel'), 'DeepSeek-V4-Flash');
   assert.equal(resolveModelName(''), 'unknown');
+});
+
+test('model catalogs merge across CN and Desktop with CN precedence', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const appdata = join(dir, 'appdata');
+    const home = join(dir, 'home');
+    const cnFile = join(appdata, 'com.qodercn.app.stable', 'dynamic-text', 'qoder.v1.json');
+    const desktopFile = join(appdata, 'com.qoder.app.stable', 'dynamic-text', 'qoder.v1.json');
+    mkdirSync(dirname(cnFile), { recursive: true });
+    mkdirSync(dirname(desktopFile), { recursive: true });
+    writeFileSync(cnFile, JSON.stringify({ data: { zh: { 'model.dfmodel.label': 'CN-DF', 'model.gm51model.label': 'CN-GM' } } }), 'utf8');
+    writeFileSync(desktopFile, JSON.stringify({ data: { zh: { 'model.dfmodel.label': 'Desktop-DF', 'model.lite.label': '轻量' } } }), 'utf8');
+
+    const modelsUrl = new URL('../src/qoder/models.mjs', import.meta.url).href;
+    const script = `
+      import { resolveModelName } from ${JSON.stringify(modelsUrl)};
+      console.log(JSON.stringify({
+        dfmodel: resolveModelName('dfmodel'),
+        gm51model: resolveModelName('gm51model'),
+        lite: resolveModelName('lite'),
+      }));
+    `;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      env: { ...process.env, APPDATA: appdata, USERPROFILE: home, HOME: home, QODER_HOME: join(home, '.qoder-cn') },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const labels = JSON.parse(result.stdout);
+    assert.equal(labels.dfmodel, 'CN-DF', 'CN catalog wins shared keys');
+    assert.equal(labels.gm51model, 'CN-GM');
+    assert.equal(labels.lite, '轻量', 'Desktop-only keys must resolve, not fall back to raw key');
+  } finally {
+    cleanup();
+  }
 });

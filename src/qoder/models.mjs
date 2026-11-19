@@ -51,14 +51,13 @@ export function loadModelLabels() {
       if (zh && typeof zh === 'object') {
         for (const key of Object.keys(zh)) {
           const match = key.match(/^model\.([a-z0-9_]+)\.label$/i);
-          if (match && typeof zh[key] === 'string' && zh[key]) labels[match[1]] = zh[key];
+          if (match && typeof zh[key] === 'string' && zh[key] && !(match[1] in labels)) labels[match[1]] = zh[key];
         }
       }
       for (const key of Object.keys(parsed ?? {})) {
         const match = key.match(/^modelSelector\.item\.([a-z0-9_]+)$/i);
-        if (match && typeof parsed[key] === 'string' && parsed[key]) labels[match[1]] = parsed[key];
+        if (match && typeof parsed[key] === 'string' && parsed[key] && !(match[1] in labels)) labels[match[1]] = parsed[key];
       }
-      if (Object.keys(labels).length > 0) break;
     } catch {
       // try next candidate
     }
