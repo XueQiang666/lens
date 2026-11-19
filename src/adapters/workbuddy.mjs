@@ -83,7 +83,7 @@ function toInt(value) {
   return Number.isFinite(num) ? Math.trunc(num) : null;
 }
 
-export function normalizeWorkBuddy(raw, { timezone = 'Asia/Shanghai' } = {}) {
+export function normalizeWorkBuddy(raw, { timezone = 'Asia/Shanghai', source = 'workbuddy' } = {}) {
   const payload = raw?.payload ?? raw ?? {};
   const relPath = raw?.relPath ?? '';
   const lineNo = raw?.lineNo ?? 0;
@@ -108,7 +108,7 @@ export function normalizeWorkBuddy(raw, { timezone = 'Asia/Shanghai' } = {}) {
   const status = payload.model_error ? 'error' : finishFlag === 'done' ? 'completed' : finishFlag || 'unknown';
 
   return {
-    source: 'workbuddy',
+    source,
     event_id: eventId,
     session_id: payload.conversation_id || null,
     project_key: projectKeyFromName(relPath),
@@ -275,5 +275,20 @@ export const workbuddyAdapter = defineAdapter({
 
   normalize(raw, sourceConfig = {}) {
     return normalizeWorkBuddy(raw, { timezone: sourceConfig.timezone || 'Asia/Shanghai' });
+  },
+});
+
+// WorkBuddy International writes to its own data root (~/.workbuddy-ai) and is
+// a separate product install, not an older build of the domestic one. It runs
+// through the same parser but stays a distinct source so usage never mixes.
+export const workbuddyIntlAdapter = defineAdapter({
+  id: 'workbuddy-intl',
+  discover: workbuddyAdapter.discover,
+  readIncremental: workbuddyAdapter.readIncremental,
+  normalize(raw, sourceConfig = {}) {
+    return normalizeWorkBuddy(raw, {
+      timezone: sourceConfig.timezone || 'Asia/Shanghai',
+      source: 'workbuddy-intl',
+    });
   },
 });

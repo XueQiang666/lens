@@ -26,7 +26,10 @@ export function defaultConfig() {
     realtime: { port: 8787 },
     sources: {
       fixture: { enabled: false },
-      workbuddy: { enabled: true, logsDir: expand('~/.workbuddy-ai/logs') },
+      // Domestic build: the install this machine uses day to day.
+      workbuddy: { enabled: true, logsDir: expand('~/.workbuddy/logs') },
+      // International build: separate product data root, kept as its own source.
+      'workbuddy-intl': { enabled: true, logsDir: expand('~/.workbuddy-ai/logs') },
       zcode: { enabled: true, dbPath: expand('~/.zcode/cli/db/db.sqlite') },
       qoder: { enabled: true, projectsDir: expand('~/.qoder-cn/projects') },
       raccoon: { enabled: true, sessionsDir: expand('~/.office-raccoon/agent/sessions') },

@@ -1,4 +1,4 @@
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 export const migrations = [
   {
@@ -122,6 +122,22 @@ CREATE TABLE calibration (
   computed_at TEXT NOT NULL,
   PRIMARY KEY(model_raw, direction, version)
 );
+`);
+    },
+  },
+  {
+    version: 2,
+    name: 'split-workbuddy-intl',
+    // Up to v0.1.20 the single `workbuddy` source pointed at ~/.workbuddy-ai,
+    // which belongs to the international build. Domestic and international
+    // installs are now separate sources: re-label the rows and cursors already
+    // ingested so the domestic source starts clean instead of mixing both.
+    up(db) {
+      db.exec(`
+UPDATE usage_event SET source = 'workbuddy-intl' WHERE source = 'workbuddy';
+UPDATE session SET source = 'workbuddy-intl' WHERE source = 'workbuddy';
+UPDATE source_state SET source = 'workbuddy-intl' WHERE source = 'workbuddy';
+UPDATE ingest_run SET source = 'workbuddy-intl' WHERE source = 'workbuddy';
 `);
     },
   },

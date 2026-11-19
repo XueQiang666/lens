@@ -72,6 +72,11 @@ function timingTag(q) {
   return '';
 }
 
+const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版' };
+function srcLabel(id) {
+  return SOURCE_LABELS[id] ?? id;
+}
+
 function sourceTag(r) {
   if (r.estimated_ratio === null || r.estimated_ratio === undefined) return '<span class="tag approx">未知</span>';
   return r.estimated_ratio > 0 ? '<span class="tag est">含估算</span>' : '<span class="tag rec">真实</span>';
@@ -449,7 +454,7 @@ async function renderOverview() {
   $('ov-daily-sub').textContent = `${rangeLabel()} · ${dailyRows.length} 天`;
   $('ov-source-sub').textContent = `按${metricName}`;
   renderBarChart($('ov-daily-chart'), dailyRows, { label: (r) => r.ts_local_day, value: (r) => r[metric], fmt: metricFmt, seriesName: metricName });
-  renderHBarChart($('ov-source-chart'), source.rows, { label: (r) => r.source, value: (r) => r[metric], fmt: metricFmt });
+  renderHBarChart($('ov-source-chart'), source.rows, { label: (r) => srcLabel(r.source), value: (r) => r[metric], fmt: metricFmt });
 
   const activeHours = hourly.rows.filter((r) => r.requests > 0).length;
   const peak = hourly.rows.reduce((a, r) => (r.requests > (a?.requests ?? -1) ? r : a), null);
@@ -473,7 +478,7 @@ function renderRecentRequests(extraRows = null) {
   const rows = extraRows ?? state.recentFromDb ?? [];
   table($('ov-recent'), [
     { title: '时间', render: (r) => esc(fmtTime(r.ts_utc)) },
-    { title: '编辑器', render: (r) => esc(r.source) },
+    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
     { title: '模型', render: (r) => `${esc(r.model_display || r.model_raw || '—')}${qualityTag(r.token_quality)}` },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
@@ -527,7 +532,7 @@ async function renderSource() {
     api(`/api/report?kind=latency&${q}`),
   ]);
   table($('source-table'), [
-    { title: '编辑器', render: (r) => `${esc(r.source)}${sourceTag(r)}` },
+    { title: '编辑器', render: (r) => `${esc(srcLabel(r.source))}${sourceTag(r)}` },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '缓存读', render: (r) => fmtTokens(r.cache_read_tokens) },
@@ -535,10 +540,10 @@ async function renderSource() {
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
     { title: '积分', render: (r) => fmtInt(r.credits) },
     { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
-  ], source.rows, { onRowClick: (r) => openDrill({ source: r.source }, '编辑器 ' + r.source + ' · 请求明细') });
-  renderHBarChart($('source-chart'), source.rows, { label: (r) => r.source, value: (r) => r.requests });
+  ], source.rows, { onRowClick: (r) => openDrill({ source: r.source }, '编辑器 ' + srcLabel(r.source) + ' · 请求明细') });
+  renderHBarChart($('source-chart'), source.rows, { label: (r) => srcLabel(r.source), value: (r) => r.requests });
   table($('source-latency'), [
-    { title: '编辑器', render: (r) => esc(r.source) },
+    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
     { title: '首字均值', render: (r) => fmtMs(r.ttft?.avg) },
     { title: '首字 P50', render: (r) => fmtMs(r.ttft?.p50) },
     { title: '首字 P90', render: (r) => fmtMs(r.ttft?.p90) },
@@ -598,7 +603,7 @@ async function renderSession() {
   const data = await api(`/api/report?kind=session&${filterQuery()}&limit=100`);
   table($('session-table'), [
     { title: '会话', render: (r) => `${esc(r.label)}<span class="panel-sub"> ${esc(String(r.session_id).slice(0, 10))}…</span>` },
-    { title: '编辑器', render: (r) => esc(r.source) },
+    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
@@ -620,7 +625,7 @@ async function renderSession() {
 async function renderLatency() {
   const data = await api(`/api/report?kind=latency&${filterQuery()}`);
   table($('latency-table'), [
-    { title: '编辑器', render: (r) => esc(r.source) },
+    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
     { title: '首字均值', render: (r) => fmtMs(r.ttft?.avg) },
     { title: '首字 P50', render: (r) => fmtMs(r.ttft?.p50) },
@@ -644,7 +649,7 @@ async function renderLive() {
   for (const e of snap.recentEvents ?? []) pushStream(e);
   const perSource = snap.today?.perSource ?? [];
   table($('live-today'), [
-    { title: '编辑器', render: (r) => `${esc(r.source)}${r.source === 'qoder' ? '<span class="tag est">估</span>' : ''}` },
+    { title: '编辑器', render: (r) => `${esc(srcLabel(r.source))}${r.source === 'qoder' ? '<span class="tag est">估</span>' : ''}` },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
@@ -653,7 +658,7 @@ async function renderLive() {
   ], perSource, { emptyText: '今天还没有请求' });
   const sessions = snap.activeSessions ?? [];
   $('live-sessions').innerHTML = sessions.length
-    ? sessions.map((s) => `<div class="card session-card"><div class="k">${esc(s.source)} · ${esc(s.project_key || String(s.session_id).slice(0, 10))}</div><div class="v session-v">${fmtInt(s.requests)} 次 · ${fmtTokens(s.total_tokens)}</div><div class="s">最近 ${esc(fmtTime(s.last_ts))}</div></div>`).join('')
+    ? sessions.map((s) => `<div class="card session-card"><div class="k">${esc(srcLabel(s.source))} · ${esc(s.project_key || String(s.session_id).slice(0, 10))}</div><div class="v session-v">${fmtInt(s.requests)} 次 · ${fmtTokens(s.total_tokens)}</div><div class="s">最近 ${esc(fmtTime(s.last_ts))}</div></div>`).join('')
     : '<div class="empty">最近 5 分钟无活跃会话</div>';
   renderStream();
   $('live-stream-sub').textContent = `今日 ${fmtInt(snap.today?.total?.requests ?? 0)} 次请求 · 数据时刻 ${fmtTime(snap.generatedAt)}`;
@@ -680,7 +685,7 @@ function renderStream() {
   const rows = state.streamEvents.slice(-100).reverse();
   table($('live-stream'), [
     { title: '时间', render: (r) => esc(fmtTime(r.ts_utc)) },
-    { title: '编辑器', render: (r) => esc(r.source) },
+    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
     { title: '模型', render: (r) => `${esc(r.model_display || r.model_raw || '—')}${qualityTag(r.token_quality)}${timingTag(r.timing_quality)}` },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
@@ -703,7 +708,7 @@ async function openDrill(extra, title, from = null) {
   $('drill-summary').textContent = `${rangeLabel()} · ${fmtInt(agg.requests)} 次请求 · 输入 ${fmtTokens(agg.input_tokens)} / 输出 ${fmtTokens(agg.output_tokens)} · 总 ${fmtTokens(agg.total_tokens)} · 积分 ${fmtInt(agg.credits)}（最多显示最近 200 条）`;
   table($('drill-table'), [
     { title: '时间', render: (r) => esc(fmtTime(r.ts_utc)) },
-    { title: '编辑器', render: (r) => esc(r.source) },
+    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
     { title: '模型', render: (r) => `${esc(r.model_display || r.model_raw || '—')}${qualityTag(r.token_quality)}${timingTag(r.timing_quality)}` },
     { title: '会话', render: (r) => esc(r.session_id ? String(r.session_id).slice(0, 12) : '—') },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
@@ -767,7 +772,7 @@ async function refreshView() {
     if (state.view === 'live') {
       $('filter-note').textContent = '';
     } else {
-      const base = `当前筛选：${rangeLabel()}${state.filters.source ? ` · ${state.filters.source}` : ''}${state.filters.model ? ` · ${state.filters.model}` : ''}`;
+      const base = `当前筛选：${rangeLabel()}${state.filters.source ? ` · ${srcLabel(state.filters.source)}` : ''}${state.filters.model ? ` · ${state.filters.model}` : ''}`;
       // Renderers may contribute a one-line summary (counts for the active view).
       $('filter-note').textContent = state.viewSummary ? `${base} · ${state.viewSummary}` : base;
     }

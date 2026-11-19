@@ -44,7 +44,8 @@
 
 | 来源 | 落盘位置 | 实测规模 | 时间范围 | token | 首字/时长 | 实时方式 |
 |---|---|---|---|---|---|---|
-| WorkBuddy | `~/.workbuddy-ai/logs/<日期>/*.log` | 236 个日志文件；请求指标 7 条（11-15 起有埋点） | 日志目录 2026-10-18 至 11-18 | 精确（prompt / completion / total） | 精确（`ttft_ms`、`total_cost_ms`、分片间隔） | 日志 tail，最容易 |
+| WorkBuddy（国内版） | `~/.workbuddy/logs/<日期>/*.log` | 81 个日志文件；请求指标 1,340 条（11-19 复测，11-17 起有埋点） | 日志目录 2026-11-17 至 11-19 | 精确（prompt / completion / total） | 精确（`ttft_ms`、`total_cost_ms`、分片间隔） | 日志 tail，最容易 |
+| WorkBuddy（国际版） | `~/.workbuddy-ai/logs/<日期>/*.log` | 227 个日志文件；请求指标 7 条（11-19 复测，11-15 起有埋点） | 日志目录 2026-10-18 至 11-19 | 精确（同上） | 精确（同上） | 日志 tail |
 | ZCode | `~/.zcode/cli/db/db.sqlite` 的 `model_usage` | 5,871 条请求；23 个会话；8 个项目；DB 1.45 GB | 2026-11-11 至 11-18 | 精确（含 reasoning / cache） | 精确（`time_to_first_token_ms`、`duration_ms`） | SQLite 轮询 |
 | Qoder CN | `~/.qoder-cn/projects/**/*.jsonl` | 192 个索引文件；177 个会话；36,675 条请求；约 500 MB | 2026-09-18 至 11-18 | 估算（真实字段恒 0） | 近似（消息时间差） | JSONL tail |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` 与 `archived_sessions` | 23 个文件；15 个会话；547 条请求 | 2026-09-04 至 10-19 | 精确 | 近似（事件时间差） | JSONL tail，可选 |
@@ -55,16 +56,19 @@
 
 ### 3.2 WorkBuddy：字段最全，主源是日志
 
+> **2026-11-19 订正**：本机同时装有两个 WorkBuddy 版本——国内版数据根 `~/.workbuddy/`，国际版 `~/.workbuddy-ai/`（日志 `appName="WorkBuddy AI"`、独立用户 id 与独立数据库）。早期分析只扫了国际版目录，才得出「只有 7 条指标」的结论；国内版日志有 1,340 条（11-17 起），是日常使用的主源。两者现为独立采集源：`workbuddy`（国内）、`workbuddy-intl`（国际），互不混合。
+
 数据库与日志要分开看：
 
 - `~/.workbuddy/workbuddy.db` 里有 `sessions` 231 行、`session_usage` 52 行。`session_usage` 字段是 `session_id / used / size / updated_at / credit_json`；样例 `used=49970, size=192000`。这是**会话当前上下文窗口占用**，不是累计 token；`credit_json` 是积分。数据库没有消息表，会话正文走云端。
-- 真正的请求级数据在 `~/.workbuddy-ai/logs/<YYYY-MM-DD>/<workspace>__<hash>.log`。每行前缀是 `[时间] [Info] [pid=...] [ModelProvider] [SseMonitor#...] qua.end: {...}`，后面是一个完整的请求指标 JSON。
+- 请求级数据在两个安装各自的 `logs/<YYYY-MM-DD>/<workspace>__<hash>.log`：国内 `~/.workbuddy/logs/`，国际 `~/.workbuddy-ai/logs/`。每行前缀是 `[时间] [Info] [pid=...] [ModelProvider] [SseMonitor#...] qua.end: {...}`，后面是一个完整的请求指标 JSON。
 - 关键字段：`conversation_id`、`conversation_request_id`、`message_id`、`model`、`agent_name`、`scene`、`request_type`、`finish_reason`、`total_cost_ms`、`sse_connect_cost_ms`、`ttft_ms`、`text_first_cost_ms`、`text_total_cost_ms`、`think_first_cost_ms`、`think_total_cost_ms`、`prompt_tokens`、`completion_tokens`、`total_tokens`、`text_total_tokens`、`think_total_tokens`，以及 0-50ms 到 60s 以上的分片间隔分布。
-- 实测：11-15 至 11-18 共 7 条指标行，分布在 4 个会话；记录到的日期里 `qua.end` 与 `ttft_ms` 一一对应。11-18 当天 5 条：prompt 98,283、completion 1,035、total 99,318，平均 TTFT 2,731ms、平均总时长 4,269ms，模型 `hy4flash-free`。
+- 实测（国际版，2026-11-18 快照）：11-15 至 11-18 共 7 条指标行，分布在 4 个会话；记录到的日期里 `qua.end` 与 `ttft_ms` 一一对应。11-18 当天 5 条：prompt 98,283、completion 1,035、total 99,318，平均 TTFT 2,731ms、平均总时长 4,269ms，模型 `hy4flash-free`。
+- 实测（国内版，2026-11-19 复测）：11-17 至 11-19 共 1,340 条，模型以 `deepseek-v4.1-flash`（990）、`minimax-m3.1-flash`（182）、`glm-5.3-flash`（137）为主——这才是日常使用的量级；国际版的 `hy4flash-free` 埋点很稀疏。
 - 日志目录从 2026-10-18 开始，约保留一个月。**必须常驻采集**，否则日志滚动后历史就没了。
 - `~/.workbuddy-ai/traces/` 有 202 个 trace 文件、35,273 个 `mcp_tools` span、7,011 个 `generation` span，但 span 只有开始/结束时间，没有 usage。它能用来核对请求发生次数，不能替代日志。
 
-结论：WorkBuddy 能算每次请求与会话的 token、首字、输出速率、响应时长；但覆盖率和历史长度需要采集器上线后持续验证。
+结论：WorkBuddy 能算每次请求与会话的 token、首字、输出速率、响应时长；国内版覆盖充分（每日数百条），国际版埋点稀疏（11-15 起共 7 条）。日志约保留一个月，采集器需常驻。
 
 ### 3.3 ZCode：结构最完整的精确源
 
@@ -334,7 +338,7 @@ Codex JSONL ───┘        └─> 内存聚合 ─> SSE ─> 桌面悬浮�
 
 ## 十、风险与开放问题
 
-1. **WorkBuddy 日志覆盖未证实。** 目前只有 7 条样本，`qua.end` 与 `ttft_ms` 在记录日内一一对应，但历史埋点从 11-15 才有。采集器上线后要持续比对“真实请求数”与“指标行数”。
+1. **WorkBuddy 日志覆盖已订正（2026-11-19）。** 早期“只有 7 条样本”是只扫了国际版 `~/.workbuddy-ai/logs` 所致；国内版 `~/.workbuddy/logs` 实测 1,340 条（11-17 起）。国内与国际是两个独立安装，已拆成两个采集源（`workbuddy` / `workbuddy-intl`）。仍待验证的是分页边界的 `qua.start` 与 `qua.end` 差额（首轮实测 10 个 start / 6 个 end，4 个 missingEnd——请求中断或埋点漏写，需继续观察）。
 2. **WorkBuddy 日志保留约一个月。** 不常驻采集就会丢历史；开机自启默认关闭，用户忘记开启时只能补采还没被轮转的部分。设置面板要明确提示，并在首次安装时引导开启。
 3. **WorkBuddy 日志是内部格式。** 版本升级可能改字段或改名；解析要宽容降级、坏行计数。
 4. **Trae 不可采，已拍板第一阶段不做。** 加密库不逆向；官方接口需要登录态、粒度未知。
@@ -345,11 +349,12 @@ Codex JSONL ───┘        └─> 内存聚合 ─> SSE ─> 桌面悬浮�
 9. **隐私。** 会话正文在云端；中心库不存正文；悬浮框只显示数字。
 10. **多机与备份。** 本阶段单机；未来多机合并要给事件加设备 id。
 
-## 十一、对账基线（2026-11-18 实测）
+## 十一、对账基线（2026-11-18 实测；11-19 补 WorkBuddy 国内版）
 
 | 源 | 请求数 | 会话数 | 时间范围 | 输入 / prompt | 其中缓存 | 输出 / completion | 备注 |
 |---|---:|---:|---|---:|---:|---:|---|
-| WorkBuddy（日志样本） | 7 | 4 | 11-15 至 11-18 | 98,283 | 未记录 | 1,035 | 平均 TTFT 2,731ms，平均时长 4,269ms，模型 hy4flash-free |
+| WorkBuddy（日志样本，国际版） | 7 | 4 | 11-15 至 11-18 | 98,283 | 未记录 | 1,035 | 平均 TTFT 2,731ms，平均时长 4,269ms，模型 hy4flash-free |
+| WorkBuddy（国内版） | 1,350 | 19 | 11-17 至 11-19 | 184,456,058 | 未记录 | 1,060,035 | 2026-11-19 17:15 快照，实时增长中；平均 TTFT 2,078ms；模型以 deepseek-v4.1-flash 为主 |
 | ZCode | 5,871 | 23 | 11-11 至 11-18 | 1,415,379,058 | 1,403,306,688 | 4,001,453 | reasoning 84,087；总量 1,419,380,511 |
 | Qoder CN | 36,675 | 177 | 09-18 至 11-18 | 29,063,805,429（估算） | 不可得 | 21,760,503（估算） | credits 25,201.6，真实 |
 | Codex | 547 | 15 | 09-04 至 10-19 | 153,328,991 | 138,307,065 | 767,732 | 无费用字段 |

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.21 — 2026-11-19
+
+WorkBuddy 双版本拆分：国内版与国际版各自独立采集。
+
+- **背景**：本机同时装有两个 WorkBuddy——国内版数据根 `~/.workbuddy/`、国际版 `~/.workbuddy-ai/`（日志 `appName="WorkBuddy AI"`，独立用户 id 与独立数据库）。此前采集只指向国际版目录，国内版上千条请求完全没进库，才出现「WorkBuddy 只有 7 条」。
+- **两个采集源**：`workbuddy`（国内，`~/.workbuddy/logs`）与 `workbuddy-intl`（国际，`~/.workbuddy-ai/logs`）；复用同一解析器、各自独立游标，`(source, event_id)` 唯一键保证互不混合。
+- **配置**：两源默认 enabled，可分别关闭；`lens.config.json` 可覆盖路径。
+- **数据迁移（schema v2 `split-workbuddy-intl`）**：已有 `workbuddy` 行实际来自国际版目录，整体改名到 `workbuddy-intl`（usage_event / session / source_state / ingest_run），国内源从零全量采集。
+- **UI**：来源标签映射——`workbuddy` → WorkBuddy，`workbuddy-intl` → WorkBuddy 国际版。
+- **实测**：国内 1,350 条（11-17 起，deepseek-v4.1-flash 为主）、国际 7 条，两源零重叠；采集器与 serve 进程需重启才加载新配置（本次已重启验证）。
+- `docs/01-token-usage-analysis.md` 与 README 同步订正过期路径与「只有 7 条」结论。
+
 ## 0.1.20 — 2026-11-19
 
 品牌图标：光谱光圈落进托盘与窗口。

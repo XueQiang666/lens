@@ -1,5 +1,5 @@
 import { fixtureAdapter } from './fixture.mjs';
-import { workbuddyAdapter } from './workbuddy.mjs';
+import { workbuddyAdapter, workbuddyIntlAdapter } from './workbuddy.mjs';
 import { zcodeAdapter } from './zcode.mjs';
 import { qoderAdapter } from './qoder.mjs';
 import { raccoonAdapter } from './raccoon.mjs';
@@ -37,6 +37,7 @@ export function resolveAdapters(config, { only = null, includeDisabled = false }
 
 registerAdapter(fixtureAdapter);
 registerAdapter(workbuddyAdapter);
+registerAdapter(workbuddyIntlAdapter);
 registerAdapter(zcodeAdapter);
 registerAdapter(qoderAdapter);
 registerAdapter(raccoonAdapter);

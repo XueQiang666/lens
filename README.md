@@ -149,7 +149,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 
 | 来源 | 能否采集 | 说明 |
 |---|---|---|
-| WorkBuddy | 能，字段最全 | 主源是 `~/.workbuddy-ai/logs/**/*.log` 的 `qua.end` 请求指标行，含 TTFT、总时长、输入/输出 token、分片间隔；数据库只有会话级上下文占用与积分 |
+| WorkBuddy（国内版 / 国际版） | 能，字段最全 | 两个独立安装分别采集：国内 `~/.workbuddy/logs/**/*.log`、国际 `~/.workbuddy-ai/logs/**/*.log`，均解析 `qua.end` 请求指标行，含 TTFT、总时长、输入/输出 token、分片间隔；数据库只有会话级上下文占用与积分 |
 | ZCode | 能，精确 | `~/.zcode/cli/db/db.sqlite` 的 `model_usage`，含首 token 时间、耗时、四类 token、错误与子代理 |
 | Qoder CN | 能，但 token 是估算 | 会话 JSONL 只有积分真实，token 靠上下文估算；首字与时长只能近似 |
 | 小浣熊（office-raccoon） | 能，token 精确、时序近似 | `~/.office-raccoon/agent/sessions/**/session.jsonl` 的 `assistant/message.usage` 是服务端真实计数；首字/时长由 step 与流式片段推导；中断步显式报差额 |

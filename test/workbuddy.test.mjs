@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync, truncateSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
-import { normalizeWorkBuddy, workbuddyAdapter } from '../src/adapters/workbuddy.mjs';
+import { normalizeWorkBuddy, workbuddyAdapter, workbuddyIntlAdapter } from '../src/adapters/workbuddy.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { deleteEventsByRawRefPrefix, insertEvents } from '../src/store/events.mjs';
 import { makeTempHome } from './helpers.mjs';
@@ -113,6 +113,31 @@ test('workbuddy normalize maps metrics and derives rate', () => {
   assert.equal(event.raw_ref, `${REL}:2`);
   assert.equal(event.status, 'completed');
   assert.ok(event.chunk_stats_json.interval_0_50_count === '5');
+});
+
+test('workbuddy-intl runs the same parser as its own source', () => {
+  const raw = {
+    payload: endPayload('intl-1'),
+    relPath: REL,
+    lineNo: 7,
+    tsUtc: '2026-11-18T13:17:31.668Z',
+  };
+  const event = workbuddyIntlAdapter.normalize(raw, { timezone: 'Asia/Shanghai' });
+
+  // Same product, separate install: provider stays the product name while the
+  // source key keeps domestic and international usage from ever mixing.
+  assert.equal(event.source, 'workbuddy-intl');
+  assert.equal(event.provider, 'workbuddy');
+  assert.equal(event.event_id, 'intl-1');
+  assert.equal(event.input_tokens, 1000);
+  assert.equal(event.total_tokens, 1100);
+});
+
+test('both WorkBuddy builds are registered as separate adapters', async () => {
+  const { listAdapters } = await import('../src/adapters/index.mjs');
+  const ids = listAdapters();
+  assert.ok(ids.includes('workbuddy'), 'domestic adapter registered');
+  assert.ok(ids.includes('workbuddy-intl'), 'international adapter registered');
 });
 
 test('workbuddy incremental reads only appended lines', async () => {
