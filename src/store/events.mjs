@@ -211,3 +211,19 @@ export function deleteEventsByRawRefPrefix(db, source, prefix) {
     .run(source, prefix.length, prefix);
   return result.changes;
 }
+
+// Rebuild purge scoped to files present in the current scan: history of files
+// deleted upstream is retained (lens is an archive). '#' covers legacy qoder
+// raw_ref rows written before 0.1.24. Adapters without scannedFiles keep the
+// historical full-source purge.
+export function purgeRebuildEvents(db, source, scannedFiles) {
+  if (!Array.isArray(scannedFiles)) {
+    return db.prepare('DELETE FROM usage_event WHERE source = ?').run(source).changes;
+  }
+  let removed = 0;
+  for (const relPath of scannedFiles) {
+    removed += deleteEventsByRawRefPrefix(db, source, `${relPath}:`);
+    removed += deleteEventsByRawRefPrefix(db, source, `${relPath}#`);
+  }
+  return removed;
+}

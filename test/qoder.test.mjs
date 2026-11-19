@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, truncateSync, statSync } from 'node:fs';
+import { mkdirSync, writeFileSync, truncateSync, statSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
@@ -91,7 +91,7 @@ test('normalizeQoder derives approximate timing and estimated tokens', () => {
   assert.equal(event.credits, 0.5);
   assert.equal(event.credit_unit, 'qoder-credit');
   assert.equal(event.model_display, 'Qwen3.8-Flash');
-  assert.equal(event.raw_ref, `${REL}#a2`);
+  assert.equal(event.raw_ref, `${REL}:a2`);
 });
 
 test('qoder adapter incremental, idempotent and rotation rebuild', async () => {
@@ -403,6 +403,71 @@ test('model catalogs merge across CN and Desktop with CN precedence', () => {
     assert.equal(labels.dfmodel, 'CN-DF', 'CN catalog wins shared keys');
     assert.equal(labels.gm51model, 'CN-GM');
     assert.equal(labels.lite, '轻量', 'Desktop-only keys must resolve, not fall back to raw key');
+  } finally {
+    cleanup();
+  }
+});
+
+test('adapter reports scannedFiles for scoped rebuild purge', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir } = setupProjects(dir);
+    const cfg = { projectsDir };
+    const discovery = await qoderAdapter.discover(cfg);
+    const result = await qoderAdapter.readIncremental({}, cfg, discovery);
+    assert.deepEqual(result.scannedFiles, [REL]);
+  } finally {
+    cleanup();
+  }
+});
+
+test('rebuild keeps history of vanished files and refreshes present files (legacy # raw_ref compatible)', () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const projectsDir = join(dir, 'projects');
+    const fileA = join(projectsDir, 'proj-a', 'sess-a.jsonl');
+    const fileB = join(projectsDir, 'proj-a', 'sess-b.jsonl');
+    mkdirSync(dirname(fileA), { recursive: true });
+    const entry = (uuid) => [
+      { type: 'user', promptId: 'p1', timestamp: '2026-11-19T10:00:00.000Z', message: { content: 'hello' } },
+      { type: 'assistant', uuid, parentUuid: null, timestamp: '2026-11-19T10:00:02.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: 'ok' }], stop_reason: 'stop' } },
+    ];
+    writeFileSync(fileA, jsonl(entry('uuid-a')), 'utf8');
+    writeFileSync(fileB, jsonl(entry('uuid-b')), 'utf8');
+    const configPath = join(dir, 'lens.config.json');
+    writeFileSync(configPath, JSON.stringify({ sources: { qoder: { enabled: true, projectsDir } } }), 'utf8');
+    const args = ['ingest', '--source', 'qoder', '--json', '--db', dbPath, '--config', configPath];
+    const env = { LENS_HOME: dir };
+    runCli(['init', '--json', '--db', dbPath, '--config', configPath], { env });
+    runCli(args, { env });
+
+    // simulate pre-0.1.24 rows: raw_ref used '#' separator
+    let db = openDatabase(dbPath);
+    db.prepare("UPDATE usage_event SET raw_ref = replace(raw_ref, ':', '#') WHERE source = 'qoder'").run();
+    closeDatabase(db);
+
+    // file A vanishes upstream; cursor goes stale -> rebuild
+    rmSync(fileA);
+    db = openDatabase(dbPath);
+    const state = db.prepare("SELECT cursor_json FROM source_state WHERE source = 'qoder'").get();
+    const cursor = JSON.parse(state.cursor_json);
+    delete cursor.parserVersion;
+    db.prepare("UPDATE source_state SET cursor_json = ? WHERE source = 'qoder'").run(JSON.stringify(cursor));
+    closeDatabase(db);
+
+    const third = runCli(args, { env });
+    assert.equal(third.status, 0, third.stderr);
+    const run = JSON.parse(third.stdout).runs[0];
+    db = openDatabase(dbPath);
+    const rows = db.prepare("SELECT event_id, raw_ref FROM usage_event WHERE source = 'qoder' ORDER BY event_id").all();
+    closeDatabase(db);
+    assert.equal(run.rebuild, true);
+    assert.equal(run.rowsRemoved, 1, 'only present file B legacy row purged');
+    assert.equal(rows.length, 2, 'vanished file A history retained');
+    const a = rows.find((r) => r.event_id === 'uuid-a');
+    const b = rows.find((r) => r.event_id === 'uuid-b');
+    assert.ok(a.raw_ref.includes('#'), 'vanished row keeps frozen legacy raw_ref');
+    assert.equal(b.raw_ref, 'proj-a/sess-b.jsonl:uuid-b', 'present file re-ingested with aligned separator');
   } finally {
     cleanup();
   }

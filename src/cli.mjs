@@ -11,7 +11,7 @@ import {
   schemaVersion,
 } from './db/index.mjs';
 import { resolveAdapters, listAdapters } from './adapters/index.mjs';
-import { deleteEventsByRawRefPrefix, insertEvents, upsertProject, upsertSession } from './store/events.mjs';
+import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, upsertProject, upsertSession } from './store/events.mjs';
 import { upsertCalibration } from './store/calibration.mjs';
 import { RingBuffer } from './realtime/ring-buffer.mjs';
 import { createCollector } from './realtime/collector.mjs';
@@ -176,7 +176,7 @@ async function commandIngest(flags) {
       const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
 
       if (result?.rebuild) {
-        run.rowsRemoved += db.prepare('DELETE FROM usage_event WHERE source = ?').run(adapter.id).changes;
+        run.rowsRemoved += purgeRebuildEvents(db, adapter.id, result?.scannedFiles);
         run.rebuild = true;
       } else {
         for (const relPath of result?.rotatedFiles ?? []) {

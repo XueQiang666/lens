@@ -4,7 +4,7 @@
 // cursors persist in source_state so a restart resumes without re-ingesting.
 
 import { resolveAdapters } from '../adapters/index.mjs';
-import { deleteEventsByRawRefPrefix, insertEvents, upsertProject, upsertSession } from '../store/events.mjs';
+import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, upsertProject, upsertSession } from '../store/events.mjs';
 import { loadSourceState, recordIngestRun, saveSourceState } from '../store/state.mjs';
 import { upsertCalibration } from '../store/calibration.mjs';
 import { closeDatabase, openDatabase } from '../db/index.mjs';
@@ -74,7 +74,7 @@ export function createCollector({
         const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
 
         if (result?.rebuild) {
-          run.rowsRemoved += db.prepare('DELETE FROM usage_event WHERE source = ?').run(adapter.id).changes;
+          run.rowsRemoved += purgeRebuildEvents(db, adapter.id, result?.scannedFiles);
           run.rebuild = true;
         } else {
           for (const relPath of result?.rotatedFiles ?? []) {

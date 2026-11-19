@@ -70,7 +70,7 @@ export function normalizeQoder(raw, { source = 'qoder', provider = 'qoder-cn' } 
     credit_unit: raw.credits !== null && raw.credits !== undefined ? 'qoder-credit' : null,
     status: raw.stopReason ? 'completed' : 'unknown',
     stop_reason: raw.stopReason || null,
-    raw_ref: `${raw.file}#${raw.id}`,
+    raw_ref: `${raw.file}:${raw.id}`,
   };
 }
 
@@ -155,6 +155,7 @@ export function createQoderAdapter({ id, provider }) {
         events,
         cursor: { files: nextFiles, sums, calibration, parserVersion: PARSER_VERSION },
         filesScanned: files.length,
+        scannedFiles: files.map((file) => file.relPath),
         bytesRead,
         badLines: 0,
         rotatedFiles,
