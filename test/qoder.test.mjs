@@ -472,3 +472,38 @@ test('rebuild keeps history of vanished files and refreshes present files (legac
     cleanup();
   }
 });
+
+test('qoder discover treats an empty existing dir as available', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const projectsDir = join(dir, 'projects');
+    mkdirSync(projectsDir, { recursive: true });
+    const discovery = await qoderAdapter.discover({ projectsDir });
+    assert.equal(discovery.available, true);
+    assert.deepEqual(discovery.files, []);
+    const missing = await qoderAdapter.discover({ projectsDir: join(dir, 'nope') });
+    assert.equal(missing.available, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('ingest against an empty dir succeeds with zero rows and no error', () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const projectsDir = join(dir, 'projects');
+    mkdirSync(projectsDir, { recursive: true });
+    const configPath = join(dir, 'lens.config.json');
+    writeFileSync(configPath, JSON.stringify({ sources: { qoder: { enabled: true, projectsDir } } }), 'utf8');
+    const env = { LENS_HOME: dir };
+    runCli(['init', '--json', '--db', dbPath, '--config', configPath], { env });
+    const result = runCli(['ingest', '--source', 'qoder', '--json', '--db', dbPath, '--config', configPath], { env });
+    assert.equal(result.status, 0, result.stderr);
+    const run = JSON.parse(result.stdout).runs[0];
+    assert.equal(run.error, null);
+    assert.equal(run.rowsNew, 0);
+    assert.equal(run.rowsRemoved, 0);
+  } finally {
+    cleanup();
+  }
+});

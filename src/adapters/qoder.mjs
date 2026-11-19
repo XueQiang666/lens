@@ -81,8 +81,14 @@ export function createQoderAdapter({ id, provider }) {
     async discover(sourceConfig = {}) {
       const projectsDir = sourceConfig.projectsDir;
       if (!projectsDir) return { available: false, reason: 'projectsDir not configured', files: [] };
+      try {
+        const stat = await fs.stat(projectsDir);
+        if (!stat.isDirectory()) return { available: false, reason: 'projectsDir is not a directory', files: [] };
+      } catch {
+        return { available: false, reason: 'projectsDir not found', files: [] };
+      }
       const files = await scanSessionFiles(projectsDir);
-      return { available: files.length > 0, projectsDir, files };
+      return { available: true, projectsDir, files };
     },
 
     async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
