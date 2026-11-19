@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, truncateSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 import { estimateTokens } from '../src/qoder/estimate.mjs';
@@ -374,8 +373,13 @@ test('model catalogs merge across CN and Desktop with CN precedence', () => {
   try {
     const appdata = join(dir, 'appdata');
     const home = join(dir, 'home');
-    const cnFile = join(appdata, 'com.qodercn.app.stable', 'dynamic-text', 'qoder.v1.json');
-    const desktopFile = join(appdata, 'com.qoder.app.stable', 'dynamic-text', 'qoder.v1.json');
+    const catalogDir = (appId) => {
+      if (process.platform === 'win32') return join(appdata, appId, 'dynamic-text');
+      if (process.platform === 'darwin') return join(home, 'Library', 'Application Support', appId, 'dynamic-text');
+      return join(home, '.config', appId, 'dynamic-text');
+    };
+    const cnFile = join(catalogDir('com.qodercn.app.stable'), 'qoder.v1.json');
+    const desktopFile = join(catalogDir('com.qoder.app.stable'), 'qoder.v1.json');
     mkdirSync(dirname(cnFile), { recursive: true });
     mkdirSync(dirname(desktopFile), { recursive: true });
     writeFileSync(cnFile, JSON.stringify({ data: { zh: { 'model.dfmodel.label': 'CN-DF', 'model.gm51model.label': 'CN-GM' } } }), 'utf8');
