@@ -183,12 +183,13 @@ async function commandIngest(flags) {
       if (result?.rebuild) {
         db.exec('BEGIN');
         try {
-          run.rowsRemoved += purgeRebuildEvents(db, adapter.id, result?.scannedFiles);
-          run.rebuild = true;
+          const removed = purgeRebuildEvents(db, adapter.id, result?.scannedFiles);
           inserted = insertEvents(db, events, { timezone: config.timezone, transaction: false });
           db.exec('COMMIT');
+          run.rowsRemoved += removed;
+          run.rebuild = true;
         } catch (error) {
-          db.exec('ROLLBACK');
+          if (db.isTransaction) db.exec('ROLLBACK');
           throw error;
         }
       } else {

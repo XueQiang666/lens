@@ -205,3 +205,27 @@ test('insertEvents default still commits on its own', () => {
     cleanup();
   }
 });
+
+test('failed rebuild insert rolls back purge, keeping original rows', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = openDatabase(dbPath);
+    insertEvents(db, [{ source: 'qoder', event_id: 'keep-1', ts_utc: '2026-11-19T10:00:00.000Z', raw_ref: 'proj-a/s.jsonl:keep-1' }]);
+    const boom = { toString() { throw new Error('boom'); } };
+    db.exec('BEGIN');
+    try {
+      purgeRebuildEvents(db, 'qoder', ['proj-a/s.jsonl']);
+      insertEvents(db, [{ source: 'qoder', event_id: 'keep-1', ts_utc: '2026-11-19T10:00:00.000Z', raw_ref: boom }], { transaction: false });
+      db.exec('COMMIT');
+      assert.fail('insert should have thrown');
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      assert.match(String(error.message), /boom/);
+    }
+    const rows = db.prepare("SELECT event_id FROM usage_event WHERE source = 'qoder'").all();
+    closeDatabase(db);
+    assert.deepEqual(rows.map((r) => r.event_id), ['keep-1'], 'purged row restored by caller rollback');
+  } finally {
+    cleanup();
+  }
+});
