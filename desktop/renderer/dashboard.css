@@ -99,8 +99,14 @@ tr.clickable { cursor: pointer; }
 }
 .gran-btn.active, .metric-btn.active { background: #2a3140; color: var(--accent); border-color: var(--accent); }
 .metric-switch { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
-.live-strip { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; }
-.live-strip .item { display: flex; flex-direction: column; gap: 2px; }
+/* Overview lower half: chart on the left, live numbers on the right, recent
+   requests below — keeps the page from ending in dead space. */
+.side-panel { width: 300px; min-width: 260px; }
+.live-strip { display: flex; flex-direction: column; gap: 10px; font-size: 12px; }
+.live-strip .item { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.compact table { font-size: 11px; }
+.compact th, .compact td { padding: 4px 6px; }
+
 .live-strip .item .k { color: var(--muted); font-size: 11px; }
 .live-strip .item .v { font-size: 15px; font-weight: 600; }
 .stream { max-height: 420px; overflow-y: auto; }

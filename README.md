@@ -6,7 +6,7 @@
 
 M9 小浣熊适配器已完成：只读 `~/.office-raccoon/agent/sessions/**/session.jsonl`，按 `request/header` + `assistant/message` 还原每次请求，token 取服务端真实 `usage`（recorded），时序由 `step/start` 与流式片段推导（approx）；中断的 step 显式报告差额，半行写入下轮整文件重读去重。主界面与 CLI 报表经共用引擎自动多出“小浣熊”维度，界面零改动。
 
-M8 完整程序界面：`npm run desktop` 启动即开主窗口（总览 / 时间 / 编辑器 / 模型 / 时延 / 实时六视图），按时间 × 编辑器 × 模型 × 口径筛选，行点击下钻到请求级明细；实时页 SSE 秒级推送请求流。图表使用**本地内置**的 Apache ECharts（`desktop/renderer/vendor/echarts.min.js`，不走 CDN）；筛选条带自动刷新开关与 5 秒 / 30 秒 / 1 分钟 / 5 分钟间隔，默认勾选 5 秒。主界面与 CLI 共用 `src/report/engine.mjs` 报表引擎，serve 提供只读 `/api/report`、`/api/query`、`/api/dimensions`，界面数字与 `lens report` 同口径永不漂移。53 项单元测试与 M6（含 live 连接断言）/ M7 / M8 / M9 四套自动化验收全绿。剩可选的 M4 Codex（10-19 后已停更）。M6 悬浮框的透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 仍需手工验证（`npm run desktop`）。
+M8 完整程序界面：`npm run desktop` 启动即开主窗口（总览 / 时间 / 编辑器 / 模型 / 时延 / 实时六视图），按时间 × 编辑器 × 模型 × 口径筛选，行点击下钻到请求级明细；实时页 SSE 秒级推送请求流。总览页底部还有今日分时趋势与最近请求明细；图表使用**本地内置**的 Apache ECharts（`desktop/renderer/vendor/echarts.min.js`，不走 CDN）；筛选条带自动刷新开关与 5 秒 / 30 秒 / 1 分钟 / 5 分钟间隔，默认勾选 5 秒。主界面与 CLI 共用 `src/report/engine.mjs` 报表引擎，serve 提供只读 `/api/report`、`/api/query`、`/api/dimensions`，界面数字与 `lens report` 同口径永不漂移。53 项单元测试与 M6（含 live 连接断言）/ M7 / M8 / M9 四套自动化验收全绿。剩可选的 M4 Codex（10-19 后已停更）。M6 悬浮框的透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 仍需手工验证（`npm run desktop`）。
 
 ## 数据在哪、怎么备份
 
@@ -73,7 +73,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 - 采集小浣熊（只读会话 JSONL，真实 token + 近似时序）：`node src/cli.mjs ingest --source raccoon`
 - 采集 fixture（合成验收源）：`node src/cli.mjs ingest --source fixture`
 - 查询：`node src/cli.mjs query --range 7d --json`
-- 报表：`node src/cli.mjs report source --json`（kind 可选 daily/weekly/monthly/source/model/project/session/agent/reconcile/latency）
+- 报表：`node src/cli.mjs report source --json`（kind 可选 hourly/daily/weekly/monthly/source/model/project/session/agent/reconcile/latency）
 - 时延报表：`node src/cli.mjs report latency --json`（首字/速率/时长均值与 P50/P90、缓存命中率）
 - Markdown 报表：`node src/cli.mjs report daily --range 7d --format md`
 - 下钻明细：`node src/cli.mjs query --session <id> --rows --json`

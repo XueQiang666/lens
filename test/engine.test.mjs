@@ -151,3 +151,52 @@ test('engine buildReport rejects unknown kind', () => {
     cleanup();
   }
 });
+test('engine buildReport hourly buckets events by local hour and sums equal the day total', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = seedDb(dbPath, [
+      // 2026-11-18 is +08:00, so 02:00Z -> 10:00 local, 03:00Z -> 11:00 local.
+      { source: 'zcode', event_id: 'h1', ts_utc: '2026-11-18T01:00:00.000Z', input_tokens: 10, output_tokens: 1 },
+      { source: 'zcode', event_id: 'h2', ts_utc: '2026-11-18T01:30:00.000Z', input_tokens: 20, output_tokens: 2 },
+      { source: 'zcode', event_id: 'h3', ts_utc: '2026-11-18T02:15:00.000Z', input_tokens: 30, output_tokens: 3 },
+      // 15:05Z -> 23:05 on the same local day (16:05Z would roll to the next day).
+      { source: 'qoder', event_id: 'h4', ts_utc: '2026-11-18T15:05:00.000Z', input_tokens: 40, output_tokens: 4, token_quality: 'estimated' },
+    ]);
+    try {
+      // The local-day filter is what keeps hourly to a single day.
+      const report = buildReport(db, {
+        kind: 'hourly',
+        flags: { since: '2026-11-18', until: '2026-11-18' },
+        config: { timezone: TZ },
+      });
+      assert.equal(report.kind, 'hourly');
+      assert.equal(report.hourCount, 24, 'a day has 24 buckets even when empty');
+      assert.equal(report.rows.length, 24);
+      assert.deepEqual(report.rows.map((r) => r.hour), Array.from({ length: 24 }, (_, h) => h));
+
+      const by = (h) => report.rows.find((r) => r.hour === h);
+      assert.equal(by(9).requests, 2, '01:00Z+01:30Z -> 09:00 local');
+      assert.equal(by(9).input_tokens, 30);
+      assert.equal(by(10).requests, 1);
+      assert.equal(by(10).input_tokens, 30);
+      assert.equal(by(23).requests, 1, '15:05Z -> 23:05 local');
+      assert.equal(by(0).requests, 0, 'the next local day is outside this range');
+
+      const filled = report.rows.filter((r) => r.requests === 0);
+      assert.equal(filled.length, 21, 'empty buckets are zero-filled, not omitted');
+
+      // Caliber: daily aggregation of the same day must agree on totals.
+      const day = buildReport(db, { kind: 'daily', flags: { since: '2026-11-18', until: '2026-11-18' }, config: { timezone: TZ } });
+      const dayRequests = day.rows.reduce((a, r) => a + r.requests, 0);
+      const hourRequests = report.rows.reduce((a, r) => a + r.requests, 0);
+      assert.equal(hourRequests, dayRequests, 'hourly and daily must agree');
+      assert.equal(report.summary.totalRequests, dayRequests);
+      // Estimated requests are counted per bucket, not silently merged.
+      assert.equal(report.rows.reduce((a, r) => a + r.estimated_requests, 0), 1);
+    } finally {
+      closeDatabase(db);
+    }
+  } finally {
+    cleanup();
+  }
+});

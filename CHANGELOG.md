@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.14 — 2026-11-19
+
+总览页下半部补全：今日分时趋势 + 最近请求。
+
+- `src/report/engine.mjs` 新增 **`hourly`** 维度：单日 24 个桶、**零填充**（空时段也返回，不是省略），按事件的 UTC 小时在 `Intl` 里映射成报告时区本地小时（避免在 SQL 里做时区换算——非整小时偏移与夏令时会算错）；每桶给 requests / input / cache_read / output / reasoning / total / credits / estimated_requests；summary 沿用跨源不加总的纪律（`crossSourceTokenSum=null` + `estimatedRatio`）。CLI 与 Web API 自动可用（共用引擎）。
+- 总览页重排：原「今日实时」单行卡改为三块——**今日分时**柱状图（左，含“今日 N 次 · M 个活跃时段 · 峰值 HH 时”）、**今日实时**指标（右，纵向四项）、**最近请求**明细表（下，最近 12 条）。消除页面下半部大片留白。
+- 最近请求改为 **SQL 背书**（`/api/query?rows=1&limit=12`），不再只依赖进程内 ring buffer：serve 重启会清空 ring，此前表格会空；现在重启后仍能显示历史。SSE 推送时把新事件并入该列表前部。
+- 测试：`test/engine.test.mjs` 增 hourly 桶口径（本地小时映射、零填充 24 桶、与 daily 求和一致、估算请求分桶计数）；`test/dashboard.test.mjs` 增总览三块结构与 SQL 背书断言。全量 65 项单测绿；M7/M8 验收回归绿。
+
 ## 0.1.13 — 2026-11-19
 
 主界面图表升级为 ECharts，并加自动刷新。

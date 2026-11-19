@@ -113,6 +113,17 @@ export function buildQuery(db, { flags = {}, config }) {
   return { range, aggregate, rows };
 }
 
+
+// Local hour (0-23) for an instant in the reporting timezone. Intl handles
+// arbitrary offsets including half-hour ones; SQL strftime can only do UTC.
+function localHourOf(iso, timezone) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const formatter = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', hour12: false });
+  const value = Number(formatter.format(date));
+  return Number.isFinite(value) ? (value === 24 ? 0 : value) : null;
+}
+
 export function buildReport(db, { kind = 'source', flags = {}, config }) {
   const { clause, params, range } = buildFilters(flags, config);
 
@@ -209,6 +220,57 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
     }
     const rows = [...buckets.values()].sort((a, b) => a.period.localeCompare(b.period));
     return { kind, range, rows };
+  }
+
+  if (kind === 'hourly') {
+    // One local day, 24 buckets, zero-filled. Group by the UTC hour first (a
+    // cheap, exact SQL key) and then map each bucket to the local hour: doing
+    // the timezone math in SQL would break for non-whole-hour offsets and DST.
+    const events = db
+      .prepare(
+        `SELECT ts_utc, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens,
+                total_tokens, credits, token_quality
+         FROM usage_event ${clause}`,
+      )
+      .all(...params);
+    const buckets = Array.from({ length: 24 }, (_, hour) => ({
+      hour,
+      requests: 0,
+      input_tokens: 0,
+      cache_read_tokens: 0,
+      output_tokens: 0,
+      reasoning_tokens: 0,
+      total_tokens: 0,
+      credits: 0,
+      estimated_requests: 0,
+    }));
+    for (const event of events) {
+      const hour = localHourOf(event.ts_utc, config.timezone);
+      if (hour === null) continue;
+      const b = buckets[hour];
+      b.requests += 1;
+      b.input_tokens += event.input_tokens ?? 0;
+      b.cache_read_tokens += event.cache_read_tokens ?? 0;
+      b.output_tokens += event.output_tokens ?? 0;
+      b.reasoning_tokens += event.reasoning_tokens ?? 0;
+      b.total_tokens += event.total_tokens ?? 0;
+      b.credits += event.credits ?? 0;
+      if (event.token_quality === 'estimated') b.estimated_requests += 1;
+    }
+    const totalRequests = buckets.reduce((a, b) => a + b.requests, 0);
+    return {
+      kind,
+      range,
+      hourCount: 24,
+      rows: buckets,
+      summary: {
+        totalRequests,
+        estimatedRequests: buckets.reduce((a, b) => a + b.estimated_requests, 0),
+        estimatedRatio: ratio(buckets.reduce((a, b) => a + b.estimated_requests, 0), totalRequests),
+        crossSourceTokenSum: null,
+        note: '跨源 token 不直接加总；估算占比见 estimatedRatio',
+      },
+    };
   }
 
   const groupBy = {

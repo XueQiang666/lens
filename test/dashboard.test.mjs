@@ -102,3 +102,30 @@ test('charts render through the locally bundled ECharts build without remote loa
     assert.ok(html.includes(`id="${id}"`) || js.includes(`'${id}'`), `chart container ${id} must exist`);
   }
 });
+
+test('overview fills its lower half with an hourly chart and recent requests', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  // The old overview ended in dead space; these three blocks fill it.
+  for (const id of ['ov-hourly-chart', 'ov-live', 'ov-recent']) {
+    assert.ok(html.includes(`id="${id}"`), `overview must contain ${id}`);
+  }
+  assert.ok(js.includes("kind=hourly"), 'overview must use the hourly report');
+  assert.ok(js.includes('renderRecentRequests'), 'overview must render recent requests');
+  // Timeline buckets carry a readable hour label, zero-filled to 24.
+  assert.match(js, /padStart\(2, '0'\)/, 'hour labels are padded');
+  // Chart host hygiene: the hourly chart must go through the ECharts helper.
+  assert.ok(js.includes("renderBarChart($('ov-hourly-chart')"), 'hourly chart uses the shared ECharts renderer');
+  // Recent requests must not depend on the in-process ring buffer alone: a serve
+  // restart clears it, so the overview queries SQLite as the source of truth.
+  assert.match(js, /api\('\/api\/query\?rows=1&limit=12'\)/, 'recent requests come from a SQL query');
+  assert.ok(js.includes('state.recentFromDb'), 'overview keeps the SQL-backed recent list');
+});
+
+test('hourly report kind is documented and reachable from the CLI', () => {
+  const cli = readFileSync(join(desktopDir, '..', 'src', 'cli.mjs'), 'utf8');
+  assert.ok(/hourly/i.test(cli), 'CLI help must list the hourly report kind');
+  const engine = readFileSync(join(desktopDir, '..', 'src', 'report', 'engine.mjs'), 'utf8');
+  assert.ok(engine.includes("kind === 'hourly'"), 'engine implements hourly');
+  assert.match(engine, /hourCount: 24/, 'hourly always returns 24 buckets');
+});

@@ -319,11 +319,16 @@ async function loadDimensions() {
 
 async function renderOverview() {
   const q = filterQuery();
-  const [source, daily, latency, model] = await Promise.all([
+  const [source, daily, latency, model, hourly, recent] = await Promise.all([
     api(`/api/report?kind=source&${q}`),
     api(`/api/report?kind=daily&${q}&limit=1000`),
     api(`/api/report?kind=latency&${q}`),
     api(`/api/report?kind=model&${q}&limit=1000`),
+    // Today's shape independent of the range filter: "how is today going".
+    api('/api/report?kind=hourly&range=today'),
+    // Recent requests come from SQLite, not the in-process ring, so they
+    // survive a serve restart (the ring only holds events it has seen).
+    api('/api/query?rows=1&limit=12'),
   ]);
   state.lastReport = { source, daily };
   const totalReq = source.summary?.totalRequests ?? 0;
@@ -348,7 +353,37 @@ async function renderOverview() {
   $('ov-daily-sub').textContent = `${rangeLabel()} · ${dailyRows.length} 天`;
   renderBarChart($('ov-daily-chart'), dailyRows, { label: (r) => r.ts_local_day, value: (r) => r.requests, seriesName: '请求数' });
   renderHBarChart($('ov-source-chart'), source.rows, { label: (r) => r.source, value: (r) => r.requests });
+
+  const activeHours = hourly.rows.filter((r) => r.requests > 0).length;
+  const peak = hourly.rows.reduce((a, r) => (r.requests > (a?.requests ?? -1) ? r : a), null);
+  $('ov-hourly-sub').textContent = `今日 ${fmtInt(hourly.summary.totalRequests)} 次 · ${activeHours} 个活跃时段${peak ? ` · 峰值 ${String(peak.hour).padStart(2, '0')} 时` : ''}`;
+  renderBarChart($('ov-hourly-chart'), hourly.rows, {
+    label: (r) => `${String(r.hour).padStart(2, '0')}:00`,
+    value: (r) => r.requests,
+    seriesName: '请求数',
+  });
+
   await renderLiveStrip();
+  state.recentFromDb = recent.rows ?? [];
+  renderRecentRequests();
+}
+
+// Recent requests shown on the overview come from the same live buffer the
+// live view uses, so the two never disagree.
+function renderRecentRequests(extraRows = null) {
+  // Prefer rows queried from SQLite (survives serve restarts); fall back to the
+  // in-memory SSE stream when the query hasn't landed yet.
+  const rows = extraRows ?? state.recentFromDb ?? [];
+  table($('ov-recent'), [
+    { title: '时间', render: (r) => esc(fmtTime(r.ts_utc)) },
+    { title: '编辑器', render: (r) => esc(r.source) },
+    { title: '模型', render: (r) => `${esc(r.model_display || r.model_raw || '—')}${qualityTag(r.token_quality)}` },
+    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
+    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
+    { title: '首字', render: (r) => fmtMs(r.ttft_ms) },
+    { title: '时长', render: (r) => fmtMs(r.duration_ms) },
+    { title: '速率 t/s', render: (r) => fmtTps(r.output_tps) },
+  ], rows, { emptyText: '暂无新请求（有人发请求后会即时出现在这里）' });
 }
 
 async function renderLiveStrip() {
@@ -597,7 +632,12 @@ function connectStream() {
       const event = JSON.parse(msg.data);
       pushStream(event);
       if (state.view === 'live') renderStream();
-      if (state.view === 'overview') renderLiveStrip();
+      if (state.view === 'overview') {
+        renderLiveStrip();
+        // Keep the newest 12 for the overview table.
+        state.recentFromDb = [event, ...(state.recentFromDb ?? [])].slice(0, 12);
+        renderRecentRequests();
+      }
     } catch {
       // ignore malformed frames
     }

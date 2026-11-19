@@ -76,9 +76,19 @@
               <div id="ov-source-chart" class="chart"></div>
             </div>
           </div>
+          <div class="panel-row">
+            <div class="panel grow">
+              <div class="panel-title">今日分时 <span class="panel-sub" id="ov-hourly-sub"></span></div>
+              <div id="ov-hourly-chart" class="chart"></div>
+            </div>
+            <div class="panel side-panel">
+              <div class="panel-title">今日实时 <span class="panel-sub" id="ov-live-sub"></span></div>
+              <div id="ov-live" class="live-strip"></div>
+            </div>
+          </div>
           <div class="panel">
-            <div class="panel-title">今日实时 <span class="panel-sub" id="ov-live-sub"></span></div>
-            <div id="ov-live" class="live-strip"></div>
+            <div class="panel-title">最近请求 <span class="panel-sub">来自实时流，条目随推送更新</span></div>
+            <div id="ov-recent" class="table-wrap compact"></div>
           </div>
         </section>
         <section id="view-time" class="view hidden">

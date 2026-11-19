@@ -360,7 +360,7 @@ Commands:
   init                         create or migrate the local database
   ingest [--source id]         run enabled adapters and write events
   query [filters]              aggregate usage events
-  report <kind>                grouped report (daily|weekly|monthly|source|model|project|session|agent|reconcile|latency)
+  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|reconcile|latency)
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
