@@ -84,8 +84,9 @@ export function createQoderAdapter({ id, provider }) {
       try {
         const stat = await fs.stat(projectsDir);
         if (!stat.isDirectory()) return { available: false, reason: 'projectsDir is not a directory', files: [] };
-      } catch {
-        return { available: false, reason: 'projectsDir not found', files: [] };
+      } catch (err) {
+        const reason = err?.code === 'ENOENT' ? 'projectsDir not found' : 'projectsDir not readable';
+        return { available: false, reason, files: [] };
       }
       const files = await scanSessionFiles(projectsDir);
       return { available: true, projectsDir, files };
@@ -129,7 +130,7 @@ export function createQoderAdapter({ id, provider }) {
 
       let calibration = factorsFromSums(sums);
       const factorsChanged = factorSignature(calibration) !== factorSignature(prevCalibration);
-      const rebuild = rotatedFiles.length > 0 || factorsChanged || staleParser;
+      const rebuild = files.length > 0 && (rotatedFiles.length > 0 || factorsChanged || staleParser);
 
       if (rebuild) {
         nextFiles = {};
@@ -143,6 +144,11 @@ export function createQoderAdapter({ id, provider }) {
           nextFiles[file.relPath] = { offset: parsed.state.offset, size: file.size, mtimeMs: file.mtimeMs, state: parsed.state };
         }
         calibration = factorsFromSums(sums);
+      }
+
+      // Vanished files keep frozen cursor state so reappearance never double-counts calibration sums.
+      for (const [relPath, prev] of Object.entries(prevFiles)) {
+        if (!(relPath in nextFiles)) nextFiles[relPath] = { ...prev };
       }
 
       const events = records.map((rec) => {

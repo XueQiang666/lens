@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, truncateSync, statSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, truncateSync, statSync, rmSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
@@ -503,6 +503,72 @@ test('ingest against an empty dir succeeds with zero rows and no error', () => {
     assert.equal(run.error, null);
     assert.equal(run.rowsNew, 0);
     assert.equal(run.rowsRemoved, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('vanished then restored file does not double calibration sums', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir, full } = setupProjects(dir);
+    const cfg = { projectsDir };
+    const first = await qoderAdapter.readIncremental({}, cfg, await qoderAdapter.discover(cfg));
+    // force a recorded sample so sums are non-empty: append a real-usage tail
+    writeFileSync(full, jsonl([
+      { type: 'user', promptId: 'p9', timestamp: '2026-11-18T12:00:00.000Z', message: { content: 'x'.repeat(8000) } },
+      { type: 'assistant', uuid: 'r1', parentUuid: null, timestamp: '2026-11-18T12:00:02.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: 'y'.repeat(2000) }], usage: { input_tokens: 5000, output_tokens: 1500 }, stop_reason: 'stop' } },
+    ]), { flag: 'a' });
+    const second = await qoderAdapter.readIncremental(first.cursor, cfg, await qoderAdapter.discover(cfg));
+    const sumsBefore = JSON.stringify(second.cursor.sums);
+    const backup = readFileSync(full);
+    rmSync(full);
+    const empty = await qoderAdapter.readIncremental(second.cursor, cfg, await qoderAdapter.discover(cfg));
+    assert.equal(empty.rebuild, false);
+    assert.equal(empty.events.length, 0);
+    assert.ok(empty.cursor.files[REL], 'vanished file keeps frozen cursor entry');
+    assert.equal(JSON.stringify(empty.cursor.sums), sumsBefore, 'sums retained on empty scan');
+    writeFileSync(full, backup);
+    const back = await qoderAdapter.readIncremental(empty.cursor, cfg, await qoderAdapter.discover(cfg));
+    assert.equal(back.events.length, 0, 'identical restored file is skipped, not re-parsed');
+    assert.equal(JSON.stringify(back.cursor.sums), sumsBefore, 'no double-counted calibration samples');
+  } finally {
+    cleanup();
+  }
+});
+
+test('discover reports distinct reasons for missing, unreadable-kind and file paths', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const missing = await qoderAdapter.discover({ projectsDir: join(dir, 'nope') });
+    assert.equal(missing.available, false);
+    assert.equal(missing.reason, 'projectsDir not found');
+    const filePath = join(dir, 'afile');
+    writeFileSync(filePath, 'x', 'utf8');
+    const notDir = await qoderAdapter.discover({ projectsDir: filePath });
+    assert.equal(notDir.available, false);
+    assert.equal(notDir.reason, 'projectsDir is not a directory');
+    const noCfg = await qoderAdapter.discover({});
+    assert.equal(noCfg.reason, 'projectsDir not configured');
+  } finally {
+    cleanup();
+  }
+});
+
+test('stale parser with empty scan does not wipe calibration state', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir, full } = setupProjects(dir);
+    const cfg = { projectsDir };
+    const first = await qoderAdapter.readIncremental({}, cfg, await qoderAdapter.discover(cfg));
+    rmSync(full);
+    const stale = { ...first.cursor };
+    delete stale.parserVersion;
+    const run = await qoderAdapter.readIncremental(stale, cfg, await qoderAdapter.discover(cfg));
+    assert.equal(run.rebuild, false);
+    assert.deepEqual(run.cursor.sums, first.cursor.sums);
+    assert.deepEqual(run.cursor.calibration, first.cursor.calibration);
+    assert.equal(run.cursor.parserVersion, 2);
   } finally {
     cleanup();
   }
