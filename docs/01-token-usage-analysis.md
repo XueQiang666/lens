@@ -47,8 +47,8 @@
 | WorkBuddy（国内版） | `~/.workbuddy/logs/<日期>/*.log` | 81 个日志文件；请求指标 1,340 条（11-19 复测，11-17 起有埋点） | 日志目录 2026-11-17 至 11-19 | 精确（prompt / completion / total） | 精确（`ttft_ms`、`total_cost_ms`、分片间隔） | 日志 tail，最容易 |
 | WorkBuddy（国际版） | `~/.workbuddy-ai/logs/<日期>/*.log` | 227 个日志文件；请求指标 7 条（11-19 复测，11-15 起有埋点） | 日志目录 2026-10-18 至 11-19 | 精确（同上） | 精确（同上） | 日志 tail |
 | ZCode | `~/.zcode/cli/db/db.sqlite` 的 `model_usage` | 5,871 条请求；23 个会话；8 个项目；DB 1.45 GB | 2026-11-11 至 11-18 | 精确（含 reasoning / cache） | 精确（`time_to_first_token_ms`、`duration_ms`） | SQLite 轮询 |
-| Qoder CN | `~/.qoder-cn/projects/**/*.jsonl` | 192 个索引文件；177 个会话；36,675 条请求；约 500 MB | 2026-09-18 至 11-18 | 估算（真实字段恒 0） | 近似（消息时间差） | JSONL tail |
-| Qoder Desktop | `~/.qoder/projects/**/*.jsonl` | 当前编辑器；1.1.86 起无 usage | 2026-11-19 起采 | 估算（无真实字段） | 近似（消息时间差） | JSONL tail，同 qoder 管线 |
+| Qoder CN | `~/.qoder-cn/projects/**/*.jsonl` | 192 个索引文件；177 个会话；36,675 条请求；约 500 MB（11-19 重建后 39,528 条） | 2026-09-18 起；11-18 至 11-19 曾断流，已恢复（见 §3.4 订正） | 估算（真实字段恒 0） | 近似（消息时间差） | JSONL tail |
+| Qoder Desktop | `~/.qoder/projects/**/*.jsonl` | 当前编辑器；1.1.86 起无 usage | 2026-11-19 起采 | 估算（真实 token 恒 0；旧格式会话含真实 credits） | 近似（消息时间差） | JSONL tail，同 qoder 管线 |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` 与 `archived_sessions` | 23 个文件；15 个会话；547 条请求 | 2026-09-04 至 10-19 | 精确 | 近似（事件时间差） | JSONL tail，可选 |
 | Trae | `%APPDATA%\Trae CN\ModularData\ai-agent\database.db` | 915 MB，非 SQLite 格式 | — | 不可得 | 不可得 | 不可采 |
 | Qoder CLI | `~/.qoder-cli/ai-stats/` | 8 个项目、若干快照 | 2026-09 起 | 无（代码行归因） | 无 | 本阶段不采 |
@@ -93,7 +93,7 @@
 
 - 会话文件在 `~/.qoder-cn/projects` 下，一个项目一个目录，一个会话一个 jsonl，追加写。
 - 一次模型请求会拆成 thinking、text、tool_use 多个 assistant 片段，只有链尾带 `message.usage`；需要按 `parentUuid` 合并。
-- 当前版本 `input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens` 恒为 0；`credits`、`original_credits`、`context_usage_ratio` 是真实值。
+- 旧版本（≤1.1.79）`input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens` 恒为 0；`credits`、`original_credits`、`context_usage_ratio` 是真实值。1.1.86 起整个 `message.usage` 不再落盘（见上方订正）。
 - token 靠上下文估算：ASCII 约 4 字符/token、CJK 约 1.6 字符/token；估算不含系统提示与工具定义，天然偏低。
 - 现有索引里有 69 条历史请求带真实 token，`token-panel` 用它们按模型学习校准因子；目前只有 `group/auto-deepseek-v4-1-flash` 有因子：输入 1.662、输出 1.233。
 - 实测：36,675 条请求、177 个会话、9 个项目；估算输入 29,063,805,429（约 290.6 亿）、估算输出 21,760,503（约 2,176 万）、credits 25,201.6。
