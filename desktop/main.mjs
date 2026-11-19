@@ -29,9 +29,12 @@ function createWindow() {
     focusable: false,
     show: false,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.mjs'),
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      // Trusted local-only window: renderer (file://) calls the 127.0.0.1 collector.
+      // Relax same-origin here so the server can stay CORS-tight (external sites cannot read it).
+      webSecurity: false,
     },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
@@ -56,7 +59,7 @@ function createSettingsWindow() {
     resizable: false,
     focusable: true,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.mjs'),
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },

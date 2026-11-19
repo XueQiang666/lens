@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.9 — 2026-11-19
+
+修复 M6 悬浮框无法连接采集器的硬伤（把项目跑起来时暴露）。
+
+- `desktop/preload.mjs` → `desktop/preload.cjs`：preload 改 CommonJS（`require('electron')`）。原 ESM `.mjs` 在 Electron 沙箱渲染端按 CommonJS 加载，`import` 报 SyntaxError，`window.lens` 未暴露，renderer 取 `getPort` 抛 TypeError，SSE 从不连接——悬浮框此前从未真正显示数据。
+- `desktop/main.mjs`：两处 preload 路径指向 `.cjs`；主窗口 webPreferences 加 `webSecurity:false`，让 file:// 渲染端跨源连 127.0.0.1 采集器；服务端保持无 CORS 头（外部网站读不到本机用量，比开 `ACAO:*` 更保隐私）。
+- 验证：修复后 SSE clients:1、渲染端日志无 preload/getPort 错、32 单测仍绿；真实库采集 43,774 条，serve + 悬浮框实时显示今日用量。
+- 待办（已登记）：verify:m6 补 live 连接断言防回归；`webSecurity:false` → 主进程 IPC 桥接硬化（去 dev 安全警告）。
+
 ## 0.1.8 — 2026-11-19
 
 M7 事后多维查询与报表。
