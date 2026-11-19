@@ -5,6 +5,7 @@
 import { homedir } from 'node:os';
 
 import { getAdapter, listAdapters } from '../adapters/index.mjs';
+import { recentIngestRuns } from '../store/state.mjs';
 
 const PATH_KEYS = ['logsDir', 'dbPath', 'projectsDir', 'sessionsDir', 'indexPath', 'archivedDir'];
 
@@ -27,14 +28,21 @@ function statusOf({ enabled, state }) {
   return 'idle';
 }
 
+function mapRun(run) {
+  return {
+    startedAt: run.started_at,
+    finishedAt: run.finished_at,
+    filesScanned: run.files_scanned,
+    bytesRead: run.bytes_read,
+    rowsNew: run.rows_new,
+    rowsDup: run.rows_dup,
+    rowsBad: run.rows_bad,
+    error: run.error,
+  };
+}
+
 export function buildCollectors(db, { config, collector = null }) {
   const states = new Map(db.prepare('SELECT * FROM source_state').all().map((row) => [row.source, row]));
-  const runs = new Map(
-    db
-      .prepare('SELECT * FROM ingest_run WHERE id IN (SELECT MAX(id) FROM ingest_run GROUP BY source)')
-      .all()
-      .map((row) => [row.source, row]),
-  );
   const stats = new Map(
     db
       .prepare(
@@ -52,7 +60,7 @@ export function buildCollectors(db, { config, collector = null }) {
     const cfg = config?.sources?.[id] ?? {};
     const enabled = cfg.enabled === true;
     const state = states.get(id) ?? null;
-    const run = runs.get(id) ?? null;
+    const runs = recentIngestRuns(db, { limit: 5, source: id }).map(mapRun);
     const stat = stats.get(id) ?? null;
     const pathKey = PATH_KEYS.find((key) => typeof cfg[key] === 'string' && cfg[key] !== '') ?? null;
     return {
@@ -64,18 +72,8 @@ export function buildCollectors(db, { config, collector = null }) {
       lastOkAt: state?.last_ok_at ?? null,
       lastError: state?.last_error ?? null,
       updatedAt: state?.updated_at ?? null,
-      lastRun: run
-        ? {
-            startedAt: run.started_at,
-            finishedAt: run.finished_at,
-            filesScanned: run.files_scanned,
-            bytesRead: run.bytes_read,
-            rowsNew: run.rows_new,
-            rowsDup: run.rows_dup,
-            rowsBad: run.rows_bad,
-            error: run.error,
-          }
-        : null,
+      lastRun: runs[0] ?? null,
+      recentRuns: runs,
       requests: stat?.requests ?? 0,
       totalTokens: stat?.total_tokens ?? 0,
       lastEventAt: stat?.last_ts ?? null,

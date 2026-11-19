@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -44,17 +44,45 @@ export function defaultConfig() {
   };
 }
 
+function configCandidates(explicitPath) {
+  const home = expand(process.env.LENS_HOME || '~/.lens');
+  return [explicitPath, process.env.LENS_CONFIG, join(process.cwd(), 'lens.config.json'), join(home, 'lens.config.json')]
+    .filter(Boolean)
+    .map(expand);
+}
+
+// First existing candidate wins; with none present an explicit path is honored
+// as the write target, otherwise the user-level file under the data home.
+export function resolveConfigPath(explicitPath) {
+  const candidates = configCandidates(explicitPath);
+  const existing = candidates.find((candidate) => existsSync(candidate));
+  if (existing) return existing;
+  return explicitPath ? expand(explicitPath) : candidates[candidates.length - 1];
+}
+
 export function loadConfig(explicitPath) {
   const base = defaultConfig();
-  const candidates = [explicitPath, process.env.LENS_CONFIG, join(process.cwd(), 'lens.config.json')].filter(Boolean);
-
-  for (const candidate of candidates) {
-    const file = expand(candidate);
+  for (const file of configCandidates(explicitPath)) {
     if (!existsSync(file)) continue;
     const user = JSON.parse(readFileSync(file, 'utf8'));
     return mergeConfig(base, user);
   }
   return base;
+}
+
+// Runtime source toggles persist as a minimal override file so a restart keeps
+// the user's choice; the atomic rename avoids a half-written config.
+export function saveSourceEnabled(explicitPath, source, enabled) {
+  const path = resolveConfigPath(explicitPath);
+  const user = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  const sources = { ...(user.sources ?? {}) };
+  sources[source] = { ...(sources[source] ?? {}), enabled };
+  user.sources = sources;
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = join(dirname(path), `.lens.config.tmp-${process.pid}`);
+  writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, 'utf8');
+  renameSync(tmp, path);
+  return path;
 }
 
 function mergeConfig(base, override) {

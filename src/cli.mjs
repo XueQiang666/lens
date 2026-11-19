@@ -322,7 +322,7 @@ async function commandServe(flags) {
     activeIntervalMs: Number(flagString(flags, 'interval') ?? 1000),
     idleIntervalMs: Number(flagString(flags, 'idle-interval') ?? 5000),
   });
-  server = createRealtimeServer({ dbPath, config, ring, port, collector });
+  server = createRealtimeServer({ dbPath, config, ring, port, collector, configPath: flagString(flags, 'config') });
   const actualPort = await server.listen();
   collector.start();
   output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/api/report', '/api/query', '/api/dimensions', '/api/collectors'] }, flags);

@@ -51,6 +51,26 @@ function fmtTps(n) {
   return `${Number(n).toFixed(1)}`;
 }
 
+function fmtBytes(n) {
+  const num = Number(n) || 0;
+  if (num >= 1048576) return `${(num / 1048576).toFixed(1)}MB`;
+  if (num >= 1024) return `${(num / 1024).toFixed(1)}KB`;
+  return `${Math.round(num)}B`;
+}
+
+function fmtAgo(iso) {
+  if (!iso) return '从未';
+  const ms = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(ms)) return '—';
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}秒前`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}分钟前`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}小时前`;
+  return `${Math.floor(h / 24)}天前`;
+}
+
 function pct(n) {
   if (n === null || n === undefined) return '—';
   return `${(Number(n) * 100).toFixed(1)}%`;
@@ -1035,6 +1055,125 @@ async function renderCaliber() {
   state.viewSummary = `${fmtInt(perSource.length)} 个来源 · 真实 ${pct(totalReq ? recorded / totalReq : null)}`;
 }
 
+// ---------- collectors management view ----------
+
+const COL_STATE = {
+  ok: ['正常', 'rec'],
+  error: ['错误', 'bad'],
+  unavailable: ['不可用', 'approx'],
+  idle: ['待采集', 'est'],
+  disabled: ['已停用', 'off'],
+};
+let collectorsCache = new Map();
+
+function collectorRow(c, live) {
+  const el = document.createElement('div');
+  const status = COL_STATE[c.status] ? c.status : 'idle';
+  const stateText = COL_STATE[status][0];
+  const stateCls = COL_STATE[status][1];
+  const name = esc(c.id);
+  const label = esc(c.label || c.id);
+  const path = c.path ? esc(c.path) : '未配置路径';
+  const enabled = c.enabled === true;
+  const lastOk = fmtAgo(c.lastOkAt);
+  const run = c.lastRun;
+  const rowsNew = Number(run?.rowsNew) || 0;
+  const rowsDup = Number(run?.rowsDup) || 0;
+  const rowsBad = Number(run?.rowsBad) || 0;
+  const files = Number(run?.filesScanned) || 0;
+  const bytes = fmtBytes(run?.bytesRead);
+  const requests = fmtInt(c.requests);
+  const tokens = fmtTokens(c.totalTokens);
+  const est = c.estimated ? ' <span class="tag est">估</span>' : '';
+  const lastEvent = c.lastEventAt ? fmtTime(c.lastEventAt) : '—';
+  const err = c.lastError ? `<div class="col-err">${esc(c.lastError)}</div>` : '';
+  const runLine = run
+    ? `${esc(lastOk)} · 新 ${fmtInt(rowsNew)} / 重 ${fmtInt(rowsDup)} / 坏 ${fmtInt(rowsBad)} · ${fmtInt(files)} 文件 · ${bytes}`
+    : `${esc(lastOk)} · 尚未运行`;
+  const pulse = enabled && live ? ' live' : '';
+  const switchTitle = enabled ? '停用该采集器（数据与游标保留）' : '启用该采集器（下一轮从游标继续）';
+  el.className = `mgr-card ${status}${enabled ? '' : ' off'}`;
+  el.innerHTML =
+    '<div class="mgr-top">' +
+      `<span class="mgr-dot${pulse}" aria-hidden="true"></span>` +
+      `<span class="mgr-name">${name}</span>` +
+      `<span class="mgr-label">${label}</span>` +
+      `<span class="tag ${stateCls}">${esc(stateText)}</span>` +
+      `<button class="switch${enabled ? ' on' : ''}" role="switch" aria-checked="${enabled}" data-source="${name}" title="${esc(switchTitle)}"><span class="knob"></span></button>` +
+    '</div>' +
+    `<div class="mgr-path" title="${path}">${path}</div>` +
+    `<div class="mgr-meta"><span>${runLine}</span><span class="mgr-num">${requests} 条 · ${tokens}${est}</span></div>` +
+    `<div class="mgr-meta sub"><span>末次事件 ${esc(lastEvent)}</span><button class="ghost-btn mgr-expand" data-source="${name}">最近运行 ▾</button></div>` +
+    err +
+    `<div class="mgr-runs table-wrap compact hidden" data-runs="${name}"></div>`;
+  return el;
+}
+
+async function renderCollectors() {
+  const data = await api('/api/collectors');
+  const list = data.collectors ?? [];
+  const sum = data.summary ?? {};
+  const live = sum.collector?.ticking === true;
+  const ticks = Number(sum.collector?.ticks) || 0;
+  const lastTickAt = sum.collector?.lastTickAt ?? null;
+  const enabled = Number(sum.enabled) || 0;
+  const total = Number(sum.total) || 0;
+  const ok = Number(sum.ok) || 0;
+  const errors = Number(sum.error) || 0;
+  const unavailable = Number(sum.unavailable) || 0;
+  const idle = Number(sum.idle) || 0;
+  const requests = Number(sum.requests) || 0;
+  const poll = live ? '采集中' : `上轮 ${fmtAgo(lastTickAt)}`;
+  renderCards($('col-cards'), [
+    { k: '启用采集器', raw: enabled, fmt: fmtInt, s: `共 ${fmtInt(total)} 个注册适配器` },
+    { k: '正常', raw: ok, fmt: fmtInt, s: '最近一轮成功' },
+    { k: '异常', raw: errors + unavailable, fmt: fmtInt, s: `${fmtInt(errors)} 错误 · ${fmtInt(unavailable)} 不可用` },
+    { k: '待采集', raw: idle, fmt: fmtInt, s: '启用但尚未成功过' },
+    { k: '在库请求', raw: requests, fmt: fmtInt, s: '全部来源累计' },
+    { k: '采集轮次', raw: ticks, fmt: fmtInt, s: poll },
+  ]);
+  collectorsCache = new Map(list.map((c) => [c.id, c.recentRuns ?? []]));
+  const grid = $('col-grid');
+  grid.replaceChildren();
+  for (const c of list) grid.appendChild(collectorRow(c, live));
+  if (!list.length) grid.innerHTML = '<div class="empty">没有注册适配器</div>';
+  state.viewSummary = `${fmtInt(total)} 个采集器 · ${fmtInt(enabled)} 启用 · ${fmtInt(ok)} 正常`;
+}
+
+async function toggleCollector(sw) {
+  const source = sw.dataset.source;
+  const enabled = sw.getAttribute('aria-checked') !== 'true';
+  sw.disabled = true;
+  try {
+    const res = await fetch(`${base}/api/collectors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source, enabled }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    await refreshView();
+  } catch (err) {
+    sw.disabled = false;
+    $('filter-note').textContent = `切换失败：${err.message}（${source}）`;
+  }
+}
+
+function toggleRuns(btn) {
+  const host = btn.closest('.mgr-card').querySelector('.mgr-runs');
+  const open = !host.classList.toggle('hidden');
+  btn.textContent = open ? '最近运行 ▴' : '最近运行 ▾';
+  if (!open) return;
+  table(host, [
+    { title: '开始', render: (r) => esc(fmtTime(r.startedAt)) },
+    { title: '文件', render: (r) => fmtInt(r.filesScanned) },
+    { title: '读取', render: (r) => fmtBytes(r.bytesRead) },
+    { title: '新增', render: (r) => fmtInt(r.rowsNew) },
+    { title: '重复', render: (r) => fmtInt(r.rowsDup) },
+    { title: '坏行', render: (r) => fmtInt(r.rowsBad) },
+    { title: '结果', render: (r) => (r.error ? `<span class="cal-err">${esc(r.error)}</span>` : '<span class="tag rec">ok</span>') },
+  ], collectorsCache.get(btn.dataset.source) ?? [], { emptyText: '还没有运行记录' });
+}
+
 // ---------- live view ----------
 
 async function renderLive() {
@@ -1138,13 +1277,14 @@ function syncNav() {
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === state.view);
   });
+  $('open-collectors').classList.toggle('active', state.view === 'collectors');
   let shown = null;
   document.querySelectorAll('.view').forEach((sec) => {
     const show = sec.id === `view-${state.view}`;
     sec.classList.toggle('hidden', !show);
     if (show) shown = sec;
   });
-  $('filterbar').classList.toggle('hidden', state.view === 'live');
+  $('filterbar').classList.toggle('hidden', state.view === 'live' || state.view === 'collectors');
   // Entrance choreography plays on view switches only (not on data refresh):
   // restart the animation even when the section was already visible, then drop
   // the class so cards rebuilt by auto-refresh don't replay the stagger.
@@ -1172,6 +1312,7 @@ const RENDERERS = {
   composition: renderComposition,
   latency: renderLatency,
   caliber: renderCaliber,
+  collectors: renderCollectors,
   live: renderLive,
 };
 
@@ -1188,6 +1329,8 @@ async function refreshView() {
     if (view !== 'live') setConn(true);
     if (view === 'live') {
       $('filter-note').textContent = '';
+    } else if (view === 'collectors') {
+      $('filter-note').textContent = state.viewSummary;
     } else {
       const base = `当前筛选：${rangeLabel()}${state.filters.source ? ` · ${srcLabel(state.filters.source)}` : ''}${state.filters.model ? ` · ${state.filters.model}` : ''}`;
       // Renderers may contribute a one-line summary (counts for the active view).
@@ -1319,6 +1462,17 @@ async function main() {
   });
   $('open-settings').addEventListener('click', () => window.lens?.openSettings?.());
   $('open-float').addEventListener('click', () => window.lens?.openDashboard?.('float'));
+  $('open-collectors').addEventListener('click', () => {
+    state.view = 'collectors';
+    syncNav();
+    refreshView();
+  });
+  $('col-grid').addEventListener('click', (e) => {
+    const sw = e.target.closest('.switch');
+    if (sw) return toggleCollector(sw);
+    const ex = e.target.closest('.mgr-expand');
+    if (ex) toggleRuns(ex);
+  });
   await loadDimensions();
   readFilters();
   syncNav();
