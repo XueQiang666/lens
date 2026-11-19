@@ -17,6 +17,8 @@ const state = {
   streamKeys: new Set(),
   refreshTimer: null,
   autoRefresh: { enabled: true, intervalMs: 5000 },
+  viewSummary: '',
+  recentFromDb: [],
 };
 
 function esc(value) {
@@ -472,6 +474,54 @@ async function renderModel() {
   });
 }
 
+async function renderProject() {
+  const data = await api(`/api/report?kind=project&${filterQuery()}&limit=100`);
+  table($('project-table'), [
+    { title: '项目', render: (r) => `${esc(r.display_name)}${r.unassigned ? '<span class="tag approx">未归属</span>' : ''}` },
+    { title: '请求数', render: (r) => fmtInt(r.requests) },
+    { title: '来源数', render: (r) => fmtInt(r.sources) },
+    { title: '会话数', render: (r) => fmtInt(r.sessions) },
+    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
+    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
+    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
+    { title: '最近活动', render: (r) => esc(fmtTime(r.last_ts)) },
+  ], data.rows, {
+    onRowClick: (r) => (r.unassigned
+      ? null
+      : openDrill({ project: r.project_key }, '项目 ' + r.display_name + ' · 请求明细')),
+  });
+  renderStackedChart($('project-chart'), data.rows.filter((r) => !r.unassigned).slice(0, 12), {
+    label: (r) => r.display_name,
+    a: (r) => r.input_tokens,
+    b: (r) => r.output_tokens,
+  });
+  state.viewSummary = `${fmtInt(data.summary.projects)} 个项目 · 未归属 ${fmtInt(data.summary.unassignedRequests)} 次请求`;
+}
+
+async function renderSession() {
+  const data = await api(`/api/report?kind=session&${filterQuery()}&limit=100`);
+  table($('session-table'), [
+    { title: '会话', render: (r) => `${esc(r.label)}<span class="panel-sub"> ${esc(String(r.session_id).slice(0, 10))}…</span>` },
+    { title: '编辑器', render: (r) => esc(r.source) },
+    { title: '请求数', render: (r) => fmtInt(r.requests) },
+    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
+    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
+    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
+    { title: '开始', render: (r) => esc(fmtTime(r.first_ts)) },
+    { title: '跨度', render: (r) => fmtMs(r.duration_ms) },
+  ], data.rows, {
+    onRowClick: (r) => openDrill({ session: r.session_id, source: r.source }, '会话 ' + r.label + ' · 请求明细'),
+  });
+  renderStackedChart($('session-chart'), data.rows.slice(0, 12), {
+    label: (r) => String(r.label),
+    a: (r) => r.input_tokens,
+    b: (r) => r.output_tokens,
+  });
+  state.viewSummary = `${fmtInt(data.summary.sessions)} 个会话 · ${fmtInt(data.summary.totalRequests)} 次请求`;
+}
+
 async function renderLatency() {
   const data = await api(`/api/report?kind=latency&${filterQuery()}`);
   table($('latency-table'), [
@@ -548,8 +598,8 @@ function renderStream() {
 
 // ---------- drill-down ----------
 
-async function openDrill(extra, title) {
-  state.drill = { extra, title };
+async function openDrill(extra, title, from = null) {
+  state.drill = { extra, title, from: from ?? state.view };
   state.view = 'drill';
   syncNav();
   const data = await api(`/api/query?${filterQuery(extra)}&rows=1&limit=200`);
@@ -596,6 +646,8 @@ const RENDERERS = {
   time: renderTime,
   source: renderSource,
   model: renderModel,
+  project: renderProject,
+  session: renderSession,
   latency: renderLatency,
   live: renderLive,
 };
@@ -603,10 +655,17 @@ const RENDERERS = {
 async function refreshView() {
   const fn = RENDERERS[state.view];
   if (!fn) return;
+  state.viewSummary = '';
   try {
     await fn();
     if (state.view !== 'live') setConn(true);
-    $('filter-note').textContent = state.view === 'live' ? '' : `当前筛选：${rangeLabel()}${state.filters.source ? ` · ${state.filters.source}` : ''}${state.filters.model ? ` · ${state.filters.model}` : ''}`;
+    if (state.view === 'live') {
+      $('filter-note').textContent = '';
+    } else {
+      const base = `当前筛选：${rangeLabel()}${state.filters.source ? ` · ${state.filters.source}` : ''}${state.filters.model ? ` · ${state.filters.model}` : ''}`;
+      // Renderers may contribute a one-line summary (counts for the active view).
+      $('filter-note').textContent = state.viewSummary ? `${base} · ${state.viewSummary}` : base;
+    }
   } catch (err) {
     setConn(false);
     $('filter-note').textContent = `加载失败：${err.message}（请确认 serve 已启动）`;
@@ -685,7 +744,7 @@ async function main() {
   $('f-range').addEventListener('change', () => { readFilters(); });
   $('f-apply').addEventListener('click', () => { readFilters(); refreshView(); });
   $('drill-back').addEventListener('click', () => {
-    state.view = state.drill?.extra?.model ? 'model' : 'source';
+    state.view = state.drill?.from ?? 'source';
     state.drill = null;
     syncNav();
     refreshView();

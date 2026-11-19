@@ -124,6 +124,36 @@ function localHourOf(iso, timezone) {
   return Number.isFinite(value) ? (value === 24 ? 0 : value) : null;
 }
 
+
+// Each adapter derives its own project key: qoder "D--workspace-x", raccoon
+// "d--workspace-x" (lowercased drive), zcode "proj_d-workspace-x" (prefixed),
+// workbuddy sometimes a log-folder date. They all mean the same repo, so the
+// report normalizes before grouping instead of showing four phantom projects.
+export function normalizeProjectKey(key, projectPath = null) {
+  // Always normalize the key itself: sources that carry a path may have a key
+  // in a different style, and sources without a path (qoder) only have a key.
+  // The path is used only when there is no key at all.
+  let text = key ? String(key).trim() : '';
+  if (text === '') {
+    if (!projectPath) return null;
+    text = String(projectPath);
+  }
+  // zcode prefixes rows with "proj_" (not part of any real path).
+  text = text.replace(/^proj_/i, '');
+  const normalized = text
+    .replace(/[\/:]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+  if (normalized === '') return null;
+  // Workbuddy names some log folders like "2026-11-18-21-16-59"; that is a
+  // timestamp, not a project. Check AFTER separator normalization, because the
+  // raw form uses a different separator shape.
+  // Shapes seen in the wild: 2026-11-18, 2026-11-18-21, 2026-11-18-21-16-59.
+  if (/^\d{4}-\d{2}-\d{2}(-\d{2}){0,3}$/.test(normalized)) return null;
+  return normalized;
+}
+
 export function buildReport(db, { kind = 'source', flags = {}, config }) {
   const { clause, params, range } = buildFilters(flags, config);
 
@@ -267,6 +297,197 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
         totalRequests,
         estimatedRequests: buckets.reduce((a, b) => a + b.estimated_requests, 0),
         estimatedRatio: ratio(buckets.reduce((a, b) => a + b.estimated_requests, 0), totalRequests),
+        crossSourceTokenSum: null,
+        note: '跨源 token 不直接加总；估算占比见 estimatedRatio',
+      },
+    };
+  }
+
+  if (kind === 'session') {
+    // Sessions are the unit people actually reason about ("which conversation
+    // cost that much"), so the report adds a readable label, the activity
+    // window and a drill-down key on top of the plain aggregation.
+    const rows = db
+      .prepare(
+        `SELECT source, session_id,
+                COUNT(*) AS requests,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(credits), 0) AS credits,
+                MIN(ts_utc) AS first_ts,
+                MAX(ts_utc) AS last_ts,
+                COUNT(DISTINCT project_key) AS project_count,
+                MAX(project_key) AS project_key,
+                SUM(CASE WHEN token_quality = 'estimated' THEN 1 ELSE 0 END) AS estimated_requests
+         FROM usage_event ${clause}
+         GROUP BY source, session_id
+         ORDER BY total_tokens DESC
+         LIMIT ?`,
+      )
+      .all(...params, Number(flagString(flags, 'limit') ?? 50));
+    const meta = db
+      .prepare('SELECT source, session_id, title, project_key, agent_role, started_at, updated_at FROM session')
+      .all();
+    const byKey = new Map(meta.map((m) => [`${m.source}:${m.session_id}`, m]));
+    for (const row of rows) {
+      const m = byKey.get(`${row.source}:${row.session_id}`) ?? null;
+      row.title = m?.title ?? null;
+      row.agent_role = m?.agent_role ?? null;
+      row.project_key = row.project_key ?? m?.project_key ?? null;
+      // Normalize the project key so a session label matches the project view
+      // (and so "proj_"/drive-case variants read the same everywhere).
+      const projectName = normalizeProjectKey(row.project_key, null);
+      // A stored title is the best label; otherwise the project name is still
+      // far more readable than a raw UUID.
+      row.label = row.title || projectName || `${row.source}:${String(row.session_id).slice(0, 10)}`;
+      row.estimated_ratio = ratio(row.estimated_requests, row.requests);
+      row.duration_ms = row.first_ts && row.last_ts ? Date.parse(row.last_ts) - Date.parse(row.first_ts) : null;
+    }
+    const totalRequests = rows.reduce((a, r) => a + r.requests, 0);
+    return {
+      kind,
+      range,
+      rows,
+      summary: {
+        totalRequests,
+        sessions: rows.length,
+        estimatedRequests: rows.reduce((a, r) => a + r.estimated_requests, 0),
+        estimatedRatio: ratio(rows.reduce((a, r) => a + r.estimated_requests, 0), totalRequests),
+        crossSourceTokenSum: null,
+        note: '跨源 token 不直接加总；估算占比见 estimatedRatio',
+      },
+    };
+  }
+
+  if (kind === 'project') {
+    // Group in SQL by raw key+path, then normalize in JS: SQL cannot express
+    // the adapter-specific rewrites (proj_ prefix, drive-letter case).
+    const raw = db
+      .prepare(
+        `SELECT source, project_key, project_path,
+                COUNT(*) AS requests,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(credits), 0) AS credits,
+                MIN(ts_utc) AS first_ts,
+                MAX(ts_utc) AS last_ts,
+                COUNT(DISTINCT session_id) AS sessions,
+                SUM(CASE WHEN token_quality = 'estimated' THEN 1 ELSE 0 END) AS estimated_requests
+         FROM usage_event ${clause}
+         GROUP BY source, project_key, project_path`
+      )
+      .all(...params);
+
+    const merged = new Map();
+    for (const row of raw) {
+      const key = normalizeProjectKey(row.project_key, row.project_path) ?? '(未归属)';
+      const acc = merged.get(key) ?? {
+        project_key: key,
+        requests: 0,
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        total_tokens: 0,
+        credits: 0,
+        estimated_requests: 0,
+        sessions: 0,
+        first_ts: null,
+        last_ts: null,
+        sources: new Set(),
+        paths: [],
+      };
+      acc.requests += row.requests;
+      acc.input_tokens += row.input_tokens;
+      acc.cache_read_tokens += row.cache_read_tokens;
+      acc.output_tokens += row.output_tokens;
+      acc.reasoning_tokens += row.reasoning_tokens;
+      acc.total_tokens += row.total_tokens;
+      acc.credits += row.credits;
+      acc.estimated_requests += row.estimated_requests;
+      acc.sessions += row.sessions;
+      acc.sources.add(row.source);
+      if (row.project_path && !acc.paths.includes(row.project_path)) acc.paths.push(row.project_path);
+      if (row.first_ts && (!acc.first_ts || row.first_ts < acc.first_ts)) acc.first_ts = row.first_ts;
+      if (row.last_ts && (!acc.last_ts || row.last_ts > acc.last_ts)) acc.last_ts = row.last_ts;
+      merged.set(key, acc);
+    }
+
+    // Workbuddy derives a bare folder name ("keep-one-memory") while other
+    // sources keep the full path ("d-workspace-keep-one-memory"). When the short
+    // name matches the tail of exactly one longer key, merge them: the same
+    // repo should not appear twice. Ambiguous tails are left alone.
+    const shortToFull = new Map();
+    for (const key of merged.keys()) {
+      // A "short name" is one that has no path separator left (a single segment
+      // like "keep-one-memory" vs the full "d-workspace-keep-one-memory").
+      const holders = [...merged.keys()].filter((k) => k !== key && k.endsWith(`-${key}`));
+      const looksLikeShortName = !/^[a-z]:-/.test(key) && holders.length <= 1;
+      if (looksLikeShortName && holders.length === 1) shortToFull.set(key, holders[0]);
+    }
+    for (const [shortName, fullKey] of shortToFull) {
+      if (!merged.has(shortName)) continue;
+      const from = merged.get(shortName);
+      const to = merged.get(fullKey);
+      to.requests += from.requests;
+      to.input_tokens += from.input_tokens;
+      to.cache_read_tokens += from.cache_read_tokens;
+      to.output_tokens += from.output_tokens;
+      to.reasoning_tokens += from.reasoning_tokens;
+      to.total_tokens += from.total_tokens;
+      to.credits += from.credits;
+      to.estimated_requests += from.estimated_requests;
+      to.sessions += from.sessions;
+      for (const src of from.sources) to.sources.add(src);
+      for (const p of from.paths) if (!to.paths.includes(p)) to.paths.push(p);
+      if (from.first_ts && (!to.first_ts || from.first_ts < to.first_ts)) to.first_ts = from.first_ts;
+      if (from.last_ts && (!to.last_ts || from.last_ts > to.last_ts)) to.last_ts = from.last_ts;
+      merged.delete(shortName);
+    }
+
+    const stored = db.prepare('SELECT key, path, display_name FROM project').all();
+    const byKey = new Map(stored.map((p) => [normalizeProjectKey(p.key, p.path) ?? p.key, p]));
+    const limit = Number(flagString(flags, 'limit') ?? 50);
+    const rows = [...merged.values()]
+      .sort((a, b) => b.total_tokens - a.total_tokens)
+      .slice(0, limit)
+      .map((acc) => {
+        const p = byKey.get(acc.project_key) ?? null;
+        return {
+          project_key: acc.project_key,
+          display_name: p?.display_name || acc.paths[0] || p?.path || acc.project_key,
+          path: acc.paths[0] ?? p?.path ?? null,
+          requests: acc.requests,
+          input_tokens: acc.input_tokens,
+          cache_read_tokens: acc.cache_read_tokens,
+          output_tokens: acc.output_tokens,
+          reasoning_tokens: acc.reasoning_tokens,
+          total_tokens: acc.total_tokens,
+          credits: acc.credits,
+          sources: acc.sources.size,
+          sessions: acc.sessions,
+          first_ts: acc.first_ts,
+          last_ts: acc.last_ts,
+          unassigned: acc.project_key === '(未归属)',
+          estimated_ratio: ratio(acc.estimated_requests, acc.requests),
+        };
+      });
+    const totalRequests = rows.reduce((a, r) => a + r.requests, 0);
+    return {
+      kind,
+      range,
+      rows,
+      summary: {
+        totalRequests,
+        projects: rows.filter((r) => !r.unassigned).length,
+        unassignedRequests: rows.filter((r) => r.unassigned).reduce((a, r) => a + r.requests, 0),
+        estimatedRatio: ratio(rows.reduce((a, r) => a + r.estimated_requests, 0), totalRequests),
         crossSourceTokenSum: null,
         note: '跨源 token 不直接加总；估算占比见 estimatedRatio',
       },

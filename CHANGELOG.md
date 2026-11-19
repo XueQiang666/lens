@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.15 — 2026-11-19
+
+新增「项目」与「会话」两个分析视图。
+
+- 引擎补齐两个维度（CLI 与界面共用，`report project` / `report session` 均可直接用）：
+  - **session**：在原分组上补可读标签（已存标题 → 归一化项目名 → id 前缀）、活动窗口（`first_ts`/`last_ts`/`duration_ms`）、`estimated_ratio`、`agent_role`；summary 给会话数与估算占比，仍不给跨源 token 总和。
+  - **project**：先按 `project_key + project_path` 聚合，再在 JS 里归一化合并，并补 `display_name`（取 `project` 表，回退路径、再回退 key）、`sources`（贡献来源数）、`sessions`、活动窗口、`unassigned`。
+- **修复一个真实的口径 bug**：同一仓库此前被拆成多个假项目——qoder 写 `D--workspace-novel-selector`、小浣熊写 `d--workspace-novel-selector`（首字母小写）、zcode 写 `proj_d-workspace-novel-selector`（带 `proj_` 前缀）、WorkBuddy 有些日志目录直接是日期串。新增 `normalizeProjectKey()`：去 `proj_` 前缀、统一分隔符、小写、压掉重复连字符；归一化**之后**再判断日期串（否则 `2026-11-18-21-16-59` 这类日志目录名会漏过）；并对“短名 vs 全路径”（`keep-one-memory` vs `d-workspace-keep-one-memory`）做唯一后缀合并。实测 `novel-selector` 从 4 行合为 1 行（25,827 次 / 3 个来源 / 85 会话），`keep-one-memory` 合为 1 行（166 次 / 3 来源）；WorkBuddy 的日期键归入「未归属」而不是伪装成项目。
+- 界面：侧栏新增「项目」「会话」两视图。项目视图 = 表格（项目/请求/来源数/会话数/输入/输出/总量/估算占比/最近活动）+ 输入·输出堆叠图；会话视图 = 表格（标签/编辑器/请求/输入/输出/总量/估算占比/开始时间/跨度）+ 前 12 会话对比图。行点击下钻到请求级明细，**下钻返回时回到打开它的那个视图**（此前固定回 source）。
+- 筛选条摘要改为按视图汇总（如「7 个项目 · 未归属 5 次请求」「49 个会话 · 7,454 次请求」），不再被通用筛选文案覆盖。
+- 测试：引擎增 session/project 两项口径测试（含跨源键归一化、短名合并、日期键过滤、下钻键可用）；界面增 1 项（两视图存在、复用共用引擎、下钻过滤器与返回来源）。全量 **69 项单测**绿；M7 / M8 验收回归绿。
+
 ## 0.1.14 — 2026-11-19
 
 总览页下半部补全：今日分时趋势 + 最近请求。

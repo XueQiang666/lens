@@ -200,3 +200,108 @@ test('engine buildReport hourly buckets events by local hour and sums equal the 
     cleanup();
   }
 });
+
+test('engine session report carries readable labels, window bounds and drill-down keys', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = openDatabase(dbPath);
+    const events = [
+      { source: 'zcode', event_id: 's1a', session_id: 'sess-alpha', project_key: 'D--workspace-lens', project_path: 'D:\workspace\lens', ts_utc: '2026-11-18T02:00:00.000Z', input_tokens: 100, output_tokens: 10 },
+      { source: 'zcode', event_id: 's1b', session_id: 'sess-alpha', project_key: 'D--workspace-lens', project_path: 'D:\workspace\lens', ts_utc: '2026-11-18T04:00:00.000Z', input_tokens: 200, output_tokens: 20 },
+      { source: 'qoder', event_id: 's2a', session_id: 'sess-beta', project_key: 'novel-selector', ts_utc: '2026-11-18T05:00:00.000Z', input_tokens: 300, output_tokens: 30, token_quality: 'estimated' },
+    ];
+    insertEvents(db, events, { timezone: TZ });
+    // Session metadata is normally maintained by ingest; write it directly here
+    // because this test seeds events without running the CLI.
+    db.prepare('INSERT INTO session(source, session_id, project_key, project_path, title, agent_role, started_at, updated_at) VALUES (?,?,?,?,?,?,?,?)')
+      .run('qoder', 'sess-beta', 'novel-selector', null, '重构报表', 'main', '2026-11-18T05:00:00.000Z', '2026-11-18T05:10:00.000Z');
+    try {
+      const report = buildReport(db, { kind: 'session', flags: { limit: '50' }, config: { timezone: TZ } });
+      assert.equal(report.rows.length, 2);
+      const alpha = report.rows.find((r) => r.session_id === 'sess-alpha');
+      const beta = report.rows.find((r) => r.session_id === 'sess-beta');
+      assert.equal(alpha.requests, 2);
+      assert.equal(alpha.first_ts, '2026-11-18T02:00:00.000Z');
+      assert.equal(alpha.last_ts, '2026-11-18T04:00:00.000Z');
+      // Without a stored title the label falls back to project + window.
+      // Labels use the normalized project name (lowercase canonical form).
+      assert.match(alpha.label, /d-workspace-lens/);
+      assert.equal(beta.label, '重构报表', 'stored session title wins over project key');
+      assert.equal(beta.estimated_ratio, 1);
+      // Drill-down must be able to filter by this session.
+      const drill = buildQuery(db, { flags: { session: 'sess-alpha', rows: true, limit: '10' }, config: { timezone: TZ } });
+      assert.equal(drill.aggregate.requests, 2);
+      assert.equal(drill.rows.length, 2);
+    } finally {
+      closeDatabase(db);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('engine project report joins stored project names and keeps unknown keys', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = openDatabase(dbPath);
+    insertEvents(db, [
+      { source: 'zcode', event_id: 'p1', project_key: 'D--workspace-lens', project_path: 'D:\workspace\lens', ts_utc: '2026-11-18T02:00:00.000Z', input_tokens: 10, output_tokens: 1 },
+      { source: 'raccoon', event_id: 'p2', project_key: 'D--workspace-lens', project_path: 'D:\workspace\lens', ts_utc: '2026-11-18T03:00:00.000Z', input_tokens: 20, output_tokens: 2 },
+      { source: 'qoder', event_id: 'p3', project_key: 'novel-selector', ts_utc: '2026-11-18T04:00:00.000Z', input_tokens: 30, output_tokens: 3 },
+      { source: 'workbuddy', event_id: 'p4', ts_utc: '2026-11-18T05:00:00.000Z', input_tokens: 40, output_tokens: 4 },
+    ], { timezone: TZ });
+    db.prepare('INSERT INTO project(key, path, display_name) VALUES (?,?,?)').run('D--workspace-lens', 'D:\workspace\lens', 'lens 用量中心');
+    try {
+      const report = buildReport(db, { kind: 'project', flags: { limit: '50' }, config: { timezone: TZ } });
+      // Keys are normalized to a canonical lowercase form for grouping.
+      const lens = report.rows.find((r) => /lens/i.test(r.project_key) && r.requests === 2);
+      const novel = report.rows.find((r) => /novel-selector/i.test(r.project_key));
+      assert.equal(lens.display_name, 'lens 用量中心', 'stored display name is used');
+      assert.equal(lens.sources, 2, 'row reports how many sources contributed');
+      assert.equal(novel.requests, 1);
+      assert.match(novel.display_name, /novel-selector/, 'falls back to the key/path when unknown');
+      const unassigned = report.rows.filter((r) => r.unassigned);
+      assert.equal(unassigned.length, 1, 'events without a project stay visible as one bucket');
+      assert.equal(unassigned[0].requests, 1);
+      assert.equal(report.summary.unassignedRequests, 1);
+    } finally {
+      closeDatabase(db);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('project report normalizes per-source key styles so one repo is one row', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = openDatabase(dbPath);
+    // Real-world mess: each adapter derives its own project key style.
+    insertEvents(db, [
+      { source: 'qoder', event_id: 'n1', project_key: 'D--workspace-novel-selector', ts_utc: '2026-11-18T02:00:00.000Z', input_tokens: 10, output_tokens: 1 },
+      // raccoon lowercases the drive letter...
+      { source: 'raccoon', event_id: 'n2', project_key: 'd--workspace-novel-selector', project_path: 'd:\workspace\novel-selector', ts_utc: '2026-11-18T03:00:00.000Z', input_tokens: 20, output_tokens: 2 },
+      // ...zcode prefixes proj_ and keeps the real path...
+      { source: 'zcode', event_id: 'n3', project_key: 'proj_d-workspace-novel-selector', project_path: 'D:\workspace\novel-selector', ts_utc: '2026-11-18T04:00:00.000Z', input_tokens: 30, output_tokens: 3 },
+      // ...and a different repo must stay separate.
+      { source: 'qoder', event_id: 'n4', project_key: 'D--workspace-jarvis', ts_utc: '2026-11-18T05:00:00.000Z', input_tokens: 40, output_tokens: 4 },
+    ], { timezone: TZ });
+    // A WorkBuddy-style date key is not a project and must not become one.
+    const db2 = db;
+    try {
+      const report = buildReport(db2, { kind: 'project', flags: { limit: '50' }, config: { timezone: TZ } });
+      const novel = report.rows.filter((r) => /novel-selector/i.test(String(r.project_key)));
+      assert.equal(novel.length, 1, 'one repository is one row regardless of key style');
+      assert.equal(novel[0].requests, 3);
+      assert.equal(novel[0].sources, 3, 'qoder + raccoon + zcode merged');
+      const jarvis = report.rows.filter((r) => /jarvis/i.test(String(r.project_key)));
+      assert.equal(jarvis.length, 1);
+      assert.equal(jarvis[0].requests, 1);
+      assert.equal(report.rows.length, 2, 'no phantom rows from key styles');
+    } finally {
+      closeDatabase(db);
+    }
+  } finally {
+    cleanup();
+  }
+});

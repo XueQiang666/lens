@@ -18,6 +18,8 @@
           <button class="nav-item" data-view="time">时间</button>
           <button class="nav-item" data-view="source">编辑器</button>
           <button class="nav-item" data-view="model">模型</button>
+          <button class="nav-item" data-view="project">项目</button>
+          <button class="nav-item" data-view="session">会话</button>
           <button class="nav-item" data-view="latency">时延</button>
           <button class="nav-item" data-view="live">实时</button>
         </nav>
@@ -134,6 +136,28 @@
           <div class="panel">
             <div class="panel-title">模型 token 对比 <span class="panel-sub">输入 / 输出堆叠</span></div>
             <div id="model-chart" class="chart tall"></div>
+          </div>
+        </section>
+        <section id="view-project" class="view hidden">
+          <div class="panel">
+            <div class="panel-title">按项目 <span class="panel-sub">跨源合并 · 点击行下钻</span></div>
+            <div id="project-table" class="table-wrap"></div>
+            <div class="caliber-note">同一仓库在不同来源下的命名（全路径 / 首字母小写 / proj_ 前缀）已归一化合并；跨源 token 不直接加总。</div>
+          </div>
+          <div class="panel">
+            <div class="panel-title">项目 token 对比 <span class="panel-sub">输入 / 输出堆叠</span></div>
+            <div id="project-chart" class="chart tall"></div>
+          </div>
+        </section>
+        <section id="view-session" class="view hidden">
+          <div class="panel">
+            <div class="panel-title">按会话 <span class="panel-sub">按总量排序 · 点击行下钻</span></div>
+            <div id="session-table" class="table-wrap"></div>
+            <div class="caliber-note">会话标签优先取已存标题，其次项目名，最后退化为会话 id 前缀。</div>
+          </div>
+          <div class="panel">
+            <div class="panel-title">会话用量对比 <span class="panel-sub">前 12 个会话</span></div>
+            <div id="session-chart" class="chart tall"></div>
           </div>
         </section>
         <section id="view-latency" class="view hidden">

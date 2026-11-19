@@ -129,3 +129,19 @@ test('hourly report kind is documented and reachable from the CLI', () => {
   assert.ok(engine.includes("kind === 'hourly'"), 'engine implements hourly');
   assert.match(engine, /hourCount: 24/, 'hourly always returns 24 buckets');
 });
+
+test('project and session views exist and reuse the shared engine', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  for (const view of ['project', 'session']) {
+    assert.ok(html.includes(`data-view="${view}"`), `nav must offer the ${view} view`);
+    assert.ok(html.includes(`id="view-${view}"`), `${view} view section missing`);
+  }
+  assert.ok(js.includes("kind=project"), 'project view uses the project report');
+  assert.ok(js.includes("kind=session"), 'session view uses the session report');
+  // Drill-down from these views must offer the matching filters.
+  assert.match(js, /openDrill\(\{ project: r\.project_key \}/, 'project rows drill by project key');
+  assert.match(js, /openDrill\(\{ session: r\.session_id, source: r\.source \}/, 'session rows drill by session + source');
+  // Back navigation must return to the view that opened the drill.
+  assert.ok(js.includes('state.drill?.from'), 'drill remembers its origin view');
+});
