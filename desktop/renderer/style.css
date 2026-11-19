@@ -187,6 +187,42 @@ body.through .float { border-color: rgba(111, 214, 255, 0.4); }
 .f-body::-webkit-scrollbar-thumb:hover { background: rgba(111, 214, 255, 0.5); background-clip: padding-box; }
 
 .readout { padding-left: 9px; border-left: 2px solid rgba(111, 214, 255, 0.28); }
+
+/* 今日总 token 英雄读数：光谱流光数字 + 棱镜 gauge 扫光 + 更新辉光脉冲 */
+.today-hero { border-left: 0; padding-left: 0; animation: th-rise 0.5s var(--ease) both; }
+@keyframes th-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.th-value {
+  font-family: var(--font-display);
+  font-size: 29px; font-weight: 700; line-height: 1.12;
+  letter-spacing: 0.01em; font-variant-numeric: tabular-nums;
+  /* 首尾同色保证 background-repeat 平铺无缝，流光循环不露接缝 */
+  background: linear-gradient(100deg, #b18cff, #6fd6ff 25%, #63d3a6 50%, #ffd97a 75%, #b18cff 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; color: transparent;
+  filter: drop-shadow(0 0 10px rgba(111, 214, 255, 0.22));
+  animation: th-hue 7s linear infinite;
+}
+@keyframes th-hue { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
+.th-gauge { position: relative; display: flex; height: 6px; border-radius: 3px; overflow: hidden; margin-top: 6px; background: var(--panel-3); transition: box-shadow 0.4s var(--ease); }
+.th-gauge .seg { height: 100%; transition: width 0.6s var(--ease); }
+.th-gauge .seg.in { background: linear-gradient(90deg, rgba(111, 214, 255, 0.9), var(--cyan)); }
+.th-gauge .seg.out { background: linear-gradient(90deg, var(--violet), var(--amber)); }
+.th-sweep {
+  position: absolute; inset: 0;
+  background: linear-gradient(100deg, transparent 32%, rgba(255, 255, 255, 0.4) 50%, transparent 68%);
+  transform: translateX(-100%);
+  animation: th-sweep 2.6s var(--ease) infinite;
+}
+@keyframes th-sweep { 0% { transform: translateX(-100%); } 60% { transform: translateX(100%); } 100% { transform: translateX(100%); } }
+.th-sub { font-family: var(--font-data); font-size: 10px; color: var(--muted); margin-top: 5px; }
+.today-hero.tick .th-value { animation: th-hue 7s linear infinite, th-flash 0.8s var(--ease); }
+@keyframes th-flash {
+  0% { filter: drop-shadow(0 0 4px rgba(157, 239, 255, 0.1)); transform: scale(1); }
+  30% { filter: drop-shadow(0 0 18px rgba(157, 239, 255, 0.6)); transform: scale(1.03); }
+  100% { filter: drop-shadow(0 0 10px rgba(111, 214, 255, 0.22)); transform: scale(1); }
+}
+.today-hero.tick .th-gauge { box-shadow: 0 0 12px rgba(111, 214, 255, 0.35); }
 .r-label {
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
   font-family: var(--font-data); font-size: 9px; letter-spacing: 0.14em;

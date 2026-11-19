@@ -48,6 +48,27 @@ test('float exposes a collectors button and panel wired to the status API', () =
   assert.ok(css.includes('.f-body.col-mode .readout'), 'readouts hide while the panel is open');
 });
 
+test('float hero reads today total with animated spectrum readout', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'index.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  const css = readFileSync(join(desktopDir, 'renderer', 'style.css'), 'utf8');
+  assert.ok(html.includes('id="today-hero"'));
+  assert.ok(html.includes('id="th-value"'));
+  assert.ok(html.includes('id="th-in"') && html.includes('id="th-out"'));
+  assert.ok(html.includes('id="th-sub"'));
+  const heroAt = html.indexOf('id="today-hero"');
+  const lastAt = html.indexOf('id="last"');
+  assert.ok(heroAt >= 0 && heroAt < lastAt, 'hero must sit above the readouts');
+  assert.ok(js.includes('function setHero'));
+  assert.ok(js.includes('snap.today?.total'));
+  assert.ok(js.includes('requestAnimationFrame'));
+  assert.ok(js.includes("matchMedia('(prefers-reduced-motion: reduce)')"));
+  assert.ok(css.includes('.th-value'));
+  assert.ok(css.includes('.th-sweep'));
+  assert.ok(css.includes('@keyframes th-hue'));
+  assert.ok(css.includes('.f-body.col-mode .readout'), 'hero hides with readouts in collectors mode');
+});
+
 test('float renderer escapes dynamic strings and keeps the loopback-only CSP', () => {
   const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
   const html = readFileSync(join(desktopDir, 'renderer', 'index.html'), 'utf8');

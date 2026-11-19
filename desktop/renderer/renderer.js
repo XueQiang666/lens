@@ -107,6 +107,54 @@ function setCollectorsMode(on) {
   refresh();
 }
 
+// 今日总 token 英雄读数：数值变化时计数补间 + 辉光脉冲，gauge 宽度过渡 + 常驻扫光。
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let heroRaw = 0;
+let heroRaf = 0;
+let heroTickTimer = 0;
+
+function setHero(total, input, output, requests) {
+  const valueEl = $('th-value');
+  const target = Number(total) || 0;
+  const changed = target !== heroRaw;
+  if (heroRaf) cancelAnimationFrame(heroRaf);
+  heroRaf = 0;
+  if (reduceMotion || !changed) {
+    heroRaw = target;
+    valueEl.textContent = fmtTokens(target);
+  } else {
+    const from = heroRaw;
+    heroRaw = target;
+    const t0 = performance.now();
+    const dur = 700;
+    const step = (t) => {
+      const p = Math.min(1, (t - t0) / dur);
+      const eased = 1 - Math.pow(1 - p, 4);
+      valueEl.textContent = fmtTokens(from + (target - from) * eased);
+      heroRaf = p < 1 ? requestAnimationFrame(step) : 0;
+    };
+    heroRaf = requestAnimationFrame(step);
+  }
+  const inTok = Number(input) || 0;
+  const outTok = Number(output) || 0;
+  const sum = inTok + outTok;
+  const inPct = sum > 0 ? (inTok / sum) * 100 : 0;
+  const inW = inPct.toFixed(1) + '%';
+  const outW = (sum > 0 ? 100 - inPct : 0).toFixed(1) + '%';
+  $('th-in').style.width = inW;
+  $('th-out').style.width = outW;
+  const reqText = (Number(requests) || 0).toLocaleString('en-US');
+  $('th-sub').textContent = `入 ${fmtTokens(inTok)} / 出 ${fmtTokens(outTok)} · ${reqText} 次请求`;
+  if (changed && !reduceMotion) {
+    const hero = $('today-hero');
+    hero.classList.remove('tick');
+    void hero.offsetWidth;
+    hero.classList.add('tick');
+    if (heroTickTimer) clearTimeout(heroTickTimer);
+    heroTickTimer = setTimeout(() => hero.classList.remove('tick'), 900);
+  }
+}
+
 function render(snap) {
   const now = Date.now();
   const lr = snap.lastRequest;
@@ -142,6 +190,9 @@ function render(snap) {
   $('sessions').querySelector('.value').innerHTML = sessions.length
     ? sessions.slice(0, 3).map((s) => `<div class="sess-row">${esc(s.source)} · ${esc(s.project_key || String(s.session_id).slice(0, 8))} · ${s.requests}次 · ${fmtTokens(s.total_tokens)}</div>`).join('')
     : '无';
+
+  const tt = snap.today?.total ?? null;
+  setHero(tt?.total_tokens ?? 0, tt?.input_tokens ?? 0, tt?.output_tokens ?? 0, tt?.requests ?? 0);
 
   const statusEl = $('status');
   const active = lastEventTs && now - lastEventTs < 5000;

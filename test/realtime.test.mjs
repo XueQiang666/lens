@@ -37,9 +37,11 @@ test('RingBuffer assigns monotonic seq, replays since and caps capacity', () => 
 
 test('aggregate reads today totals, active sessions and last request from SQLite', () => {
   const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
   try {
-    const db = openDatabase(dbPath);
-    const now = new Date();
+    // Fixed local-noon instant: a real `now` minus one hour crosses midnight
+    // during the first hour of the local day and flips `old` into yesterday.
+    const now = new Date('2026-11-19T04:00:00.000Z');
     const recent = { source: 'workbuddy', event_id: 'e1', session_id: 's1', project_key: 'p1', ts_utc: now.toISOString(), input_tokens: 100, output_tokens: 20, total_tokens: 120 };
     const old = { source: 'workbuddy', event_id: 'e2', session_id: 's2', ts_utc: new Date(now.getTime() - 60 * 60 * 1000).toISOString(), input_tokens: 1, output_tokens: 1, total_tokens: 2 };
     insertEvents(db, [recent, old]);
@@ -50,8 +52,10 @@ test('aggregate reads today totals, active sessions and last request from SQLite
     assert.equal(sessions.length, 1);
     assert.equal(sessions[0].session_id, 's1');
     assert.equal(lastRequest(db).event_id, 'e1');
-    closeDatabase(db);
   } finally {
+    // Close before cleanup so a failed assertion surfaces itself instead of
+    // being masked by an EPERM from removing a still-open database file.
+    closeDatabase(db);
     cleanup();
   }
 });
