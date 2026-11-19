@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.39 — 2026-11-20
+
+raccoon 数据完整性修复（推送前全量 gate 暴露的真实 bug）+ gate 脚本过期断言修复。
+
+- **event_id 碰撞修复**（src/adapters/raccoon.mjs）：同一 turn:step 可携带多条带 usage 的 assistant/message 且无显式 modelRound（真实独立调用，非重试——第二条 prompt 递增并带 contextUsage），旧 `session:turn:step:round` 键碰撞被 INSERT OR IGNORE 静默吞掉第二条。event_id 追加 per-step 消息序号（`…:round:messageIndex`），PARSER_VERSION 升 2：旧游标触发全量重建（rebuild + scannedFiles → 按 raw_ref 前缀清旧事件），历史在新键下重发。
+- **coverage 语义修正**：stepsWithUsage 原误数消息条数，改为数“含 usage 的不同 step 数”；新增 requests 字段数真实调用条数；skippedNoUsage 是 missingUsage 的子集（中断 step vs 从未发请求的空 step），verify:m9 独立扫描与断言同步。
+- **真实库验证**：重建后 raccoon 1,753 行与独立复算精确一致（旧库 1,133 → +620，主要来自全量重扫修复历史增量游标丢失，碰撞对两条均在：13,274/606 与 20,032/4,145）；无旧 4 段 id 残留；modelRound 实为会话级全局计数器（最大 870），不可当 step 内轮次解读。
+- **gate 脚本修复**：verify:m0 schemaVersion 断言 ===1 → ≥1、verify:m12 ===3 → ≥3（随迁移演进）；verify:m6 focusable 断言改 true（悬浮框可聚焦是前批有意交互修复）；verify:m10 M10-5 同秒双胞胎排序断言重写——原字符串比较踩 '-2.db' < '.db' bytewise 陷阱，改为锚定完整时间戳的 (stamp, seq) 语义比较且兼容跨秒场景；同秒排序陷阱新增确定性单测锁定（构造同时间戳文件，不再依赖运行时碰巧同秒）。
+- **测试**：174 项单测全绿（raccoon 新增多 usage 消息 distinct id / parserVersion 重建两组，backup 新增同秒排序一组）；19 个 verify 脚本全绿后推送。
+
 ## 0.1.38 — 2026-11-20
 
 M18 预算阈值与异常告警：四类阈值持久化 + 默认建议值，托盘气泡 + 悬浮徽标不弹窗，告警历史可查、一键静音。
