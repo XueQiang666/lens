@@ -48,6 +48,7 @@
 | WorkBuddy（国际版） | `~/.workbuddy-ai/logs/<日期>/*.log` | 227 个日志文件；请求指标 7 条（11-19 复测，11-15 起有埋点） | 日志目录 2026-10-18 至 11-19 | 精确（同上） | 精确（同上） | 日志 tail |
 | ZCode | `~/.zcode/cli/db/db.sqlite` 的 `model_usage` | 5,871 条请求；23 个会话；8 个项目；DB 1.45 GB | 2026-11-11 至 11-18 | 精确（含 reasoning / cache） | 精确（`time_to_first_token_ms`、`duration_ms`） | SQLite 轮询 |
 | Qoder CN | `~/.qoder-cn/projects/**/*.jsonl` | 192 个索引文件；177 个会话；36,675 条请求；约 500 MB | 2026-09-18 至 11-18 | 估算（真实字段恒 0） | 近似（消息时间差） | JSONL tail |
+| Qoder Desktop | `~/.qoder/projects/**/*.jsonl` | 当前编辑器；1.1.86 起无 usage | 2026-11-19 起采 | 估算（无真实字段） | 近似（消息时间差） | JSONL tail，同 qoder 管线 |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` 与 `archived_sessions` | 23 个文件；15 个会话；547 条请求 | 2026-09-04 至 10-19 | 精确 | 近似（事件时间差） | JSONL tail，可选 |
 | Trae | `%APPDATA%\Trae CN\ModularData\ai-agent\database.db` | 915 MB，非 SQLite 格式 | — | 不可得 | 不可得 | 不可采 |
 | Qoder CLI | `~/.qoder-cli/ai-stats/` | 8 个项目、若干快照 | 2026-09 起 | 无（代码行归因） | 无 | 本阶段不采 |
@@ -87,6 +88,8 @@
 数据库是 WAL 模式，ZCode 运行时会占着 `-wal`。采集必须只读、短连接、低频率。
 
 ### 3.4 Qoder CN：量最大，但只有积分是真的
+
+> **2026-11-19 订正（格式断流与新源）**：Qoder 1.1.86 起会话 JSONL 的 assistant 条目不再携带 `message.usage`（CN 与 Desktop 皆然），真实 token/积分落盘断供；链尾仍带非空 `stop_reason`，解析器据此发射纯估算记录，CN 源恢复采集（估算口径、无新增校准样本）。Qoder Desktop（当前编辑器，数据根 `~/.qoder/projects`）新增为独立源 `qoder-desktop`，与 CN 同管线同口径；其目录内早期旧格式会话的历史 credits 照常保留。偶发的真实 token 仅见于压缩边界 `compactUsage`，暂未采集。
 
 - 会话文件在 `~/.qoder-cn/projects` 下，一个项目一个目录，一个会话一个 jsonl，追加写。
 - 一次模型请求会拆成 thinking、text、tool_use 多个 assistant 片段，只有链尾带 `message.usage`；需要按 `parentUuid` 合并。

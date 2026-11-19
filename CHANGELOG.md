@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.23 — 2026-11-19
+
+Qoder 新格式修复与 Desktop 采集源：救活断流的 CN 源，把当前编辑器纳入采集。
+
+- **背景**：Qoder 升级 1.1.86 后会话 JSONL 不再写 `message.usage`，旧解析器把无 usage 的链尾整条丢弃，CN 源自 11-18 07:46 起静默断流；当前 Qoder Desktop 编辑器的数据根 `~/.qoder/projects` 也从未被采集。
+- **解析器**：链尾无 usage 但有非空 `stop_reason` 时发射纯估算记录（实测新格式链尾 100% 带 stop_reason）；`message.model="auto"` 时回退 runtime-config 的真实模型键；中断链（无链尾）计入 coverage.skippedNoEnd 报差额。
+- **新源 qoder-desktop**：与 qoder 共用解析/估算/校准管线（适配器工厂），独立游标与 `(source,event_id)` 唯一键；默认 enabled，指向 `~/.qoder/projects`。新版落盘无真实 token/积分，新记录只有估算口径（estimated/approx）、无 credits；目录内早期旧格式会话的历史 credits 照常保留。
+- **一次性重建**：游标新增 parserVersion=2，旧游标自动触发全量重建，补回断流期间历史；不改 schema。解析偏移改为字节口径（修复中文文件重复解析）；源目录不可用时跳过采集并保留游标，不再误清历史（CLI 与实时采集器同守卫）。
+- **模型目录**：models.mjs 合并 CN 与 Desktop 目录（共享键 CN 优先），Desktop 专属模式键（经济/轻量/性能/极致）可解析。
+- **UI**：来源标签 Qoder CN / Qoder Desktop，两源都带“估”标记；筛选下拉显示友好标签。
+- **验证**：新增 verify:qoder-desktop（真实源独立复算逐条对账 + 幂等 + mtime 不变 + 混合格式/中断/重建/轮转夹具 + 校准成员独立断言）；verify:m3 回归通过。
+
 ## 0.1.22 — 2026-11-19
 
 主界面视觉升级为“棱镜控制台 PRISM CONSOLE”：把 lens 的透镜分光母题做成整台仪器的视觉语言，科技感与辨识度显著增强。
