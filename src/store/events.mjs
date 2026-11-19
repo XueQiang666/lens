@@ -206,24 +206,39 @@ export function upsertProject(db, project) {
 }
 
 export function deleteEventsByRawRefPrefix(db, source, prefix) {
+  // instr is code-point-safe; substr with a JS UTF-16 length breaks on non-BMP paths.
   const result = db
-    .prepare('DELETE FROM usage_event WHERE source = ? AND substr(raw_ref, 1, ?) = ?')
-    .run(source, prefix.length, prefix);
+    .prepare('DELETE FROM usage_event WHERE source = ? AND instr(raw_ref, ?) = 1')
+    .run(source, prefix);
   return result.changes;
 }
 
 // Rebuild purge scoped to files present in the current scan: history of files
-// deleted upstream is retained (lens is an archive). '#' covers legacy qoder
-// raw_ref rows written before 0.1.24. Adapters without scannedFiles keep the
-// historical full-source purge.
+// deleted upstream is retained (lens is an archive). The '#' branch covers
+// legacy qoder raw_ref rows (`file#id`, written before 0.1.24) where id is a
+// uuid or `sessionId:offset:n` — never containing '/'. It must not match rows
+// of a DIFFERENT file whose name starts with `file#` (e.g. `file#bak.jsonl`):
+// such remainders carry '/' (subdirectory) or `.jsonl:` / `.jsonl#` (the other
+// file's name ending plus its separator), which genuine legacy ids lack.
+// length(?) counts code points in SQLite, matching instr's code-point offsets.
+// Adapters without scannedFiles keep the historical full-source purge.
 export function purgeRebuildEvents(db, source, scannedFiles) {
   if (!Array.isArray(scannedFiles)) {
     return db.prepare('DELETE FROM usage_event WHERE source = ?').run(source).changes;
   }
+  const statement = db.prepare(
+    `DELETE FROM usage_event
+     WHERE source = ?
+       AND (instr(raw_ref, ?) = 1
+         OR (instr(raw_ref, ?) = 1
+           AND instr(substr(raw_ref, length(?) + 1), '/') = 0
+           AND instr(substr(raw_ref, length(?) + 1), '.jsonl:') = 0
+           AND instr(substr(raw_ref, length(?) + 1), '.jsonl#') = 0))`,
+  );
   let removed = 0;
   for (const relPath of scannedFiles) {
-    removed += deleteEventsByRawRefPrefix(db, source, `${relPath}:`);
-    removed += deleteEventsByRawRefPrefix(db, source, `${relPath}#`);
+    const legacyPrefix = `${relPath}#`;
+    removed += statement.run(source, `${relPath}:`, legacyPrefix, legacyPrefix, legacyPrefix, legacyPrefix).changes;
   }
   return removed;
 }

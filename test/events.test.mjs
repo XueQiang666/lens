@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
-import { EVENT_COLUMNS, insertEvents, normalizeEvent } from '../src/store/events.mjs';
+import {
+  EVENT_COLUMNS,
+  deleteEventsByRawRefPrefix,
+  insertEvents,
+  normalizeEvent,
+  purgeRebuildEvents,
+} from '../src/store/events.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 function sampleEvent(overrides = {}) {
@@ -88,6 +94,78 @@ test('usage_event schema carries no message-body columns', () => {
     }
     closeDatabase(db);
   } finally {
+    cleanup();
+  }
+});
+
+function seedQoderEvent(eventId, rawRef) {
+  return { source: 'qoder', event_id: eventId, ts_utc: '2026-11-19T10:00:00.000Z', raw_ref: rawRef };
+}
+
+test('deleteEventsByRawRefPrefix matches non-BMP prefixes by code point', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    insertEvents(db, [seedQoderEvent('u1', 'proj😀/s.jsonl:1')]);
+
+    assert.equal(deleteEventsByRawRefPrefix(db, 'qoder', 'proj😀/s.jsonl:'), 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM usage_event').get().c, 0);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('purgeRebuildEvents without scannedFiles purges the whole source', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    insertEvents(db, [
+      seedQoderEvent('u1', 'proj-a/s.jsonl:u1'),
+      seedQoderEvent('u2', 'proj-b/t.jsonl:u2'),
+    ]);
+
+    assert.equal(purgeRebuildEvents(db, 'qoder', undefined), 2);
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM usage_event').get().c, 0);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('purgeRebuildEvents is scoped and does not over-match legacy # separator', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    insertEvents(db, [
+      seedQoderEvent('u1', 'proj-a/s.jsonl:u1'),
+      seedQoderEvent('u2', 'proj-a/s.jsonl#u2'),
+      seedQoderEvent('u3', 'proj-a/s.jsonl#bak.jsonl:u3'),
+      seedQoderEvent('u4', 'proj-a/other.jsonl:u4'),
+    ]);
+
+    assert.equal(purgeRebuildEvents(db, 'qoder', ['proj-a/s.jsonl']), 2);
+    const remaining = db
+      .prepare('SELECT event_id FROM usage_event ORDER BY event_id')
+      .all()
+      .map((row) => row.event_id);
+    assert.deepEqual(remaining, ['u3', 'u4']);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('purgeRebuildEvents handles non-BMP file paths', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    insertEvents(db, [seedQoderEvent('u1', 'proj😀/s.jsonl:u1')]);
+
+    assert.equal(purgeRebuildEvents(db, 'qoder', ['proj😀/s.jsonl']), 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM usage_event').get().c, 0);
+  } finally {
+    closeDatabase(db);
     cleanup();
   }
 });
