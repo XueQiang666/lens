@@ -179,6 +179,37 @@ test('filter changes trigger a query without pressing the apply button', () => {
   assert.match(js, /setTimeout\(/, 'filter changes should be debounced');
 });
 
+test('rhythm/agent/composition/caliber views exist and reuse the shared engine', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  for (const view of ['rhythm', 'agent', 'composition', 'caliber']) {
+    assert.ok(html.includes(`data-view="${view}"`), `nav must offer the ${view} view`);
+    assert.ok(html.includes(`id="view-${view}"`), `${view} view section missing`);
+    assert.ok(js.includes(`${view}: render`), `RENDERERS must map ${view}`);
+  }
+  assert.ok(js.includes('kind=heatmap'), 'rhythm view uses the heatmap report');
+  assert.ok(js.includes('kind=agent'), 'agent view uses the agent report');
+  assert.ok(js.includes('kind=composition'), 'composition view uses the composition report');
+  assert.ok(js.includes('kind=reconcile'), 'caliber view uses the reconcile report');
+  // The heatmap is a real 7x24 grid with a metric switch and cell readout.
+  for (const id of ['rhythm-grid', 'rhythm-cell', 'rhythm-dow-chart', 'rhythm-hour-chart']) {
+    assert.ok(html.includes(`id="${id}"`), `rhythm must contain ${id}`);
+  }
+  const rmetrics = [...html.matchAll(/data-rmetric="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(rmetrics, ['requests', 'total_tokens'], 'rhythm metric switch');
+  assert.match(js, /state\.rMetric/, 'rhythm keeps the selected metric in state');
+  assert.match(js, /Math\.sqrt\(v \/ max\)/, 'heat intensity uses a sqrt scale');
+  assert.ok(js.includes('selectHeatCell'), 'heat cells are clickable with a readout');
+  // Drill-downs from the new views use existing engine filters.
+  assert.match(js, /openDrill\(\{ agent: r\.agent_role \}/, 'agent rows drill by role');
+  assert.match(js, /openDrill\(\{ source: r\.source, quality: r\.token_quality \}/, 'caliber rows drill by source + quality');
+  // Composition must not double count: cache-read + fresh input + output.
+  assert.ok(js.includes('fresh_input_tokens'), 'composition splits fresh input from cache read');
+  for (const id of ['comp-source-bars', 'comp-table', 'comp-model-chart', 'cal-cards', 'cal-quality', 'cal-coverage', 'cal-runs', 'cal-states', 'agent-table', 'agent-chart', 'agent-stack']) {
+    assert.ok(html.includes(`id="${id}"`), `missing container ${id}`);
+  }
+});
+
 test('source labels cover both qoder builds and mark them estimated', () => {
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   assert.ok(js.includes("qoder: 'Qoder CN'"), 'CN label');

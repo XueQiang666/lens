@@ -20,6 +20,7 @@ const state = {
   viewSummary: '',
   recentFromDb: [],
   ovMetric: 'requests',
+  rMetric: 'requests',
   filterTimer: null,
   enterTimer: null,
   lastStreamTop: null,
@@ -730,7 +731,311 @@ async function renderLatency() {
     { title: '错误率', render: (r) => pct(r.error_rate) },
     { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
   ], data.rows);
-}// ---------- live view ----------
+}
+
+// ---------- rhythm / agent / composition / caliber views ----------
+
+const DOW_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const ROLE_LABELS = {
+  main: '主会话',
+  main_turn: '主会话轮次',
+  subagent: '子智能体',
+  cli: '命令行',
+  Explore: '探索代理',
+  compact: '上下文压缩',
+  session_title: '标题生成',
+  unknown: '未提供',
+};
+function roleLabel(role) {
+  return ROLE_LABELS[role] ?? '';
+}
+
+function selectHeatCell(cell, el) {
+  document.querySelectorAll('.hcell.sel').forEach((n) => n.classList.remove('sel'));
+  el.classList.add('sel');
+  const dow = Number(el.dataset.dow);
+  const hour = Number(el.dataset.hour);
+  const req = Number(cell?.requests) || 0;
+  const tok = Number(cell?.total_tokens) || 0;
+  const est = Number(cell?.estimated_requests) || 0;
+  const dowLabel = DOW_LABELS[dow];
+  const hourLabel = String(hour).padStart(2, '0');
+  $('rhythm-cell').textContent = req
+    ? `${dowLabel} ${hourLabel}:00–${hourLabel}:59 · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)} · 估算占比 ${pct(req ? est / req : null)}`
+    : `${dowLabel} ${hourLabel}:00 · 该时段无请求`;
+}
+
+async function renderRhythm() {
+  const data = await api(`/api/report?kind=heatmap&${filterQuery()}`);
+  const metric = state.rMetric === 'total_tokens' ? 'total_tokens' : 'requests';
+  const fmt = metric === 'requests' ? fmtInt : fmtTokens;
+  const cells = data.rows ?? [];
+  let max = 0;
+  for (const c of cells) max = Math.max(max, Number(c[metric]) || 0);
+  const grid = $('rhythm-grid');
+  grid.replaceChildren();
+  const head = document.createElement('div');
+  head.className = 'heat-row heat-head';
+  head.appendChild(document.createElement('span'));
+  for (let h = 0; h < 24; h++) {
+    const s = document.createElement('span');
+    s.textContent = h % 2 === 0 ? String(h).padStart(2, '0') : '';
+    head.appendChild(s);
+  }
+  grid.appendChild(head);
+  for (let d = 0; d < 7; d++) {
+    const row = document.createElement('div');
+    row.className = 'heat-row';
+    const lab = document.createElement('span');
+    lab.className = 'heat-dow';
+    lab.textContent = DOW_LABELS[d];
+    row.appendChild(lab);
+    for (let h = 0; h < 24; h++) {
+      const cell = cells[d * 24 + h];
+      const v = Number(cell?.[metric]) || 0;
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'hcell' + (v > 0 ? '' : ' zero');
+      // sqrt scale: a few peak hours must not flatten every other cell to zero
+      const t = max > 0 ? Math.sqrt(v / max) : 0;
+      const color = spectrumColor(t);
+      const css = color.css;
+      const glow = color.glow;
+      if (v > 0) {
+        el.style.background = css;
+        el.style.boxShadow = `0 0 ${(6 + t * 10).toFixed(1)}px ${glow}`;
+      }
+      const req = Number(cell?.requests) || 0;
+      const tok = Number(cell?.total_tokens) || 0;
+      const dowLabel = DOW_LABELS[d];
+      const hourLabel = String(h).padStart(2, '0');
+      el.title = `${dowLabel} ${hourLabel}:00 · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)}`;
+      el.dataset.dow = String(d);
+      el.dataset.hour = String(h);
+      el.addEventListener('click', () => selectHeatCell(cell, el));
+      row.appendChild(el);
+    }
+    grid.appendChild(row);
+  }
+  const summary = data.summary ?? {};
+  const totalRequests = Number(summary.totalRequests) || 0;
+  const activeCells = Number(summary.activeCells) || 0;
+  $('rhythm-sub').textContent = `${rangeLabel()} · ${fmtInt(totalRequests)} 次请求 · ${fmtInt(activeCells)} 个活跃时段`;
+  const peak = summary.peak;
+  if (peak) {
+    const peakDow = DOW_LABELS[peak.dow];
+    const peakHour = String(peak.hour).padStart(2, '0');
+    const peakReq = Number(peak.requests) || 0;
+    $('rhythm-peak').textContent = `峰值 ${peakDow} ${peakHour}:00 · ${fmtInt(peakReq)} 次`;
+  } else {
+    $('rhythm-peak').textContent = '当前筛选下无请求';
+  }
+  $('rhythm-cell').textContent = '点击任意格子，查看该时段的请求与 token 读数';
+  const dowRows = DOW_LABELS.map((label, d) => ({
+    label,
+    v: cells.slice(d * 24, d * 24 + 24).reduce((a, c) => a + (Number(c[metric]) || 0), 0),
+  }));
+  const hourRows = Array.from({ length: 24 }, (_, h) => ({
+    label: String(h).padStart(2, '0'),
+    v: cells.reduce((a, c, idx) => (idx % 24 === h ? a + (Number(c[metric]) || 0) : a), 0),
+  }));
+  renderBarChart($('rhythm-dow-chart'), dowRows, { label: (r) => r.label, value: (r) => r.v, fmt, spectrum: true });
+  renderBarChart($('rhythm-hour-chart'), hourRows, { label: (r) => r.label, value: (r) => r.v, fmt, spectrum: true });
+  state.viewSummary = `${fmtInt(activeCells)} 个活跃时段（周 × 时）`;
+}
+
+async function renderAgent() {
+  const data = await api(`/api/report?kind=agent&${filterQuery()}&limit=100`);
+  const rows = data.rows ?? [];
+  const total = rows.reduce((a, r) => a + r.requests, 0);
+  table($('agent-table'), [
+    { title: '角色', render: (r) => `${esc(r.agent_role || '未提供')}<span class="panel-sub"> ${esc(roleLabel(r.agent_role))}</span>` },
+    { title: '请求数', render: (r) => fmtInt(r.requests) },
+    { title: '占比', render: (r) => pct(total ? r.requests / total : null) },
+    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
+    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
+    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '首字均值', render: (r) => fmtMs(r.avg_ttft_ms) },
+    { title: '速率均值 t/s', render: (r) => fmtTps(r.avg_output_tps) },
+  ], rows, {
+    onRowClick: (r) => openDrill({ agent: r.agent_role }, '角色 ' + (r.agent_role || '未提供') + ' · 请求明细'),
+    emptyText: '当前筛选下没有角色数据',
+  });
+  renderHBarChart($('agent-chart'), rows, { label: (r) => r.agent_role || '未提供', value: (r) => r.requests });
+  renderStackedChart($('agent-stack'), rows.slice(0, 12), {
+    label: (r) => r.agent_role || '未提供',
+    a: (r) => r.input_tokens,
+    b: (r) => r.output_tokens,
+  });
+  state.viewSummary = `${fmtInt(rows.length)} 个角色 · ${fmtInt(total)} 次请求`;
+}
+
+function renderCompositionChart(el, rows) {
+  if (!rows.length) return showEmpty(el);
+  const chart = chartOf(el);
+  if (!chart) return;
+  chart.setOption({
+    animationDuration: 420,
+    animationEasing: 'quarticOut',
+    grid: { ...baseGrid(), bottom: 46, top: 30 },
+    tooltip: { ...baseTooltip(), valueFormatter: (v) => fmtTokens(v) },
+    legend: {
+      top: 0,
+      right: 0,
+      itemWidth: 10,
+      itemHeight: 10,
+      icon: 'roundRect',
+      textStyle: { color: CHART_THEME.muted, fontSize: 11 },
+      data: ['缓存读', '新鲜输入', '输出'],
+    },
+    xAxis: {
+      type: 'category',
+      data: rows.map((r) => String(r.model_display || r.model_raw || '未知')),
+      ...axisCommon(),
+      splitLine: { show: false },
+      axisLabel: {
+        color: CHART_THEME.muted,
+        fontSize: 10,
+        fontFamily: CHART_THEME.dataFont,
+        interval: 0,
+        rotate: rows.length > 6 ? 24 : 0,
+        formatter: (v) => (String(v).length > 14 ? `${String(v).slice(0, 13)}…` : v),
+      },
+    },
+    yAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, fontFamily: CHART_THEME.dataFont, formatter: (v) => fmtTokens(v) } },
+    series: [
+      { name: '缓存读', type: 'bar', stack: 'comp', data: rows.map((r) => Number(r.cache_read_tokens) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.est, shadowBlur: 7, shadowColor: 'rgba(177,140,255,0.25)' } },
+      { name: '新鲜输入', type: 'bar', stack: 'comp', data: rows.map((r) => Number(r.fresh_input_tokens) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.input, shadowBlur: 7, shadowColor: 'rgba(111,214,255,0.25)' } },
+      { name: '输出', type: 'bar', stack: 'comp', data: rows.map((r) => Number(r.output_tokens) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.output, borderRadius: [4, 4, 0, 0], shadowBlur: 7, shadowColor: 'rgba(99,211,166,0.25)' } },
+    ],
+  }, true);
+}
+
+async function renderComposition() {
+  const data = await api(`/api/report?kind=composition&${filterQuery()}`);
+  const bySource = data.bySource ?? [];
+  const bars = $('comp-source-bars');
+  bars.replaceChildren();
+  for (const r of bySource) {
+    const input = Number(r.input_tokens) || 0;
+    const output = Number(r.output_tokens) || 0;
+    const total = input + output;
+    const cache = Number(r.cache_read_tokens) || 0;
+    const fresh = Number(r.fresh_input_tokens) || 0;
+    const row = document.createElement('div');
+    row.className = 'comp-row';
+    const lab = document.createElement('span');
+    lab.className = 'comp-label';
+    lab.textContent = srcLabel(r.source);
+    const bar = document.createElement('div');
+    bar.className = 'comp-bar';
+    for (const [cls, v, name] of [['cache', cache, '缓存读'], ['in', fresh, '新鲜输入'], ['out', output, '输出']]) {
+      const seg = document.createElement('span');
+      seg.className = 'comp-seg ' + cls;
+      const w = total ? (v / total) * 100 : 0;
+      seg.style.width = w.toFixed(2) + '%';
+      seg.title = `${name} ${fmtTokens(v)} · ${pct(total ? v / total : null)}`;
+      bar.appendChild(seg);
+    }
+    const num = document.createElement('span');
+    num.className = 'comp-num';
+    num.textContent = fmtTokens(r.total_tokens);
+    row.append(lab, bar, num);
+    bars.appendChild(row);
+  }
+  if (!bySource.length) bars.innerHTML = '<div class="empty">暂无数据</div>';
+  table($('comp-table'), [
+    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
+    { title: '请求数', render: (r) => fmtInt(r.requests) },
+    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
+    { title: '缓存读', render: (r) => fmtTokens(r.cache_read_tokens) },
+    { title: '新鲜输入', render: (r) => fmtTokens(r.fresh_input_tokens) },
+    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
+    { title: '推理', render: (r) => fmtTokens(r.reasoning_tokens) },
+    { title: '缓存命中率', render: (r) => pct(r.cache_hit_rate) },
+    { title: '推理占输出', render: (r) => pct(r.reasoning_ratio) },
+    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+  ], bySource);
+  renderCompositionChart($('comp-model-chart'), data.byModel ?? []);
+  const summary = data.summary ?? {};
+  state.viewSummary = `${fmtInt(bySource.length)} 个编辑器 · 模型 Top ${fmtInt(summary.models)}`;
+}
+
+async function renderCaliber() {
+  const data = await api(`/api/report?kind=reconcile&${filterQuery()}`);
+  const perSource = data.perSource ?? [];
+  const quality = data.quality ?? [];
+  const totalReq = perSource.reduce((a, r) => a + r.requests, 0);
+  const sumQ = (tq, tim) => quality
+    .filter((q) => (!tq || q.token_quality === tq) && (!tim || q.timing_quality === tim))
+    .reduce((a, q) => a + q.requests, 0);
+  const recorded = sumQ('recorded', null);
+  const estimated = sumQ('estimated', null);
+  const exact = sumQ(null, 'exact');
+  renderCards($('cal-cards'), [
+    { k: '请求数', raw: totalReq, fmt: fmtInt, s: rangeLabel() },
+    { k: '真实口径', raw: totalReq ? recorded / totalReq : null, fmt: pct, s: `${fmtInt(recorded)} 次请求有真实用量` },
+    { k: '估算口径', raw: totalReq ? estimated / totalReq : null, fmt: pct, s: `${fmtInt(estimated)} 次请求由链尾反推` },
+    { k: '精确时序', raw: totalReq ? exact / totalReq : null, fmt: pct, s: '其余为近似时序' },
+    { k: '采集来源', raw: perSource.length, fmt: fmtInt, s: '区间内有数据的编辑器' },
+  ]);
+  const bars = $('cal-coverage');
+  bars.replaceChildren();
+  for (const r of perSource) {
+    const est = quality.filter((q) => q.source === r.source && q.token_quality === 'estimated').reduce((a, q) => a + q.requests, 0);
+    const rec = Math.max(0, r.requests - est);
+    const total = r.requests;
+    const row = document.createElement('div');
+    row.className = 'comp-row';
+    const lab = document.createElement('span');
+    lab.className = 'comp-label';
+    lab.textContent = srcLabel(r.source);
+    const bar = document.createElement('div');
+    bar.className = 'comp-bar';
+    for (const [cls, v, name] of [['out', rec, '真实'], ['cache', est, '估算']]) {
+      const seg = document.createElement('span');
+      seg.className = 'comp-seg ' + cls;
+      const w = total ? (v / total) * 100 : 0;
+      seg.style.width = w.toFixed(2) + '%';
+      seg.title = `${name} ${fmtInt(v)} 次 · ${pct(total ? v / total : null)}`;
+      bar.appendChild(seg);
+    }
+    const num = document.createElement('span');
+    num.className = 'comp-num';
+    num.textContent = fmtInt(r.requests);
+    row.append(lab, bar, num);
+    bars.appendChild(row);
+  }
+  if (!perSource.length) bars.innerHTML = '<div class="empty">暂无数据</div>';
+  table($('cal-quality'), [
+    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
+    { title: 'token 口径', render: (r) => qualityTag(r.token_quality) || esc(r.token_quality) },
+    { title: '时序口径', render: (r) => (r.timing_quality === 'exact' ? '<span class="tag rec">精确</span>' : timingTag(r.timing_quality) || esc(r.timing_quality || '—')) },
+    { title: '请求数', render: (r) => fmtInt(r.requests) },
+    { title: '占比', render: (r) => pct(totalReq ? r.requests / totalReq : null) },
+  ], quality, {
+    onRowClick: (r) => openDrill({ source: r.source, quality: r.token_quality }, '口径 ' + srcLabel(r.source) + ' / ' + (r.token_quality || '未知') + ' · 请求明细'),
+    emptyText: '当前筛选下没有口径数据',
+  });
+  table($('cal-runs'), [
+    { title: '来源', render: (r) => esc(srcLabel(r.source)) },
+    { title: '开始', render: (r) => esc(fmtTime(r.started_at)) },
+    { title: '文件', render: (r) => fmtInt(r.files_scanned) },
+    { title: '新增', render: (r) => fmtInt(r.rows_new) },
+    { title: '重复', render: (r) => fmtInt(r.rows_dup) },
+    { title: '坏行', render: (r) => fmtInt(r.rows_bad) },
+    { title: '结果', render: (r) => (r.error ? `<span class="cal-err">${esc(r.error)}</span>` : '<span class="tag rec">ok</span>') },
+  ], data.recentIngestRuns ?? [], { emptyText: '还没有采集运行记录' });
+  table($('cal-states'), [
+    { title: '来源', render: (r) => esc(srcLabel(r.source)) },
+    { title: '最近成功', render: (r) => esc(fmtTime(r.last_ok_at)) },
+    { title: '最近错误', render: (r) => (r.last_error ? `<span class="cal-err">${esc(r.last_error)}</span>` : '—') },
+    { title: '更新', render: (r) => esc(fmtTime(r.updated_at)) },
+  ], data.sourceStates ?? [], { emptyText: '还没有来源状态' });
+  state.viewSummary = `${fmtInt(perSource.length)} 个来源 · 真实 ${pct(totalReq ? recorded / totalReq : null)}`;
+}
+
+// ---------- live view ----------
 
 async function renderLive() {
   const snap = await api('/snapshot');
@@ -858,22 +1163,30 @@ function syncNav() {
 const RENDERERS = {
   overview: renderOverview,
   time: renderTime,
+  rhythm: renderRhythm,
   source: renderSource,
   model: renderModel,
+  agent: renderAgent,
   project: renderProject,
   session: renderSession,
+  composition: renderComposition,
   latency: renderLatency,
+  caliber: renderCaliber,
   live: renderLive,
 };
 
 async function refreshView() {
-  const fn = RENDERERS[state.view];
+  const view = state.view;
+  const fn = RENDERERS[view];
   if (!fn) return;
   state.viewSummary = '';
   try {
     await fn();
-    if (state.view !== 'live') setConn(true);
-    if (state.view === 'live') {
+    // A fetch that was in flight when the user switched views must not paint
+    // its stale summary/conn state over the now-active view.
+    if (state.view !== view) return;
+    if (view !== 'live') setConn(true);
+    if (view === 'live') {
       $('filter-note').textContent = '';
     } else {
       const base = `当前筛选：${rangeLabel()}${state.filters.source ? ` · ${srcLabel(state.filters.source)}` : ''}${state.filters.model ? ` · ${state.filters.model}` : ''}`;
@@ -881,6 +1194,7 @@ async function refreshView() {
       $('filter-note').textContent = state.viewSummary ? `${base} · ${state.viewSummary}` : base;
     }
   } catch (err) {
+    if (state.view !== view) return;
     setConn(false);
     $('filter-note').textContent = `加载失败：${err.message}（请确认 serve 已启动）`;
   }
@@ -964,10 +1278,13 @@ async function main() {
     });
   });
   document.querySelectorAll('.metric-btn').forEach((btn) => {
-    // Two independent switches share the .metric-btn style: the time view's
-    // metric and the overview's request/token choice.
+    // Three independent switches share the .metric-btn style: the time view's
+    // metric, the overview's request/token choice and the rhythm heatmap's.
     btn.addEventListener('click', () => {
-      if (btn.dataset.ovmetric) {
+      if (btn.dataset.rmetric) {
+        state.rMetric = btn.dataset.rmetric;
+        document.querySelectorAll('[data-rmetric]').forEach((b) => b.classList.toggle('active', b === btn));
+      } else if (btn.dataset.ovmetric) {
         state.ovMetric = btn.dataset.ovmetric;
         document.querySelectorAll('[data-ovmetric]').forEach((b) => b.classList.toggle('active', b === btn));
       } else {

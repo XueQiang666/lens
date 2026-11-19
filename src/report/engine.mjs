@@ -116,12 +116,34 @@ export function buildQuery(db, { flags = {}, config }) {
 
 // Local hour (0-23) for an instant in the reporting timezone. Intl handles
 // arbitrary offsets including half-hour ones; SQL strftime can only do UTC.
+// Formatters are cached per timezone: constructing one per event made the
+// heatmap report take seconds over a few weeks of data.
+const HOUR_FORMATTERS = new Map();
 function localHourOf(iso, timezone) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
-  const formatter = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', hour12: false });
+  let formatter = HOUR_FORMATTERS.get(timezone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', hour12: false });
+    HOUR_FORMATTERS.set(timezone, formatter);
+  }
   const value = Number(formatter.format(date));
   return Number.isFinite(value) ? (value === 24 ? 0 : value) : null;
+}
+
+// Monday-first weekday index (0-6) in the reporting timezone, same Intl
+// discipline as localHourOf.
+const DOW_INDEX = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
+const DOW_FORMATTERS = new Map();
+function localDowOf(iso, timezone) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  let formatter = DOW_FORMATTERS.get(timezone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, weekday: 'short' });
+    DOW_FORMATTERS.set(timezone, formatter);
+  }
+  return DOW_INDEX[formatter.format(date)] ?? null;
 }
 
 
@@ -490,6 +512,89 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
         estimatedRatio: ratio(rows.reduce((a, r) => a + r.estimated_requests, 0), totalRequests),
         crossSourceTokenSum: null,
         note: '跨源 token 不直接加总；估算占比见 estimatedRatio',
+      },
+    };
+  }
+
+  if (kind === 'heatmap') {
+    // Week rhythm: 7x24 local-time cells, zero-filled, Monday-first. Uses the
+    // same Intl local mapping as hourly because strftime cannot express the
+    // configured timezone offset.
+    const events = db
+      .prepare(`SELECT ts_utc, total_tokens, token_quality FROM usage_event ${clause}`)
+      .all(...params);
+    const rows = [];
+    for (let dow = 0; dow < 7; dow++) {
+      for (let hour = 0; hour < 24; hour++) {
+        rows.push({ dow, hour, requests: 0, total_tokens: 0, estimated_requests: 0 });
+      }
+    }
+    for (const event of events) {
+      const dow = localDowOf(event.ts_utc, config.timezone);
+      const hour = localHourOf(event.ts_utc, config.timezone);
+      if (dow === null || hour === null) continue;
+      const cell = rows[dow * 24 + hour];
+      cell.requests += 1;
+      cell.total_tokens += event.total_tokens ?? 0;
+      if (event.token_quality === 'estimated') cell.estimated_requests += 1;
+    }
+    const totalRequests = rows.reduce((a, c) => a + c.requests, 0);
+    const peak = rows.reduce((a, c) => (c.requests > (a ? a.requests : 0) ? c : a), null);
+    return {
+      kind,
+      range,
+      dowCount: 7,
+      hourCount: 24,
+      rows,
+      summary: {
+        totalRequests,
+        activeCells: rows.filter((c) => c.requests > 0).length,
+        peak: peak ? { dow: peak.dow, hour: peak.hour, requests: peak.requests } : null,
+        estimatedRatio: ratio(rows.reduce((a, c) => a + c.estimated_requests, 0), totalRequests),
+        crossSourceTokenSum: null,
+        note: '跨源 token 不直接加总；估算占比见 estimatedRatio',
+      },
+    };
+  }
+
+  if (kind === 'composition') {
+    // Where tokens go. cache_read is a subset of input and reasoning a subset
+    // of output, so the three stack segments (cache-read / fresh input /
+    // output) sum to input+output without double counting. Sources without
+    // cache accounting show their whole input as fresh.
+    const select = `SELECT COUNT(*) AS requests,
+        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+        COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+        COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+        COALESCE(SUM(output_tokens), 0) AS output_tokens,
+        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+        COALESCE(SUM(total_tokens), 0) AS total_tokens`;
+    const decorate = (row) => ({
+      ...row,
+      fresh_input_tokens: Math.max(0, (row.input_tokens ?? 0) - (row.cache_read_tokens ?? 0)),
+      cache_hit_rate: ratio(row.cache_read_tokens ?? 0, row.input_tokens ?? 0),
+      reasoning_ratio: ratio(row.reasoning_tokens ?? 0, row.output_tokens ?? 0),
+    });
+    const bySource = db
+      .prepare(`${select}, source FROM usage_event ${clause} GROUP BY source ORDER BY total_tokens DESC`)
+      .all(...params)
+      .map(decorate);
+    const byModel = db
+      .prepare(`${select}, model_display, model_raw FROM usage_event ${clause} GROUP BY model_display, model_raw ORDER BY total_tokens DESC LIMIT 12`)
+      .all(...params)
+      .map(decorate);
+    return {
+      kind,
+      range,
+      bySource,
+      byModel,
+      summary: {
+        sources: bySource.length,
+        models: byModel.length,
+        cacheReadTotal: bySource.reduce((a, r) => a + r.cache_read_tokens, 0),
+        reasoningTotal: bySource.reduce((a, r) => a + r.reasoning_tokens, 0),
+        crossSourceTokenSum: null,
+        note: '缓存读计入输入，推理计入输出；跨源 token 不直接加总',
       },
     };
   }
