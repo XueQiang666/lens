@@ -42,6 +42,7 @@ function makeEvents() {
 
 export const fixtureAdapter = defineAdapter({
   id: 'fixture',
+  label: '测试夹具',
   async discover() {
     return { available: true, path: 'fixture', note: 'synthetic events for M0 acceptance' };
   },

@@ -291,6 +291,7 @@ async function walkSessions(rootDir) {
 
 export const raccoonAdapter = defineAdapter({
   id: 'raccoon',
+  label: '小浣熊',
 
   async discover(sourceConfig = {}) {
     const sessionsDir = sourceConfig.sessionsDir;

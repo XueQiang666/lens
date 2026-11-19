@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { loadSettings, saveSettings } from '../desktop/settings.mjs';
 import { makeTempHome } from './helpers.mjs';
+
+const desktopDir = fileURLToPath(new URL('../desktop', import.meta.url));
 
 test('desktop settings default autostart off and persist across reload', () => {
   const { dir, cleanup } = makeTempHome();
@@ -23,4 +28,44 @@ test('desktop settings default autostart off and persist across reload', () => {
     else process.env.LENS_HOME = prev;
     cleanup();
   }
+});
+
+test('float exposes a collectors button and panel wired to the status API', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'index.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  const css = readFileSync(join(desktopDir, 'renderer', 'style.css'), 'utf8');
+  assert.ok(html.includes('id="btn-collectors"'), 'collectors button must exist');
+  assert.match(html, /<section id="collectors"[^>]*hidden/, 'panel starts hidden');
+  assert.ok(html.includes('id="col-list"'));
+  assert.ok(html.includes('id="col-summary"'));
+  assert.ok(js.includes('/api/collectors'), 'panel must read the collectors endpoint');
+  assert.ok(js.includes('function renderCollectors'));
+  assert.ok(js.includes('function collectorCard'));
+  assert.ok(js.includes('function setCollectorsMode'));
+  assert.ok(js.includes("$('btn-collectors').addEventListener"), 'button must toggle the panel');
+  assert.ok(js.includes('collectorsMode'), 'refresh must branch on panel mode');
+  assert.ok(css.includes('.col-card'));
+  assert.ok(css.includes('.f-body.col-mode .readout'), 'readouts hide while the panel is open');
+});
+
+test('float renderer escapes dynamic strings and keeps the loopback-only CSP', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  const html = readFileSync(join(desktopDir, 'renderer', 'index.html'), 'utf8');
+  assert.ok(js.includes('function esc('), 'float must define an esc() helper');
+  // Same audit as the dashboard: field reads must go through esc()/formatters;
+  // r.requests / s.requests / lr.output_tps are SQL numbers, safe to interpolate.
+  const numericHelpers = /^(esc|fmt\w+|pct)\(/;
+  const localVars = /^(r\.requests|s\.requests|lr\.output_tps\.toFixed|Math\.|Number\(|String\(|\()/;
+  const literalTernary = /^[^?]*\?\s*'[^']*'\s*:\s*'[^']*'$/;
+  const templates = js.match(/`[^`]*`/g) ?? [];
+  for (const tpl of templates) {
+    for (const m of tpl.matchAll(/\$\{([^}]*)\}/g)) {
+      const body = m[1].trim();
+      const readsField = /\w\.\w/.test(body.replace(/^(esc|fmt\w+|pct)\(/, ''));
+      const safe = numericHelpers.test(body) || localVars.test(body) || literalTernary.test(body) || !readsField;
+      assert.ok(safe, `unsafe template interpolation: \${${body}}`);
+    }
+  }
+  assert.ok(!/message\.content|promptPreview|firstPrompt|toolUseResult|\.thinking/.test(js), 'no message body fields');
+  assert.ok(/connect-src http:\/\/127\.0\.0\.1:\*/.test(html), 'CSP must only allow loopback connections');
 });

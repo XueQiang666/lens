@@ -210,6 +210,47 @@ body.through .float { border-color: rgba(111, 214, 255, 0.4); }
 .src-num { color: var(--cyan); flex: none; }
 .sess-row { color: var(--text-dim); font-size: 10.5px; }
 
+/* 采集器状态面板：与读数模式共用 f-body 滚动区 */
+.f-body.col-mode .readout { display: none; }
+.collectors { display: flex; flex-direction: column; gap: 7px; min-height: 0; }
+.collectors[hidden] { display: none; }
+.col-head { display: flex; flex-direction: column; gap: 4px; }
+.col-summary { display: flex; align-items: center; gap: 6px; font-family: var(--font-data); font-size: 9.5px; color: var(--text-dim); }
+.col-live { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
+.col-live.on { background: var(--green); animation: pulse 2.4s ease-out infinite; }
+.col-sum-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col-poll { color: var(--muted); flex: none; }
+.col-list { display: flex; flex-direction: column; gap: 6px; }
+.col-card {
+  padding: 6px 8px 7px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--faint);
+  border-radius: 8px;
+  background: linear-gradient(150deg, rgba(19, 26, 46, 0.72), rgba(13, 17, 32, 0.55));
+}
+.col-card.ok { border-left-color: var(--green); }
+.col-card.error { border-left-color: var(--coral); }
+.col-card.unavailable { border-left-color: var(--amber); }
+.col-card.idle { border-left-color: var(--cyan); }
+.col-card.disabled { opacity: 0.55; }
+.col-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.col-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--faint); }
+.col-card.ok .col-dot { background: var(--green); animation: pulse 2.4s ease-out infinite; }
+.col-card.error .col-dot { background: var(--coral); }
+.col-card.unavailable .col-dot { background: var(--amber); }
+.col-card.idle .col-dot { background: var(--cyan); }
+.col-name { font-family: var(--font-data); font-size: 10.5px; color: var(--text); flex: none; }
+.col-label { font-size: 9.5px; color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col-state { font-family: var(--font-data); font-size: 8.5px; padding: 1px 6px; border-radius: 20px; border: 1px solid var(--line); color: var(--muted); flex: none; }
+.col-card.ok .col-state { color: var(--green); border-color: rgba(99, 211, 166, 0.3); }
+.col-card.error .col-state { color: var(--coral); border-color: rgba(242, 139, 130, 0.35); }
+.col-card.unavailable .col-state { color: var(--amber); border-color: rgba(255, 217, 122, 0.3); }
+.col-card.idle .col-state { color: var(--cyan); border-color: rgba(111, 214, 255, 0.3); }
+.col-path { font-family: var(--font-data); font-size: 9px; color: var(--faint); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-family: var(--font-data); font-size: 9.5px; color: var(--muted); margin-top: 3px; }
+.col-num { color: var(--cyan); margin-left: auto; }
+.col-err { font-family: var(--font-data); font-size: 9px; color: var(--coral); margin-top: 3px; line-height: 1.45; word-break: break-all; }
+
 .f-foot { flex: none; padding: 5px 11px 7px; border-top: 1px solid var(--line); }
 .hint { font-family: var(--font-data); font-size: 8.5px; letter-spacing: 0.03em; color: var(--faint); }
 

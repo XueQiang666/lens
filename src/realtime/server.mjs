@@ -8,12 +8,13 @@ import http from 'node:http';
 import { closeDatabase, openDatabase } from '../db/index.mjs';
 import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
 import { buildSnapshot } from './aggregate.mjs';
+import { buildCollectors } from './collectors.mjs';
 
 function sseFrame(item) {
   return `id: ${item.seq}\nevent: usage\ndata: ${JSON.stringify(item.event)}\n\n`;
 }
 
-export function createRealtimeServer({ dbPath, config, ring, port = 8787, replayLimit = 50 }) {
+export function createRealtimeServer({ dbPath, config, ring, port = 8787, replayLimit = 50, collector = null }) {
   const db = openDatabase(dbPath);
   const clients = new Set();
   let heartbeat = null;
@@ -57,6 +58,7 @@ export function createRealtimeServer({ dbPath, config, ring, port = 8787, replay
   function handleApi(url, res) {
     const flags = apiFlags(url);
     try {
+      if (url.pathname === '/api/collectors') return sendJson(res, buildCollectors(db, { config, collector }));
       if (url.pathname === '/api/report') {
         const kind = typeof flags.kind === 'string' ? flags.kind : 'source';
         return sendJson(res, buildReport(db, { kind, flags, config }));

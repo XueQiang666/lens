@@ -310,7 +310,9 @@ async function commandServe(flags) {
   const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
   const port = Number(flagString(flags, 'port') ?? config.realtime?.port ?? 8787);
   const ring = new RingBuffer(Number(flagString(flags, 'buffer') ?? 500));
-  const server = createRealtimeServer({ dbPath, config, ring, port });
+  // The collector's broadcast closure resolves `server` lazily; ticks only run
+  // after collector.start(), which happens after the server is assigned.
+  let server;
   const collector = createCollector({
     config,
     dbPath,
@@ -320,9 +322,10 @@ async function commandServe(flags) {
     activeIntervalMs: Number(flagString(flags, 'interval') ?? 1000),
     idleIntervalMs: Number(flagString(flags, 'idle-interval') ?? 5000),
   });
+  server = createRealtimeServer({ dbPath, config, ring, port, collector });
   const actualPort = await server.listen();
   collector.start();
-  output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/api/report', '/api/query', '/api/dimensions'] }, flags);
+  output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/api/report', '/api/query', '/api/dimensions', '/api/collectors'] }, flags);
   const shutdown = () => {
     collector.stop();
     server.close().then(() => process.exit(0));

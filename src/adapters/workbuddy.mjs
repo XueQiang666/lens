@@ -145,6 +145,7 @@ export function normalizeWorkBuddy(raw, { timezone = 'Asia/Shanghai', source = '
 
 export const workbuddyAdapter = defineAdapter({
   id: 'workbuddy',
+  label: 'WorkBuddy 国内版',
 
   async discover(sourceConfig = {}) {
     const logsDir = sourceConfig.logsDir;
@@ -283,6 +284,7 @@ export const workbuddyAdapter = defineAdapter({
 // through the same parser but stays a distinct source so usage never mixes.
 export const workbuddyIntlAdapter = defineAdapter({
   id: 'workbuddy-intl',
+  label: 'WorkBuddy 国际版',
   discover: workbuddyAdapter.discover,
   readIncremental: workbuddyAdapter.readIncremental,
   normalize(raw, sourceConfig = {}) {

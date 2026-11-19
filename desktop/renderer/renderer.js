@@ -1,6 +1,7 @@
 let base = 'http://127.0.0.1:8787';
 let lastEventTs = 0;
 let throughMode = false;
+let collectorsMode = false;
 let ignoreState = null;
 let activeMode = null;
 const $ = (id) => document.getElementById(id);
@@ -19,6 +20,91 @@ function fmtTokens(n) {
 function fmtMs(n) {
   if (n === null || n === undefined) return '—';
   return n >= 1000 ? `${(n / 1000).toFixed(1)}s` : `${Math.round(n)}ms`;
+}
+
+const NUM_FMT = new Intl.NumberFormat('en-US');
+const COL_STATE_TEXT = { ok: '正常', error: '错误', unavailable: '不可用', idle: '待采集', disabled: '已停用' };
+
+function fmtAgo(iso) {
+  if (!iso) return '从未';
+  const ms = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(ms)) return '—';
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}秒前`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}分钟前`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}小时前`;
+  return `${Math.floor(h / 24)}天前`;
+}
+
+function collectorCard(c) {
+  const status = COL_STATE_TEXT[c.status] ? c.status : 'idle';
+  const statusText = COL_STATE_TEXT[status];
+  const name = esc(c.id);
+  const label = esc(c.label || c.id);
+  const path = c.path ? esc(c.path) : (c.enabled ? '未配置路径' : '未启用 · 不参与采集');
+  const requests = NUM_FMT.format(Number(c.requests) || 0);
+  const tokens = fmtTokens(c.totalTokens);
+  const est = c.estimated ? ' <span class="est">(估)</span>' : '';
+  const lastOk = fmtAgo(c.lastOkAt);
+  const run = c.lastRun;
+  const rowsNew = Number(run?.rowsNew) || 0;
+  const rowsDup = Number(run?.rowsDup) || 0;
+  const rowsBad = Number(run?.rowsBad) || 0;
+  const files = Number(run?.filesScanned) || 0;
+  const runTitle = run ? `最近一轮扫描 ${files} 个文件 · 新增 / 重复 / 坏行` : '尚未运行过采集';
+  const metaLeft = run ? `${esc(lastOk)} · 新 ${rowsNew} / 重 ${rowsDup} / 坏 ${rowsBad}` : `${esc(lastOk)} · 未运行`;
+  const metaRight = `${requests} 条 · ${tokens}${est}`;
+  const meta = c.enabled
+    ? `<div class="col-meta"><span title="${esc(runTitle)}">${metaLeft}</span><span class="col-num">${metaRight}</span></div>`
+    : '';
+  const err = c.lastError ? `<div class="col-err">${esc(c.lastError)}</div>` : '';
+  return `<div class="col-card ${status}">` +
+    `<div class="col-top"><span class="col-dot" aria-hidden="true"></span><span class="col-name">${name}</span><span class="col-label">${label}</span><span class="col-state">${esc(statusText)}</span></div>` +
+    `<div class="col-path" title="${path}">${path}</div>` +
+    meta +
+    err +
+    '</div>';
+}
+
+function renderCollectors(data) {
+  const list = Array.isArray(data.collectors) ? data.collectors : [];
+  const sum = data.summary ?? {};
+  const enabled = Number(sum.enabled) || 0;
+  const total = Number(sum.total) || 0;
+  const ok = Number(sum.ok) || 0;
+  const errors = Number(sum.error) || 0;
+  const unavailable = Number(sum.unavailable) || 0;
+  const idle = Number(sum.idle) || 0;
+  const collector = sum.collector ?? null;
+  const live = collector?.ticking === true;
+  const lastTickAt = collector?.lastTickAt ?? null;
+  const parts = [`${enabled}/${total} 启用`, `${ok} 正常`];
+  if (errors) parts.push(`${errors} 错误`);
+  if (unavailable) parts.push(`${unavailable} 不可用`);
+  if (idle) parts.push(`${idle} 待采集`);
+  const summaryText = parts.join(' · ');
+  const poll = live ? '采集中' : `上轮 ${fmtAgo(lastTickAt)}`;
+  $('col-summary').innerHTML =
+    `<span class="col-live${live ? ' on' : ''}" aria-hidden="true"></span>` +
+    `<span class="col-sum-text">${esc(summaryText)}</span>` +
+    `<span class="col-poll">${esc(poll)}</span>`;
+  $('col-list').innerHTML = list.map(collectorCard).join('');
+  const statusEl = $('status');
+  statusEl.textContent = '在线';
+  statusEl.className = 'status on';
+}
+
+function setCollectorsMode(on) {
+  collectorsMode = Boolean(on);
+  $('f-body').classList.toggle('col-mode', collectorsMode);
+  $('collectors').hidden = !collectorsMode;
+  const btn = $('btn-collectors');
+  btn.classList.toggle('active', collectorsMode);
+  btn.setAttribute('aria-pressed', String(collectorsMode));
+  btn.title = collectorsMode ? '采集器状态：开 · 点击返回读数' : '采集器状态';
+  refresh();
 }
 
 function render(snap) {
@@ -65,6 +151,11 @@ function render(snap) {
 
 async function refresh() {
   try {
+    if (collectorsMode) {
+      const res = await fetch(`${base}/api/collectors`);
+      renderCollectors(await res.json());
+      return;
+    }
     const res = await fetch(`${base}/snapshot`);
     render(await res.json());
   } catch {
@@ -98,6 +189,7 @@ function applyIgnore(v) {
 function setupButtons() {
   $('btn-dash').addEventListener('click', () => window.lens.openDashboard('main'));
   $('btn-hide').addEventListener('click', () => window.lens.hideFloat());
+  $('btn-collectors').addEventListener('click', () => setCollectorsMode(!collectorsMode));
   $('btn-through').addEventListener('click', async () => {
     setThrough(await window.lens.toggleClickThrough());
   });

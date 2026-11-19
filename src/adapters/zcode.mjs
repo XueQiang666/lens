@@ -65,6 +65,7 @@ const SELECT_SQL = `
 
 export const zcodeAdapter = defineAdapter({
   id: 'zcode',
+  label: 'ZCode CLI',
 
   async discover(sourceConfig = {}) {
     const dbPath = sourceConfig.dbPath;

@@ -295,6 +295,7 @@ async function walkSessions(rootDir) {
 
 export const dshAdapter = defineAdapter({
   id: 'dsh',
+  label: 'DSH',
 
   async discover(sourceConfig = {}) {
     const sessionsDir = sourceConfig.sessionsDir;

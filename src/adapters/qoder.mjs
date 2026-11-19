@@ -74,9 +74,10 @@ export function normalizeQoder(raw, { source = 'qoder', provider = 'qoder-cn' } 
   };
 }
 
-export function createQoderAdapter({ id, provider }) {
+export function createQoderAdapter({ id, provider, label }) {
   return defineAdapter({
     id,
+    label,
 
     async discover(sourceConfig = {}) {
       const projectsDir = sourceConfig.projectsDir;
@@ -192,5 +193,5 @@ export function createQoderAdapter({ id, provider }) {
   });
 }
 
-export const qoderAdapter = createQoderAdapter({ id: 'qoder', provider: 'qoder-cn' });
-export const qoderDesktopAdapter = createQoderAdapter({ id: 'qoder-desktop', provider: 'qoder-desktop' });
+export const qoderAdapter = createQoderAdapter({ id: 'qoder', provider: 'qoder-cn', label: 'Qoder CN' });
+export const qoderDesktopAdapter = createQoderAdapter({ id: 'qoder-desktop', provider: 'qoder-desktop', label: 'Qoder Desktop' });

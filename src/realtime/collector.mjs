@@ -48,10 +48,12 @@ export function createCollector({
   let lastNew = 0;
   let ticks = 0;
   let ticking = false;
+  let lastTickAt = null;
 
   async function tick() {
     if (stopped) return;
     ticking = true;
+    lastTickAt = new Date().toISOString();
     ticks += 1;
     const targets = resolveAdapters(config, { only });
     let totalNew = 0;
@@ -146,6 +148,9 @@ export function createCollector({
     },
     get ticks() {
       return ticks;
+    },
+    get status() {
+      return { ticking, ticks, lastNew, lastTickAt, stopped };
     },
     get db() {
       return db;

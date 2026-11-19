@@ -21,6 +21,9 @@
             <svg class="i-eye" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5z"/><circle cx="8" cy="8" r="2.2"/></svg>
             <svg class="i-eyeoff" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.3A7.6 7.6 0 0 1 8 3c4.5 0 7 5 7 5a12 12 0 0 1-2.2 2.9M9.8 12.7A7.6 7.6 0 0 1 8 13c-4.5 0-7-5-7-5a12 12 0 0 1 2.2-2.9"/><path d="M2 2l12 12"/></svg>
           </button>
+          <button id="btn-collectors" class="f-btn" data-nodrag type="button" aria-pressed="false" title="采集器状态">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="3.8" rx="5.2" ry="2"/><path d="M2.8 3.8v8.4c0 1.1 2.33 2 5.2 2s5.2-.9 5.2-2V3.8"/><path d="M2.8 8c0 1.1 2.33 2 5.2 2s5.2-.9 5.2-2"/></svg>
+          </button>
           <button id="btn-dash" class="f-btn" data-nodrag type="button" title="打开主界面">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg>
           </button>
@@ -46,6 +49,13 @@
         <section class="readout" id="sessions">
           <div class="r-label">活跃会话<span class="r-en">SESSIONS</span></div>
           <div class="r-value value">—</div>
+        </section>
+        <section id="collectors" class="collectors" hidden>
+          <div class="col-head">
+            <div class="r-label">采集器<span class="r-en">COLLECTORS</span></div>
+            <div id="col-summary" class="col-summary">加载中</div>
+          </div>
+          <div id="col-list" class="col-list"></div>
         </section>
       </main>
 
