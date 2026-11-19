@@ -14,6 +14,7 @@ import { upsertCalibration } from './store/calibration.mjs';
 import { RingBuffer } from './realtime/ring-buffer.mjs';
 import { createCollector } from './realtime/collector.mjs';
 import { createRealtimeServer } from './realtime/server.mjs';
+import { summarize, ratio, weekStart, monthKey } from './report/stats.mjs';
 import { loadSourceState, recentIngestRuns, recordIngestRun, saveSourceState } from './store/state.mjs';
 import { parseRange } from './time.mjs';
 
@@ -125,6 +126,18 @@ function buildFilters(flags, config) {
   if (status) {
     where.push('status = ?');
     params.push(status);
+  }
+
+  const quality = flagString(flags, 'quality');
+  if (quality) {
+    where.push('token_quality = ?');
+    params.push(quality);
+  }
+
+  const timingQuality = flagString(flags, 'timing-quality');
+  if (timingQuality) {
+    where.push('timing_quality = ?');
+    params.push(timingQuality);
   }
 
   const range = parseRange({
@@ -321,6 +334,24 @@ function commandQuery(flags) {
   });
 }
 
+function mdTable(rows, columns) {
+  if (!rows.length) return '(empty)\n';
+  const header = `| ${columns.join(' | ')} |`;
+  const sep = `| ${columns.map(() => '---').join(' | ')} |`;
+  const body = rows.map((row) => `| ${columns.map((c) => String(row[c] ?? '')).join(' | ')} |`).join('\n');
+  return `${header}\n${sep}\n${body}\n`;
+}
+
+function outputReport(data, flags) {
+  if (flagString(flags, 'format') === 'md') {
+    const rows = data.rows ?? data.perSource ?? [];
+    const columns = rows.length ? Object.keys(rows[0]) : [];
+    process.stdout.write(`# report ${data.kind}\n\n${mdTable(rows, columns)}`);
+    return;
+  }
+  output(data, flags);
+}
+
 function commandReport(flags, positional) {
   const kind = flagString(flags, 'kind') ?? positional[0] ?? 'source';
 
@@ -351,7 +382,7 @@ function commandReport(flags, positional) {
            GROUP BY source, token_quality, timing_quality`,
         )
         .all(...params);
-      output(
+      outputReport(
         {
           kind,
           range,
@@ -362,6 +393,69 @@ function commandReport(flags, positional) {
         },
         flags,
       );
+      return;
+    }
+
+    if (kind === 'latency') {
+      const events = db
+        .prepare(`SELECT source, ttft_ms, output_tps, duration_ms, status, cache_read_tokens, input_tokens, token_quality FROM usage_event ${clause}`)
+        .all(...params);
+      const bySource = new Map();
+      for (const row of events) {
+        const g = bySource.get(row.source) ?? { source: row.source, ttft: [], tps: [], duration: [], requests: 0, errors: 0, cacheRead: 0, input: 0, estimated: 0 };
+        g.requests += 1;
+        g.ttft.push(row.ttft_ms);
+        g.tps.push(row.output_tps);
+        g.duration.push(row.duration_ms);
+        if (row.status === 'error') g.errors += 1;
+        g.cacheRead += row.cache_read_tokens ?? 0;
+        g.input += row.input_tokens ?? 0;
+        if (row.token_quality === 'estimated') g.estimated += 1;
+        bySource.set(row.source, g);
+      }
+      const rows = [...bySource.values()]
+        .map((g) => ({
+          source: g.source,
+          requests: g.requests,
+          ttft: summarize(g.ttft),
+          output_tps: summarize(g.tps),
+          duration: summarize(g.duration),
+          cache_hit_rate: ratio(g.cacheRead, g.input),
+          error_rate: ratio(g.errors, g.requests),
+          estimated_ratio: ratio(g.estimated, g.requests),
+        }))
+        .sort((a, b) => b.requests - a.requests);
+      outputReport({ kind, range, rows }, flags);
+      return;
+    }
+
+    if (kind === 'weekly' || kind === 'monthly') {
+      const daily = db
+        .prepare(
+          `SELECT ts_local_day,
+                  COUNT(*) AS requests,
+                  COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                  COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                  COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                  COALESCE(SUM(credits), 0) AS credits
+           FROM usage_event ${clause}
+           GROUP BY ts_local_day`,
+        )
+        .all(...params);
+      const buckets = new Map();
+      for (const day of daily) {
+        if (!day.ts_local_day) continue;
+        const key = kind === 'weekly' ? weekStart(day.ts_local_day) : monthKey(day.ts_local_day);
+        const b = buckets.get(key) ?? { period: key, requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: 0 };
+        b.requests += day.requests;
+        b.input_tokens += day.input_tokens;
+        b.output_tokens += day.output_tokens;
+        b.total_tokens += day.total_tokens;
+        b.credits += day.credits;
+        buckets.set(key, b);
+      }
+      const rows = [...buckets.values()].sort((a, b) => a.period.localeCompare(b.period));
+      outputReport({ kind, range, rows }, flags);
       return;
     }
 
@@ -397,7 +491,27 @@ function commandReport(flags, positional) {
       )
       .all(...params, limit);
 
-    output({ kind, range, rows }, flags);
+    let summary = null;
+    if (kind === 'source') {
+      const qualityBySource = db
+        .prepare(`SELECT source, token_quality, COUNT(*) AS c FROM usage_event ${clause} GROUP BY source, token_quality`)
+        .all(...params);
+      for (const row of rows) {
+        const est = qualityBySource.filter((q) => q.source === row.source && q.token_quality === 'estimated').reduce((a, q) => a + q.c, 0);
+        row.estimated_ratio = ratio(est, row.requests);
+      }
+      const totalRequests = rows.reduce((a, r) => a + r.requests, 0);
+      const estimatedRequests = qualityBySource.filter((q) => q.token_quality === 'estimated').reduce((a, q) => a + q.c, 0);
+      summary = {
+        totalRequests,
+        estimatedRequests,
+        estimatedRatio: ratio(estimatedRequests, totalRequests),
+        crossSourceTokenSum: null,
+        note: '跨源 token 不直接加总；估算占比见 estimatedRatio',
+      };
+    }
+
+    outputReport({ kind, range, rows, summary }, flags);
   });
 }
 
@@ -462,7 +576,7 @@ Commands:
   init                         create or migrate the local database
   ingest [--source id]         run enabled adapters and write events
   query [filters]              aggregate usage events
-  report <kind>                grouped report (daily|source|model|project|session|agent|reconcile)
+  report <kind>                grouped report (daily|weekly|monthly|source|model|project|session|agent|reconcile|latency)
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
 
@@ -473,6 +587,8 @@ Common flags:
   --range today|7d|30d|all     time range (local timezone)
   --since DATE --until DATE    custom range
   --source|--model|--project|--session|--agent|--status   filters
+  --quality|--timing-quality   filter by token/timing caliber
+  --format md                  Markdown table output for report
   --rows --limit N             include event rows in query output
 `);
 }

@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M6 Electron 悬浮框与设置已完成（自动化验收部分）：无边框 / 透明 / 置顶 / 不抢焦点的悬浮窗，托盘菜单（显示隐藏 / 设置 / 切换穿透 / 退出），设置面板含开机自启开关（默认关、持久化）与点击穿透开关；渲染界面连本地 SSE 与 `/snapshot`，只显示活跃会话 / 最近请求 / 今日累计的数字与模型名（Qoder 标“估”），不显示任何正文；采集器与界面分离（界面只连 `serve`，关闭悬浮框不影响入库）。Electron 作为界面开发依赖，采集器仍零第三方运行时依赖。28 项单元测试与 5 项自动化验收全绿（启动不崩溃 / 窗口属性 / 自启默认关 / 无正文 / 进程分离）；透明渲染效果、穿透手感、不抢焦点、多屏 DPI 布局需手工验证（`npm run desktop`）。下一步是 M7 事后多维报表。
+M7 事后多维报表已完成：`report` 支持 daily / weekly / monthly / source / model / project / session / agent / reconcile / latency 十种报表，`--format md` 输出 Markdown 表格，`--quality` / `--timing-quality` 按口径过滤；分位数用 nearest-rank（P50/P90）可独立复算，缓存命中率 = sum(cache_read) / sum(input)，跨源总表不给单一 token 加总（`crossSourceTokenSum=null`）只报估算占比，Qoder 全标 estimated/approx、积分单列。32 项单元测试（含跨零点本地日归属）与 8 项自动化验收全绿（来源求和等于总数 / 口径标签 / 分位数与缓存命中率独立复算 / WorkBuddy 速率公式 / 跨源估算占比 / 对账匹配 SQL / 会话与项目下钻条数一致 / JSON 字段稳定）。至此第一阶段主线 M0–M3、M5–M7 全部落地，剩可选的 M4 Codex（10-19 后已停更，不阻塞主线）。M6 悬浮框的透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 仍需手工验证（`npm run desktop`）。
 
 ## 数据源结论
 
@@ -43,7 +43,10 @@ M6 Electron 悬浮框与设置已完成（自动化验收部分）：无边框 /
 - 采集 Qoder CN（只读 JSONL，估算 + 校准）：`node src/cli.mjs ingest --source qoder`
 - 采集 fixture（合成验收源）：`node src/cli.mjs ingest --source fixture`
 - 查询：`node src/cli.mjs query --range 7d --json`
-- 报表：`node src/cli.mjs report source --json`
+- 报表：`node src/cli.mjs report source --json`（kind 可选 daily/weekly/monthly/source/model/project/session/agent/reconcile/latency）
+- 时延报表：`node src/cli.mjs report latency --json`（首字/速率/时长均值与 P50/P90、缓存命中率）
+- Markdown 报表：`node src/cli.mjs report daily --range 7d --format md`
+- 下钻明细：`node src/cli.mjs query --session <id> --rows --json`
 - 状态：`node src/cli.mjs status`
 - 实时层（常驻采集器 + 本地 HTTP/SSE，默认端口 8787）：`node src/cli.mjs serve`
 - 桌面悬浮框（先启动 serve，再开界面）：`npm run desktop`
@@ -54,6 +57,7 @@ M6 Electron 悬浮框与设置已完成（自动化验收部分）：无边框 /
 - M3 验收（与 token-panel 索引同口径对账 + 时序/增量/重建）：`npm run verify:m3`
 - M5 验收（SSE 计时 / 断线补发 / 聚合对账 / 重启恢复 / 单源隔离）：`npm run verify:m5`
 - M6 验收（Electron 启动 / 窗口属性 / 自启默认关 / 无正文 / 进程分离；视觉项手工）：`npm run verify:m6`
+- M7 验收（来源求和 / 口径标签 / 分位数与缓存命中率独立复算 / 对账 / 下钻 / JSON 字段稳定）：`npm run verify:m7`
 - 配置：复制 `lens.config.example.json` 为 `lens.config.json` 做本地覆盖（已被忽略）。数据库默认在 `~/.lens/lens.db`，可用 `LENS_HOME` 或 `--db` 覆盖。
 
 ## 约定

@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -19,6 +19,7 @@
     "verify:m3": "node scripts/verify-m3.mjs",
     "verify:m5": "node scripts/verify-m5.mjs",
     "verify:m6": "node scripts/verify-m6.mjs",
+    "verify:m7": "node scripts/verify-m7.mjs",
     "lens": "node src/cli.mjs",
     "desktop": "electron ."
   },

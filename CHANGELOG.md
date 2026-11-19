@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.8 — 2026-11-19
+
+M7 事后多维查询与报表。
+
+- `src/report/stats.mjs`：nearest-rank 分位数（P50/P90，`Math.ceil(p/100×n)` 取秩）、`summarize`（count/avg/p50/p90）、`ratio`（分母 0 或非有限返回 null）、`weekStart`（ISO 周一为周首）、`monthKey`；纯函数，报表与验收共用同一口径。
+- `src/cli.mjs` `report` 扩展为十种 kind：daily / weekly / monthly（按本地日聚合后再按周/月桶合并）、source / model / project / session / agent（维度分组）、reconcile（按源对账 + 质量分布）、latency（首字/输出速率/响应时长的均值与 P50/P90、缓存命中率、错误率、估算占比）。
+- 口径分列：source 报表每行带 `estimated_ratio`，summary 给 `totalRequests / estimatedRequests / estimatedRatio`，`crossSourceTokenSum=null`（跨源 token 不直接加总，只报估算占比）；latency 的 `cache_hit_rate = sum(cache_read)/sum(input)`。
+- 输出：`--format md` 渲染 Markdown 表格（`mdTable`/`outputReport`）；`--json` 字段名稳定（requests/input_tokens/cache_read_tokens/output_tokens/total_tokens/credits）。
+- 过滤：`buildFilters` 新增 `--quality`（token_quality）与 `--timing-quality`（timing_quality），可按口径筛选事件。
+- 测试：`test/report.test.mjs` 覆盖 nearest-rank 分位数 / ratio 守卫 / weekStart / monthKey / 跨零点本地日归属 / source summary（crossSourceTokenSum=null）/ latency 分位数 / monthly 周期 / Markdown 输出。
+- `scripts/verify-m7.mjs`：独立复算（不导入 stats）真实源全量入库后核对——来源求和等于总数 / 跨源估算占比 / 口径标签（qoder estimated+approx，workbuddy+zcode recorded+exact）/ 分位数与缓存命中率 / WorkBuddy output_tps 公式 / reconcile 匹配 SQL / 会话与项目下钻条数一致 / JSON 字段稳定，8 项检查。
+- 修复：验收脚本临时目录清理在 Windows 的 EPERM 改为非致命（try/catch，残留临时目录无害）；`cli` 助手 spawnSync maxBuffer 提到 256MB（工具可合法输出数万行 JSON）；M7-7 下钻改为最小会话 + 项目（贴合“下钻到请求级明细”，避免整源数万行输出）。
+
 ## 0.1.7 — 2026-11-19
 
 M6 Electron 悬浮框与设置。
