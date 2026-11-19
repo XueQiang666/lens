@@ -35,7 +35,7 @@ test('migrations create the full schema', () => {
 
     for (const table of EXPECTED_TABLES) assert.ok(tables.includes(table), `missing table ${table}`);
     for (const index of EXPECTED_INDEXES) assert.ok(indexes.includes(index), `missing index ${index}`);
-    assert.equal(schemaVersion(db), 3);
+    assert.equal(schemaVersion(db), 4);
 
     const unique = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
@@ -53,10 +53,24 @@ test('migrations are idempotent across reopens', () => {
   closeDatabase(first);
   const second = openDatabase(dbPath);
   try {
-    assert.equal(schemaVersion(second), 3);
-    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 3);
+    assert.equal(schemaVersion(second), 4);
+    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 4);
   } finally {
     closeDatabase(second);
+    cleanup();
+  }
+});
+
+test('calibration table carries deviation columns', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const columns = db.prepare('PRAGMA table_info(calibration)').all().map((c) => c.name);
+    for (const col of ['dev_mean', 'dev_p50', 'dev_p90']) {
+      assert.ok(columns.includes(col), `missing column ${col}`);
+    }
+  } finally {
+    closeDatabase(db);
     cleanup();
   }
 });

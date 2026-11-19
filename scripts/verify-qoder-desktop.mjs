@@ -65,16 +65,41 @@ function replay(file) {
   let snapshot = 0;
   let lastUuid = null;
   let model = null;
+  let skipSummary = false;
+  const pos = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let d;
     try { d = JSON.parse(line); } catch { continue; }
     if (d.type === 'runtime-config') { if (typeof d.model === 'string' && d.model) model = d.model; continue; }
+    if (d.type === 'system') {
+      if (d.subtype === 'compact_boundary' && d.compactUsage && typeof d.compactUsage === 'object') {
+        const cu = d.compactUsage;
+        const meta = d.compactMetadata && typeof d.compactMetadata === 'object' ? d.compactMetadata : {};
+        const reqId = Array.isArray(d.modelRequestIds) && typeof d.modelRequestIds[0] === 'string' && d.modelRequestIds[0] ? d.modelRequestIds[0] : null;
+        out.set(reqId ?? d.uuid, {
+          compact: true,
+          realIn: pos(cu.input_tokens),
+          realOut: pos(cu.output_tokens),
+          model: model || 'unknown',
+          ts: d.timestamp ?? null,
+          credits: Number.isFinite(cu.credits) ? cu.credits : null,
+          recorded: true,
+        });
+        const post = Number(meta.postTokens);
+        if (Number.isFinite(post) && post >= 0) { ctx = post; skipSummary = true; } else { ctx = 0; }
+      }
+      continue;
+    }
     if (d.type !== 'assistant' && d.type !== 'user') continue;
     const m = d.message;
     if (!m || typeof m !== 'object') continue;
     const tokens = est(textOf(m.content));
     if (d.type === 'user') {
+      if (skipSummary) {
+        skipSummary = false;
+        if (d.isCompactSummary) continue;
+      }
       const isTool = Boolean(d.toolUseResult) || Boolean(d.sourceToolAssistantUUID);
       if (!isTool || tokens > 0) ctx += tokens;
       continue;
@@ -238,7 +263,7 @@ async function partA() {
     let calibrated;
     try {
       rows = db.prepare("SELECT event_id, model_raw, input_tokens, output_tokens, credits, token_quality, timing_quality FROM usage_event WHERE source = 'qoder'").all();
-      calibrated = new Set(db.prepare("SELECT DISTINCT model_raw FROM calibration WHERE version = 'qoder-m3'").all().map((r) => r.model_raw));
+      calibrated = new Set(db.prepare("SELECT DISTINCT model_raw FROM calibration WHERE version = 'qoder-m13'").all().map((r) => r.model_raw));
     } finally {
       closeDatabase(db);
     }
@@ -252,8 +277,11 @@ async function partA() {
       const exp = union.get(row.event_id);
       if (!exp) continue;
       // Token equality is strict for non-exempt rows only; model_raw is
-      // reconciled for ALL rows regardless of exemption.
-      const tokensDiffer = !exemptSet.has(row.model_raw) && (row.input_tokens !== exp.inputEst || row.output_tokens !== exp.outputEst);
+      // reconciled for ALL rows regardless of exemption. Compact-boundary
+      // events carry recorded usage and are checked against real tokens.
+      const tokensDiffer = exp.compact
+        ? row.input_tokens !== exp.realIn || row.output_tokens !== exp.realOut
+        : !exemptSet.has(row.model_raw) && (row.input_tokens !== exp.inputEst || row.output_tokens !== exp.outputEst);
       if (tokensDiffer || row.model_raw !== exp.model) {
         mismatches.push({ event_id: row.event_id, db: { input: row.input_tokens, output: row.output_tokens, model: row.model_raw }, expected: exp });
       }
@@ -262,7 +290,11 @@ async function partA() {
       const exp = union.get(r.event_id);
       return exp && exp.credits !== null && r.credits !== exp.credits;
     });
-    const qualityBad = rows.filter((r) => r.token_quality !== 'estimated' || r.timing_quality !== 'approx').length;
+    const qualityBad = rows.filter((r) => {
+      const exp = union.get(r.event_id);
+      const okToken = exp?.compact ? r.token_quality === 'recorded' : r.token_quality === 'estimated';
+      return !okToken || r.timing_quality !== 'approx';
+    }).length;
     const estimateOnlyRows = rows.filter((r) => r.credits === null).length;
     const calibratedWithoutSamples = [...calibrated].filter((m) => !exemptSet.has(m));
     const mtime = mtimeDiff(before, files);
@@ -271,7 +303,7 @@ async function partA() {
     check('QD-A2 new-format history recovered (rows beyond old 36675 era)', run.rowsNew > 0 && estimateOnlyRows > 0, { rowsNew: run.rowsNew, rebuild: run.rebuild, estimateOnlyRows });
     check('QD-A3 uncalibrated estimates match independent replay', mismatches.length === 0, { checked: tokenCheckedRows.length, calibratedModels: [...calibrated].slice(0, 20), mismatches: mismatches.slice(0, 10) });
     check('QD-A4 recorded credits preserved', creditMismatch.length === 0, { creditMismatch: creditMismatch.slice(0, 10) });
-    check('QD-A5 quality labels estimated/approx', qualityBad === 0, { qualityBad });
+    check('QD-A5 quality labels: chains estimated/approx, compacts recorded/approx', qualityBad === 0, { qualityBad });
     check('QD-A6 CN source files untouched', mtime.ok, { files: files.length, grew: mtime.grew.slice(0, 10), changed: mtime.changed.slice(0, 10), vanished: mtime.vanished.slice(0, 10) });
     check('QD-A7 calibration membership matches recorded samples', calibratedWithoutSamples.length === 0, { calibratedModels: [...calibrated].slice(0, 20), recordedSampleModels: [...exemptSet].slice(0, 20), calibratedWithoutSamples: calibratedWithoutSamples.slice(0, 10) });
   } finally {
@@ -306,7 +338,7 @@ async function partB() {
     let calibrated;
     try {
       rows = db.prepare("SELECT event_id, model_raw, input_tokens, output_tokens, credits, provider, token_quality, timing_quality, ts_utc FROM usage_event WHERE source = 'qoder-desktop'").all();
-      calibrated = new Set(db.prepare("SELECT DISTINCT model_raw FROM calibration WHERE version = 'qoder-desktop-m3'").all().map((r) => r.model_raw));
+      calibrated = new Set(db.prepare("SELECT DISTINCT model_raw FROM calibration WHERE version = 'qoder-desktop-m13'").all().map((r) => r.model_raw));
     } finally {
       closeDatabase(db);
     }
@@ -315,7 +347,9 @@ async function partB() {
     for (const row of rows) {
       const exp = union.get(row.event_id);
       if (!exp) { mismatches.push({ event_id: row.event_id, reason: 'not in baseline' }); continue; }
-      const tokensDiffer = !calibrated.has(row.model_raw) && (row.input_tokens !== exp.inputEst || row.output_tokens !== exp.outputEst);
+      const tokensDiffer = exp.compact
+        ? row.input_tokens !== exp.realIn || row.output_tokens !== exp.realOut
+        : !calibrated.has(row.model_raw) && (row.input_tokens !== exp.inputEst || row.output_tokens !== exp.outputEst);
       // Object.is so NaN/NaN (both timestamps unparseable/null) does not
       // false-mismatch the way NaN !== NaN would.
       const tsDiffer = !Object.is(Date.parse(row.ts_utc), Date.parse(exp.ts));
@@ -337,14 +371,18 @@ async function partB() {
     });
     const recordedCreditsRows = rows.filter((r) => r.credits !== null).length;
     const providerBad = rows.filter((r) => r.provider !== 'qoder-desktop').length;
-    const qualityBad = rows.filter((r) => r.token_quality !== 'estimated' || r.timing_quality !== 'approx').length;
+    const qualityBad = rows.filter((r) => {
+      const exp = union.get(r.event_id);
+      const okToken = exp?.compact ? r.token_quality === 'recorded' : r.token_quality === 'estimated';
+      return !okToken || r.timing_quality !== 'approx';
+    }).length;
 
     const second = cli(['ingest', '--source', 'qoder-desktop', '--json', '--db', dbPath], env).runs[0];
     const calibratedWithoutSamples = [...calibrated].filter((m) => !exemptSet.has(m));
     const mtime = mtimeDiff(before, files);
 
     check('QD-B1 Desktop per-event tokens/model/ts match independent replay', missing.length === 0 && mismatches.length === 0, { db: rows.length, firstBaseline: perEvent.size, union: union.size, calibratedModels: [...calibrated], mismatches: mismatches.slice(0, 10), missing: missing.slice(0, 10) });
-    check('QD-B2 credits match replay, provider qoder-desktop, estimated/approx', creditsMismatch.length === 0 && providerBad === 0 && qualityBad === 0, { recordedCreditsRows, creditsMismatch: creditsMismatch.slice(0, 10), providerBad, qualityBad });
+    check('QD-B2 credits match replay, provider qoder-desktop, chains estimated / compacts recorded', creditsMismatch.length === 0 && providerBad === 0 && qualityBad === 0, { recordedCreditsRows, creditsMismatch: creditsMismatch.slice(0, 10), providerBad, qualityBad });
     check('QD-B3 second ingest adds zero rows', second.rowsNew === 0 && second.rebuild === false, { rowsNew: second.rowsNew, rebuild: second.rebuild });
     check('QD-B4 Desktop source files untouched', mtime.ok, { files: files.length, grew: mtime.grew.slice(0, 10), changed: mtime.changed.slice(0, 10), vanished: mtime.vanished.slice(0, 10) });
     check('QD-B5 calibration membership matches recorded samples', calibratedWithoutSamples.length === 0, { calibratedModels: [...calibrated].slice(0, 20), recordedSampleModels: [...exemptSet].slice(0, 20), calibratedWithoutSamples: calibratedWithoutSamples.slice(0, 10) });

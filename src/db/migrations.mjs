@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 
 export const migrations = [
   {
@@ -158,6 +158,19 @@ UPDATE ingest_run SET source = 'workbuddy-intl' WHERE source = 'workbuddy';
       db.exec(`
 UPDATE usage_event SET duration_ms = NULL
  WHERE duration_ms = 0 AND source IN ('qoder', 'qoder-desktop');
+`);
+    },
+  },
+  {
+    version: 4,
+    name: 'calibration-deviation',
+    // Per-direction deviation distribution of calibrated estimates against
+    // recorded samples; NULL when fewer than two samples exist.
+    up(db) {
+      db.exec(`
+ALTER TABLE calibration ADD COLUMN dev_mean REAL;
+ALTER TABLE calibration ADD COLUMN dev_p50 REAL;
+ALTER TABLE calibration ADD COLUMN dev_p90 REAL;
 `);
     },
   },

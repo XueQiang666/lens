@@ -8,7 +8,7 @@ import { accumulateRecords, calibratedEstimate, emptySums, factorsFromSums } fro
 
 // Bump when parse semantics change: cursors written by older parsers trigger
 // a one-time full rebuild so history is re-emitted under the new caliber.
-const PARSER_VERSION = 2;
+const PARSER_VERSION = 3;
 
 function factorSignature(calibration) {
   const sig = {};
@@ -37,6 +37,40 @@ function metaOf(file) {
 }
 
 export function normalizeQoder(raw, { source = 'qoder', provider = 'qoder-cn' } = {}) {
+  // Compaction requests carry server-recorded usage; downgrading them to
+  // estimates would throw away real precision (same principle as raccoon M9).
+  if (raw.kind === 'compact') {
+    return {
+      source,
+      event_id: raw.id,
+      session_id: raw.sessionId || null,
+      project_key: raw.project || null,
+      project_path: null,
+      agent_role: 'main',
+      model_raw: raw.model || null,
+      model_display: resolveModelName(raw.model),
+      provider,
+      ts_utc: raw.ts || null,
+      input_tokens: raw.tokensIn ?? null,
+      cache_read_tokens: raw.cacheRead ?? null,
+      cache_write_tokens: raw.cacheCreate ?? null,
+      output_tokens: raw.tokensOut ?? null,
+      reasoning_tokens: null,
+      total_tokens: null,
+      token_quality: 'recorded',
+      ttft_ms: null,
+      duration_ms: Number.isFinite(raw.durationMs) ? raw.durationMs : null,
+      generation_ms: null,
+      output_tps: null,
+      timing_quality: 'approx',
+      credits: Number.isFinite(raw.credits) ? raw.credits : null,
+      credit_unit: raw.credits !== null && raw.credits !== undefined ? 'qoder-credit' : null,
+      status: 'completed',
+      stop_reason: null,
+      raw_ref: `${raw.file}:${raw.id}`,
+    };
+  }
+
   const chainStart = raw.chainStartTs ? Date.parse(raw.chainStartTs) : NaN;
   const prompt = raw.promptTs ? Date.parse(raw.promptTs) : NaN;
   const tail = raw.ts ? Date.parse(raw.ts) : NaN;

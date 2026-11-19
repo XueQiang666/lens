@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.32",
+  "version": "0.1.33",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -28,7 +28,8 @@
     "backup": "node src/cli.mjs backup",
     "lens": "node src/cli.mjs",
     "desktop": "electron .",
-    "verify:m12": "node scripts/verify-m12.mjs"
+    "verify:m12": "node scripts/verify-m12.mjs",
+    "verify:m13": "node scripts/verify-m13.mjs"
   },
   "devDependencies": {
     "electron": "^45.3.4"

@@ -47,6 +47,18 @@ test('missing duration renders as 未记录 instead of a fake zero or dash', () 
   assert.ok(/时长 \$\{fmtDuration\(lr\.duration_ms\)\}/.test(float), 'float box duration must use fmtDuration');
 });
 
+test('caliber view exposes calibration factors, deviation intervals and unknown-deviation markers', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  assert.ok(html.includes('id="cal-calibration"'), 'calibration table container must exist');
+  assert.ok(/偏差未知/.test(html), 'panel note must state unknown deviation for unsampled models');
+  assert.ok(/function fmtDev\(n\)/.test(js), 'fmtDev helper must exist');
+  assert.ok(/无样本/.test(js), 'no-sample marker must exist');
+  assert.ok(/data\.calibration/.test(js), 'renderCaliber must read calibration rows');
+  assert.ok(/data\.estimatedModels/.test(js), 'renderCaliber must read estimated models');
+  assert.ok(/table\(\$\('cal-calibration'\)/.test(js), 'calibration table must render into its container');
+});
+
 test('collectors management view exposes per-source switches wired to the toggle API', () => {
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');

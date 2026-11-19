@@ -208,6 +208,14 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       range,
       perSource,
       quality,
+      calibration: db.prepare('SELECT * FROM calibration ORDER BY model_raw, direction').all(),
+      estimatedModels: db
+        .prepare(
+          `SELECT model_raw, COUNT(*) AS requests
+           FROM usage_event WHERE token_quality = 'estimated'
+           GROUP BY model_raw ORDER BY requests DESC`,
+        )
+        .all(),
       recentIngestRuns: recentIngestRuns(db, { limit: 5 }),
       sourceStates: db.prepare('SELECT * FROM source_state ORDER BY source').all(),
     };

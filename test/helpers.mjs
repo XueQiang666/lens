@@ -22,3 +22,13 @@ export function runCli(args, { env = {} } = {}) {
     env: { ...process.env, ...env },
   });
 }
+
+// stop() defers the DB close while a tick is in flight; cleanup must wait for
+// it or Windows rmSync hits EPERM on the still-open WAL files.
+export async function stopCollector(collector) {
+  if (!collector) return;
+  collector.stop();
+  for (let i = 0; i < 40 && collector.status.ticking; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}

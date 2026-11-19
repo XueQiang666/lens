@@ -9,7 +9,7 @@ import { createCollector } from '../src/realtime/collector.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { saveSourceState } from '../src/store/state.mjs';
-import { makeTempHome } from './helpers.mjs';
+import { makeTempHome, stopCollector } from './helpers.mjs';
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -62,6 +62,7 @@ test('aggregate reads today totals, active sessions and last request from SQLite
 
 test('collector ingests incrementally, pushes new events and isolates a failing source', async () => {
   const { dir, dbPath, cleanup } = makeTempHome();
+  let collector;
   try {
     const logsDir = join(dir, 'logs');
     const full = join(logsDir, '2026-11-18/proj__x.log');
@@ -79,7 +80,7 @@ test('collector ingests incrementally, pushes new events and isolates a failing 
     };
     const ring = new RingBuffer(100);
     const pushed = [];
-    const collector = createCollector({ config, dbPath, ring, onEvents: (item) => pushed.push(item), activeIntervalMs: 40, idleIntervalMs: 120 });
+    collector = createCollector({ config, dbPath, ring, onEvents: (item) => pushed.push(item), activeIntervalMs: 40, idleIntervalMs: 120 });
     collector.start();
     await wait(120);
     assert.equal(pushed.length, 1);
@@ -89,7 +90,8 @@ test('collector ingests incrementally, pushes new events and isolates a failing 
     await wait(200);
     assert.equal(pushed.length, 2);
     assert.equal(pushed[1].event.event_id, 'm2');
-    collector.stop();
+    await stopCollector(collector);
+    collector = null;
 
     const db = openDatabase(dbPath);
     const count = db.prepare("SELECT COUNT(*) c FROM usage_event WHERE source='workbuddy'").get().c;
@@ -98,12 +100,14 @@ test('collector ingests incrementally, pushes new events and isolates a failing 
     assert.equal(count, 2);
     assert.ok(zcodeError, 'failing zcode source should record an error while workbuddy keeps ingesting');
   } finally {
+    await stopCollector(collector);
     cleanup();
   }
 });
 
 test('collector skips unavailable source with stale cursor instead of wiping history', async () => {
   const { dir, dbPath, cleanup } = makeTempHome();
+  let collector;
   try {
     const seed = openDatabase(dbPath);
     insertEvents(seed, [{ source: 'qoder', event_id: 'keep-me', session_id: 's1', ts_utc: '2026-11-18T10:00:00.000Z', input_tokens: 10, output_tokens: 5 }]);
@@ -117,10 +121,11 @@ test('collector skips unavailable source with stale cursor instead of wiping his
         workbuddy: { enabled: false }, zcode: { enabled: false }, fixture: { enabled: false },
       },
     };
-    const collector = createCollector({ config, dbPath, ring: new RingBuffer(10), activeIntervalMs: 40, idleIntervalMs: 120 });
+    collector = createCollector({ config, dbPath, ring: new RingBuffer(10), activeIntervalMs: 40, idleIntervalMs: 120 });
     collector.start();
     await wait(120);
-    collector.stop();
+    await stopCollector(collector);
+    collector = null;
 
     const db = openDatabase(dbPath);
     const count = db.prepare("SELECT COUNT(*) c FROM usage_event WHERE source='qoder'").get().c;
@@ -129,12 +134,15 @@ test('collector skips unavailable source with stale cursor instead of wiping his
     assert.equal(count, 1, 'stale cursor + unavailable dir must not delete existing rows');
     assert.ok(errorRun, 'unavailable source should record an error run');
   } finally {
+    await stopCollector(collector);
     cleanup();
   }
 });
 
 test('collector restart resumes from cursor without re-ingesting', async () => {
   const { dir, dbPath, cleanup } = makeTempHome();
+  let c1;
+  let c2;
   try {
     const logsDir = join(dir, 'logs');
     const full = join(logsDir, '2026-11-18/proj__x.log');
@@ -143,17 +151,19 @@ test('collector restart resumes from cursor without re-ingesting', async () => {
     const config = { timezone: 'Asia/Shanghai', sources: { workbuddy: { enabled: true, logsDir }, zcode: { enabled: false }, qoder: { enabled: false }, fixture: { enabled: false } } };
 
     const ring1 = new RingBuffer(100);
-    const c1 = createCollector({ config, dbPath, ring: ring1, activeIntervalMs: 40, idleIntervalMs: 120 });
+    c1 = createCollector({ config, dbPath, ring: ring1, activeIntervalMs: 40, idleIntervalMs: 120 });
     c1.start();
     await wait(120);
-    c1.stop();
+    await stopCollector(c1);
+    c1 = null;
 
     const ring2 = new RingBuffer(100);
     const pushed2 = [];
-    const c2 = createCollector({ config, dbPath, ring: ring2, onEvents: (item) => pushed2.push(item), activeIntervalMs: 40, idleIntervalMs: 120 });
+    c2 = createCollector({ config, dbPath, ring: ring2, onEvents: (item) => pushed2.push(item), activeIntervalMs: 40, idleIntervalMs: 120 });
     c2.start();
     await wait(150);
-    c2.stop();
+    await stopCollector(c2);
+    c2 = null;
     assert.equal(pushed2.length, 0);
 
     const db = openDatabase(dbPath);
@@ -161,6 +171,8 @@ test('collector restart resumes from cursor without re-ingesting', async () => {
     closeDatabase(db);
     assert.equal(count, 1);
   } finally {
+    await stopCollector(c1);
+    await stopCollector(c2);
     cleanup();
   }
 });

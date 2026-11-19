@@ -57,7 +57,9 @@ try {
   // M7-2: caliber labels per source.
   const reconcile = cli(['report', 'reconcile', '--json', '--db', dbPath], env);
   const qualityFor = (source) => reconcile.quality.filter((q) => q.source === source);
-  const qoderOk = qualityFor('qoder').every((q) => q.token_quality === 'estimated' && q.timing_quality === 'approx');
+  // M13: qoder chains are estimated/approx; compact-boundary requests carry
+  // recorded usage with approx timing.
+  const qoderOk = qualityFor('qoder').every((q) => (q.token_quality === 'estimated' || q.token_quality === 'recorded') && q.timing_quality === 'approx');
   const wbOk = qualityFor('workbuddy').every((q) => q.token_quality === 'recorded' && q.timing_quality === 'exact');
   const zcodeOk = qualityFor('zcode').every((q) => q.token_quality === 'recorded' && q.timing_quality === 'exact');
   check('M7-2 caliber labels correct per source', qoderOk && wbOk && zcodeOk, { qoder: qualityFor('qoder'), workbuddy: qualityFor('workbuddy'), zcode: qualityFor('zcode') });

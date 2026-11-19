@@ -51,6 +51,16 @@ function fmtDuration(n) {
   return fmtMs(n);
 }
 
+function fmtDev(n) {
+  if (n === null || n === undefined) return '未知';
+  return pct(n);
+}
+
+function fmtFactor(n) {
+  if (n === null || n === undefined) return '<span class="tag est">1 · 无样本</span>';
+  return Number(n).toFixed(3);
+}
+
 function fmtTps(n) {
   if (n === null || n === undefined) return '—';
   return `${Number(n).toFixed(1)}`;
@@ -1042,6 +1052,21 @@ async function renderCaliber() {
     onRowClick: (r) => openDrill({ source: r.source, quality: r.token_quality }, '口径 ' + srcLabel(r.source) + ' / ' + (r.token_quality || '未知') + ' · 请求明细'),
     emptyText: '当前筛选下没有口径数据',
   });
+  const calRows = data.calibration ?? [];
+  const calibratedModels = new Set(calRows.map((r) => r.model_raw));
+  const unsampled = (data.estimatedModels ?? [])
+    .filter((m) => !calibratedModels.has(m.model_raw))
+    .map((m) => ({ model_raw: m.model_raw, direction: 'in', factor: null, sample_count: 0, dev_mean: null, dev_p50: null, dev_p90: null, version: null }));
+  table($('cal-calibration'), [
+    { title: '模型', render: (r) => esc(r.model_raw) },
+    { title: '方向', render: (r) => (r.direction === 'in' ? '输入' : '输出') },
+    { title: '因子', render: (r) => fmtFactor(r.factor) },
+    { title: '样本数', render: (r) => fmtInt(r.sample_count) },
+    { title: '偏差均值', render: (r) => fmtDev(r.dev_mean) },
+    { title: '偏差 P50', render: (r) => fmtDev(r.dev_p50) },
+    { title: '偏差 P90', render: (r) => fmtDev(r.dev_p90) },
+    { title: '版本', render: (r) => esc(r.version ?? '—') },
+  ], [...calRows, ...unsampled], { emptyText: '当前没有估算模型，也没有校准因子' });
   table($('cal-runs'), [
     { title: '来源', render: (r) => esc(srcLabel(r.source)) },
     { title: '开始', render: (r) => esc(fmtTime(r.started_at)) },

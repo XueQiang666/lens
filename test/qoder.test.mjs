@@ -58,6 +58,97 @@ test('parseSessionChunk merges chain and snapshots input/output', () => {
   assert.equal(state.requests, 1);
 });
 
+test('parseSessionChunk emits compact_boundary as a recorded sample and resets context', () => {
+  const entries = [
+    { type: 'runtime-config', model: 'qfmodel', contextWindow: 200000 },
+    { type: 'user', promptId: 'p1', timestamp: '2026-11-18T10:00:00.000Z', message: { content: 'hello world' } },
+    { type: 'assistant', uuid: 'a1', parentUuid: null, timestamp: '2026-11-18T10:00:01.000Z', message: { model: 'qfmodel', content: [{ type: 'thinking', thinking: 'think' }] } },
+    { type: 'system', subtype: 'compact_boundary', uuid: 'cb1', modelRequestIds: ['req1'], timestamp: '2026-11-18T10:00:05.000Z', isCompactSummary: true, content: 'compacted', compactUsage: { input_tokens: 10000, output_tokens: 500, cache_read_input_tokens: 9000, credits: 1.5 }, compactMetadata: { trigger: 'auto', preTokens: 11000, postTokens: 800, durationMs: 30000 } },
+    { type: 'user', timestamp: '2026-11-18T10:00:06.000Z', isCompactSummary: true, message: { content: 'This session is being continued from a previous conversation. Summary of the conversation so far.' } },
+    { type: 'user', promptId: 'p2', timestamp: '2026-11-18T10:00:07.000Z', message: { content: 'next question' } },
+    { type: 'assistant', uuid: 'a2', parentUuid: null, timestamp: '2026-11-18T10:00:09.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: 'answer' }], stop_reason: 'end_turn' } },
+  ];
+  const { records, state } = parseSessionChunk(jsonl(entries), initialFileState(), { relPath: REL, sessionId: 'sess-1', project: 'proj-a' });
+
+  assert.equal(records.length, 2);
+  const compact = records[0];
+  assert.equal(compact.kind, 'compact');
+  assert.equal(compact.id, 'req1');
+  assert.equal(compact.model, 'qfmodel');
+  assert.equal(compact.tokensIn, 10000);
+  assert.equal(compact.tokensOut, 500);
+  assert.equal(compact.cacheRead, 9000);
+  assert.equal(compact.credits, 1.5);
+  assert.equal(compact.durationMs, 30000);
+  assert.equal(compact.tokensInEst, estimateTokens('hello world') + estimateTokens('think'));
+  assert.equal(compact.tokensOutEst, null);
+  assert.equal(compact.stopReason, null);
+
+  // Context resets to postTokens; the re-injected summary must not double-count.
+  const chain = records[1];
+  assert.equal(chain.id, 'a2');
+  assert.equal(chain.tokensInEst, 800 + estimateTokens('next question'));
+  assert.equal(state.ctxTokens, 800 + estimateTokens('next question') + estimateTokens('answer'));
+});
+
+test('compact_boundary without postTokens falls back to summary accumulation', () => {
+  const summary = 'summary text of the previous conversation';
+  const entries = [
+    { type: 'runtime-config', model: 'qfmodel' },
+    { type: 'user', promptId: 'p1', timestamp: '2026-11-18T10:00:00.000Z', message: { content: 'hello world' } },
+    { type: 'system', subtype: 'compact_boundary', uuid: 'cb1', timestamp: '2026-11-18T10:00:05.000Z', compactUsage: { input_tokens: 10000, output_tokens: 500 }, compactMetadata: { trigger: 'auto' } },
+    { type: 'user', timestamp: '2026-11-18T10:00:06.000Z', isCompactSummary: true, message: { content: summary } },
+    { type: 'user', promptId: 'p2', timestamp: '2026-11-18T10:00:07.000Z', message: { content: 'next question' } },
+    { type: 'assistant', uuid: 'a2', parentUuid: null, timestamp: '2026-11-18T10:00:09.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: 'answer' }], stop_reason: 'end_turn' } },
+  ];
+  const { records } = parseSessionChunk(jsonl(entries), initialFileState(), { relPath: REL, sessionId: 'sess-1', project: 'proj-a' });
+  assert.equal(records.length, 2);
+  assert.equal(records[0].id, 'cb1', 'falls back to entry uuid without modelRequestIds');
+  assert.equal(records[1].tokensInEst, estimateTokens(summary) + estimateTokens('next question'));
+});
+
+test('normalizeQoder ingests compact requests under the recorded caliber', () => {
+  const raw = {
+    kind: 'compact', id: 'req1', file: REL, sessionId: 'sess-1', project: 'proj-a',
+    ts: '2026-11-18T10:00:05.000Z', model: 'qfmodel',
+    tokensIn: 10000, tokensOut: 500, cacheRead: 9000, credits: 1.5,
+    durationMs: 30000, tokensInEst: 6000, tokensOutEst: null, stopReason: null,
+  };
+  const ev = normalizeQoder(raw);
+  assert.equal(ev.input_tokens, 10000);
+  assert.equal(ev.output_tokens, 500);
+  assert.equal(ev.cache_read_tokens, 9000);
+  assert.equal(ev.token_quality, 'recorded');
+  assert.equal(ev.timing_quality, 'approx');
+  assert.equal(ev.duration_ms, 30000);
+  assert.equal(ev.ttft_ms, null);
+  assert.equal(ev.credits, 1.5);
+  assert.equal(ev.credit_unit, 'qoder-credit');
+  assert.equal(ev.status, 'completed');
+  assert.equal(ev.stop_reason, null);
+  assert.equal(ev.raw_ref, `${REL}:req1`);
+});
+
+test('calibration reports deviation stats from sample pairs, null when under two samples', () => {
+  const records = [
+    { model: 'm', tokensIn: 10000, tokensOut: null, tokensInEst: 5000, tokensOutEst: null },
+    { model: 'm', tokensIn: 12000, tokensOut: null, tokensInEst: 8000, tokensOutEst: null },
+  ];
+  const cal = recomputeCalibration(records);
+  const factor = (10000 + 12000) / (5000 + 8000);
+  assert.equal(cal.m.in, factor);
+  const devs = [5000, 8000].map((est, i) => Math.abs(est * factor - records[i].tokensIn) / records[i].tokensIn).sort((a, b) => a - b);
+  const mean = devs.reduce((a, b) => a + b, 0) / devs.length;
+  assert.ok(Math.abs(cal.m.inDev.mean - mean) < 1e-12);
+  assert.ok(Math.abs(cal.m.inDev.p50 - devs[Math.ceil(0.5 * devs.length) - 1]) < 1e-12);
+  assert.ok(Math.abs(cal.m.inDev.p90 - devs[Math.ceil(0.9 * devs.length) - 1]) < 1e-12);
+  assert.equal(cal.m.outDev, null);
+  assert.equal(cal.m.out, null);
+
+  const single = recomputeCalibration([records[0]]);
+  assert.equal(single.m.inDev, null, 'one sample cannot yield a deviation distribution');
+});
+
 test('recomputeCalibration learns bucket factors with thresholds', () => {
   const records = [
     { model: 'm', tokensIn: 10000, tokensOut: 900, tokensInEst: 5000, tokensOutEst: 600 },
@@ -242,7 +333,7 @@ test('qoder-desktop adapter reads new format files end to end', async () => {
     assert.equal(first.events.length, 1);
     assert.equal(first.coverage.estimatedOnlyRecords, 1);
     assert.equal(first.coverage.recordedRecords, 0);
-    assert.equal(first.cursor.parserVersion, 2);
+    assert.equal(first.cursor.parserVersion, 3);
     const event = qoderDesktopAdapter.normalize(first.events[0]);
     assert.equal(event.source, 'qoder-desktop');
     assert.equal(event.input_tokens, estimateTokens('hello world'));
@@ -582,7 +673,7 @@ test('stale parser with empty scan does not wipe calibration state', async () =>
     assert.equal(run.rebuild, false);
     assert.deepEqual(run.cursor.sums, first.cursor.sums);
     assert.deepEqual(run.cursor.calibration, first.cursor.calibration);
-    assert.equal(run.cursor.parserVersion, 2);
+    assert.equal(run.cursor.parserVersion, 3);
   } finally {
     cleanup();
   }

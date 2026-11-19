@@ -28,6 +28,7 @@ export function initialFileState() {
     promptTs: null,
     chainOpen: false,
     skippedNoEnd: 0,
+    skipCompactSummary: false,
   };
 }
 
@@ -81,6 +82,13 @@ function processEntry(entry, state, records, fileMeta) {
     return;
   }
 
+  if (type === 'system') {
+    if (entry.subtype === 'compact_boundary' && entry.compactUsage && typeof entry.compactUsage === 'object') {
+      processCompactBoundary(entry, state, records, fileMeta);
+    }
+    return;
+  }
+
   if (type !== 'assistant' && type !== 'user') return;
 
   const message = entry.message;
@@ -98,6 +106,11 @@ function processEntry(entry, state, records, fileMeta) {
     if (typeof entry.promptId === 'string' && entry.promptId) {
       state.lastPromptId = entry.promptId;
       state.lastPromptTs = ts;
+    }
+    if (state.skipCompactSummary) {
+      state.skipCompactSummary = false;
+      // The re-injected summary is already counted in postTokens.
+      if (entry.isCompactSummary) return;
     }
     if (!isToolResultLine(entry) || contentTokens > 0) {
       state.ctxTokens += contentTokens;
@@ -156,4 +169,52 @@ function processEntry(entry, state, records, fileMeta) {
   state.requests += 1;
   state.pendingOut = 0;
   state.chainOpen = false;
+}
+
+// Compaction is a real model request whose usage the log records verbatim, and
+// it resets the conversation context to postTokens. Without the reset the
+// estimator would keep accumulating text the model no longer sees.
+function processCompactBoundary(entry, state, records, fileMeta) {
+  const cu = entry.compactUsage;
+  const meta = entry.compactMetadata && typeof entry.compactMetadata === 'object' ? entry.compactMetadata : {};
+  const ts = typeof entry.timestamp === 'string' ? entry.timestamp : null;
+  if (ts) {
+    if (!state.firstTs) state.firstTs = ts;
+    state.lastTs = ts;
+  }
+  const requestId = Array.isArray(entry.modelRequestIds) && typeof entry.modelRequestIds[0] === 'string' && entry.modelRequestIds[0]
+    ? entry.modelRequestIds[0]
+    : null;
+  records.push({
+    kind: 'compact',
+    id: requestId ?? (typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : `${fileMeta.sessionId}:${state.offset}:compact`),
+    file: fileMeta.relPath,
+    sessionId: fileMeta.sessionId,
+    project: fileMeta.project,
+    ts,
+    model: state.model || 'unknown',
+    credits: Number.isFinite(cu.credits) ? cu.credits : null,
+    originalCredits: Number.isFinite(cu.original_credits) ? cu.original_credits : null,
+    billable: cu.billable !== false,
+    tokensIn: positiveOrNull(cu.input_tokens),
+    tokensOut: positiveOrNull(cu.output_tokens),
+    cacheRead: positiveOrNull(cu.cache_read_input_tokens),
+    cacheCreate: positiveOrNull(cu.cache_creation_input_tokens),
+    tokensInEst: state.ctxTokens,
+    tokensOutEst: null,
+    ctxRatio: Number.isFinite(cu.context_usage_ratio) ? cu.context_usage_ratio : null,
+    stopReason: null,
+    promptId: null,
+    chainStartTs: null,
+    promptTs: null,
+    durationMs: Number.isFinite(meta.durationMs) ? meta.durationMs : null,
+  });
+  state.requests += 1;
+  const postTokens = Number(meta.postTokens);
+  if (Number.isFinite(postTokens) && postTokens >= 0) {
+    state.ctxTokens = postTokens;
+    state.skipCompactSummary = true;
+  } else {
+    state.ctxTokens = 0;
+  }
 }

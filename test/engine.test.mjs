@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { buildFilters, buildReport, buildQuery, listDimensions } from '../src/report/engine.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
+import { upsertCalibration } from '../src/store/calibration.mjs';
 import { makeTempHome, runCli } from './helpers.mjs';
 
 const TZ = 'Asia/Shanghai';
@@ -134,6 +135,32 @@ test('engine listDimensions returns distinct sources and models for filter dropd
       closeDatabase(db);
     }
   } finally {
+    cleanup();
+  }
+});
+
+test('engine reconcile exposes calibration metadata and estimated models', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = seedDb(dbPath, [
+    { source: 'qoder', event_id: 'e1', ts_utc: '2026-11-18T02:00:00.000Z', model_raw: 'qfmodel', input_tokens: 1000, output_tokens: 100, token_quality: 'estimated' },
+    { source: 'qoder', event_id: 'e2', ts_utc: '2026-11-18T03:00:00.000Z', model_raw: 'qfmodel', input_tokens: 2000, output_tokens: 200, token_quality: 'estimated' },
+    { source: 'qoder', event_id: 'c1', ts_utc: '2026-11-18T04:00:00.000Z', model_raw: 'dfmodel', input_tokens: 3000, output_tokens: 300, token_quality: 'recorded' },
+  ]);
+  try {
+    upsertCalibration(db, { dfmodel: { in: 1.4, out: null, inSamples: 3, inEstSum: 5000, inDev: { mean: 0.05, p50: 0.04, p90: 0.09 }, outDev: null } }, { version: 'qoder-m13' });
+    const report = buildReport(db, { kind: 'reconcile', flags: {}, config: { timezone: TZ } });
+    assert.ok(Array.isArray(report.calibration), 'reconcile must carry calibration rows');
+    const row = report.calibration.find((r) => r.model_raw === 'dfmodel' && r.direction === 'in');
+    assert.equal(row.factor, 1.4);
+    assert.equal(row.sample_count, 3);
+    assert.equal(row.dev_mean, 0.05);
+    assert.equal(row.version, 'qoder-m13');
+    assert.ok(Array.isArray(report.estimatedModels), 'reconcile must list estimated models');
+    const qf = report.estimatedModels.find((m) => m.model_raw === 'qfmodel');
+    assert.equal(qf.requests, 2);
+    assert.ok(!report.estimatedModels.some((m) => m.model_raw === 'dfmodel'), 'recorded-only models are not estimated');
+  } finally {
+    closeDatabase(db);
     cleanup();
   }
 });

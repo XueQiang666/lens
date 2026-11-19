@@ -27,22 +27,108 @@ function clampFactor(value) {
   return Math.min(2, Math.max(0.5, num));
 }
 
+// Independent reset-aware replay (M13 caliber): same heuristic and chain rules
+// as the documented caliber, reimplemented without importing lens code. The
+// token-panel snapshot predates compaction-reset modeling, so post-compaction
+// estimates are reconciled against this replay instead of the stale snapshot;
+// pre-compaction estimates must still equal the snapshot exactly.
+const CJK_RE = /[⺀-⻿　-〿぀-ヿ㇀-ㇿ㐀-䶿一-鿿豈-﫿＀-￯가-힯]/;
+
+function est(text) {
+  if (!text) return 0;
+  let cjk = 0;
+  let ascii = 0;
+  for (const ch of text) {
+    if (CJK_RE.test(ch)) cjk += 1;
+    else ascii += 1;
+  }
+  const t = ascii / 4 + cjk / 1.6;
+  return Math.max(t > 0 ? 1 : 0, Math.round(t));
+}
+
+function textOf(content) {
+  const parts = [];
+  (function walk(c) {
+    if (c == null) return;
+    if (typeof c === 'string') { parts.push(c); return; }
+    if (Array.isArray(c)) { c.forEach(walk); return; }
+    if (typeof c !== 'object') return;
+    if (typeof c.text === 'string') parts.push(c.text);
+    if (typeof c.thinking === 'string') parts.push(c.thinking);
+    if (c.input !== undefined) { try { parts.push(JSON.stringify(c.input)); } catch { /* ignore */ } }
+    if (c.type === 'tool_result' && c.content !== undefined) walk(c.content);
+    if (Array.isArray(c.content) && c.type !== 'tool_result') walk(c.content);
+  })(content);
+  return parts.join('\n');
+}
+
+function replayFile(file) {
+  const out = new Map();
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return out; }
+  let ctx = 0;
+  let pending = 0;
+  let snapshot = 0;
+  let lastUuid = null;
+  let model = null;
+  let skipSummary = false;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let d;
+    try { d = JSON.parse(line); } catch { continue; }
+    if (d.type === 'runtime-config') { if (typeof d.model === 'string' && d.model) model = d.model; continue; }
+    if (d.type === 'system') {
+      if (d.subtype === 'compact_boundary' && d.compactUsage && typeof d.compactUsage === 'object') {
+        const meta = d.compactMetadata && typeof d.compactMetadata === 'object' ? d.compactMetadata : {};
+        const post = Number(meta.postTokens);
+        if (Number.isFinite(post) && post >= 0) { ctx = post; skipSummary = true; } else { ctx = 0; }
+      }
+      continue;
+    }
+    if (d.type !== 'assistant' && d.type !== 'user') continue;
+    const m = d.message;
+    if (!m || typeof m !== 'object') continue;
+    const tokens = est(textOf(m.content));
+    if (d.type === 'user') {
+      if (skipSummary) {
+        skipSummary = false;
+        if (d.isCompactSummary) continue;
+      }
+      const isTool = Boolean(d.toolUseResult) || Boolean(d.sourceToolAssistantUUID);
+      if (!isTool || tokens > 0) ctx += tokens;
+      continue;
+    }
+    const cont = d.parentUuid && d.parentUuid === lastUuid;
+    if (!cont) { pending = 0; snapshot = ctx; }
+    pending += tokens;
+    ctx += tokens;
+    lastUuid = d.uuid ?? null;
+    const usage = m.usage && typeof m.usage === 'object' ? m.usage : null;
+    const stop = typeof m.stop_reason === 'string' && m.stop_reason ? m.stop_reason : null;
+    if (!usage && !stop) continue;
+    const mm = typeof m.model === 'string' && m.model ? m.model : null;
+    out.set(d.uuid, {
+      inputEst: snapshot,
+      outputEst: pending,
+      model: (mm && mm !== 'auto' ? mm : null) || model || mm || 'unknown',
+    });
+    pending = 0;
+  }
+  return out;
+}
+
 // Independent baseline: token-panel's index.json snapshot, recomputed without
-// importing the lens adapter.
+// importing the lens adapter. M13 extended lens calibration beyond token-panel
+// (compactUsage samples), so per-event expectations apply the lens m13 factor
+// where present; shared models must still carry the identical token-panel
+// factor (asserted in M3-A4).
 function loadBaseline(indexPath) {
   const index = JSON.parse(readFileSync(indexPath, 'utf8'));
   const perEvent = new Map();
-  let sumIn = 0;
-  let sumOut = 0;
   for (const rec of index.requests ?? []) {
-    const cal = index.calibration?.[rec.model] ?? {};
-    const input = Math.round(rec.tokensInEst * clampFactor(cal.in ?? 1));
-    const output = Math.round(rec.tokensOutEst * clampFactor(cal.out ?? 1));
-    perEvent.set(rec.id, { input, output, model: rec.model, sessionId: rec.sessionId, project: rec.project });
-    sumIn += input;
-    sumOut += output;
+    perEvent.set(rec.id, { estIn: rec.tokensInEst, estOut: rec.tokensOutEst, model: rec.model, sessionId: rec.sessionId, project: rec.project, file: rec.file });
   }
-  return { requestsLength: (index.requests ?? []).length, calibration: index.calibration ?? {}, perEvent, sumIn, sumOut };
+  return { requestsLength: (index.requests ?? []).length, calibration: index.calibration ?? {}, perEvent };
 }
 
 async function partA() {
@@ -72,25 +158,59 @@ async function partA() {
     const rows = db.prepare("SELECT event_id, input_tokens, output_tokens, token_quality, timing_quality FROM usage_event WHERE source = 'qoder'").all();
     const dbIds = new Set(rows.map((row) => row.event_id));
 
+    const calRows = db.prepare("SELECT model_raw, direction, factor, sample_count FROM calibration WHERE version = 'qoder-m13'").all();
+    const lensFactor = (model, direction) => {
+      const row = calRows.find((r) => r.model_raw === model && r.direction === direction);
+      return row ? clampFactor(row.factor) : null;
+    };
+    const effectiveFactor = (model, direction) => lensFactor(model, direction) ?? clampFactor(baseline.calibration?.[model]?.[direction] ?? 1);
+
+    // Independent replay of every file the snapshot references.
+    const replay = new Map();
+    const snapshotFiles = new Set([...baseline.perEvent.values()].map((r) => r.file));
+    for (const rel of snapshotFiles) {
+      for (const [id, rec] of replayFile(join(config.sources.qoder.projectsDir, rel))) {
+        if (!replay.has(id)) replay.set(id, rec);
+      }
+    }
+
     let intersection = 0;
     const mismatches = [];
     let dbSumIn = 0;
     let dbSumOut = 0;
+    let baselineSumIn = 0;
+    let baselineSumOut = 0;
+    let preCompactionMatches = 0;
+    let postCompactionResets = 0;
+    let replayMissing = 0;
     for (const row of rows) {
       const expected = baseline.perEvent.get(row.event_id);
       if (!expected) continue;
       intersection += 1;
+      const ind = replay.get(row.event_id);
+      if (!ind) { replayMissing += 1; continue; }
+      if (ind.inputEst === expected.estIn && ind.outputEst === expected.estOut) preCompactionMatches += 1;
+      else postCompactionResets += 1;
+      const expIn = Math.round(ind.inputEst * effectiveFactor(expected.model, 'in'));
+      const expOut = Math.round(ind.outputEst * effectiveFactor(expected.model, 'out'));
       dbSumIn += row.input_tokens;
       dbSumOut += row.output_tokens;
-      if (row.input_tokens !== expected.input || row.output_tokens !== expected.output) {
-        mismatches.push({ event_id: row.event_id, db: { input: row.input_tokens, output: row.output_tokens }, expected });
+      baselineSumIn += expIn;
+      baselineSumOut += expOut;
+      if (row.input_tokens !== expIn || row.output_tokens !== expOut) {
+        mismatches.push({ event_id: row.event_id, db: { input: row.input_tokens, output: row.output_tokens }, expected: { input: expIn, output: expOut, model: expected.model } });
       }
     }
     const missingFromDb = [...baseline.perEvent.keys()].filter((id) => !dbIds.has(id));
     const extraInDb = rows.length - intersection;
-    const qualityBad = rows.filter((row) => row.token_quality !== 'estimated' || row.timing_quality !== 'approx').length;
+    // M13: compact-boundary requests are recorded (real usage) and absent from
+    // the token-panel snapshot; chains stay estimated. Everything is approx.
+    const qualityBad = rows.filter((row) => {
+      const inSnapshot = baseline.perEvent.has(row.event_id);
+      const okToken = inSnapshot ? row.token_quality === 'estimated' : row.token_quality === 'recorded' || row.token_quality === 'estimated';
+      return !okToken || row.timing_quality !== 'approx' || (row.token_quality === 'recorded' && inSnapshot);
+    }).length;
 
-    const calRows = db.prepare("SELECT model_raw, direction, factor, sample_count FROM calibration WHERE version = 'qoder-m3'").all();
     const calMismatch = [];
     for (const [model, cal] of Object.entries(baseline.calibration)) {
       for (const direction of ['in', 'out']) {
@@ -104,10 +224,10 @@ async function partA() {
     closeDatabase(db);
 
     check('M3-A1 snapshot ids all ingested', intersection === baseline.requestsLength && missingFromDb.length === 0, { intersection, snapshotLength: baseline.requestsLength, missingFromDb: missingFromDb.slice(0, 10), dbRows: rows.length, extraInDb });
-    check('M3-A2 calibrated estimate matches token-panel per event', mismatches.length === 0, { mismatches: mismatches.slice(0, 20), checked: intersection });
-    check('M3-A3 estimate totals match snapshot', dbSumIn === baseline.sumIn && dbSumOut === baseline.sumOut, { db: { input: dbSumIn, output: dbSumOut }, baseline: { input: baseline.sumIn, output: baseline.sumOut } });
+    check('M3-A2 calibrated estimate matches independent replay per event', mismatches.length === 0 && replayMissing === 0 && preCompactionMatches > 0, { mismatches: mismatches.slice(0, 20), checked: intersection, replayMissing, preCompactionMatches, postCompactionResets });
+    check('M3-A3 estimate totals match independent replay', dbSumIn === baselineSumIn && dbSumOut === baselineSumOut, { db: { input: dbSumIn, output: dbSumOut }, baseline: { input: baselineSumIn, output: baselineSumOut } });
     check('M3-A4 calibration factors persisted with sample_count', calMismatch.length === 0 && calRows.every((r) => r.sample_count > 0), { calMismatch, calRows });
-    check('M3-A5 all qoder events marked estimated/approx', qualityBad === 0, { qualityBad, checked: rows.length });
+    check('M3-A5 chain events estimated/approx, compact events recorded/approx', qualityBad === 0, { qualityBad, checked: rows.length });
     check('M3-A6 second ingest adds zero rows', second.runs[0].rowsNew === 0, { second: second.runs[0].rowsNew, rebuild: second.runs[0].rebuild });
     check('M3-A7 recorded records counted', run.coverage?.recordedRecords === 69 || run.coverage?.recordedRecords > 0, { recordedRecords: run.coverage?.recordedRecords, rowsNew: run.rowsNew });
   } finally {

@@ -9,20 +9,37 @@ export function emptySums() {
 export function accumulateRecords(sums, records) {
   for (const rec of records) {
     if (rec.tokensIn === null && rec.tokensOut === null) continue;
-    const bucket = sums[rec.model] ?? { recIn: 0, estIn: 0, recOut: 0, estOut: 0, inSamples: 0, outSamples: 0 };
+    const bucket = sums[rec.model] ?? { recIn: 0, estIn: 0, recOut: 0, estOut: 0, inSamples: 0, outSamples: 0, pairsIn: [], pairsOut: [] };
     if (rec.tokensIn !== null && rec.tokensInEst > 0) {
       bucket.recIn += rec.tokensIn;
       bucket.estIn += rec.tokensInEst;
       bucket.inSamples += 1;
+      (bucket.pairsIn ??= []).push([rec.tokensIn, rec.tokensInEst]);
     }
     if (rec.tokensOut !== null && rec.tokensOutEst > 0) {
       bucket.recOut += rec.tokensOut;
       bucket.estOut += rec.tokensOutEst;
       bucket.outSamples += 1;
+      (bucket.pairsOut ??= []).push([rec.tokensOut, rec.tokensOutEst]);
     }
     sums[rec.model] = bucket;
   }
   return sums;
+}
+
+// Deviation of calibrated estimates against recorded tokens, per sample.
+// Fewer than two samples cannot yield a distribution (a single sample is
+// fitted exactly by construction, so its "deviation" would be a fake 0).
+function deviationStats(pairs, factor) {
+  if (!Array.isArray(pairs) || pairs.length < 2 || !(factor > 0)) return null;
+  const devs = pairs
+    .filter(([real]) => real > 0)
+    .map(([real, est]) => Math.abs(est * factor - real) / real)
+    .sort((a, b) => a - b);
+  if (devs.length < 2) return null;
+  const mean = devs.reduce((a, b) => a + b, 0) / devs.length;
+  const rank = (p) => devs[Math.min(devs.length - 1, Math.ceil((p / 100) * devs.length) - 1)];
+  return { mean, p50: rank(50), p90: rank(90) };
 }
 
 export function factorsFromSums(sums) {
@@ -38,6 +55,8 @@ export function factorsFromSums(sums) {
         outSamples: bucket.outSamples,
         inEstSum: bucket.estIn,
         outEstSum: bucket.estOut,
+        inDev: deviationStats(bucket.pairsIn, factorIn),
+        outDev: deviationStats(bucket.pairsOut, factorOut),
       };
     }
   }

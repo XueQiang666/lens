@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.33 — 2026-11-20
+
+M13 估算校准与真实口径覆盖：compactUsage 真实样本采集、上下文重置建模、校准偏差全透明。
+
+- **样本天花板实锤与验收改写**：独立只读扫盘证实旧格式 usage token 恒 0、1.1.86 起 usage 断供，本地真实样本上限 69（链条）+ 29（压缩边界）= 98 条，原验收“≥500 覆盖 Top5”物理不可达；偏差复算输出均值 15.8% 触发 05 简报预设的 compactUsage 重启条件。用户拍板：验收改写为不确定性量化 + 采集 compactUsage（搁置解除）。
+- **compactUsage 采集**：system/compact_boundary 是真实模型请求，按 recorded 口径入库——input/output/cache_read/credits 取 compactUsage 真实值，duration 取 compactMetadata.durationMs（timing approx），event_id 取 modelRequestIds[0]。29 条压缩请求首次入库（CN 22 / Desktop 7），顺带补上 qoder 系真实缓存读 721 万 + 85 万 token（此前恒 null）。
+- **上下文重置建模**：压缩后真实上下文重置为 postTokens，估算器此前持续累加已压缩文本造成后压缩请求系统性虚增。边界处 ctxTokens 重置为 postTokens 并跳过下一条 isCompactSummary 摘要 user 的累加（避免双计）；无 postTokens 时归零让摘要自然累加。2,992 条后压缩事件估算经独立回放复算通过。
+- **校准扩样与偏差统计**：校准桶存 (real,est) 样本对，因子之外输出偏差分布（均值 / P50 / P90，nearest-rank；样本 <2 记 null——单样本精确拟合的“偏差 0”是假象）。Top5 中 dfmodel（1.489 / 13 样本）、qmodel_latest（1.504 / 5）、qmodel_latest_preview（1.659 / 7）首次获得因子；qfmodel / gfmodel 仍无样本。迁移 v4 给 calibration 表加 dev_mean/dev_p50/dev_p90；版本串 m3→m13，旧版本行保留可追溯。
+- **报表与界面**：reconcile 报表新增 calibration 行与 estimatedModels 列表；口径视图新增“估算校准”面板——因子 / 样本数 / 偏差区间 / 版本一览，无样本模型显式标“1 · 无样本”与偏差“未知”，面板注记样本天花板的源格式成因。
+- **测试**：140 项单测全绿——新增 compact 解析 / 重置 / 摘要跳过 / recorded 口径 / 偏差统计 / 落库 / 报表元数据 / 口径面板八组断言；parserVersion 升 3 触发全量重建保证历史口径一致。
+- **验收**：新增 verify:m13 八项证据（独立重实现估算 / 链回放 / 校准复算，不导入生产解析器）——29 条 compact 逐事件 token 精确一致、recorded 口径端到端、样本对与独立上下文回放逐模型一致、因子 / 样本 / 偏差独立复算一致、报表元数据一致、样本扩至 98、源文件 mtime 不变、二次采集幂等。verify-m3 / m7 / qoder-desktop 同步升级 m13 口径全绿（M3 与 token-panel 共享模型因子仍精确一致，33,683 条前压缩估算逐条吻合）。CDP 真窗实测口径面板因子表 / 偏差区间 / 无样本标记 / 历史版本、总览回归，两窗控制台零报错。
+
 ## 0.1.32 — 2026-11-20
 
 M12 stop_reason 与字段归一化：同义异拼折叠为统一词表，qoder 系假 0 时长改标“未记录”。

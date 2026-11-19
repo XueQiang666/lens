@@ -285,6 +285,11 @@
             <div id="cal-quality" class="table-wrap"></div>
             <div class="caliber-note">“真实”表示来源日志直接给出用量；“估算”表示由会话链尾部反推；时序“近似”表示时间戳由文件修改时间等推得。</div>
           </div>
+          <div class="panel">
+            <div class="panel-title">估算校准 <span class="panel-sub">因子 · 样本 · 偏差区间 · 版本</span></div>
+            <div id="cal-calibration" class="table-wrap"></div>
+            <div class="caliber-note">偏差为校准后估算相对真实样本的逐请求误差分布（均值 / P50 / P90，nearest-rank）；无真实样本的模型按因子 1 计，偏差未知。真实样本上限由源格式决定：旧格式 token 恒 0，1.1.86 起 usage 断供，压缩边界 compactUsage 为偶发真实样本。</div>
+          </div>
           <div class="panel-row">
             <div class="panel grow">
               <div class="panel-title">最近采集运行 <span class="panel-sub">最近 5 次</span></div>

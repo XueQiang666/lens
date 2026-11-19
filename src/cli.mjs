@@ -206,7 +206,7 @@ async function commandIngest(flags) {
       run.coverage = result?.coverage ?? null;
       run.rotatedFiles = result?.rotatedFiles ?? [];
       if (result?.calibration) {
-        run.calibrationWritten = upsertCalibration(db, result.calibration, { version: `${adapter.id}-m3` });
+        run.calibrationWritten = upsertCalibration(db, result.calibration, { version: `${adapter.id}-m13` });
       }
 
       deriveDimensions(db, events);
