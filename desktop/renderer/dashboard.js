@@ -74,7 +74,7 @@ function timingTag(q) {
   return '';
 }
 
-const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版' };
+const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-desktop': 'Qoder Desktop' };
 function srcLabel(id) {
   return SOURCE_LABELS[id] ?? id;
 }
@@ -739,7 +739,7 @@ async function renderLive() {
   for (const e of snap.recentEvents ?? []) pushStream(e);
   const perSource = snap.today?.perSource ?? [];
   table($('live-today'), [
-    { title: '编辑器', render: (r) => `${esc(srcLabel(r.source))}${r.source === 'qoder' ? '<span class="tag est">估</span>' : ''}` },
+    { title: '编辑器', render: (r) => `${esc(srcLabel(r.source))}${['qoder', 'qoder-desktop'].includes(r.source) ? '<span class="tag est">估</span>' : ''}` },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },

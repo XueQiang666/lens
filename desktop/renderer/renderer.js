@@ -36,7 +36,7 @@ function render(snap) {
 
   const perSource = snap.today?.perSource ?? [];
   $('today').querySelector('.value').innerHTML = perSource.length
-    ? perSource.map((r) => `<div>${esc(r.source)}${r.source === 'qoder' ? ' (估)' : ''}: ${fmtTokens(r.total_tokens)} · ${r.requests}次</div>`).join('')
+    ? perSource.map((r) => `<div>${esc(r.source)}${['qoder', 'qoder-desktop'].includes(r.source) ? ' (估)' : ''}: ${fmtTokens(r.total_tokens)} · ${r.requests}次</div>`).join('')
     : '—';
 
   const sessions = snap.activeSessions ?? [];

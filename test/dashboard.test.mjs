@@ -178,3 +178,12 @@ test('filter changes trigger a query without pressing the apply button', () => {
   // Debounce guards rapid typing in the date inputs.
   assert.match(js, /setTimeout\(/, 'filter changes should be debounced');
 });
+
+test('source labels cover both qoder builds and mark them estimated', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  assert.ok(js.includes("qoder: 'Qoder CN'"), 'CN label');
+  assert.ok(js.includes("'qoder-desktop': 'Qoder Desktop'"), 'desktop label');
+  assert.ok(js.includes("['qoder', 'qoder-desktop'].includes(r.source)"), 'dashboard est tag covers both');
+  const floating = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  assert.ok(floating.includes("['qoder', 'qoder-desktop'].includes(r.source)"), 'floating est tag covers both');
+});
