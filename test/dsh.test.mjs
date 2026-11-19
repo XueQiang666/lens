@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import zlib from 'node:zlib';
+
+import { dshAdapter, decodeFrames, extractSessionEvents, normalizeDsh, parseDshSession, splitFrames } from '../src/adapters/dsh.mjs';
+import { makeTempHome } from './helpers.mjs';
+
+// dsh writes one zstd frame per append, so fixtures must do the same.
+function zstdFrames(chunks) {
+  return Buffer.concat(chunks.map((c) => zlib.zstdCompressSync(Buffer.from(c, 'utf8'))));
+}
+
+function jsonl(records) {
+  return `${records.map((r) => JSON.stringify(r)).join('\n')}\n`;
+}
+
+function sampleSession({ id = 'session-abc', cwd = 'D:\\workspace\\lens' } = {}) {
+  const t0 = 1_700_000_000_000;
+  return [
+    { type: 'session', version: 4, id, createdAt: t0, cwd, agentPreset: 'standard' },
+    { type: 'turn/start', seq: 1, time: t0, data: { turn: 1 } },
+    { type: 'step/start', seq: 2, time: t0 + 1000, data: { turn: 1, step: 1 } },
+    { type: 'model/selection', seq: 3, time: t0 + 1010, data: { model: 'auto/hy4free', provider: 'magpie' } },
+    {
+      type: 'assistant/message',
+      seq: 4,
+      time: t0 + 5000,
+      data: {
+        turn: 1,
+        step: 1,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] },
+        // dsh semantics: inputTokens EXCLUDES cache; total = input + cache + output
+        usage: { inputTokens: 1000, outputTokens: 100, totalTokens: 2600, cacheReadTokens: 1500 },
+      },
+    },
+    { type: 'step/end', seq: 5, time: t0 + 5200, data: { turn: 1, step: 1 } },
+    { type: 'step/start', seq: 6, time: t0 + 9000, data: { turn: 1, step: 2 } },
+    // second request: no cache, no usage-bearing message before the step end
+    { type: 'assistant/message', seq: 7, time: t0 + 12000, data: { turn: 1, step: 2, message: { role: 'assistant', content: [] }, usage: { inputTokens: 2000, outputTokens: 200, totalTokens: 2200, cacheReadTokens: 0 } } },
+    { type: 'step/end', seq: 8, time: t0 + 12100, data: { turn: 1, step: 2 } },
+    { type: 'turn/end', seq: 9, time: t0 + 13000, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+}
+
+test('splitFrames finds every zstd frame in a multi-frame file', () => {
+  const frames = ['aaa', 'bbb', 'ccc'].map((t) => zlib.zstdCompressSync(Buffer.from(t, 'utf8')));
+  const buf = Buffer.concat(frames);
+  const starts = splitFrames(buf);
+  assert.equal(starts.length, 3, 'three appends produce three frames');
+  assert.deepEqual(starts, [0, frames[0].length, frames[0].length + frames[1].length]);
+
+  // A single-frame file is still one frame.
+  assert.deepEqual(splitFrames(frames[0]), [0]);
+  // Not a zstd file at all.
+  assert.deepEqual(splitFrames(Buffer.from('plain text')), []);
+});
+
+test('decodeFrames concatenates every frame instead of only the first', () => {
+  const chunks = ['{"a":1}\n', '{"b":2}\n', '{"c":3}\n'];
+  const buf = zstdFrames(chunks);
+  const text = decodeFrames(buf);
+  assert.equal(text, chunks.join(''), 'all frames decoded, in order');
+
+  // Regression: a single whole-buffer decompress would yield only the first
+  // frame; prove our path differs from that by decoding frame by frame.
+  const naive = zlib.zstdDecompressSync(buf).toString('utf8');
+  assert.equal(naive.trim().split('\n').length, 1, 'whole-buffer decode sees only the first frame');
+});
+
+test('parseDshSession maps dsh usage semantics onto lens tokens', () => {
+  const parsed = parseDshSession(sampleSession());
+  assert.equal(parsed.session.id, 'session-abc');
+  assert.equal(parsed.session.cwd, 'D:\\workspace\\lens');
+  assert.equal(parsed.steps.total, 2);
+  assert.equal(parsed.requests.length, 2);
+
+  const [first, second] = parsed.requests;
+  // dsh: inputTokens excludes cache. lens: input INCLUDES cache (cache is a subset).
+  assert.equal(first.raw.inputTokens, 1000);
+  assert.equal(first.inputTokens, 2500, 'input = uncached + cacheRead');
+  assert.equal(first.cacheReadTokens, 1500);
+  assert.equal(first.outputTokens, 100);
+  assert.equal(first.totalTokens, 2600, 'total preserved = 1000+1500+100');
+  // Timing is derived from step/start -> assistant/message.
+  assert.equal(first.ttftMs, 4000);
+  assert.equal(first.durationMs, 4000);
+  assert.equal(second.inputTokens, 2000);
+  assert.equal(second.cacheReadTokens, 0);
+});
+
+test('normalizeDsh emits lens events with recorded tokens and approx timing', () => {
+  const parsed = parseDshSession(sampleSession());
+  const event = normalizeDsh(parsed.requests[0], {
+    sessionId: parsed.session.id,
+    cwd: parsed.session.cwd,
+    relPath: 'x/session.v4.jsonl.zstd',
+  });
+  assert.equal(event.source, 'dsh');
+  assert.equal(event.event_id, 'session-abc:1:1:1');
+  assert.equal(event.session_id, 'session-abc');
+  // The adapter keeps the raw casing; grouping normalizes it downstream.
+  assert.equal(event.project_key, 'D--workspace-lens');
+  assert.equal(event.project_path, 'D:\\workspace\\lens');
+  assert.equal(event.model_raw, 'auto/hy4free');
+  assert.equal(event.provider, 'magpie');
+  assert.equal(event.input_tokens, 2500);
+  assert.equal(event.cache_read_tokens, 1500);
+  assert.equal(event.output_tokens, 100);
+  assert.equal(event.total_tokens, 2600);
+  assert.equal(event.token_quality, 'recorded');
+  assert.equal(event.timing_quality, 'approx');
+  assert.equal(event.agent_role, 'main');
+  // calibers stay consistent: cache is a subset of input
+  assert.ok(event.cache_read_tokens <= event.input_tokens);
+  assert.ok(event.raw_ref.startsWith('x/session.v4.jsonl.zstd:'));
+});
+
+test('parseDshSession reports steps without usage instead of dropping them', () => {
+  const records = [
+    ...sampleSession(),
+    { type: 'step/start', seq: 10, time: 1_700_000_020_000, data: { turn: 2, step: 1 } },
+    { type: 'tool/call', seq: 11, time: 1_700_000_020_100, data: { turn: 2, step: 1 } },
+    { type: 'step/end', seq: 12, time: 1_700_000_021_000, data: { turn: 2, step: 1 } },
+  ];
+  const parsed = parseDshSession(records);
+  assert.equal(parsed.steps.total, 3);
+  assert.equal(parsed.steps.withUsage, 2);
+  assert.deepEqual(parsed.steps.skippedNoUsage, ['2:1']);
+});
+
+test('extractSessionEvents tolerates torn JSONL lines and unknown records', () => {
+  const text = `${jsonl(sampleSession())}{"type":"assistant/message","seq":99,"time":1,"data":{"turn":9,"step":9`;
+  const parsed = parseDshSession(text);
+  assert.equal(parsed.badLines, 1);
+  assert.equal(parsed.requests.length, 2);
+});
+
+test('dsh adapter discovers .zstd sessions and decodes them incrementally', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const proj = '--D-workspace-lens--';
+    const sess = 'session-abc';
+    const fileDir = join(sessionsDir, proj, sess);
+    mkdirSync(fileDir, { recursive: true });
+    const file = join(fileDir, 'session.v4.jsonl.zstd');
+
+    const head = sampleSession().slice(0, 3);
+    writeFileSync(file, zstdFrames([jsonl(head)]));
+
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const discovery = await dshAdapter.discover(config);
+    assert.equal(discovery.available, true);
+    assert.equal(discovery.files.length, 1);
+    assert.equal(discovery.files[0].relPath, `${proj}/${sess}/session.v4.jsonl.zstd`);
+
+    // First read: no usage yet (only header + turn/step start).
+    const first = await dshAdapter.readIncremental({}, config, discovery);
+    assert.equal(first.events.length, 0);
+    assert.equal(first.coverage.steps, 1);
+    assert.equal(first.coverage.stepsWithUsage, 0);
+    assert.equal(first.cursor.files[`${proj}/${sess}/session.v4.jsonl.zstd`].frames, 1);
+
+    // Append one frame containing the completed request.
+    const rest = sampleSession().slice(3);
+    writeFileSync(file, zstdFrames([jsonl(rest)]), { flag: 'a' });
+    const second = await dshAdapter.readIncremental(first.cursor, config);
+    assert.equal(second.events.length, 2, 'both requests decoded after the append');
+    assert.equal(second.cursor.files[`${proj}/${sess}/session.v4.jsonl.zstd`].frames, 2);
+
+    // Normalization keeps the lens caliber.
+    const event = dshAdapter.normalize(second.events[0], config);
+    assert.equal(event.input_tokens, 2500);
+    assert.equal(event.total_tokens, 2600);
+
+    // Re-running with the same cursor changes nothing.
+    const third = await dshAdapter.readIncremental(second.cursor, config);
+    assert.equal(third.events.length, 0);
+  } finally {
+    cleanup();
+  }
+});

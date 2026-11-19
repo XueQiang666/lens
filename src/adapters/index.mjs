@@ -3,6 +3,7 @@ import { workbuddyAdapter } from './workbuddy.mjs';
 import { zcodeAdapter } from './zcode.mjs';
 import { qoderAdapter } from './qoder.mjs';
 import { raccoonAdapter } from './raccoon.mjs';
+import { dshAdapter } from './dsh.mjs';
 
 const registry = new Map();
 
@@ -39,3 +40,4 @@ registerAdapter(workbuddyAdapter);
 registerAdapter(zcodeAdapter);
 registerAdapter(qoderAdapter);
 registerAdapter(raccoonAdapter);
+registerAdapter(dshAdapter);

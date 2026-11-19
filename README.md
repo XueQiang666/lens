@@ -41,6 +41,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 | ZCode | 能，精确 | `~/.zcode/cli/db/db.sqlite` 的 `model_usage`，含首 token 时间、耗时、四类 token、错误与子代理 |
 | Qoder CN | 能，但 token 是估算 | 会话 JSONL 只有积分真实，token 靠上下文估算；首字与时长只能近似 |
 | 小浣熊（office-raccoon） | 能，token 精确、时序近似 | `~/.office-raccoon/agent/sessions/**/session.jsonl` 的 `assistant/message.usage` 是服务端真实计数；首字/时长由 step 与流式片段推导；中断步显式报差额 |
+| dsh（deepseek harness） | 能，字段最全 | `~/.dsh/sessions/**/session.v4.jsonl.zstd` 为多帧 zstd（每追加一批一帧，需逐帧解压）；请求级 `usage` 含 cacheRead/cacheWrite，自带按天聚合与成本分桶；口径需换算（dsh 的 input 不含缓存） |
 | Codex | 能，精确但量小 | rollout 里的 `token_usage_record`；10-19 后已停更 |
 | Trae | 第一阶段不做 | 会话库是加密或私有格式，日志没有用量字段；官方用量接口需要登录态，粒度未知 |
 | Claude Code / QWork / Qoder 国际版 | 本机暂无数据 | 留适配器位 |
@@ -71,6 +72,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 - 采集 ZCode（只读数据库，水位增量）：`node src/cli.mjs ingest --source zcode`
 - 采集 Qoder CN（只读 JSONL，估算 + 校准）：`node src/cli.mjs ingest --source qoder`
 - 采集小浣熊（只读会话 JSONL，真实 token + 近似时序）：`node src/cli.mjs ingest --source raccoon`
+- 采集 dsh（只读多帧 zstd 会话，真实 token + 缓存 + 成本）：`node src/cli.mjs ingest --source dsh`
 - 采集 fixture（合成验收源）：`node src/cli.mjs ingest --source fixture`
 - 查询：`node src/cli.mjs query --range 7d --json`
 - 报表：`node src/cli.mjs report source --json`（kind 可选 hourly/daily/weekly/monthly/source/model/project/session/agent/reconcile/latency）
@@ -94,6 +96,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 - M8 验收（API 与 CLI/SQL 三方一致 / 时间求和 / 下钻 / 口径保留 / 主窗口 live 连接）：`npm run verify:m8`
 - M9 验收（真实源只读对账 / 逐条 token 一致 / 中断步报告 / 增量幂等 / 坏行 / 轮转 / 半行重试）：`npm run verify:m9`
 - M10 验收（快照自包含与 integrity / 聚合一致 / 保留策略 / 同秒不覆盖 / WAL 陷阱对照 / 缺库报错）：`npm run verify:m10`
+- M11 验收（多帧解压对账 / 口径映射 / 中断步 / 增量帧 / torn 帧 / 轮转）：`npm run verify:m11`
 - 配置：复制 `lens.config.example.json` 为 `lens.config.json` 做本地覆盖（已被忽略）。数据库默认在 `~/.lens/lens.db`，可用 `LENS_HOME` 或 `--db` 覆盖。
 
 ## 约定

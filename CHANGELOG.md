@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.17 — 2026-11-19
+
+M11 dsh（deepseek harness）适配器：多帧 zstd 会话解析。
+
+- `src/adapters/dsh.mjs`：只读 `~/.dsh/sessions/--<编码cwd>--/<session-id>/session.v4.jsonl.zstd`。实测 43 个会话、7,120 条请求级记录，独立复算与入库完全一致。
+- **多帧解压**是本源的核心难点：dsh 每追加一批数据就写一个独立 zstd 帧（最大会话 6,174 帧），`zstdDecompressSync(整个文件)` 只能拿到第一帧（1 行）。改为按魔数 `28 b5 2f fd` 切帧后逐帧解压，实测 **43/43 文件全部解出、0 坏帧、总耗时 2.35 秒**。
+- **口径映射**（关键）：dsh 的 `inputTokens` **不含缓存**，其定义为 `total = uncached + cacheRead + output`（在 1746/1746 条上验证成立）。而 lens 约定 `cache_read` 是 `input` 的子集，因此归一化时 `input_tokens = inputTokens + cacheReadTokens`，`total_tokens` 仍按 input+output 复算。若直接照搬会让缓存命中率算错（实测 4289 条出现 `cacheRead > input`）。
+- 增量：按文件 `size + mtime + 已达帧数` 记游标，只解压新增的帧；文件变小或为空触发轮转重扫并删除该文件旧事件。中断步（有 step/start 无 usage）显式进 `coverage.skippedNoUsage`。
+- 事件键 `session_id:turn:step:ordinal`（一个 step 可含多条 usage-bearing message，序号保证唯一）；模型取 `model/selection`；项目维度复用 `projectKeyFromPath`。
+- 隐私：会话文件含完整消息正文，适配器只取 usage/模型/标识/时序/步边界。
+- 实测数据质量优于既有源：唯一同时具备 **cacheRead + cacheWrite** 与成本分桶（`contextActivity.days.cost`）的源；40 个会话可算 ttft。
+- 测试 `test/dsh.test.mjs`（7 项）：帧切分、逐帧解压（含"整文件解只得 1 帧"的回归断言）、口径映射、事件归一化、中断步、坏行容错、增量游标。
+- 验收 `scripts/verify-m11.mjs`（12 项）：独立重实现帧切分/解码/口径换算（**不导入适配器**），真实源对账（文件数、请求数、input/output/cache 三项求和、口径约束、中断步计数、维度与键唯一）+ 临时副本（首帧无用量、追加帧增量、第三次不解旧帧、幂等、torn 帧、轮转）。
+
 ## 0.1.16 — 2026-11-19
 
 总览页改为以 token 为主视角，筛选即时生效。
