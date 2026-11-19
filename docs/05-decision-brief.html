@@ -238,7 +238,7 @@ footer { margin: 54px 0 30px; padding-top: 16px; border-top: 1px solid var(--lin
   <section id="overview">
     <div class="hero">
       <div>
-        <div class="eyebrow">LENS · 决策建议简报 · 2026-11-20</div>
+        <div class="eyebrow">LENS · 决策建议简报 · 2026-11-20 已拍板采纳</div>
         <h1>八项悬而未决，<em>今天给齐建议与重启触发器</em></h1>
         <p class="lede">每条建议带实测证据、等待成本与行动成本、以及“什么时候该重新提起”的触发器。采纳开关直接联动第二阶段日历：右侧收口日期与下方甘特随范围即时重算，让“拍板”第一次有价格标签。证据来自只读探针：中心库快照、WorkBuddy 库结构与日志事件清点、Codex 源文件时间。</p>
         <div class="chips">
@@ -247,6 +247,7 @@ footer { margin: 54px 0 30px; padding-top: 16px; border-top: 1px solid var(--lin
           <span class="chip">缓做 / 不做 <b>3</b></span>
           <span class="chip">维持搁置 / 观察 <b>3</b></span>
           <span class="chip">探针 <b>只读</b></span>
+          <span class="chip">拍板 <b>八项全采纳</b></span>
         </div>
       </div>
       <div class="readout">
@@ -287,7 +288,7 @@ footer { margin: 54px 0 30px; padding-top: 16px; border-top: 1px solid var(--lin
         <h3>范围动作</h3>
         <div class="btnrow">
           <button class="btn primary" id="c-adopt">一键采纳全部建议</button>
-          <button class="btn" id="c-base">回到 04 基线</button>
+          <button class="btn" id="c-base">回到采纳前范围</button>
           <button class="btn" id="c-export-md">导出简报 MD</button>
           <button class="btn" id="c-export-json">导出 JSON</button>
         </div>
@@ -298,11 +299,11 @@ footer { margin: 54px 0 30px; padding-top: 16px; border-top: 1px solid var(--lin
 
   <section id="impact">
     <div class="sec-head"><span class="no">02</span><h2>拍板的价格标签：排期影响</h2></div>
-    <p class="sec-sub">左表对比“04 基线范围”与“当前采纳范围”在同一组参数下的排布；右图为当前范围的工作日甘特（琥珀描边 = 关键路径）。贪心双轨排布对插入敏感：加入小作业有时反而填平轨道空窗，数字是模型估计而非承诺。</p>
+    <p class="sec-sub">左表对比“采纳前基线范围”与“当前采纳范围”在同一组参数下的排布；右图为当前范围的工作日甘特（琥珀描边 = 关键路径）。2026-11-20 已拍板八项全采纳，M26 同步纳入 04 基线。贪心双轨排布对插入敏感：加入小作业有时反而填平轨道空窗，数字是模型估计而非承诺。</p>
     <div class="impact">
       <div class="delta-panel">
-        <h4>基线 vs 当前采纳</h4>
-        <table><thead><tr><th>指标</th><th>04 基线</th><th>当前</th><th>Δ</th></tr></thead><tbody id="delta-body"></tbody></table>
+        <h4>采纳前 vs 当前</h4>
+        <table><thead><tr><th>指标</th><th>采纳前</th><th>当前</th><th>Δ</th></tr></thead><tbody id="delta-body"></tbody></table>
         <p class="hint" id="delta-hint">—</p>
       </div>
       <div class="gantt-panel" id="impact-gantt">
@@ -336,6 +337,7 @@ footer { margin: 54px 0 30px; padding-top: 16px; border-top: 1px solid var(--lin
         <li>成本条为相对量级（0–5），综合人日与回归面；非精确报价。</li>
         <li>建议不替代拍板：开关与导出只反映你的选择，本文档不替你决定。</li>
         <li>数字漂移以同一时刻复算为准；探针命令与结果留档当日 log。</li>
+        <li>2026-11-20 用户拍板八项全采纳；M26 已入 04 基线，重启触发器仍然有效。</li>
       </ul>
     </div>
   </section>
@@ -497,7 +499,7 @@ function renderDossiers() {
     const mapped = d.map ? ALL.find((a) => a.id === d.map) : null;
     const dots = (n, c) => `<div class="dots" style="--cc:${c}">${[0, 1, 2, 3, 4].map((i) => `<i class="${i < n ? 'f' : ''}"></i>`).join('')}</div>`;
     return `<article class="dossier" style="--vc:${v.color}">
-      <div class="head"><h4>${esc(d.title)}<div class="status">原状态 · ${esc(d.status)}</div></h4><span class="stamp">${esc(v.label)}</span></div>
+      <div class="head"><h4>${esc(d.title)}<div class="status">原状态 · ${esc(d.status)} → 已采纳</div></h4><span class="stamp">${esc(v.label)}</span></div>
       <div class="ev">${esc(d.ev)}</div>
       <p class="why">${esc(d.why)}</p>
       <div class="costs">
@@ -525,7 +527,7 @@ function renderReadout() {
   if (fin.textContent !== txt) { fin.textContent = txt; if (!reduceMotion) { fin.classList.remove('flip'); void fin.offsetWidth; fin.classList.add('flip'); } }
   const dSpan = CUR.span - BAS.span;
   const de = $('ro-delta');
-  de.textContent = dSpan === 0 ? '与 04 基线同跨度' : `较 04 基线 ${dSpan > 0 ? '+' : '−'}${Math.abs(dSpan)} 个工作日`;
+  de.textContent = dSpan === 0 ? '与采纳前基线同跨度' : `较采纳前基线 ${dSpan > 0 ? '+' : '−'}${Math.abs(dSpan)} 个工作日`;
   de.className = 'delta ' + (dSpan < 0 ? 'earlier' : dSpan > 0 ? 'later' : '');
   $('ro-sub').textContent = `起跑 ${P.start} · ${CUR.span} 个工作日 · 约 ${Math.ceil(CUR.span / 5)} 周 · 采纳 ${CUR.rows.length} 项`;
   $('ro-count').textContent = `${CUR.rows.length} 项`;
@@ -588,7 +590,7 @@ function renderSum() {
   $('sum-body').innerHTML = DEC.map((d) => {
     const v = VERDICTS[d.verdict];
     const m = d.map ? ALL.find((a) => a.id === d.map) : null;
-    return `<tr><td>${esc(d.title)}</td><td>${esc(d.status)}</td><td class="v" style="color:${v.color}">${esc(v.label)}</td><td>${m ? esc(m.code) + '（' + m.effort + ' 人日）' + (S[d.map] ? ' · 已纳入' : ' · 未纳入') : '无工期影响'}</td><td>${esc(d.trigger)}</td></tr>`;
+    return `<tr><td>${esc(d.title)}</td><td>${esc(d.status)} → 已采纳</td><td class="v" style="color:${v.color}">${esc(v.label)}</td><td>${m ? esc(m.code) + '（' + m.effort + ' 人日）' + (S[d.map] ? ' · 已纳入' : ' · 未纳入') : '无工期影响'}</td><td>${esc(d.trigger)}</td></tr>`;
   }).join('');
   $('guard-grid').innerHTML = GUARDS.map(([t, d, c]) => `<div class="guard" style="--gc:${c}"><b>${esc(t)}</b><span>${esc(d)}</span></div>`).join('');
 }
@@ -602,7 +604,7 @@ function exportMarkdown() {
   const L = [];
   L.push('# 决策建议简报：八项悬而未决的建议与重启触发器');
   L.push('');
-  L.push(`> 生成时刻 ${fmtD(new Date())}；承接 docs/03-direction-assessment.html 与 docs/04-phase2-schedule.html。证据为只读探针实测（中心库 2026-11-20 快照、WorkBuddy 库结构与日志事件清点、Codex 源 mtime）。建议不替代拍板。`);
+  L.push(`> 生成时刻 ${fmtD(new Date())}；承接 docs/03-direction-assessment.html 与 docs/04-phase2-schedule.html。证据为只读探针实测（中心库 2026-11-20 快照、WorkBuddy 库结构与日志事件清点、Codex 源 mtime）。2026-11-20 用户拍板：八项建议全部采纳，M26 纳入 04 基线；本文基线对比指采纳前范围。`);
   L.push('');
   L.push('## 一、建议一览');
   L.push('');
@@ -610,7 +612,7 @@ function exportMarkdown() {
   L.push('|---|---|---|---|---|');
   for (const d of DEC) {
     const m = d.map ? ALL.find((a) => a.id === d.map) : null;
-    L.push(`| ${d.title} | ${d.status} | ${VERDICTS[d.verdict].label} | ${m ? m.code + '（' + m.effort + ' 人日）' : '无工期影响'} | ${d.trigger} |`);
+    L.push(`| ${d.title} | ${d.status} → 已采纳 | ${VERDICTS[d.verdict].label} | ${m ? m.code + '（' + m.effort + ' 人日）' : '无工期影响'} | ${d.trigger} |`);
   }
   L.push('');
   L.push('## 二、逐条依据');
@@ -628,7 +630,7 @@ function exportMarkdown() {
   L.push('');
   L.push(`- 当前采纳：${CUR.rows.map((r) => r.code).join('、')}。`);
   L.push(`- 参数：起跑 ${P.start}、每周 ${P.capacity} 人日、${P.parallel} 轨、缓冲 ${P.buffer}%、顺序 ${$('c-order').selectedOptions[0].textContent}。`);
-  L.push(`- 当前收口 ${CUR.finish ? fmtD(CUR.finish) : '—'}（${CUR.span} 工作日）；04 基线收口 ${BAS.finish ? fmtD(BAS.finish) : '—'}（${BAS.span} 工作日）；Δ ${CUR.span - BAS.span} 工作日。`);
+  L.push(`- 当前收口 ${CUR.finish ? fmtD(CUR.finish) : '—'}（${CUR.span} 工作日）；采纳前基线收口 ${BAS.finish ? fmtD(BAS.finish) : '—'}（${BAS.span} 工作日）；Δ ${CUR.span - BAS.span} 工作日。`);
   L.push(`- 含缓冲投入 ${CUR.adjEffort} 人日；关键路径 ${CUR.critLen} 工作日。`);
   L.push('- 贪心双轨排布对插入敏感：加入小作业可能填平轨道空窗使收口提前；数字为模型估计而非承诺。');
   L.push('');
@@ -664,7 +666,7 @@ $('c-par-plus').addEventListener('click', () => { P.parallel = Math.min(4, P.par
 $('c-order').addEventListener('change', (e) => { P.order = e.target.value; renderAll(); });
 $('c-gantt').addEventListener('click', () => { P.gantt = !P.gantt; syncControls(); renderGantt(); });
 $('c-adopt').addEventListener('click', () => { S = { ...RECOMMENDED }; renderAll(); toast('已采纳全部建议 · 收口 ' + (CUR.finish ? fmtD(CUR.finish) : '—')); });
-$('c-base').addEventListener('click', () => { S = { ...BASELINE }; renderAll(); toast('已回到 04 基线范围'); });
+$('c-base').addEventListener('click', () => { S = { ...BASELINE }; renderAll(); toast('已回到采纳前范围'); });
 $('c-export-md').addEventListener('click', () => { download('lens-decision-brief.md', exportMarkdown(), 'text/markdown'); toast('简报 Markdown 已导出'); });
 $('c-export-json').addEventListener('click', () => {
   download('lens-decision-brief.json', JSON.stringify({ params: P, scope: S, decisions: DEC.map((d) => ({ id: d.id, title: d.title, status: d.status, verdict: VERDICTS[d.verdict].label, map: d.map, trigger: d.trigger })), current: { finish: CUR.finish ? fmtD(CUR.finish) : null, span: CUR.span, adjEffort: CUR.adjEffort, critLen: CUR.critLen, codes: CUR.rows.map((r) => r.code) }, baseline: { finish: BAS.finish ? fmtD(BAS.finish) : null, span: BAS.span } }, null, 2), 'application/json');
