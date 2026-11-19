@@ -125,6 +125,14 @@ body {
 .status.on::before { background: var(--green); animation: pulse 2.4s ease-out infinite; }
 .status.bad { color: var(--coral); border-color: rgba(242, 139, 130, 0.3); }
 .status.bad::before { background: var(--coral); }
+.alert-badge {
+  font-family: var(--font-data);
+  font-size: 10px; line-height: 1; color: var(--coral);
+  padding: 3px 7px; border-radius: 20px; cursor: pointer;
+  border: 1px solid rgba(242, 139, 130, 0.4); background: rgba(242, 139, 130, 0.12);
+  white-space: nowrap;
+}
+.alert-badge:hover { background: rgba(242, 139, 130, 0.22); }
 @keyframes pulse {
   0% { box-shadow: 0 0 0 0 rgba(99, 211, 166, 0.45); }
   70% { box-shadow: 0 0 0 5px rgba(99, 211, 166, 0); }

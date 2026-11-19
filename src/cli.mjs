@@ -2,7 +2,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
-import { databasePath, ensureDatabaseFile, loadConfig } from './config.mjs';
+import { databasePath, ensureDatabaseFile, loadConfig, saveAlertsConfig } from './config.mjs';
 import {
   CURRENT_SCHEMA_VERSION,
   closeDatabase,
@@ -11,17 +11,19 @@ import {
   openDatabase,
   schemaVersion,
 } from './db/index.mjs';
-import { resolveAdapters, listAdapters } from './adapters/index.mjs';
+import { resolveAdapters, listAdapters, getAdapter } from './adapters/index.mjs';
 import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, upsertProject, upsertSession } from './store/events.mjs';
 import { upsertCalibration } from './store/calibration.mjs';
 import { RingBuffer } from './realtime/ring-buffer.mjs';
 import { createCollector } from './realtime/collector.mjs';
 import { createRealtimeServer } from './realtime/server.mjs';
 import { buildQuery, buildReport, buildDigest, buildExportMeta } from './report/engine.mjs';
+import { ALERT_DEFAULTS, alertThresholds } from './alerts/rules.mjs';
+import { listAlerts } from './store/alerts.mjs';
 import { loadSourceState, recentIngestRuns, recordIngestRun, saveSourceState } from './store/state.mjs';
 import { DEFAULT_KEEP, listBackups, parseRetention, runBackup } from './store/backup.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'status', 'serve', 'backup', 'help'];
+const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'alerts', 'status', 'serve', 'backup', 'help'];
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -408,6 +410,53 @@ function commandDigest(flags) {
   });
 }
 
+const ALERT_NUMERIC_KEYS = new Set(['requestTokens', 'ttftMs', 'errorRate', 'errorRateWindow', 'errorRateMinSample', 'cooldownMinutes']);
+
+function commandAlerts(flags, positional) {
+  const sub = positional[0] ?? 'list';
+  return withDatabase(flags, (db, config) => {
+    if (sub === 'mute') {
+      const value = positional[1];
+      if (value !== 'on' && value !== 'off') throw new Error('alerts mute expects on|off');
+      const muted = value === 'on';
+      config.alerts = { ...(config.alerts ?? {}), muted };
+      const path = saveAlertsConfig(flagString(flags, 'config'), { muted });
+      output({ ok: true, muted, configPath: path }, flags);
+      return;
+    }
+    if (sub === 'set') {
+      const key = positional[1];
+      const value = Number(positional[2]);
+      if (!Number.isFinite(value) || value < 0) throw new Error(`invalid threshold value: ${positional[2]}`);
+      let patch;
+      if (key?.startsWith('dailyTokenBudget.')) {
+        const source = key.slice('dailyTokenBudget.'.length);
+        if (!getAdapter(source)) throw new Error(`unknown source: ${source}`);
+        patch = { dailyTokenBudget: { [source]: value } };
+      } else if (ALERT_NUMERIC_KEYS.has(key)) {
+        if (key === 'errorRate' && value > 1) throw new Error('errorRate must be within 0..1');
+        if (key !== 'errorRate' && key !== 'cooldownMinutes' && value === 0) throw new Error(`${key} must be positive`);
+        patch = { [key]: value };
+      } else {
+        throw new Error(`unknown threshold key: ${key}`);
+      }
+      config.alerts = { ...(config.alerts ?? {}), ...patch };
+      if (patch.dailyTokenBudget) {
+        config.alerts.dailyTokenBudget = { ...(config.alerts.dailyTokenBudget ?? {}), ...patch.dailyTokenBudget };
+      }
+      const path = saveAlertsConfig(flagString(flags, 'config'), patch);
+      output({ ok: true, key, value, configPath: path, thresholds: alertThresholds(config) }, flags);
+      return;
+    }
+    const alerts = listAlerts(db, {
+      kind: flagString(flags, 'kind'),
+      limit: Number(flagString(flags, 'limit') ?? 100),
+      since: flagString(flags, 'since'),
+    });
+    output({ muted: config.alerts?.muted === true, thresholds: alertThresholds(config), defaults: ALERT_DEFAULTS, alerts }, flags);
+  });
+}
+
 function commandStatus(flags) {
   return withDatabase(flags, (db, config, dbPath) => {
     const totals = db.prepare('SELECT COUNT(*) AS events FROM usage_event').get();
@@ -449,6 +498,7 @@ async function commandServe(flags) {
     dbPath,
     ring,
     onEvents: (item) => server.broadcast(item),
+    onAlert: (item) => server.broadcastAlert(item),
     only: flagString(flags, 'source'),
     activeIntervalMs: Number(flagString(flags, 'interval') ?? 1000),
     idleIntervalMs: Number(flagString(flags, 'idle-interval') ?? 5000),
@@ -510,6 +560,7 @@ Commands:
   query [filters]              aggregate usage events
   report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status); --out <path> exports csv/md with caliber + snapshot watermark
   digest                       weekly digest (requests/tokens/credits/top projects); --week YYYY-MM-DD picks the ISO week (default: current); --out <path> writes md
+  alerts [list|mute|set]       alert history + thresholds; mute on|off; set <key> <value> (requestTokens/ttftMs/errorRate/errorRateWindow/errorRateMinSample/cooldownMinutes/dailyTokenBudget.<source>)
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
@@ -545,6 +596,9 @@ async function main() {
       break;
     case 'digest':
       commandDigest(flags);
+      break;
+    case 'alerts':
+      commandAlerts(flags, positional);
       break;
     case 'status':
       commandStatus(flags);

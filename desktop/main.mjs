@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen } from 'electron';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,6 +13,9 @@ let floatRect = null;
 let mainWin = null;
 let settingsWin = null;
 let tray = null;
+let alertMuted = false;
+let alertStream = null;
+let alertRetry = null;
 
 const ASSETS = path.join(__dirname, 'assets');
 const APP_ICON = path.join(ASSETS, 'icon.ico');
@@ -131,9 +135,8 @@ function createSettingsWindow() {
   });
 }
 
-function createTray() {
-  tray = new Tray(TRAY_ICON);
-  const menu = Menu.buildFromTemplate([
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
     { label: '打开主界面', click: createMainWindow },
     {
       label: '显示/隐藏悬浮框',
@@ -148,11 +151,104 @@ function createTray() {
       label: '切换点击穿透',
       click: () => applyClickThrough(!settings.clickThrough),
     },
+    { label: alertMuted ? '取消静音告警' : '静音告警', click: toggleAlertMute },
     { type: 'separator' },
     { label: '退出', click: () => app.quit() },
   ]);
+}
+
+function createTray() {
+  tray = new Tray(TRAY_ICON);
   tray.setToolTip('lens 用量悬浮框');
-  tray.setContextMenu(menu);
+  tray.setContextMenu(buildTrayMenu());
+}
+
+// Alerts reach the tray over the same loopback SSE stream the windows use.
+// Notification is a balloon only — never a dialog — and mute is one click.
+function handleAlertFrame(frame) {
+  let event = 'usage';
+  let data = '';
+  for (const line of frame.split('\n')) {
+    if (line.startsWith('event: ')) event = line.slice(7).trim();
+    else if (line.startsWith('data: ')) data += line.slice(6);
+  }
+  if (event === 'alert') {
+    try {
+      const alert = JSON.parse(data);
+      alertMuted = alert.muted === true;
+      tray?.setContextMenu(buildTrayMenu());
+      if (!alertMuted && tray) tray.displayBalloon({ title: 'lens 告警', content: alert.message, icon: TRAY_ICON });
+    } catch { /* malformed frame: ignore */ }
+  } else if (event === 'mute') {
+    try {
+      alertMuted = JSON.parse(data).muted === true;
+      tray?.setContextMenu(buildTrayMenu());
+    } catch { /* malformed frame: ignore */ }
+  }
+}
+
+function scheduleAlertRetry() {
+  alertStream = null;
+  if (!alertRetry) {
+    alertRetry = setTimeout(() => {
+      alertRetry = null;
+      startAlertStream();
+    }, 5000);
+  }
+}
+
+function startAlertStream() {
+  const req = http.get({ host: '127.0.0.1', port: settings.port, path: '/events', headers: { Accept: 'text/event-stream' } }, (res) => {
+    let buf = '';
+    res.setEncoding('utf8');
+    res.on('data', (chunk) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\n\n')) >= 0) {
+        const frame = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        handleAlertFrame(frame);
+      }
+    });
+    res.on('end', scheduleAlertRetry);
+    res.on('error', scheduleAlertRetry);
+  });
+  req.on('error', scheduleAlertRetry);
+  alertStream = req;
+}
+
+function alertApi(method, path, payload, onDone) {
+  const data = payload ? JSON.stringify(payload) : null;
+  const req = http.request({
+    host: '127.0.0.1', port: settings.port, path, method,
+    headers: data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {},
+  }, (res) => {
+    let body = '';
+    res.on('data', (chunk) => { body += chunk; });
+    res.on('end', () => {
+      try { onDone(JSON.parse(body)); } catch { onDone(null); }
+    });
+  });
+  req.on('error', () => onDone(null));
+  req.end(data);
+}
+
+function toggleAlertMute() {
+  alertApi('POST', '/api/alerts/mute', { muted: !alertMuted }, (res) => {
+    if (res?.ok) {
+      alertMuted = res.muted === true;
+      tray?.setContextMenu(buildTrayMenu());
+    }
+  });
+}
+
+function syncAlertMute() {
+  alertApi('GET', '/api/alerts', null, (res) => {
+    if (res && typeof res.muted === 'boolean') {
+      alertMuted = res.muted;
+      tray?.setContextMenu(buildTrayMenu());
+    }
+  });
 }
 
 app.whenReady().then(() => {
@@ -161,6 +257,8 @@ app.whenReady().then(() => {
   createWindow();
   createMainWindow();
   createTray();
+  syncAlertMute();
+  startAlertStream();
   console.log(JSON.stringify({
     event: 'desktop-ready',
     autostart: settings.autostart === true,
@@ -227,3 +325,8 @@ ipcMain.handle('open-dashboard', (_event, which) => {
 
 // The tray keeps the app resident; closing the floating window does not quit.
 app.on('window-all-closed', () => {});
+
+app.on('before-quit', () => {
+  if (alertRetry) clearTimeout(alertRetry);
+  alertStream?.destroy();
+});

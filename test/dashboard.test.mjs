@@ -277,3 +277,19 @@ test('status view exposes the matrix, Chinese semantics, truncation panel and re
   assert.ok(/截断/.test(js), 'truncated requests carry a visible marker');
   assert.ok(js.includes("title: '停止原因'"), 'drill table shows stop_reason');
 });
+
+test('alerts view exposes history, thresholds, mute switch and nav badge', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  assert.ok(html.includes('data-view="alerts"'), 'nav entry for the alerts view');
+  assert.ok(html.includes('id="view-alerts"'));
+  assert.ok(html.includes('id="alerts-history"'));
+  assert.ok(html.includes('id="alerts-thresholds"'));
+  assert.ok(html.includes('id="alerts-mute"'));
+  assert.ok(html.includes('id="alerts-nav-badge"'));
+  assert.ok(js.includes('alerts: renderAlerts'));
+  assert.ok(js.includes('async function renderAlerts'));
+  assert.ok(js.includes("addEventListener('alert'"), 'SSE alert frames refresh the view');
+  assert.ok(js.includes("addEventListener('mute'"), 'SSE mute frames sync the switch');
+  assert.ok(js.includes('/api/alerts/mute'), 'mute switch posts to the API');
+});

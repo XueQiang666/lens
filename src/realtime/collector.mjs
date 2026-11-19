@@ -7,6 +7,8 @@ import { resolveAdapters } from '../adapters/index.mjs';
 import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, upsertProject, upsertSession } from '../store/events.mjs';
 import { loadSourceState, recordIngestRun, saveSourceState } from '../store/state.mjs';
 import { upsertCalibration } from '../store/calibration.mjs';
+import { insertAlert } from '../store/alerts.mjs';
+import { evaluateAlerts } from '../alerts/rules.mjs';
 import { closeDatabase, openDatabase } from '../db/index.mjs';
 
 function deriveDimensions(db, events) {
@@ -38,6 +40,7 @@ export function createCollector({
   dbPath,
   ring,
   onEvents = null,
+  onAlert = null,
   only = null,
   activeIntervalMs = 1000,
   idleIntervalMs = 5000,
@@ -57,6 +60,7 @@ export function createCollector({
     ticks += 1;
     const targets = resolveAdapters(config, { only });
     let totalNew = 0;
+    const freshEvents = [];
 
     for (const { adapter, config: sourceConfig } of targets) {
       const sourceCfg = { ...sourceConfig, timezone: config.timezone };
@@ -112,6 +116,7 @@ export function createCollector({
           const seq = ring.push(row);
           onEvents?.({ seq, event: row });
         }
+        freshEvents.push(...inserted.insertedEvents);
         totalNew += inserted.inserted;
         saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null, coverage: result?.coverage ?? null });
       } catch (error) {
@@ -120,6 +125,17 @@ export function createCollector({
       } finally {
         run.finishedAt = new Date().toISOString();
         recordIngestRun(db, run);
+      }
+    }
+
+    // Alert evaluation runs only when something new arrived, so idle ticks
+    // stay cheap (the M15 idle-CPU promise). History is always recorded; the
+    // muted flag rides along so notification consumers can silence themselves.
+    if (totalNew > 0) {
+      const drafts = evaluateAlerts(db, { config, newEvents: freshEvents, now: new Date().toISOString() });
+      for (const draft of drafts) {
+        const stored = insertAlert(db, draft);
+        onAlert?.({ ...stored, muted: config.alerts?.muted === true });
       }
     }
 

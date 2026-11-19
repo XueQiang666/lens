@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 5;
+export const CURRENT_SCHEMA_VERSION = 6;
 
 export const migrations = [
   {
@@ -181,6 +181,28 @@ ALTER TABLE calibration ADD COLUMN dev_p90 REAL;
     // missing-end attribution), persisted so reconcile can report it.
     up(db) {
       db.exec('ALTER TABLE source_state ADD COLUMN coverage_json TEXT;');
+    },
+  },
+  {
+    version: 6,
+    name: 'alert-history',
+    // Threshold alerts (daily budget / request tokens / ttft / error rate).
+    // History is always recorded; mute only silences notifications.
+    up(db) {
+      db.exec(`
+CREATE TABLE IF NOT EXISTS alert (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_utc TEXT NOT NULL,
+  ts_local_day TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  source TEXT,
+  value REAL,
+  threshold REAL,
+  message TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alert_ts ON alert(ts_utc);
+CREATE INDEX IF NOT EXISTS idx_alert_kind_source ON alert(kind, source, ts_utc);
+`);
     },
   },
 ];

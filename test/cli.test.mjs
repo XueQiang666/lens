@@ -14,7 +14,7 @@ test('cli init creates the database and reports schema', () => {
 
     const payload = JSON.parse(result.stdout);
     assert.equal(payload.ok, true);
-    assert.equal(payload.schemaVersion, 5);
+    assert.equal(payload.schemaVersion, 6);
     assert.ok(payload.tables.includes('usage_event'));
     assert.ok(payload.indexes.some((index) => index.name === 'idx_event_source_ts'));
   } finally {
@@ -154,12 +154,12 @@ test('cli report --out writes csv with watermark comments and parseable rows', (
     const text = readFileSync(out, 'utf8');
     const lines = text.split('\n');
     assert.ok(lines[0].startsWith('# lens export'), 'csv carries a watermark comment header');
-    assert.ok(lines[0].includes('generated=') && lines[0].includes('schema=5') && lines[0].includes('dataThrough='));
+    assert.ok(lines[0].includes('generated=') && lines[0].includes('schema=6') && lines[0].includes('dataThrough='));
     assert.ok(lines[1].startsWith('# caliber') && lines[1].includes('estimatedRatio='));
     const body = lines.filter((l) => l && !l.startsWith('#'));
     assert.ok(body[0].startsWith('source,requests'));
     assert.ok(body[1].startsWith('fixture,10'));
-    assert.equal(ack.watermark.schemaVersion, 5);
+    assert.equal(ack.watermark.schemaVersion, 6);
     assert.equal(ack.watermark.dataThrough, '2026-11-18T00:09:00.000Z');
   } finally {
     cleanup();
@@ -226,7 +226,7 @@ test('cli digest --json summarizes the ISO week with per-source tokens and top p
     assert.equal(digest.topProjects.length, 1);
     assert.equal(digest.topProjects[0].requests, 10);
     assert.equal(digest.watermark.dataThrough, '2026-11-18T00:09:00.000Z');
-    assert.equal(digest.watermark.schemaVersion, 5);
+    assert.equal(digest.watermark.schemaVersion, 6);
   } finally {
     cleanup();
   }
@@ -252,6 +252,39 @@ test('cli digest defaults to the current week and writes markdown with watermark
     assert.ok(text.includes('2026-11-16 ~ 2026-11-22'));
     assert.ok(text.includes('> lens export'));
     assert.ok(text.includes('Top 项目'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('cli alerts lists history, sets thresholds and mutes with persistence', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+    const set = runCli(['alerts', 'set', 'requestTokens', '50', '--json', '--db', dbPath], { env });
+    assert.equal(set.status, 0, set.stderr);
+    const budget = runCli(['alerts', 'set', 'dailyTokenBudget.qoder', '5000', '--json', '--db', dbPath], { env });
+    assert.equal(budget.status, 0, budget.stderr);
+    const mute = runCli(['alerts', 'mute', 'on', '--json', '--db', dbPath], { env });
+    assert.equal(mute.status, 0, mute.stderr);
+    const listed = JSON.parse(runCli(['alerts', '--json', '--db', dbPath], { env }).stdout);
+    assert.equal(listed.muted, true);
+    assert.equal(listed.thresholds.requestTokens, 50);
+    assert.equal(listed.thresholds.dailyTokenBudget.qoder, 5000);
+    assert.equal(listed.thresholds.ttftMs, 30000, 'unset keys keep defaults');
+    assert.deepEqual(listed.alerts, []);
+    const db = openDatabase(dbPath);
+    db.prepare('INSERT INTO alert (ts_utc, ts_local_day, kind, source, value, threshold, message) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run('2026-11-18T00:00:00.000Z', '2026-11-18', 'ttft', 'fixture', 1, 2, 'x');
+    closeDatabase(db);
+    const withHistory = JSON.parse(runCli(['alerts', '--json', '--db', dbPath], { env }).stdout);
+    assert.equal(withHistory.alerts.length, 1);
+    const bad = runCli(['alerts', 'set', 'bogus', '1', '--json', '--db', dbPath], { env });
+    assert.notEqual(bad.status, 0, 'unknown threshold key rejected');
+    const persisted = JSON.parse(readFileSync(join(dir, 'lens.config.json'), 'utf8'));
+    assert.equal(persisted.alerts.muted, true);
+    assert.equal(persisted.alerts.requestTokens, 50);
   } finally {
     cleanup();
   }

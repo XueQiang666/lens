@@ -85,6 +85,23 @@ export function saveSourceEnabled(explicitPath, source, enabled) {
   return path;
 }
 
+// Alert thresholds and the mute flag persist the same way; per-source daily
+// budgets merge key by key so setting one source never drops the others.
+export function saveAlertsConfig(explicitPath, patch) {
+  const path = resolveConfigPath(explicitPath);
+  const user = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  const alerts = { ...(user.alerts ?? {}), ...patch };
+  if (patch.dailyTokenBudget) {
+    alerts.dailyTokenBudget = { ...(user.alerts?.dailyTokenBudget ?? {}), ...patch.dailyTokenBudget };
+  }
+  user.alerts = alerts;
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = join(dirname(path), `.lens.config.tmp-${process.pid}`);
+  writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, 'utf8');
+  renameSync(tmp, path);
+  return path;
+}
+
 function mergeConfig(base, override) {
   const out = { ...base };
   for (const [key, value] of Object.entries(override ?? {})) {

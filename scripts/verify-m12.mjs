@@ -120,7 +120,7 @@ const reopenRows = reopened.prepare('SELECT COUNT(*) c FROM usage_event').get().
 const reopenVersion = reopened.prepare('SELECT MAX(version) v FROM schema_version').get().v;
 reopened.close();
 const realMtimeAfter = statSync(realDbPath).mtimeMs;
-check('M12-4 real db mtime unchanged, upgrade idempotent at v3', realMtimeAfter === realMtimeBefore && reopenRows === postRows && reopenVersion === 3, {
+check('M12-4 real db mtime unchanged, upgrade idempotent with v3 applied', realMtimeAfter === realMtimeBefore && reopenRows === postRows && reopenVersion >= 3, {
   realMtimeBefore, realMtimeAfter, reopenRows, reopenVersion,
 });
 
@@ -164,7 +164,7 @@ const upgradeDb = join(play, 'upgrade.db');
   const durationHolds = rows.q1.duration_ms === null && rows.q2.duration_ms === null && rows.z2.duration_ms === 0 && rows.d1.duration_ms === null;
   const version = db.prepare('SELECT MAX(version) v FROM schema_version').get().v;
   db.close();
-  check('M12-6 v2 database with legacy rows upgrades to v3 with correct backfill', mappingHolds && durationHolds && version === 3, { rows, version });
+  check('M12-6 v2 database with legacy rows upgrades through v3 with correct backfill', mappingHolds && durationHolds && version >= 3, { rows, version });
 }
 
 // ---- Part C: ingest path normalizes end to end ----

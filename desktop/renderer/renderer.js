@@ -6,6 +6,15 @@ let ignoreState = null;
 let activeMode = null;
 const $ = (id) => document.getElementById(id);
 
+let alertCount = 0;
+function setAlertBadge(n, title) {
+  alertCount = n;
+  const badge = $('alert-badge');
+  badge.textContent = String(n);
+  badge.hidden = n === 0;
+  if (title) badge.title = `最近告警：${title} · 点击查看`;
+}
+
 function esc(value) {
   return String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 }
@@ -352,6 +361,19 @@ async function main() {
     lastEventTs = Date.now();
     refresh();
   });
+  es.addEventListener('alert', (msg) => {
+    try {
+      const alert = JSON.parse(msg.data);
+      if (alert.muted) return setAlertBadge(0);
+      setAlertBadge(alertCount + 1, alert.message);
+    } catch { /* malformed frame: ignore */ }
+  });
+  es.addEventListener('mute', (msg) => {
+    try {
+      if (JSON.parse(msg.data).muted) setAlertBadge(0);
+    } catch { /* malformed frame: ignore */ }
+  });
+  $('alert-badge').addEventListener('click', () => window.lens.openDashboard());
   es.onopen = () => refresh();
   es.onerror = () => {
     const statusEl = $('status');

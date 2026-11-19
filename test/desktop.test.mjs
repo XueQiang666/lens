@@ -95,3 +95,22 @@ test('float renderer escapes dynamic strings and keeps the loopback-only CSP', (
   assert.ok(!/message\.content|promptPreview|firstPrompt|toolUseResult|\.thinking/.test(js), 'no message body fields');
   assert.ok(/connect-src http:\/\/127\.0\.0\.1:\*/.test(html), 'CSP must only allow loopback connections');
 });
+
+test('tray notifies alerts without dialogs and offers one-click mute', () => {
+  const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
+  assert.ok(main.includes('displayBalloon'), 'tray balloon is the non-interruptive channel');
+  assert.ok(!/showMessageBox|dialog\.show/.test(main), 'no interruptive dialogs anywhere in main');
+  assert.ok(main.includes("event === 'alert'") || main.includes("'alert'"), 'main parses alert SSE frames');
+  assert.ok(main.includes('/api/alerts/mute'), 'tray mute posts to the API');
+  assert.ok(main.includes('静音'), 'tray menu carries the mute toggle');
+});
+
+test('float shows an alert badge fed by SSE and hides it when muted', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'index.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  const css = readFileSync(join(desktopDir, 'renderer', 'style.css'), 'utf8');
+  assert.ok(html.includes('id="alert-badge"'));
+  assert.ok(js.includes("addEventListener('alert'"));
+  assert.ok(js.includes("addEventListener('mute'"));
+  assert.ok(css.includes('.alert-badge'));
+});

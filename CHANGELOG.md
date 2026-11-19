@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.38 — 2026-11-20
+
+M18 预算阈值与异常告警：四类阈值持久化 + 默认建议值，托盘气泡 + 悬浮徽标不弹窗，告警历史可查、一键静音。
+
+- **四类阈值规则**（src/alerts/rules.mjs）：单请求 token 上限（默认 100,000）、首字时延上限（默认 30,000ms，锚定 qoder-desktop 22.5s 均值异常证据）、错误率（默认最近 50 次请求非完成占比 >20%，最小样本 10，复用 M14 状态信号）、日 token 预算（**按源设置、默认关闭**——跨源 token 不加总故无全局预算；每日每源一次）。同类同源 60 分钟冷却防刷屏；采集器仅在有新事件的 tick 评估（空闲零开销，守住 M15 承诺）。
+- **持久化**：迁移 v6 新增 alert 表（历史永久留痕）；阈值与静音状态写 lens.config.json（原子 rename，日预算逐源合并不丢他源）；CLI `alerts [list|mute on/off|set <key> <value>]`，未知键 / 超界错误率拒收，cooldownMinutes 允许 0。
+- **通知不弹窗**：serve 广播 SSE alert/mute 帧；Electron 主进程独立 SSE 客户端收帧 → 托盘 displayBalloon 气泡（Windows 非打断通道，全主进程无 showMessageBox）；托盘菜单一键静音（POST /api/alerts/mute，持久化 + 广播，所有窗口与托盘即时同步）。**静音只停通知不停记录**——历史照常入库。
+- **界面**：悬浮框标题栏告警徽标（SSE 驱动计数，静音即隐，点击开主界面）；主界面新增“告警”视图——历史表（时间/类型/编辑器/数值/阈值/说明）、阈值表（当前值 vs 默认建议 + 中文说明）、静音开关、导航徽标（进入视图即清）。
+- **API**：GET /api/alerts（muted/thresholds/defaults/alerts，kind/limit/since 过滤）；POST /api/alerts/mute（boolean 校验，400 拒非布尔）。
+- **测试**：171 项单测全绿——新增规则触发/冷却/日预算去重/错误率窗口与最小样本/静音不影响记录、存储、v6 schema、collector 集成、API 契约与持久化、CLI 校验、托盘/徽标/视图静态审计十一组断言。
+- **验收**：新增 verify:m18 八项证据（临时环境 spawn 真实 serve + 独立 SSE 帧捕获 + 独立只读 SQL + 第二 Electron CDP 9223 真窗实测）——默认值与持久化、三告警同发、冷却与日去重、错误率触发、静音持久/广播/拒非法/静音下仍记录（含重启续跑）、历史与 SQL 逐条一致、CLI 校验、真窗告警视图 7 行历史 + 静音开关翻转 + 悬浮徽标点亮零异常。verify:m5/m7/m8/m12 回归全绿（m12 版本断言随迁移演进改 ≥3）。重启生产 serve 后真实库即触发 2 条单请求 token 告警（qoder-desktop 302,615 / zcode 211,295 > 100,000），真窗冒烟零报错。
+
 ## 0.1.37 — 2026-11-20
 
 M19 导出与周期报告：report --out csv/md 落盘 + 周报 digest + 口径与快照时刻水印，导出离开本机仍自带口径声明。

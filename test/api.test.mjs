@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
@@ -7,6 +9,7 @@ import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { createCollector } from '../src/realtime/collector.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
+import { insertAlert } from '../src/store/alerts.mjs';
 import { makeTempHome, stopCollector } from './helpers.mjs';
 
 const TZ = 'Asia/Shanghai';
@@ -18,6 +21,19 @@ function get(port, path) {
       res.on('data', (chunk) => (body += chunk));
       res.on('end', () => resolve({ status: res.statusCode, body }));
     }).on('error', reject);
+  });
+}
+
+function post(port, path, payload) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(payload);
+    const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => (body += chunk));
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end(data);
   });
 }
 
@@ -177,4 +193,38 @@ test('api status report and status/stop-reason drill-down share the engine contr
     assert.equal(truncated.aggregate.requests, 1);
     assert.equal(truncated.rows[0].event_id, 't1');
   });
+});
+
+test('api alerts exposes history, defaults and a persisting mute toggle', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  insertAlert(db, { kind: 'ttft', source: 'zcode', ts_utc: '2026-11-18T05:00:00.000Z', ts_local_day: '2026-11-18', value: 45000, threshold: 30000, message: '首字时延超限：45000ms > 30000ms' });
+  closeDatabase(db);
+  const configPath = join(dir, 'lens.config.json');
+  const config = { timezone: TZ };
+  const server = createRealtimeServer({ dbPath, config, ring: new RingBuffer(10), port: 0, configPath });
+  const port = await server.listen();
+  try {
+    const res = await get(port, '/api/alerts');
+    assert.equal(res.status, 200);
+    const data = JSON.parse(res.body);
+    assert.equal(data.muted, false);
+    assert.equal(data.thresholds.requestTokens, 100000);
+    assert.equal(data.defaults.ttftMs, 30000);
+    assert.equal(data.alerts.length, 1);
+    assert.equal(data.alerts[0].kind, 'ttft');
+
+    const bad = await post(port, '/api/alerts/mute', { muted: 'yes' });
+    assert.equal(bad.status, 400);
+    const ok = await post(port, '/api/alerts/mute', { muted: true });
+    assert.equal(ok.status, 200);
+    assert.equal(JSON.parse(ok.body).muted, true);
+    assert.equal(config.alerts.muted, true, 'in-memory config flips for the next tick');
+    assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).alerts.muted, true, 'mute persists');
+    const after = JSON.parse((await get(port, '/api/alerts')).body);
+    assert.equal(after.muted, true);
+  } finally {
+    await server.close();
+    cleanup();
+  }
 });

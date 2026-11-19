@@ -176,3 +176,41 @@ test('collector restart resumes from cursor without re-ingesting', async () => {
     cleanup();
   }
 });
+
+test('collector evaluates alert thresholds after ingest and persists history', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  let collector;
+  try {
+    const logsDir = join(dir, 'logs');
+    const full = join(logsDir, '2026-11-18/proj__x.log');
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, `${logLine('2026/11/18 21:17:31.668', 'm1')}\n`, 'utf8');
+    const config = {
+      timezone: 'Asia/Shanghai',
+      sources: {
+        workbuddy: { enabled: true, logsDir },
+        zcode: { enabled: false }, qoder: { enabled: false }, fixture: { enabled: false },
+      },
+      alerts: { requestTokens: 1000, ttftMs: 500 },
+    };
+    const fired = [];
+    collector = createCollector({ config, dbPath, ring: new RingBuffer(100), onAlert: (a) => fired.push(a), activeIntervalMs: 40, idleIntervalMs: 120 });
+    collector.start();
+    await wait(150);
+    await stopCollector(collector);
+    collector = null;
+    const kinds = fired.map((a) => a.kind).sort();
+    assert.ok(kinds.includes('request_tokens'), 'total 1100 > 1000 fires');
+    assert.ok(kinds.includes('ttft'), 'ttft 800 > 500 fires');
+    assert.equal(fired[0].muted, false);
+    assert.ok(fired.every((a) => a.id > 0), 'alerts carry their persisted id');
+    const db = openDatabase(dbPath);
+    const rows = db.prepare('SELECT * FROM alert ORDER BY id').all();
+    closeDatabase(db);
+    assert.equal(rows.length, fired.length);
+    assert.ok(rows.every((r) => r.source === 'workbuddy'));
+  } finally {
+    await stopCollector(collector);
+    cleanup();
+  }
+});

@@ -12,6 +12,8 @@ const state = {
   metric: 'requests',
   filters: { range: '7d', source: '', model: '', quality: '' },
   drill: null,
+  alertsMuted: false,
+  alertsNav: 0,
   lastReport: null,
   streamEvents: [],
   streamKeys: new Set(),
@@ -813,6 +815,83 @@ async function renderStatus() {
   });
 }
 
+// ---------- alerts view ----------
+
+const ALERT_KIND_LABELS = { daily_budget: '日预算', request_tokens: '单请求 token', ttft: '首字时延', error_rate: '错误率' };
+const THRESHOLD_LABELS = {
+  requestTokens: ['单请求 token 上限', '单条请求总 token 超过即告警'],
+  ttftMs: ['首字时延上限', '首字耗时超过即告警'],
+  errorRate: ['错误率上限', '最近窗口非完成占比超过即告警'],
+  errorRateWindow: ['错误率窗口', '错误率统计的最近请求数'],
+  errorRateMinSample: ['错误率最小样本', '窗口内不足此数不告警'],
+  cooldownMinutes: ['冷却间隔', '同类同源告警的最小间隔（分钟）'],
+};
+
+function fmtAlertValue(r) {
+  if (r.kind === 'error_rate') return pct(r.value);
+  if (r.kind === 'ttft') return fmtMs(r.value);
+  return fmtInt(r.value);
+}
+
+function fmtAlertThreshold(r) {
+  if (r.kind === 'error_rate') return pct(r.threshold);
+  if (r.kind === 'ttft') return fmtMs(r.threshold);
+  return fmtInt(r.threshold);
+}
+
+function fmtThresholdValue(r) {
+  if (r.key === 'errorRate') return pct(r.value);
+  if (r.key === 'ttftMs') return fmtMs(r.value);
+  return fmtInt(r.value);
+}
+
+function syncAlertsMute() {
+  const btn = $('alerts-mute');
+  btn.classList.toggle('on', state.alertsMuted === true);
+  btn.setAttribute('aria-checked', String(state.alertsMuted === true));
+}
+
+function bumpAlertsNav() {
+  state.alertsNav += 1;
+  const badge = $('alerts-nav-badge');
+  badge.textContent = String(state.alertsNav);
+  badge.hidden = false;
+}
+
+function resetAlertsNav() {
+  state.alertsNav = 0;
+  $('alerts-nav-badge').hidden = true;
+}
+
+async function renderAlerts() {
+  const data = await api('/api/alerts?limit=200');
+  state.alertsMuted = data.muted === true;
+  syncAlertsMute();
+  const todayKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const todayCount = data.alerts.filter((a) => a.ts_local_day === todayKey).length;
+  $('alerts-summary').textContent = `最近 ${fmtInt(data.alerts.length)} 条 · 今日 ${fmtInt(todayCount)} 条 · ${state.alertsMuted ? '通知已静音（历史照常记录）' : '通知开启'}`;
+  table($('alerts-history'), [
+    { title: '时间', render: (r) => esc(fmtTime(r.ts_utc)) },
+    { title: '类型', render: (r) => esc(ALERT_KIND_LABELS[r.kind] ?? r.kind) },
+    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
+    { title: '数值', render: (r) => fmtAlertValue(r) },
+    { title: '阈值', render: (r) => fmtAlertThreshold(r) },
+    { title: '说明', render: (r) => esc(r.message) },
+  ], data.alerts ?? [], { emptyText: '暂无告警 · 阈值触发后在此留痕' });
+  const rows = Object.entries(THRESHOLD_LABELS).map(([key, [label, desc]]) => ({
+    key, label, desc, value: data.thresholds[key], def: data.defaults[key],
+  }));
+  for (const [source, budget] of Object.entries(data.thresholds.dailyTokenBudget ?? {})) {
+    rows.push({ key: `dailyTokenBudget.${source}`, label: `日预算 · ${srcLabel(source)}`, desc: '该源今日总 token 超过即告警（每日一次）', value: budget, def: null });
+  }
+  table($('alerts-thresholds'), [
+    { title: '阈值', render: (r) => esc(r.label) },
+    { title: '当前值', render: (r) => fmtThresholdValue(r) },
+    { title: '默认建议', render: (r) => esc(r.def === null ? '关闭' : r.def) },
+    { title: '说明', render: (r) => esc(r.desc) },
+  ], rows);
+}
+
 // ---------- rhythm / agent / composition / caliber views ----------
 
 const DOW_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -1360,7 +1439,8 @@ function syncNav() {
     sec.classList.toggle('hidden', !show);
     if (show) shown = sec;
   });
-  $('filterbar').classList.toggle('hidden', state.view === 'live' || state.view === 'collectors');
+  $('filterbar').classList.toggle('hidden', state.view === 'live' || state.view === 'collectors' || state.view === 'alerts');
+  if (state.view === 'alerts') resetAlertsNav();
   // Entrance choreography plays on view switches only (not on data refresh):
   // restart the animation even when the section was already visible, then drop
   // the class so cards rebuilt by auto-refresh don't replay the stagger.
@@ -1388,6 +1468,7 @@ const RENDERERS = {
   composition: renderComposition,
   latency: renderLatency,
   status: renderStatus,
+  alerts: renderAlerts,
   caliber: renderCaliber,
   collectors: renderCollectors,
   live: renderLive,
@@ -1445,6 +1526,24 @@ function connectStream() {
         state.recentFromDb = [event, ...(state.recentFromDb ?? [])].slice(0, 12);
         renderRecentRequests();
       }
+    } catch {
+      // ignore malformed frames
+    }
+  });
+  es.addEventListener('alert', (msg) => {
+    try {
+      const alert = JSON.parse(msg.data);
+      if (!alert.muted) bumpAlertsNav();
+      if (state.view === 'alerts') renderAlerts();
+    } catch {
+      // ignore malformed frames
+    }
+  });
+  es.addEventListener('mute', (msg) => {
+    try {
+      state.alertsMuted = JSON.parse(msg.data).muted === true;
+      syncAlertsMute();
+      if (state.alertsMuted) resetAlertsNav();
     } catch {
       // ignore malformed frames
     }
@@ -1536,6 +1635,27 @@ async function main() {
     state.drill = null;
     syncNav();
     refreshView();
+  });
+  $('alerts-mute').addEventListener('click', async () => {
+    const btn = $('alerts-mute');
+    btn.disabled = true;
+    try {
+      const res = await fetch(`${base}/api/alerts/mute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ muted: !state.alertsMuted }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      // The SSE mute frame syncs every window; refresh locally as a fallback.
+      const data = await res.json();
+      state.alertsMuted = data.muted === true;
+      syncAlertsMute();
+      if (state.alertsMuted) resetAlertsNav();
+    } catch {
+      // leave the switch as-is; the next render reconciles
+    } finally {
+      btn.disabled = false;
+    }
   });
   $('open-settings').addEventListener('click', () => window.lens?.openSettings?.());
   $('open-float').addEventListener('click', () => window.lens?.openDashboard?.('float'));
