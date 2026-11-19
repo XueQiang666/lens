@@ -57,12 +57,14 @@ function textOf(content) {
 
 function replay(file) {
   const out = new Map();
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return out; }
   let ctx = 0;
   let pending = 0;
   let snapshot = 0;
   let lastUuid = null;
   let model = null;
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
+  for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let d;
     try { d = JSON.parse(line); } catch { continue; }
