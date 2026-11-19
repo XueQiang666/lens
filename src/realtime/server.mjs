@@ -4,6 +4,7 @@
 // live aggregate computed from SQLite.
 
 import http from 'node:http';
+import os from 'node:os';
 
 import { closeDatabase, openDatabase } from '../db/index.mjs';
 import { getAdapter } from '../adapters/index.mjs';
@@ -67,6 +68,20 @@ export function createRealtimeServer({ dbPath, config, ring, port = 8787, replay
       }
       if (url.pathname === '/api/query') return sendJson(res, buildQuery(db, { flags, config }));
       if (url.pathname === '/api/dimensions') return sendJson(res, listDimensions(db));
+      if (url.pathname === '/api/perf') {
+        const cpu = process.cpuUsage();
+        const mem = process.memoryUsage();
+        return sendJson(res, {
+          cpu_user_us: cpu.user,
+          cpu_system_us: cpu.system,
+          rss_bytes: mem.rss,
+          heap_used_bytes: mem.heapUsed,
+          uptime_s: process.uptime(),
+          timestamp_ms: Date.now(),
+          cores: os.availableParallelism(),
+          collector: collector?.status ?? null,
+        });
+      }
     } catch (error) {
       const message = String(error?.message ?? error);
       const badInput = message.startsWith('unknown report kind') || message.includes('Invalid time value') || message.includes('Invalid Date');

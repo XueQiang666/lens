@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.35 — 2026-11-20
+
+M15 空闲 CPU/性能仪器化：serve 新增只读 /api/perf 采样端点，空闲/活跃两态 CPU+RSS 实测入验收，M5“空闲 <1%”承诺首次仪器化证实。
+
+- **/api/perf 端点**：只读暴露 process.cpuUsage（user/system 累计 µs）、memoryUsage（rss/heapUsed）、uptime、墙钟时间戳、可用核数与采集器实时状态（ticks/lastNew/lastTickAt/ticking/stopped）；采样方两次取样算 Δcpu/Δwall 得单核百分比，服务端不算速率不存历史，保持零负担。serve 启动横幅 endpoints 列表同步登记。
+- **采样验收脚本 verify:m15**：临时库 + 临时 WorkBuddy 日志根 spawn 真实 serve（其余源全禁、ephemeral 端口），八项证据——端点契约、空闲 CPU <1%（实测 0.32%，窗口内含真实空闲 tick）、空闲 RSS <150MB（实测 55.7MB）、活跃态持续追加 35 条请求三元组全部入库且 CPU <60%（实测 0.53%）、活跃 RSS <200MB 且增量 <100MB（实测 60.1MB / +4.4MB）、时间戳与客户端墙钟漂移 <2.5s（实测 6ms）、停止追加后采集器退避回空闲（lastNew=0，CPU 回落到 0.15%）、独立只读连接 integrity_check ok 且行数一致。
+- **悬浮框帧率抽查（CDP rAF 3 秒计数）**：悬浮窗 144.3fps / 主窗 143.9fps（144Hz 显示器满刷新），两窗 visibility=visible、探测期零未捕获异常——悬浮框无持续动画回路，rAF 满帧即渲染余量充足。
+- **测试**：147 项单测全绿——新增 /api/perf 字段契约 / 累计量单调 / 无采集器时 collector=null / 带真实采集器时状态透传四组断言。
+
 ## 0.1.34 — 2026-11-20
 
 M26 WorkBuddy 覆盖基准限时调研：结论冻结——qua.enqueue 即本地可得最早请求级基准，覆盖审计三计数同报、缺 end 逐条归因。

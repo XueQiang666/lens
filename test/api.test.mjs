@@ -4,9 +4,10 @@ import { test } from 'node:test';
 
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { createRealtimeServer } from '../src/realtime/server.mjs';
+import { createCollector } from '../src/realtime/collector.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
-import { makeTempHome } from './helpers.mjs';
+import { makeTempHome, stopCollector } from './helpers.mjs';
 
 const TZ = 'Asia/Shanghai';
 
@@ -63,6 +64,45 @@ test('api report returns the same grouped rows as the engine with filters applie
     assert.equal(daily.rows[0].ts_local_day, '2026-11-18');
     assert.equal(daily.rows[0].requests, 3);
   });
+});
+
+test('api perf exposes cpu, memory, uptime and collector status for sampling', async () => {
+  await withServer(SEED, async (port) => {
+    const res = await get(port, '/api/perf');
+    assert.equal(res.status, 200);
+    const first = JSON.parse(res.body);
+    for (const key of ['cpu_user_us', 'cpu_system_us', 'rss_bytes', 'heap_used_bytes', 'uptime_s', 'timestamp_ms', 'cores']) {
+      assert.equal(typeof first[key], 'number', `${key} must be a number`);
+      assert.ok(first[key] >= 0, `${key} must be non-negative`);
+    }
+    assert.ok(first.rss_bytes > 0);
+    assert.ok(first.cores >= 1);
+    assert.ok(Math.abs(first.timestamp_ms - Date.now()) < 5000, 'timestamp must be wall-clock now');
+    assert.equal(first.collector, null, 'no collector attached means null status');
+
+    const second = JSON.parse((await get(port, '/api/perf')).body);
+    assert.ok(second.cpu_user_us + second.cpu_system_us >= first.cpu_user_us + first.cpu_system_us, 'cumulative cpu never decreases');
+    assert.ok(second.timestamp_ms >= first.timestamp_ms);
+  });
+});
+
+test('api perf includes live collector status when a collector is attached', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const config = { timezone: TZ, sources: { fixture: { enabled: true } } };
+  const ring = new RingBuffer(100);
+  const collector = createCollector({ config, dbPath, ring });
+  const server = createRealtimeServer({ dbPath, config, ring, port: 0, collector });
+  const port = await server.listen();
+  try {
+    const res = await get(port, '/api/perf');
+    assert.equal(res.status, 200);
+    const data = JSON.parse(res.body);
+    assert.deepEqual(data.collector, { ticking: false, ticks: 0, lastNew: 0, lastTickAt: null, stopped: false });
+  } finally {
+    await server.close();
+    await stopCollector(collector);
+    cleanup();
+  }
 });
 
 test('api query returns aggregate and request rows for drill-down', async () => {

@@ -325,7 +325,7 @@ async function commandServe(flags) {
   server = createRealtimeServer({ dbPath, config, ring, port, collector, configPath: flagString(flags, 'config') });
   const actualPort = await server.listen();
   collector.start();
-  output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/api/report', '/api/query', '/api/dimensions', '/api/collectors'] }, flags);
+  output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/api/report', '/api/query', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
   const shutdown = () => {
     collector.stop();
     server.close().then(() => process.exit(0));
