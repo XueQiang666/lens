@@ -21,6 +21,8 @@ const state = {
   recentFromDb: [],
   ovMetric: 'requests',
   filterTimer: null,
+  enterTimer: null,
+  lastStreamTop: null,
 };
 
 function esc(value) {
@@ -121,6 +123,7 @@ const CHART_THEME = {
   grid: 'rgba(150,165,200,0.08)',
   axis: 'rgba(150,165,200,0.20)',
   accent: '#f2b558',
+  cyanBright: '#9defff',
   input: '#6fd6ff',
   output: '#63d3a6',
   est: '#b18cff',
@@ -154,12 +157,12 @@ window.addEventListener('resize', () => {
 function baseTooltip() {
   return {
     trigger: 'axis',
-    axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(150,165,200,0.07)' } },
-    backgroundColor: 'rgba(13,16,24,0.96)',
-    borderColor: 'rgba(150,165,200,0.25)',
+    axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(111,214,255,0.07)' } },
+    backgroundColor: 'rgba(9,12,22,0.96)',
+    borderColor: 'rgba(111,214,255,0.35)',
     borderRadius: 8,
     textStyle: { color: CHART_THEME.text, fontSize: 12, fontFamily: CHART_THEME.dataFont },
-    extraCssText: 'box-shadow: 0 10px 28px rgba(0,0,0,0.45);',
+    extraCssText: 'box-shadow: 0 10px 28px rgba(0,0,0,0.5);',
   };
 }
 
@@ -187,7 +190,19 @@ function showEmpty(el, text = '暂无数据') {
   el.innerHTML = `<div class="empty">${esc(text)}</div>`;
 }
 
-function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '' }) {
+// The prism walk: violet -> cyan -> green -> amber. Hourly bars sample it by
+// hour of day, so "today" literally reads as light through the lens.
+const SPECTRUM_STOPS = [[177, 140, 255], [111, 214, 255], [99, 211, 166], [255, 217, 122]];
+function spectrumColor(t) {
+  const clamped = Math.min(1, Math.max(0, t));
+  const pos = clamped * (SPECTRUM_STOPS.length - 1);
+  const i = Math.min(SPECTRUM_STOPS.length - 2, Math.floor(pos));
+  const f = pos - i;
+  const mix = SPECTRUM_STOPS[i].map((c, j) => Math.round(c + (SPECTRUM_STOPS[i + 1][j] - c) * f));
+  return { css: `rgb(${mix[0]},${mix[1]},${mix[2]})`, glow: `rgba(${mix[0]},${mix[1]},${mix[2]},0.4)` };
+}
+
+function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '', spectrum = false }) {
   if (!rows.length) return showEmpty(el);
   const chart = chartOf(el);
   if (!chart) return;
@@ -216,19 +231,24 @@ function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '' 
       {
         name: seriesName,
         type: 'bar',
-        data: rows.map((r) => Number(value(r)) || 0),
+        data: rows.map((r, i) => {
+          const v = Number(value(r)) || 0;
+          if (!spectrum) return v;
+          const c = spectrumColor(rows.length > 1 ? i / (rows.length - 1) : 0.5);
+          return { value: v, itemStyle: { color: c.css, shadowBlur: 8, shadowColor: c.glow, shadowOffsetY: 2 } };
+        }),
         barMaxWidth: 24,
         itemStyle: {
           borderRadius: [4, 4, 0, 0],
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: 'rgba(242,181,88,0.95)' },
-            { offset: 1, color: 'rgba(242,181,88,0.22)' },
+            { offset: 0, color: 'rgba(126,231,255,0.95)' },
+            { offset: 1, color: 'rgba(111,140,255,0.18)' },
           ]),
           shadowBlur: 9,
-          shadowColor: 'rgba(242,181,88,0.30)',
+          shadowColor: 'rgba(111,214,255,0.30)',
           shadowOffsetY: 2,
         },
-        emphasis: { itemStyle: { color: CHART_THEME.accent } },
+        emphasis: { itemStyle: { color: CHART_THEME.cyanBright } },
       },
     ],
   }, true);
@@ -268,8 +288,8 @@ function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
     },
     yAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, fontFamily: CHART_THEME.dataFont, formatter: (v) => fmt(v) } },
     series: [
-      { name: '输入', type: 'bar', stack: 'tok', data: rows.map((r) => Number(a(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.input, borderRadius: [0, 0, 0, 0] } },
-      { name: '输出', type: 'bar', stack: 'tok', data: rows.map((r) => Number(b(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.output, borderRadius: [4, 4, 0, 0] } },
+      { name: '输入', type: 'bar', stack: 'tok', data: rows.map((r) => Number(a(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.input, borderRadius: [0, 0, 0, 0], shadowBlur: 7, shadowColor: 'rgba(111,214,255,0.25)' } },
+      { name: '输出', type: 'bar', stack: 'tok', data: rows.map((r) => Number(b(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.output, borderRadius: [4, 4, 0, 0], shadowBlur: 7, shadowColor: 'rgba(99,211,166,0.25)' } },
     ],
   }, true);
 }
@@ -369,6 +389,74 @@ function renderCards(host, cards, { tokenMode = false } = {}) {
   host.replaceChildren(frag);
 }
 
+// ---------- hero readout (spectrometer: big number + trend + prism gauge) ----------
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// Sparkline of daily total tokens, drawn from the same rows the daily chart
+// uses. Pure DOM + numeric attributes: no string interpolation of row data.
+function renderSparkline(svg, dailyRows) {
+  svg.replaceChildren();
+  const vals = dailyRows.slice(-14).map((r) => Number(r.total_tokens) || 0);
+  while (vals.length < 2) vals.unshift(0);
+  const max = Math.max(...vals, 1);
+  const W = 260; const H = 64; const pad = 4;
+  const pts = vals.map((v, i) => [
+    pad + (i / (vals.length - 1)) * (W - pad * 2),
+    H - pad - (v / max) * (H - pad * 2 - 6),
+  ]);
+  const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+  const lastX = pts[pts.length - 1][0].toFixed(1);
+  const firstX = pts[0][0].toFixed(1);
+  const area = document.createElementNS(SVG_NS, 'path');
+  area.setAttribute('d', `${line} L${lastX} ${H - 1} L${firstX} ${H - 1} Z`);
+  area.setAttribute('fill', 'url(#spark-fill)');
+  const stroke = document.createElementNS(SVG_NS, 'path');
+  stroke.setAttribute('d', line);
+  stroke.setAttribute('fill', 'none');
+  stroke.setAttribute('stroke', 'url(#spec)');
+  stroke.setAttribute('stroke-width', '2');
+  stroke.setAttribute('stroke-linejoin', 'round');
+  stroke.setAttribute('stroke-linecap', 'round');
+  const [ex, ey] = pts[pts.length - 1];
+  const halo = document.createElementNS(SVG_NS, 'circle');
+  halo.setAttribute('cx', ex.toFixed(1)); halo.setAttribute('cy', ey.toFixed(1));
+  halo.setAttribute('r', '6'); halo.setAttribute('fill', 'rgba(255,217,122,0.22)');
+  const dot = document.createElementNS(SVG_NS, 'circle');
+  dot.setAttribute('cx', ex.toFixed(1)); dot.setAttribute('cy', ey.toFixed(1));
+  dot.setAttribute('r', '2.6'); dot.setAttribute('fill', '#ffd97a');
+  svg.append(area, stroke, halo, dot);
+}
+
+function renderHero({ totalTokens, inputTokens, outputTokens, hasCache, cacheHitRate, estRatio, dailyRows }) {
+  setCardValue($('ov-hero-value'), 'ov-hero|total', totalTokens, fmtTokens);
+  $('ov-hero-sub').textContent = `${rangeLabel()} · ${dailyRows.length} 天 · 估算占比 ${pct(estRatio)}`;
+  renderSparkline($('ov-hero-spark'), dailyRows);
+  const gauge = $('ov-hero-gauge');
+  gauge.replaceChildren();
+  const tot = inputTokens + outputTokens;
+  const segIn = document.createElement('div');
+  segIn.className = 'gauge-seg in';
+  segIn.style.width = (tot ? (inputTokens / tot) * 100 : 0).toFixed(2) + '%';
+  const segOut = document.createElement('div');
+  segOut.className = 'gauge-seg out';
+  segOut.style.width = (tot ? (outputTokens / tot) * 100 : 0).toFixed(2) + '%';
+  gauge.append(segIn, segOut);
+  const legend = $('ov-hero-legend');
+  legend.replaceChildren();
+  const items = [
+    ['in', `输入 ${tot ? pct(inputTokens / tot) : '—'}`],
+    ['out', `输出 ${tot ? pct(outputTokens / tot) : '—'}`],
+  ];
+  if (hasCache) items.push(['cache', `缓存命中 ${pct(cacheHitRate)}`]);
+  for (const [cls, text] of items) {
+    const span = document.createElement('span');
+    span.className = 'li ' + cls;
+    span.textContent = text;
+    legend.appendChild(span);
+  }
+}
+
 // ---------- views ----------
 
 async function loadDimensions() {
@@ -436,8 +524,10 @@ async function renderOverview() {
   ];
   renderCards($('ov-cards'), cards);
 
+  const dailyRows = [...daily.rows].sort((a, b) => String(a.ts_local_day).localeCompare(String(b.ts_local_day)));
+  renderHero({ totalTokens, inputTokens, outputTokens, hasCache, cacheHitRate, estRatio, dailyRows });
+
   const tokenCards = [
-    { k: '总 token', raw: totalTokens, fmt: fmtTokens, s: '输入 + 输出 · ' + rangeLabel(), cls: 'primary' },
     { k: '输入', raw: inputTokens, fmt: fmtTokens, s: inputTokens ? pct(inputTokens / (totalTokens || 1)) + ' 占比' : '无数据' },
     { k: '输出', raw: outputTokens, fmt: fmtTokens, s: outputTokens ? pct(outputTokens / (totalTokens || 1)) + ' 占比' : '无数据' },
   ];
@@ -446,7 +536,6 @@ async function renderOverview() {
     if (cacheWrite > 0) tokenCards.push({ k: '缓存写', raw: cacheWrite, fmt: fmtTokens, s: '写入缓存的 token' });
   }
   renderCards($('ov-token-cards'), tokenCards, { tokenMode: true });
-  const dailyRows = [...daily.rows].sort((a, b) => String(a.ts_local_day).localeCompare(String(b.ts_local_day)));
   const metric = state.ovMetric === 'total_tokens' ? 'total_tokens' : 'requests';
   const metricFmt = metric === 'requests' ? fmtInt : fmtTokens;
   const metricName = metric === 'requests' ? '请求数' : '总 token';
@@ -463,6 +552,7 @@ async function renderOverview() {
     label: (r) => `${String(r.hour).padStart(2, '0')}:00`,
     value: (r) => r.requests,
     seriesName: '请求数',
+    spectrum: true,
   });
 
   await renderLiveStrip();
@@ -694,6 +784,14 @@ function renderStream() {
     { title: '速率 t/s', render: (r) => fmtTps(r.output_tps) },
     { title: '状态', render: (r) => esc(r.status || '—') },
   ], rows, { emptyText: '等待新请求…（请求结束后秒级出现在这里）' });
+  // Flash only when a genuinely new event landed on top, not on every redraw.
+  const top = state.streamEvents[state.streamEvents.length - 1];
+  const key = top ? streamKey(top) : null;
+  if (key && key !== state.lastStreamTop) {
+    const tr = $('live-stream').querySelector('tbody tr');
+    if (tr) tr.classList.add('row-new');
+  }
+  state.lastStreamTop = key;
 }
 
 // ---------- drill-down ----------
@@ -743,11 +841,17 @@ function syncNav() {
   });
   $('filterbar').classList.toggle('hidden', state.view === 'live');
   // Entrance choreography plays on view switches only (not on data refresh):
-  // restart the animation even when the section was already visible.
+  // restart the animation even when the section was already visible, then drop
+  // the class so cards rebuilt by auto-refresh don't replay the stagger.
   if (shown && !reduceMotion) {
     shown.classList.remove('view-enter');
     void shown.offsetWidth;
     shown.classList.add('view-enter');
+    if (state.enterTimer !== null) clearTimeout(state.enterTimer);
+    state.enterTimer = setTimeout(() => {
+      shown.classList.remove('view-enter');
+      state.enterTimer = null;
+    }, 800);
   }
 }
 
@@ -831,8 +935,20 @@ async function resolveBase() {
   }
 }
 
+function startClock() {
+  const el = $('clock');
+  const p = (x) => String(x).padStart(2, '0');
+  const tick = () => {
+    const d = new Date();
+    el.textContent = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  tick();
+  setInterval(tick, 1000);
+}
+
 async function main() {
   base = await resolveBase();
+  startClock();
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.view = btn.dataset.view;

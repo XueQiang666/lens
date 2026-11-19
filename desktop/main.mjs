@@ -66,7 +66,7 @@ function createMainWindow() {
     show: false,
     title: 'lens · 用量分析',
     icon: APP_ICON,
-    backgroundColor: '#0a0c12',
+    backgroundColor: '#070a12',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
