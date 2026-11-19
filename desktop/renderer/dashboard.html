@@ -53,7 +53,7 @@
                 <option value="mixed">混合</option>
               </select>
             </label>
-            <button id="f-apply" class="primary-btn">应用</button>
+
             <span class="auto-refresh">
               <label class="auto-toggle"><input type="checkbox" id="f-autorefresh" checked /> 自动刷新</label>
               <select id="f-interval">
@@ -68,13 +68,19 @@
         </header>
         <section id="view-overview" class="view">
           <div id="ov-cards" class="cards"></div>
+          <div id="ov-token-cards" class="cards token-cards"></div>
           <div class="panel-row">
             <div class="panel grow">
-              <div class="panel-title">每日请求数 <span class="panel-sub" id="ov-daily-sub"></span></div>
+              <div class="panel-title"><span id="ov-daily-title">每日请求数</span> <span class="panel-sub" id="ov-daily-sub"></span>
+                <span class="granularity">
+                  <button class="metric-btn active" data-ovmetric="requests">请求数</button>
+                  <button class="metric-btn" data-ovmetric="total_tokens">总 token</button>
+                </span>
+              </div>
               <div id="ov-daily-chart" class="chart"></div>
             </div>
             <div class="panel">
-              <div class="panel-title">编辑器分布 <span class="panel-sub">按请求数</span></div>
+              <div class="panel-title">编辑器分布 <span class="panel-sub" id="ov-source-sub">按请求数</span></div>
               <div id="ov-source-chart" class="chart"></div>
             </div>
           </div>

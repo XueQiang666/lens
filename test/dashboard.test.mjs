@@ -145,3 +145,36 @@ test('project and session views exist and reuse the shared engine', () => {
   // Back navigation must return to the view that opened the drill.
   assert.ok(js.includes('state.drill?.from'), 'drill remembers its origin view');
 });
+
+test('overview cards expose token totals and charts follow a metric switch', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+
+  // Token metrics must be first-class cards, not buried in a sub-line.
+  for (const label of ['总 token', '输入', '输出']) {
+    assert.ok(js.includes(`'${label}'`) || js.includes(`"${label}"`) || js.includes(`${label}`), `overview must show ${label}`);
+  }
+  // Cache is conditional: ZCode has it, the other sources do not.
+  assert.ok(js.includes('cache_read_tokens'), 'overview must read cache tokens');
+  assert.match(js, /hasCache|cacheOnly|showCache/i, 'cache card must be conditional on data being present');
+
+  // A metric switch drives the overview charts (request count vs tokens).
+  const switchIds = [...html.matchAll(/data-ovmetric="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(switchIds, ['requests', 'total_tokens'], 'overview metric switch: requests / total_tokens');
+  assert.match(js, /state\.ovMetric/, 'overview keeps the selected metric in state');
+});
+
+test('filter changes trigger a query without pressing the apply button', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  // Every filter control must auto-apply: range, source, model, quality, dates.
+  for (const id of ['f-range', 'f-source', 'f-model', 'f-quality', 'f-since', 'f-until']) {
+    assert.ok(html.includes(`id="${id}"`), `missing filter ${id}`);
+  }
+  assert.match(js, /addEventListener\('change'/, 'filters must listen for change events');
+  // The explicit apply button is gone (filters now apply themselves).
+  assert.ok(!html.includes('id="f-apply"'), 'the apply button should be removed');
+  assert.ok(!js.includes("$('f-apply')"), 'renderer must not reference an apply button');
+  // Debounce guards rapid typing in the date inputs.
+  assert.match(js, /setTimeout\(/, 'filter changes should be debounced');
+});

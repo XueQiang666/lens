@@ -71,6 +71,12 @@ select, input[type="date"] {
 .card .k { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
 .card .v { font-size: 22px; font-weight: 700; }
 .card .s { font-size: 11px; color: var(--muted); margin-top: 3px; }
+/* Token row: the total is the headline, input/output/cache read as its parts. */
+.token-cards { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.token-card .v { font-size: 19px; }
+.token-card.primary { border-color: rgba(127, 180, 255, 0.45); background: linear-gradient(180deg, rgba(127, 180, 255, 0.08), transparent 60%); }
+.token-card.primary .v { color: var(--accent); }
+.token-card .k::after { content: ''; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
 .panel.grow { flex: 1; min-width: 0; }
 .panel-row { display: flex; gap: 12px; align-items: stretch; }

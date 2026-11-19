@@ -19,6 +19,8 @@ const state = {
   autoRefresh: { enabled: true, intervalMs: 5000 },
   viewSummary: '',
   recentFromDb: [],
+  ovMetric: 'requests',
+  filterTimer: null,
 };
 
 function esc(value) {
@@ -336,6 +338,19 @@ async function renderOverview() {
   const totalReq = source.summary?.totalRequests ?? 0;
   const estRatio = source.summary?.estimatedRatio;
   const totalCredits = source.rows.reduce((a, r) => a + (r.credits || 0), 0);
+
+  // Token aggregates come from the same rows the charts use, so a filter change
+  // moves cards and charts together.
+  const sum = (field) => source.rows.reduce((a, r) => a + (Number(r[field]) || 0), 0);
+  const totalTokens = sum('total_tokens');
+  const inputTokens = sum('input_tokens');
+  const outputTokens = sum('output_tokens');
+  const cacheRead = sum('cache_read_tokens');
+  const cacheWrite = sum('cache_write_tokens');
+  // Cache is only meaningful where a source actually reports it: ZCode does,
+  // the other three send null. Showing a 0 card would read as "no cache use".
+  const hasCache = cacheRead > 0 || cacheWrite > 0;
+  const cacheHitRate = inputTokens > 0 ? cacheRead / inputTokens : null;
   // Weight by the ttft sample count (avg only covers non-null samples), not
   // by all requests, so missing-ttft sources don't inflate the mean.
   const ttftSamples = latency.rows.reduce((a, r) => a + (r.ttft?.count ?? 0), 0);
@@ -351,10 +366,26 @@ async function renderOverview() {
     { k: '平均首字', v: fmtMs(avgTtft), s: '按请求数加权' },
   ];
   $('ov-cards').innerHTML = cards.map((c) => `<div class="card"><div class="k">${esc(c.k)}</div><div class="v">${esc(c.v)}</div><div class="s">${esc(c.s)}</div></div>`).join('');
+
+  const tokenCards = [
+    { k: '总 token', v: fmtTokens(totalTokens), s: `输入 + 输出 · ${rangeLabel()}`, cls: 'primary' },
+    { k: '输入', v: fmtTokens(inputTokens), s: inputTokens ? `${pct(inputTokens / (totalTokens || 1))} 占比` : '无数据' },
+    { k: '输出', v: fmtTokens(outputTokens), s: outputTokens ? `${pct(outputTokens / (totalTokens || 1))} 占比` : '无数据' },
+  ];
+  if (hasCache) {
+    tokenCards.push({ k: '缓存读', v: fmtTokens(cacheRead), s: `命中率 ${pct(cacheHitRate)}（占输入）` });
+    if (cacheWrite > 0) tokenCards.push({ k: '缓存写', v: fmtTokens(cacheWrite), s: '写入缓存的 token' });
+  }
+  $('ov-token-cards').innerHTML = tokenCards.map((c) => `<div class="card token-card${c.cls ? ` ${c.cls}` : ''}"><div class="k">${esc(c.k)}</div><div class="v">${esc(c.v)}</div><div class="s">${esc(c.s)}</div></div>`).join('');
   const dailyRows = [...daily.rows].sort((a, b) => String(a.ts_local_day).localeCompare(String(b.ts_local_day)));
+  const metric = state.ovMetric === 'total_tokens' ? 'total_tokens' : 'requests';
+  const metricFmt = metric === 'requests' ? fmtInt : fmtTokens;
+  const metricName = metric === 'requests' ? '请求数' : '总 token';
+  $('ov-daily-title').textContent = `每日${metricName}`;
   $('ov-daily-sub').textContent = `${rangeLabel()} · ${dailyRows.length} 天`;
-  renderBarChart($('ov-daily-chart'), dailyRows, { label: (r) => r.ts_local_day, value: (r) => r.requests, seriesName: '请求数' });
-  renderHBarChart($('ov-source-chart'), source.rows, { label: (r) => r.source, value: (r) => r.requests });
+  $('ov-source-sub').textContent = `按${metricName}`;
+  renderBarChart($('ov-daily-chart'), dailyRows, { label: (r) => r.ts_local_day, value: (r) => r[metric], fmt: metricFmt, seriesName: metricName });
+  renderHBarChart($('ov-source-chart'), source.rows, { label: (r) => r.source, value: (r) => r[metric], fmt: metricFmt });
 
   const activeHours = hourly.rows.filter((r) => r.requests > 0).length;
   const peak = hourly.rows.reduce((a, r) => (r.requests > (a?.requests ?? -1) ? r : a), null);
@@ -735,14 +766,36 @@ async function main() {
     });
   });
   document.querySelectorAll('.metric-btn').forEach((btn) => {
+    // Two independent switches share the .metric-btn style: the time view's
+    // metric and the overview's request/token choice.
     btn.addEventListener('click', () => {
-      state.metric = btn.dataset.metric;
-      document.querySelectorAll('.metric-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      if (btn.dataset.ovmetric) {
+        state.ovMetric = btn.dataset.ovmetric;
+        document.querySelectorAll('[data-ovmetric]').forEach((b) => b.classList.toggle('active', b === btn));
+      } else {
+        state.metric = btn.dataset.metric;
+        document.querySelectorAll('[data-metric]').forEach((b) => b.classList.toggle('active', b === btn));
+      }
       refreshView();
     });
   });
-  $('f-range').addEventListener('change', () => { readFilters(); });
-  $('f-apply').addEventListener('click', () => { readFilters(); refreshView(); });
+  // Filters apply themselves: changing any control (or typing a custom date)
+  // re-queries immediately, debounced so a calendar picker does not fire a
+  // burst of requests. There is no apply button by design.
+  const applyFiltersSoon = () => {
+    readFilters();
+    if (state.filterTimer !== null) clearTimeout(state.filterTimer);
+    state.filterTimer = setTimeout(() => {
+      state.filterTimer = null;
+      refreshView();
+    }, 220);
+  };
+  for (const id of ['f-range', 'f-source', 'f-model', 'f-quality', 'f-since', 'f-until']) {
+    const el = $(id);
+    if (!el) continue;
+    el.addEventListener('change', applyFiltersSoon);
+    if (el.tagName === 'INPUT') el.addEventListener('input', applyFiltersSoon);
+  }
   $('drill-back').addEventListener('click', () => {
     state.view = state.drill?.from ?? 'source';
     state.drill = null;
