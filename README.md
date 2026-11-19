@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M5 实时层已完成并通过验收：常驻采集器（`serve` 命令）轮询各源增量入库并推送，内存 ring buffer 保留最近窗口，本地 HTTP + SSE（绑定 127.0.0.1）推送新事件，`/snapshot` 从 SQLite 实时聚合今日总量 / 活跃会话 / 最近请求。新请求 201ms 内到达 SSE 流（<2s），流事件与 SQLite 字段一致，断线重连按 `Last-Event-ID` 补发不重不漏，实时今日总量与 CLI 同区间一致，单源失效隔离不影响其他源，重启从游标恢复不重复入库。27 项单元测试与 7 项验收检查全绿。下一步是 M6 Electron 悬浮框与设置（M4 Codex 已拍板暂缓）。
+M6 Electron 悬浮框与设置已完成（自动化验收部分）：无边框 / 透明 / 置顶 / 不抢焦点的悬浮窗，托盘菜单（显示隐藏 / 设置 / 切换穿透 / 退出），设置面板含开机自启开关（默认关、持久化）与点击穿透开关；渲染界面连本地 SSE 与 `/snapshot`，只显示活跃会话 / 最近请求 / 今日累计的数字与模型名（Qoder 标“估”），不显示任何正文；采集器与界面分离（界面只连 `serve`，关闭悬浮框不影响入库）。Electron 作为界面开发依赖，采集器仍零第三方运行时依赖。28 项单元测试与 5 项自动化验收全绿（启动不崩溃 / 窗口属性 / 自启默认关 / 无正文 / 进程分离）；透明渲染效果、穿透手感、不抢焦点、多屏 DPI 布局需手工验证（`npm run desktop`）。下一步是 M7 事后多维报表。
 
 ## 数据源结论
 
@@ -36,7 +36,7 @@ M5 实时层已完成并通过验收：常驻采集器（`serve` 命令）轮询
 
 ## 开发
 
-- 运行环境：Node.js 24，使用内置 `node:sqlite`，无第三方运行时依赖。
+- 运行环境：Node.js 24，使用内置 `node:sqlite`，采集器零第三方运行时依赖；Electron 仅作界面开发依赖（`npm install` 安装）。
 - 初始化数据库：`node src/cli.mjs init`
 - 采集 WorkBuddy（只读日志，增量幂等）：`node src/cli.mjs ingest --source workbuddy`
 - 采集 ZCode（只读数据库，水位增量）：`node src/cli.mjs ingest --source zcode`
@@ -46,12 +46,14 @@ M5 实时层已完成并通过验收：常驻采集器（`serve` 命令）轮询
 - 报表：`node src/cli.mjs report source --json`
 - 状态：`node src/cli.mjs status`
 - 实时层（常驻采集器 + 本地 HTTP/SSE，默认端口 8787）：`node src/cli.mjs serve`
+- 桌面悬浮框（先启动 serve，再开界面）：`npm run desktop`
 - 测试：`npm test`
 - M0 验收：`npm run verify:m0`
 - M1 验收（真实日志只读对账 + 临时副本增量/坏行/轮转）：`npm run verify:m1`
 - M2 验收（真实库只读独立复算对账 + 轮级交叉校验）：`npm run verify:m2`
 - M3 验收（与 token-panel 索引同口径对账 + 时序/增量/重建）：`npm run verify:m3`
 - M5 验收（SSE 计时 / 断线补发 / 聚合对账 / 重启恢复 / 单源隔离）：`npm run verify:m5`
+- M6 验收（Electron 启动 / 窗口属性 / 自启默认关 / 无正文 / 进程分离；视觉项手工）：`npm run verify:m6`
 - 配置：复制 `lens.config.example.json` 为 `lens.config.json` 做本地覆盖（已被忽略）。数据库默认在 `~/.lens/lens.db`，可用 `LENS_HOME` 或 `--db` 覆盖。
 
 ## 约定

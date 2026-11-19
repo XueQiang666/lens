@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="settings.css" />
+    <title>lens 设置</title>
+  </head>
+  <body>
+    <h1>lens 设置</h1>
+    <label class="row"><input type="checkbox" id="autostart" /> 开机自启（默认关闭）</label>
+    <label class="row"><input type="checkbox" id="clickthrough" /> 点击穿透</label>
+    <div class="row">服务端口：<span id="port">—</span></div>
+    <p class="hint">采集器独立运行（lens serve）；关闭悬浮框不影响入库。日志约保留一个月，建议开启自启以免错过窗口期。</p>
+    <script src="settings.js"></script>
+  </body>
+</html>

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src http://127.0.0.1:*; style-src 'self'" />
+    <link rel="stylesheet" href="style.css" />
+    <title>lens</title>
+  </head>
+  <body>
+    <div id="app">
+      <div class="header">
+        <span class="title">lens</span>
+        <span id="status" class="status">连接中</span>
+      </div>
+      <div id="last" class="section"><div class="label">最近请求</div><div class="value">—</div></div>
+      <div id="today" class="section"><div class="label">今日累计</div><div class="value">—</div></div>
+      <div id="sessions" class="section"><div class="label">活跃会话</div><div class="value">—</div></div>
+    </div>
+    <script src="renderer.js"></script>
+  </body>
+</html>

@@ -1,0 +1,23 @@
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { background: transparent; }
+body {
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  color: #e8e8e8;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#app {
+  background: rgba(24, 26, 32, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 4px;
+  backdrop-filter: blur(6px);
+}
+.header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.title { font-weight: 600; letter-spacing: 1px; color: #7fb4ff; }
+.status { font-size: 11px; color: #9aa0aa; }
+.section { margin-bottom: 7px; }
+.label { font-size: 10px; color: #8a909a; margin-bottom: 2px; }
+.value div { line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

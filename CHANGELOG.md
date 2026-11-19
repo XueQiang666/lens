@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.7 — 2026-11-19
+
+M6 Electron 悬浮框与设置。
+
+> 版本线重置：此前 0.2.0–0.6.0 是里程碑内部临时编号。正式版本自 0.1.7 起仅升 patch；升 minor / major 须用户明确命令。
+
+- `desktop/main.mjs`：无边框 / 透明 / 置顶（screen-saver 级）/ 不抢焦点（focusable:false）/ 跳过任务栏的悬浮窗；托盘菜单（显示隐藏 / 设置 / 切换点击穿透 / 退出）；点击穿透默认开、可切换（setIgnoreMouseEvents forward）；窗口关闭不退出（托盘常驻）。
+- `desktop/settings.mjs`：设置持久化到 `LENS_HOME/desktop-settings.json`；开机自启默认关，仅应用用户持久化选择（app.setLoginItemSettings）。
+- `desktop/renderer/`：悬浮界面连本地 `/snapshot` 与 SSE `/events`，显示最近请求（首字 / 速率 / 时长 / 输入输出）、今日累计（按来源分列，Qoder 标“估”）、活跃会话；空闲 5 分钟清空最近请求；所有动态字符串经 HTML 转义，只显示数字与模型名，不显示正文；设置面板含自启与穿透开关。
+- 采集器与界面分离：界面只连独立运行的 `serve`，不 import collector；界面崩溃 / 关闭不影响入库。
+- Electron 45 作为 devDependency；采集器仍零第三方运行时依赖。`package.json` main 指向 desktop/main.mjs，新增 `desktop` 脚本。
+- 测试：`test/desktop.test.mjs` 设置默认与持久化；`scripts/verify-m6.mjs` 启动 Electron 捕获 ready 诊断（窗口属性 / 自启默认关）+ 渲染无正文 / 进程分离静态检查，5 项自动化检查；透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 列为手工验证项。
+
 ## 0.5.0 — 2026-11-19
 
 M5 实时层。
