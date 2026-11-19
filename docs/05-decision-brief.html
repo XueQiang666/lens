@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'none';">
+<title>lens · 决策建议简报</title>
+<style>
+@font-face { font-family: "Space Grotesk"; src: url("../desktop/renderer/vendor/fonts/SpaceGrotesk-var.woff2") format("woff2"); font-weight: 300 700; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("../desktop/renderer/vendor/fonts/JetBrainsMono-var.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
+:root {
+  --bg: #070b14; --panel: #0d1322; --panel-2: #111a2e; --overlay: #16223a;
+  --line: #1c2740; --line-strong: #2a3a5c;
+  --text: #e8eefc; --text-dim: #b9c6e0; --muted: #8494b4; --faint: #55688c;
+  --cyan: #6fd6ff; --green: #63d3a6; --amber: #f2b558; --violet: #b18cff;
+  --red: #f28b82; --teal: #7ee0d2; --magenta: #ff7ac6; --iris: #8f9dff;
+  --font: "Space Grotesk", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display: "Space Grotesk", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-data: "JetBrains Mono", "Consolas", monospace;
+  --row-h: 40px; --col-w: 24px; --label-w: 190px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { font-family: var(--font); font-size: 14px; color: var(--text); background: var(--bg); overflow-x: hidden; line-height: 1.6; }
+body::before { content: ""; position: fixed; inset: 0; z-index: -2; pointer-events: none;
+  background:
+    radial-gradient(880px 460px at 10% -6%, rgba(242,181,88,0.09), transparent 62%),
+    radial-gradient(760px 420px at 90% 2%, rgba(111,214,255,0.10), transparent 60%),
+    radial-gradient(700px 520px at 50% 110%, rgba(177,140,255,0.08), transparent 62%);
+  animation: aurora 28s ease-in-out infinite alternate; }
+body::after { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: 0.45;
+  background-image: linear-gradient(rgba(242,181,88,0.04) 1px, transparent 1px), linear-gradient(90deg, rgba(111,214,255,0.045) 1px, transparent 1px);
+  background-size: 44px 44px; mask-image: radial-gradient(1200px 800px at 50% 0%, #000 30%, transparent 85%); }
+@keyframes aurora { from { transform: translate3d(-1.5%, -1%, 0) scale(1); } to { transform: translate3d(1.5%, 1.5%, 0) scale(1.06); } }
+::selection { background: rgba(242,181,88,0.32); }
+* { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-track { background: rgba(13,19,34,0.7); }
+*::-webkit-scrollbar-thumb { background: linear-gradient(180deg, var(--amber), var(--magenta)); border-radius: 8px; border: 2px solid var(--bg); }
+*::-webkit-scrollbar-thumb:hover { background: linear-gradient(180deg, var(--cyan), var(--violet)); }
+*::-webkit-scrollbar-corner { background: transparent; }
+
+.top { position: fixed; top: 0; left: 0; right: 0; z-index: 60; height: 56px; display: flex; align-items: center; gap: 18px; padding: 0 22px; background: rgba(7,11,20,0.86); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
+.top::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: linear-gradient(90deg, var(--amber), var(--magenta), var(--violet), var(--cyan), var(--green)); opacity: 0.7; }
+.brand { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+.brand i { width: 15px; height: 15px; border-radius: 50%; background: conic-gradient(from 210deg, var(--amber), var(--magenta), var(--violet), var(--cyan), var(--green), var(--amber)); box-shadow: 0 0 12px rgba(242,181,88,0.55); }
+.brand b { font-family: var(--font-display); font-size: 17px; letter-spacing: 0.04em; }
+.brand span { font-family: var(--font-data); font-size: 10px; color: var(--muted); letter-spacing: 0.14em; }
+.nav { display: flex; gap: 4px; margin-left: auto; overflow-x: auto; scrollbar-width: none; }
+.nav::-webkit-scrollbar { display: none; }
+.nav a { font-family: var(--font-data); font-size: 11px; color: var(--muted); text-decoration: none; padding: 6px 11px; border-radius: 8px; border: 1px solid transparent; white-space: nowrap; transition: color .2s, border-color .2s, background .2s; }
+.nav a:hover { color: var(--text); }
+.nav a.on { color: var(--amber); border-color: rgba(242,181,88,0.4); background: rgba(242,181,88,0.08); }
+.wrap { max-width: 1400px; margin: 0 auto; padding: 0 22px; }
+section { scroll-margin-top: 72px; }
+
+.hero { padding: 96px 0 26px; display: grid; grid-template-columns: 1.2fr 0.9fr; gap: 34px; align-items: end; }
+.eyebrow { font-family: var(--font-data); font-size: 10px; letter-spacing: 0.22em; color: var(--amber); text-transform: uppercase; }
+.hero h1 { font-family: var(--font-display); font-size: clamp(28px, 3.8vw, 44px); font-weight: 700; line-height: 1.16; margin: 10px 0 10px; }
+.hero h1 em { font-style: normal; background: linear-gradient(92deg, var(--amber), var(--magenta) 55%, var(--violet)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.hero p.lede { color: var(--text-dim); font-size: 13.5px; max-width: 64ch; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.chip { font-family: var(--font-data); font-size: 10.5px; color: var(--text-dim); padding: 4px 10px; border-radius: 20px; border: 1px solid var(--line); background: rgba(13,19,34,0.6); }
+.chip b { color: var(--amber); font-weight: 600; }
+.readout { border: 1px solid var(--line-strong); border-radius: 14px; padding: 20px 22px; position: relative; background: linear-gradient(160deg, rgba(17,26,46,0.92), rgba(13,19,34,0.92)); box-shadow: 0 18px 50px rgba(0,0,0,0.4); }
+.readout::before, .readout::after { content: ""; position: absolute; width: 14px; height: 14px; border-color: var(--amber); opacity: 0.85; }
+.readout::before { top: -1px; left: -1px; border-top: 2px solid; border-left: 2px solid; border-top-left-radius: 14px; }
+.readout::after { bottom: -1px; right: -1px; border-bottom: 2px solid; border-right: 2px solid; border-bottom-right-radius: 14px; }
+.readout .k { font-family: var(--font-data); font-size: 9.5px; letter-spacing: 0.18em; color: var(--muted); text-transform: uppercase; }
+.readout .date { font-family: var(--font-display); font-size: clamp(30px, 3.2vw, 42px); font-weight: 700; font-variant-numeric: tabular-nums; background: linear-gradient(92deg, var(--amber), var(--magenta)); -webkit-background-clip: text; background-clip: text; color: transparent; margin: 2px 0 4px; }
+.readout .date.flip { animation: flip .5s ease; }
+@keyframes flip { 0% { opacity: 0.2; transform: translateY(7px); } 100% { opacity: 1; transform: none; } }
+.readout .delta { display: inline-block; font-family: var(--font-data); font-size: 11px; padding: 3px 10px; border-radius: 14px; border: 1px solid var(--line-strong); color: var(--muted); margin-bottom: 6px; }
+.readout .delta.earlier { color: var(--green); border-color: rgba(99,211,166,0.5); background: rgba(99,211,166,0.1); }
+.readout .delta.later { color: var(--amber); border-color: rgba(242,181,88,0.5); background: rgba(242,181,88,0.1); }
+.readout .sub { font-family: var(--font-data); font-size: 11px; color: var(--text-dim); }
+.readout .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line-strong); }
+.readout .grid .v { font-family: var(--font-display); font-size: 21px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.readout .grid .v.green { color: var(--green); } .readout .grid .v.amber { color: var(--amber); } .readout .grid .v.violet { color: var(--violet); }
+
+.sec-head { display: flex; align-items: baseline; gap: 12px; margin: 44px 0 6px; }
+.sec-head .no { font-family: var(--font-data); font-size: 11px; color: var(--magenta); letter-spacing: 0.18em; }
+.sec-head h2 { font-family: var(--font-display); font-size: 24px; font-weight: 700; }
+.sec-sub { color: var(--muted); font-size: 12.5px; margin-bottom: 18px; max-width: 92ch; }
+
+.plan { display: grid; grid-template-columns: 292px 1fr; gap: 18px; align-items: start; }
+.rail { position: sticky; top: 72px; border: 1px solid var(--line-strong); border-radius: 14px; padding: 16px; background: linear-gradient(170deg, rgba(17,26,46,0.94), rgba(13,19,34,0.94)); max-height: calc(100vh - 92px); overflow-y: auto; }
+.rail h3 { font-family: var(--font-data); font-size: 10px; letter-spacing: 0.18em; color: var(--amber); text-transform: uppercase; margin: 14px 0 9px; }
+.rail h3:first-child { margin-top: 0; }
+.ctl { margin-bottom: 11px; }
+.ctl label { display: flex; justify-content: space-between; align-items: baseline; font-family: var(--font-data); font-size: 9.5px; letter-spacing: 0.13em; color: var(--muted); text-transform: uppercase; margin-bottom: 6px; }
+.ctl label output { color: var(--amber); font-size: 11px; }
+.ctl input[type=date], .ctl select { width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 9px; font-family: var(--font-data); font-size: 12px; color-scheme: dark; }
+.ctl input[type=range] { width: 100%; appearance: none; height: 4px; border-radius: 4px; background: linear-gradient(90deg, var(--amber), var(--magenta)); outline: none; }
+.ctl input[type=range]::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--amber); border: 3px solid #0b1120; box-shadow: 0 0 10px rgba(242,181,88,0.7); cursor: grab; }
+.ctl input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--amber); border: 3px solid #0b1120; box-shadow: 0 0 10px rgba(242,181,88,0.7); cursor: grab; }
+.ctl input:focus-visible, .ctl select:focus-visible, button:focus-visible, .switch:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.stepper { display: flex; align-items: center; gap: 10px; }
+.stepper button { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--panel-2); color: var(--amber); font-size: 16px; cursor: pointer; transition: background .15s, transform .1s; }
+.stepper button:hover { background: var(--overlay); }
+.stepper button:active { transform: scale(0.92); }
+.stepper output { font-family: var(--font-data); font-size: 15px; min-width: 20px; text-align: center; }
+.stepper small { font-family: var(--font-data); font-size: 10px; color: var(--faint); }
+.switchrow { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.switchrow:last-of-type { border-bottom: 0; }
+.switchrow .t { font-size: 12px; color: var(--text-dim); }
+.switchrow .t small { display: block; font-family: var(--font-data); font-size: 9.5px; color: var(--faint); }
+.switch { position: relative; width: 38px; height: 20px; flex: 0 0 auto; border-radius: 20px; border: 1px solid var(--line-strong); background: var(--panel-2); cursor: pointer; transition: background .2s, border-color .2s; }
+.switch .knob { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--faint); transition: left .2s, background .2s; }
+.switch.on { background: rgba(99,211,166,0.22); border-color: rgba(99,211,166,0.6); }
+.switch.on .knob { left: 20px; background: var(--green); box-shadow: 0 0 8px rgba(99,211,166,0.8); }
+.btnrow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.btn { border-radius: 9px; padding: 9px 10px; font-family: var(--font-data); font-size: 11.5px; cursor: pointer; border: 1px solid var(--line-strong); background: var(--panel-2); color: var(--text-dim); transition: transform .12s, background .15s; }
+.btn:hover { background: var(--overlay); color: var(--text); }
+.btn:active { transform: scale(0.96); }
+.btn.primary { grid-column: 1 / -1; background: linear-gradient(92deg, rgba(242,181,88,0.22), rgba(255,122,198,0.2)); border-color: rgba(242,181,88,0.55); color: var(--amber); font-weight: 600; }
+.btn.primary:hover { background: linear-gradient(92deg, rgba(242,181,88,0.34), rgba(255,122,198,0.3)); }
+
+.dossiers { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.dossier { border: 1px solid var(--line-strong); border-radius: 14px; padding: 18px 20px 16px; background: linear-gradient(165deg, rgba(17,26,46,0.88), rgba(13,19,34,0.88)); position: relative; transition: transform .18s, border-color .18s, box-shadow .18s; }
+.dossier:hover { transform: translateY(-3px); border-color: var(--vc, var(--amber)); box-shadow: 0 14px 40px rgba(0,0,0,0.4); }
+.dossier .head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
+.dossier h4 { font-family: var(--font-display); font-size: 15.5px; font-weight: 600; line-height: 1.35; flex: 1; }
+.stamp { flex: 0 0 auto; transform: rotate(-3deg); font-family: var(--font-data); font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; padding: 4px 10px; border: 2px solid var(--vc, var(--amber)); color: var(--vc, var(--amber)); border-radius: 6px; background: color-mix(in srgb, var(--vc, var(--amber)) 10%, transparent); box-shadow: 0 0 14px color-mix(in srgb, var(--vc, var(--amber)) 30%, transparent); white-space: nowrap; }
+.dossier .status { font-family: var(--font-data); font-size: 9.5px; color: var(--faint); letter-spacing: 0.1em; }
+.dossier .ev { font-family: var(--font-data); font-size: 10.5px; color: var(--muted); border-left: 2px solid var(--vc, var(--amber)); padding-left: 10px; margin: 8px 0; }
+.dossier .why { font-size: 12.5px; color: var(--text-dim); }
+.costs { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0 10px; }
+.cost .k { font-family: var(--font-data); font-size: 9px; letter-spacing: 0.14em; color: var(--faint); text-transform: uppercase; margin-bottom: 5px; }
+.cost .dots { display: flex; gap: 4px; }
+.cost .dots i { width: 14px; height: 6px; border-radius: 3px; background: var(--line-strong); }
+.cost .dots i.f { background: var(--cc, var(--amber)); box-shadow: 0 0 6px color-mix(in srgb, var(--cc, var(--amber)) 55%, transparent); }
+.cost .note { font-family: var(--font-data); font-size: 9.5px; color: var(--muted); margin-top: 4px; }
+.dossier .trigger { font-size: 11.5px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 9px; }
+.dossier .trigger b { color: var(--teal); font-weight: 600; }
+.dossier .foot { display: flex; align-items: center; gap: 10px; margin-top: 11px; }
+.dossier .foot .map { font-family: var(--font-data); font-size: 10px; color: var(--iris); border: 1px solid rgba(143,157,255,0.4); border-radius: 12px; padding: 2px 9px; }
+.dossier .foot .map.none { color: var(--faint); border-color: var(--line); }
+.dossier .foot .swl { font-size: 11px; color: var(--text-dim); margin-left: auto; }
+
+.impact { display: grid; grid-template-columns: 340px 1fr; gap: 18px; align-items: start; }
+.delta-panel { border: 1px solid var(--line-strong); border-radius: 14px; background: rgba(13,19,34,0.85); padding: 16px 18px; }
+.delta-panel h4 { font-family: var(--font-display); font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+.delta-panel table { width: 100%; border-collapse: collapse; min-width: 0; }
+.delta-panel th { font-family: var(--font-data); font-size: 9px; letter-spacing: 0.12em; color: var(--faint); text-transform: uppercase; text-align: right; padding: 6px 4px; border-bottom: 1px solid var(--line-strong); }
+.delta-panel th:first-child { text-align: left; }
+.delta-panel td { font-family: var(--font-data); font-size: 11px; color: var(--text-dim); text-align: right; padding: 7px 4px; border-bottom: 1px solid rgba(28,39,64,0.55); font-variant-numeric: tabular-nums; }
+.delta-panel td:first-child { text-align: left; color: var(--muted); }
+.delta-panel td.up { color: var(--green); } .delta-panel td.down { color: var(--amber); }
+.delta-panel .hint { font-size: 11px; color: var(--muted); margin-top: 10px; }
+.gantt-panel { border: 1px solid var(--line-strong); border-radius: 14px; background: rgba(13,19,34,0.82); overflow: hidden; }
+.gantt-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.gantt-head .ttl { font-family: var(--font-display); font-size: 13.5px; font-weight: 600; }
+.gantt-head .ttl small { font-family: var(--font-data); font-size: 10px; color: var(--faint); margin-left: 8px; font-weight: 400; }
+.legend { display: flex; gap: 10px; flex-wrap: wrap; margin-left: auto; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; font-family: var(--font-data); font-size: 9.5px; color: var(--muted); }
+.legend i { width: 8px; height: 8px; border-radius: 3px; }
+.gantt-scroll { overflow-x: auto; overflow-y: hidden; }
+.gantt { display: grid; grid-template-columns: var(--label-w) 1fr; min-width: min-content; }
+.g-labels { position: sticky; left: 0; z-index: 5; background: var(--panel); border-right: 1px solid var(--line-strong); box-shadow: 6px 0 14px rgba(0,0,0,0.35); }
+.g-labels .lh { height: 34px; display: flex; align-items: center; padding: 0 12px; font-family: var(--font-data); font-size: 9px; letter-spacing: 0.14em; color: var(--faint); text-transform: uppercase; border-bottom: 1px solid var(--line); }
+.g-labels .lr { height: var(--row-h); display: flex; align-items: center; gap: 7px; padding: 0 12px; border-bottom: 1px solid rgba(28,39,64,0.55); }
+.g-labels .lr i { width: 7px; height: 7px; border-radius: 3px; flex: 0 0 auto; }
+.g-labels .lr .code { font-family: var(--font-data); font-size: 10px; color: var(--muted); }
+.g-labels .lr .nm { font-size: 11px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-labels .lr.crit .code { color: var(--amber); }
+.g-plot svg { display: block; }
+.g-plot text { font-family: var(--font-data); }
+.gantt-foot { padding: 9px 16px; border-top: 1px solid var(--line); font-family: var(--font-data); font-size: 10px; color: var(--faint); display: flex; gap: 14px; flex-wrap: wrap; }
+.gantt-foot b { color: var(--muted); font-weight: 500; }
+
+.table-panel { border: 1px solid var(--line-strong); border-radius: 14px; background: rgba(13,19,34,0.82); overflow: hidden; }
+.table-scroll { overflow-x: auto; }
+table.sum { border-collapse: collapse; width: 100%; min-width: 900px; }
+table.sum th { font-family: var(--font-data); font-size: 9.5px; letter-spacing: 0.14em; color: var(--muted); text-transform: uppercase; text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line-strong); background: rgba(17,26,46,0.7); white-space: nowrap; }
+table.sum td { padding: 10px 14px; border-bottom: 1px solid rgba(28,39,64,0.55); font-size: 12px; color: var(--text-dim); vertical-align: top; }
+table.sum td.v { font-family: var(--font-data); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.guard-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.guard { border: 1px solid var(--line); border-radius: 12px; padding: 13px 16px; background: linear-gradient(165deg, rgba(17,26,46,0.75), rgba(13,19,34,0.75)); position: relative; overflow: hidden; }
+.guard::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--gc, var(--cyan)); opacity: 0.85; }
+.guard b { font-family: var(--font-display); font-size: 13px; font-weight: 600; display: block; margin-bottom: 4px; }
+.guard span { font-size: 11.5px; color: var(--muted); }
+.assume { margin-top: 16px; border: 1px dashed var(--line-strong); border-radius: 12px; padding: 14px 18px; }
+.assume h4 { font-family: var(--font-data); font-size: 10px; letter-spacing: 0.16em; color: var(--magenta); text-transform: uppercase; margin-bottom: 8px; }
+.assume ul { list-style: none; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 22px; }
+.assume li { font-size: 12px; color: var(--text-dim); padding-left: 16px; position: relative; }
+.assume li::before { content: "▸"; position: absolute; left: 0; color: var(--amber); }
+
+.toast { position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px); z-index: 96; border: 1px solid rgba(242,181,88,0.55); background: rgba(13,19,34,0.95); color: var(--amber); font-family: var(--font-data); font-size: 11.5px; padding: 9px 18px; border-radius: 24px; opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s; max-width: 92vw; }
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
+footer { margin: 54px 0 30px; padding-top: 16px; border-top: 1px solid var(--line); display: flex; gap: 16px; flex-wrap: wrap; font-family: var(--font-data); font-size: 10.5px; color: var(--faint); }
+.reveal { opacity: 0; transform: translateY(16px); transition: opacity .6s ease, transform .6s ease; }
+.reveal.in { opacity: 1; transform: none; }
+@media (max-width: 1080px) {
+  .plan { grid-template-columns: 1fr; }
+  .rail { position: static; max-height: none; display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
+  .rail h3, .rail .btnrow { grid-column: 1 / -1; }
+  .hero { grid-template-columns: 1fr; align-items: start; }
+  .dossiers { grid-template-columns: 1fr; }
+  .impact { grid-template-columns: 1fr; }
+  .guard-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 640px) {
+  .wrap { padding: 0 14px; }
+  .top { padding: 0 14px; gap: 10px; }
+  .brand span { display: none; }
+  .hero { padding-top: 82px; }
+  .rail { grid-template-columns: 1fr; }
+  .guard-grid { grid-template-columns: 1fr; }
+  .assume ul { grid-template-columns: 1fr; }
+  .readout .grid .v { font-size: 17px; }
+  :root { --label-w: 138px; --col-w: 22px; }
+  .costs { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stamp { font-size: 9.5px; padding: 3px 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  body::before { animation: none; }
+  .reveal { opacity: 1; transform: none; transition: none; }
+  .readout .date.flip { animation: none; }
+  * { transition-duration: 0.01ms !important; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><i></i><b>lens</b><span>DECISION BRIEF</span></div>
+  <nav class="nav" id="nav">
+    <a href="#overview" class="on">总览</a>
+    <a href="#dec">决策档案</a>
+    <a href="#impact">排期影响</a>
+    <a href="#sum">建议一览</a>
+    <a href="#guards">口径与护栏</a>
+  </nav>
+</header>
+
+<div class="wrap">
+  <section id="overview">
+    <div class="hero">
+      <div>
+        <div class="eyebrow">LENS · 决策建议简报 · 2026-11-20</div>
+        <h1>八项悬而未决，<em>今天给齐建议与重启触发器</em></h1>
+        <p class="lede">每条建议带实测证据、等待成本与行动成本、以及"什么时候该重新提起"的触发器。采纳开关直接联动第二阶段日历：右侧收口日期与下方甘特随范围即时重算，让"拍板"第一次有价格标签。证据来自只读探针：中心库快照、WorkBuddy 库结构与日志事件清点、Codex 源文件时间。</p>
+        <div class="chips">
+          <span class="chip">现在做 <b>1</b></span>
+          <span class="chip">限时调研 <b>1</b></span>
+          <span class="chip">缓做 / 不做 <b>3</b></span>
+          <span class="chip">维持搁置 / 观察 <b>3</b></span>
+          <span class="chip">探针 <b>只读</b></span>
+        </div>
+      </div>
+      <div class="readout">
+        <div class="k">采纳当前范围后 · 预计收口</div>
+        <div class="date" id="ro-finish">—</div>
+        <span class="delta" id="ro-delta">—</span>
+        <div class="sub" id="ro-sub">—</div>
+        <div class="grid">
+          <div><div class="k">里程碑</div><div class="v violet" id="ro-count">—</div></div>
+          <div><div class="k">含缓冲投入</div><div class="v green" id="ro-effort">—</div></div>
+          <div><div class="k">关键路径</div><div class="v amber" id="ro-crit">—</div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="dec">
+    <div class="sec-head"><span class="no">01</span><h2>决策档案与建议</h2></div>
+    <p class="sec-sub">印章即建议结论；成本条 0–5 格为相对量级（人日与回归面综合），不是精确报价。带排期映射的决策可用开关纳入 / 移出日历，无映射者只影响口径不影响工期。</p>
+    <div class="plan">
+      <aside class="rail" aria-label="简报控制台">
+        <h3>联动排期参数</h3>
+        <div class="ctl"><label for="c-start">起跑日期</label><input type="date" id="c-start" value="2026-11-23"></div>
+        <div class="ctl"><label for="c-cap">每周投入 <output id="o-cap">5 人日</output></label><input type="range" id="c-cap" min="1" max="10" step="0.5" value="5"></div>
+        <div class="ctl"><label>并行轨道</label>
+          <div class="stepper"><button id="c-par-minus" aria-label="减少并行轨道">−</button><output id="o-par">2</output><button id="c-par-plus" aria-label="增加并行轨道">+</button><small>条</small></div>
+        </div>
+        <div class="ctl"><label for="c-buffer">风险缓冲 <output id="o-buffer">15%</output></label><input type="range" id="c-buffer" min="0" max="50" step="5" value="15"></div>
+        <div class="ctl"><label for="c-order">开工顺序</label>
+          <select id="c-order">
+            <option value="score" selected>加权分</option>
+            <option value="value">价值优先</option>
+            <option value="sjf">短作业优先</option>
+            <option value="risk">低风险优先</option>
+          </select>
+        </div>
+        <div class="switchrow"><span class="t">影响甘特<small>采纳范围的可视化排布</small></span><button class="switch on" id="c-gantt" role="switch" aria-checked="true" aria-label="显示影响甘特"><span class="knob"></span></button></div>
+        <h3>范围动作</h3>
+        <div class="btnrow">
+          <button class="btn primary" id="c-adopt">一键采纳全部建议</button>
+          <button class="btn" id="c-base">回到 04 基线</button>
+          <button class="btn" id="c-export-md">导出简报 MD</button>
+          <button class="btn" id="c-export-json">导出 JSON</button>
+        </div>
+      </aside>
+      <div class="dossiers" id="dossiers"></div>
+    </div>
+  </section>
+
+  <section id="impact">
+    <div class="sec-head"><span class="no">02</span><h2>拍板的价格标签：排期影响</h2></div>
+    <p class="sec-sub">左表对比"04 基线范围"与"当前采纳范围"在同一组参数下的排布；右图为当前范围的工作日甘特（琥珀描边 = 关键路径）。贪心双轨排布对插入敏感：加入小作业有时反而填平轨道空窗，数字是模型估计而非承诺。</p>
+    <div class="impact">
+      <div class="delta-panel">
+        <h4>基线 vs 当前采纳</h4>
+        <table><thead><tr><th>指标</th><th>04 基线</th><th>当前</th><th>Δ</th></tr></thead><tbody id="delta-body"></tbody></table>
+        <p class="hint" id="delta-hint">—</p>
+      </div>
+      <div class="gantt-panel" id="impact-gantt">
+        <div class="gantt-head"><span class="ttl">当前采纳范围<small id="g-range">—</small></span><div class="legend" id="g-legend"></div></div>
+        <div class="gantt-scroll" id="g-scroll"><div class="gantt"><div class="g-labels" id="g-labels"></div><div class="g-plot" id="g-plot"></div></div></div>
+        <div class="gantt-foot" id="g-foot"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="sum">
+    <div class="sec-head"><span class="no">03</span><h2>建议一览</h2></div>
+    <p class="sec-sub">一屏读完八条结论；重启触发器是建议的一部分——条件成立时旧建议自动作废，回到控制台拨开关即可。</p>
+    <div class="table-panel"><div class="table-scroll">
+      <table class="sum"><thead><tr><th>决策</th><th>原状态</th><th>建议</th><th>排期影响</th><th>重启触发器</th></tr></thead><tbody id="sum-body"></tbody></table>
+    </div></div>
+  </section>
+
+  <section id="guards">
+    <div class="sec-head"><span class="no">04</span><h2>口径与护栏</h2></div>
+    <p class="sec-sub">建议可以改，护栏不能破；所有证据探针只读，不改任何源文件。</p>
+    <div class="guard-grid" id="guard-grid"></div>
+    <div class="assume">
+      <h4>证据与口径</h4>
+      <ul>
+        <li>中心库快照 2026-11-20：59,080 请求 / 336.43 亿 token / 估算占 69.9%。</li>
+        <li>WorkBuddy 库只读探针：无请求计数表；session_usage 53 行为上下文占比；session_turn_interruptions 0 行。</li>
+        <li>WorkBuddy 日志全窗清点：qua.enqueue 10 = qua.start 10、qua.end 6（2026-11-20 实测，会漂移）。</li>
+        <li>Codex 源最新 rollout 文件 mtime 2026-10-19 03:33，距今 32 天无更新。</li>
+        <li>排期模型与 04 相同：工作日日历、双轨贪心、完成→开始 +1 工作日、缓冲乘人日。</li>
+        <li>成本条为相对量级（0–5），综合人日与回归面；非精确报价。</li>
+        <li>建议不替代拍板：开关与导出只反映你的选择，本文档不替你决定。</li>
+        <li>数字漂移以同一时刻复算为准；探针命令与结果留档当日 log。</li>
+      </ul>
+    </div>
+  </section>
+
+  <footer>
+    <span>lens · 决策建议简报 · 自包含单文件</span>
+    <span>承接 docs/03-direction-assessment.html 与 docs/04-phase2-schedule.html</span>
+    <span>零网络请求 · 字体本地内置</span>
+  </footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+'use strict';
+const CATS = {
+  trust: { name: '数据可信', color: '#6fd6ff' },
+  cost: { name: '成本与价值', color: '#f2b558' },
+  obs: { name: '观测与告警', color: '#63d3a6' },
+  product: { name: '产品化', color: '#b18cff' },
+  harden: { name: '工程硬化', color: '#f28b82' },
+  breadth: { name: '采集广度', color: '#7ee0d2' },
+  arch: { name: '架构演进', color: '#d9a9ff' },
+};
+const VERDICTS = {
+  do: { label: '建议现在做', color: '#63d3a6' },
+  probe: { label: '限时调研', color: '#6fd6ff' },
+  defer: { label: '建议缓做', color: '#f2b558' },
+  reject: { label: '建议不做', color: '#f28b82' },
+  hold: { label: '维持搁置', color: '#b18cff' },
+  watch: { label: '维持观察', color: '#8f9dff' },
+};
+const DEC = [
+  { id: 'ipc', title: 'webSecurity → IPC 桥接硬化是否现在做', status: '待拍板', verdict: 'do', map: 'ipc',
+    ev: 'main.mjs 仍 webSecurity:false；13 视图 + 悬浮框渲染端直连回环；Electron dev 期安全警告常驻。',
+    why: '回归面随新视图单调增长，越晚收敛越贵；CDP 真窗验收流已成熟（本轮三份报告均真窗验证），2.5 人日买分发前安全面收敛，且基线已把它排在打包前。',
+    wait: 4, waitNote: '每加一个视图多一处直连', do: 3, doNote: '2.5 人日 + 整轮回归',
+    trigger: '无需触发——已列基线 M20，先于 M21 打包；若决定不分发则可整体降级。' },
+  { id: 'wb', title: 'WorkBuddy 请求计数基准', status: '待调研', verdict: 'probe', map: 'wb',
+    ev: '实测全日志窗 qua.enqueue 10 = qua.start 10、qua.end 6；workbuddy.db 无请求计数表（session_usage 53 行是上下文占比，session_turn_interruptions 0 行）。',
+    why: 'enqueue 可作覆盖分母：start 对 enqueue 的覆盖已被实测证明相等，缺的只是 enqueue 自身覆盖与 4 条缺 end 的归因。0.5 人日限时把 enqueue 纳入覆盖审计并写结论，足以关闭这项悬案，又不阻塞主线。',
+    wait: 2, waitNote: 'reconcile 可信度悬着', do: 1, doNote: '0.5 人日限时',
+    trigger: '无需触发——建议直接立 M26；若限时内找不到更早标记，结论冻结为"enqueue 即本地可得最早基准"。' },
+  { id: 'codex', title: 'M4 Codex 适配器做或不做', status: '待拍板', verdict: 'defer', map: 'codex',
+    ev: '最新 rollout 文件 mtime 2026-10-19 03:33，32 天无更新；547 条历史请求仍在盘，无轮转清理迹象。',
+    why: '源停更则边际价值低；lens 定位历史档案，文件在盘就不丢历史，何时补都来得及（0.5 人日）。现在做等于给停更源付维护成本。',
+    wait: 1, waitNote: '历史在盘不丢失', do: 1, doNote: '0.5 人日 + 一源维护',
+    trigger: '恢复使用 Codex，或发现 sessions 目录被清理 / 轮转——任一成立立即补采。' },
+  { id: 'docs', title: '是否开源 / 补 README.en', status: '待拍板', verdict: 'defer', map: 'docs',
+    ev: 'README.en.md 仍是 Gitee 占位模板；当前无对外分享或英文协作者需求信号。',
+    why: '英文门面价值取决于是否开源；不开源则 0.5 人日产出几乎零收益。便宜不是做的理由，方向才是。',
+    wait: 1, waitNote: '无分享需求则无损失', do: 1, doNote: '0.5 人日',
+    trigger: '决定开源，或需要向英文同事 / 社区分享——届时 0.5 人日补齐并对齐隐私声明。' },
+  { id: 'trae', title: 'Trae 官方接口是否调研', status: '待授权', verdict: 'reject', map: 'trae',
+    ev: 'ide_user_ent_usage 需登录态、粒度未知；护栏要求无网络请求、数据不出本机。',
+    why: '登录态 + 远端接口与"只读本地"定位正面冲突；隐私评审与凭据边界成本远高于一个源的收益。不调研不是放弃 Trae，而是拒绝用破坏护栏的方式采它。',
+    wait: 1, waitNote: '少一个源而已', do: 4, doNote: '1.5 人日 + 隐私评审 + 凭据风险',
+    trigger: '你明确授权，且官方提供本地导出或免登录态粒度接口——两者同时成立才重启。' },
+  { id: 'compact', title: 'compactUsage 真实 token 样本是否采集', status: '已搁置', verdict: 'hold', map: null,
+    ev: 'M13 验收阈值估算偏差 ≤10%；当前校准因子仅 1 个模型、69 样本。',
+    why: 'M13 扩校准样本可部分替代偶发真实样本；后者采集成本高、产出稀疏。维持 0.1.24 拍板的搁置决定，不重提。',
+    wait: 1, waitNote: '估算误差有 M13 兜着', do: 2, doNote: '偶发样本产出稀疏',
+    trigger: 'M13 复算偏差 >10%，或你直观感到估算失真——任一成立再立项采真实样本。' },
+  { id: 'account', title: '账号维度', status: '已搁置', verdict: 'hold', map: null,
+    ev: '0.1.15 你已拍板暂不做；库内无账号字段需求信号。',
+    why: '尊重既有拍板，不重提。多账号 / 多订阅场景未出现前，维度只会增加口径复杂度。',
+    wait: 0, waitNote: '无场景则无成本', do: 2, doNote: '维度与口径改造',
+    trigger: '你主动提起多账号需求。' },
+  { id: 'sync', title: '多机汇聚 / 同步', status: '观察', verdict: 'watch', map: 'sync',
+    ev: '当前单机回环架构；护栏"数据不出本机"；预估 4 人日 + 端到端加密设计。',
+    why: '架构级方向，收益目前只有想象空间；与隐私护栏冲突需先出设计评审。维持观察，不排期不占工期。',
+    wait: 1, waitNote: '单机够用', do: 5, doNote: '4 人日 + 隐私设计评审',
+    trigger: '明确跨机需求，且隐私设计文档评审通过（默认关、显式开启、可一键清除远端）。' },
+];
+const BASE = [
+  { code: 'M12', id: 'norm', name: 'stop_reason 与字段归一化', cat: 'trust', value: 3, effort: 0.5, risk: 1, deps: [] },
+  { code: 'M13', id: 'calib', name: '估算校准与真实口径覆盖', cat: 'trust', value: 5, effort: 2, risk: 2, deps: [] },
+  { code: 'M14', id: 'status', name: '状态与中断视图', cat: 'obs', value: 3, effort: 1, risk: 1, deps: [] },
+  { code: 'M15', id: 'cpu', name: '空闲 CPU / 性能仪器化', cat: 'obs', value: 3, effort: 0.5, risk: 1, deps: [] },
+  { code: 'M16', id: 'price', name: '定价与成本视图', cat: 'cost', value: 4, effort: 2, risk: 3, deps: [] },
+  { code: 'M17', id: 'matrix', name: '项目 × 来源矩阵与成本归属', cat: 'cost', value: 3, effort: 1, risk: 1, deps: ['price'] },
+  { code: 'M18', id: 'alert', name: '预算阈值与异常告警', cat: 'obs', value: 4, effort: 2, risk: 2, deps: ['status'] },
+  { code: 'M19', id: 'export', name: '导出与周期报告', cat: 'product', value: 3, effort: 1, risk: 1, deps: [] },
+  { code: 'M20', id: 'ipc', name: 'webSecurity → IPC 桥接硬化', cat: 'harden', value: 4, effort: 2.5, risk: 2, deps: [] },
+  { code: 'M21', id: 'pack', name: '打包分发与更新通道', cat: 'product', value: 4, effort: 2, risk: 2, deps: ['ipc'] },
+];
+const EXTRA = [
+  { code: 'M26', id: 'wb', name: 'WorkBuddy 覆盖基准限时调研', cat: 'trust', value: 3, effort: 0.5, risk: 1, deps: [] },
+  { code: 'M22', id: 'codex', name: 'M4 Codex 适配器', cat: 'breadth', value: 2, effort: 0.5, risk: 1, deps: [] },
+  { code: 'M23', id: 'docs', name: 'README.en 与开源准备', cat: 'product', value: 2, effort: 0.5, risk: 1, deps: [] },
+  { code: 'M24', id: 'trae', name: 'Trae 官方接口调研', cat: 'breadth', value: 2, effort: 1.5, risk: 4, deps: [] },
+  { code: 'M25', id: 'sync', name: '多机汇聚 / 同步', cat: 'arch', value: 2, effort: 4, risk: 4, deps: ['ipc'] },
+];
+const ALL = [...BASE, ...EXTRA];
+const GUARDS = [
+  ['采集只读', '不写 / 不迁移 / 不删除任何源数据文件，探针前后 mtime 不变', '#6fd6ff'],
+  ['隐私最小化', '不存消息正文 / 密钥 / 完整提示词，只显示数字与模型名', '#63d3a6'],
+  ['回环绑定', 'serve 仅 127.0.0.1，数据不出本机；Trae 类远端接口须明确授权', '#f2b558'],
+  ['口径不混', '真实 / 估算 / 近似 / 积分分列，跨源 token 不直接加总', '#b18cff'],
+  ['版本纪律', '只自裁升 patch，minor/major 与 push 须明确指令', '#f28b82'],
+  ['本地自包含', '禁 CDN / 远程加载，图表与字体本地内置', '#7ee0d2'],
+];
+const RECOMMENDED = { ipc: true, wb: true, codex: false, docs: false, trae: false, sync: false };
+const BASELINE = { ipc: true, wb: false, codex: false, docs: false, trae: false, sync: false };
+const DEFAULTS = { start: '2026-11-23', capacity: 5, parallel: 2, buffer: 15, order: 'score', gantt: true };
+let P = { ...DEFAULTS };
+let S = { ...RECOMMENDED };
+let CUR = null, BAS = null;
+
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad2 = (n) => String(n).padStart(2, '0');
+const fmtD = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const fmtShort = (d) => `${d.getMonth() + 1}/${d.getDate()}`;
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const score100 = (it) => 10 * it.value - 6 * it.effort - 4 * it.risk + 50;
+function workdayCal(startStr, n) {
+  const d = new Date(startStr + 'T00:00:00');
+  while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1);
+  const out = [];
+  while (out.length < n) { if (d.getDay() !== 0 && d.getDay() !== 6) out.push(new Date(d)); d.setDate(d.getDate() + 1); }
+  return out;
+}
+function computeSchedule(scope) {
+  const items = ALL.filter((it) => !(it.id in scope) || scope[it.id]);
+  const ids = new Set(items.map((i) => i.id));
+  const perWD = P.capacity / P.parallel / 5;
+  const nodes = items.map((it) => ({ ...it, deps: it.deps.filter((d) => ids.has(d)), adj: Math.round((it.effort * (1 + P.buffer / 100) + Number.EPSILON) * 100) / 100, dur: Math.max(1, Math.ceil(it.effort * (1 + P.buffer / 100) / perWD - 1e-9)), score: score100(it) }));
+  const cmp = { score: (a, b) => b.score - a.score, value: (a, b) => b.value - a.value || a.effort - b.effort, sjf: (a, b) => a.effort - b.effort || b.score - a.score, risk: (a, b) => a.risk - b.risk || b.score - a.score }[P.order];
+  const ordered = [...nodes].sort(cmp);
+  const free = Array(P.parallel).fill(0);
+  const placed = new Map();
+  while (placed.size < ordered.length) {
+    const ready = ordered.find((n) => !placed.has(n.id) && n.deps.every((d) => placed.has(d)));
+    if (!ready) break;
+    const depEnd = ready.deps.length ? Math.max(...ready.deps.map((d) => placed.get(d).end)) : -1;
+    let bestT = 0, bestStart = Infinity;
+    for (let t = 0; t < P.parallel; t++) { const s = Math.max(free[t], depEnd + 1); if (s < bestStart) { bestStart = s; bestT = t; } }
+    ready.start = bestStart; ready.end = bestStart + ready.dur - 1; ready.track = bestT;
+    free[bestT] = ready.end + 1;
+    placed.set(ready.id, ready);
+  }
+  const rows = [...placed.values()].sort((a, b) => a.start - b.start || a.code.localeCompare(b.code));
+  const span = rows.length ? Math.max(...rows.map((r) => r.end)) + 1 : 0;
+  const cal = workdayCal(P.start, Math.max(span, 1));
+  rows.forEach((r) => { r.startDate = cal[r.start]; r.endDate = cal[r.end]; });
+  const len = new Map(), prev = new Map();
+  for (const r of [...rows].sort((a, b) => a.start - b.start)) { let bl = 0, bp = null; for (const d of r.deps) { const dl = len.get(d) || 0; if (dl > bl) { bl = dl; bp = d; } } len.set(r.id, bl + r.dur); prev.set(r.id, bp); }
+  let critEnd = null, critLen = 0;
+  for (const r of rows) if ((len.get(r.id) || 0) > critLen) { critLen = len.get(r.id); critEnd = r.id; }
+  const critSet = new Set();
+  for (let c = critEnd; c; c = prev.get(c)) critSet.add(c);
+  rows.forEach((r) => { r.crit = critSet.has(r.id); });
+  return { rows, span, cal, critLen, adjEffort: +rows.reduce((s, r) => s + r.adj, 0).toFixed(2), totalEffort: +rows.reduce((s, r) => s + r.effort, 0).toFixed(2), finish: cal[span - 1] || null };
+}
+
+function renderDossiers() {
+  $('dossiers').innerHTML = DEC.map((d) => {
+    const v = VERDICTS[d.verdict];
+    const mapped = d.map ? ALL.find((a) => a.id === d.map) : null;
+    const dots = (n, c) => `<div class="dots" style="--cc:${c}">${[0, 1, 2, 3, 4].map((i) => `<i class="${i < n ? 'f' : ''}"></i>`).join('')}</div>`;
+    return `<article class="dossier" style="--vc:${v.color}">
+      <div class="head"><h4>${esc(d.title)}<div class="status">原状态 · ${esc(d.status)}</div></h4><span class="stamp">${esc(v.label)}</span></div>
+      <div class="ev">${esc(d.ev)}</div>
+      <p class="why">${esc(d.why)}</p>
+      <div class="costs">
+        <div class="cost"><div class="k">等待成本</div>${dots(d.wait, '#f2b558')}<div class="note">${esc(d.waitNote)}</div></div>
+        <div class="cost"><div class="k">行动成本</div>${dots(d.do, '#6fd6ff')}<div class="note">${esc(d.doNote)}</div></div>
+      </div>
+      <div class="trigger"><b>重启触发器</b> · ${esc(d.trigger)}</div>
+      <div class="foot">
+        <span class="map ${mapped ? '' : 'none'}">${mapped ? esc(mapped.code) + ' · ' + mapped.effort + ' 人日' : '无排期映射'}</span>
+        ${mapped ? `<span class="swl">纳入排期</span><button class="switch ${S[d.map] ? 'on' : ''}" id="sw-${esc(d.map)}" role="switch" aria-checked="${String(S[d.map])}" aria-label="纳入 ${esc(mapped.code)}"><span class="knob"></span></button>` : ''}
+      </div></article>`;
+  }).join('');
+  for (const d of DEC) if (d.map) {
+    $('sw-' + d.map).addEventListener('click', () => {
+      S[d.map] = !S[d.map];
+      renderAll();
+      const m = ALL.find((a) => a.id === d.map);
+      toast(`${S[d.map] ? '已纳入' : '已移出'} ${m.code} · 收口 ${CUR.finish ? fmtD(CUR.finish) : '—'}`);
+    });
+  }
+}
+function renderReadout() {
+  const fin = $('ro-finish');
+  const txt = CUR.finish ? fmtD(CUR.finish) : '—';
+  if (fin.textContent !== txt) { fin.textContent = txt; if (!reduceMotion) { fin.classList.remove('flip'); void fin.offsetWidth; fin.classList.add('flip'); } }
+  const dSpan = CUR.span - BAS.span;
+  const de = $('ro-delta');
+  de.textContent = dSpan === 0 ? '与 04 基线同跨度' : `较 04 基线 ${dSpan > 0 ? '+' : '−'}${Math.abs(dSpan)} 个工作日`;
+  de.className = 'delta ' + (dSpan < 0 ? 'earlier' : dSpan > 0 ? 'later' : '');
+  $('ro-sub').textContent = `起跑 ${P.start} · ${CUR.span} 个工作日 · 约 ${Math.ceil(CUR.span / 5)} 周 · 采纳 ${CUR.rows.length} 项`;
+  $('ro-count').textContent = `${CUR.rows.length} 项`;
+  $('ro-effort').textContent = `${CUR.adjEffort} 人日`;
+  $('ro-crit').textContent = `${CUR.critLen} 工作日`;
+}
+function renderDelta() {
+  const rowsDef = [
+    ['收口日期', BAS.finish ? fmtD(BAS.finish) : '—', CUR.finish ? fmtD(CUR.finish) : '—', null],
+    ['跨度工作日', BAS.span, CUR.span, CUR.span - BAS.span],
+    ['含缓冲人日', BAS.adjEffort, CUR.adjEffort, +(CUR.adjEffort - BAS.adjEffort).toFixed(2)],
+    ['关键路径工作日', BAS.critLen, CUR.critLen, CUR.critLen - BAS.critLen],
+    ['里程碑数', BAS.rows.length, CUR.rows.length, CUR.rows.length - BAS.rows.length],
+  ];
+  $('delta-body').innerHTML = rowsDef.map(([k, b, c, d]) => {
+    let dt = '—', cls = '';
+    if (d !== null) { dt = d === 0 ? '0' : (d > 0 ? '+' : '−') + Math.abs(d); cls = d < 0 ? 'up' : d > 0 ? 'down' : ''; }
+    return `<tr><td>${esc(k)}</td><td>${esc(b)}</td><td>${esc(c)}</td><td class="${cls}">${esc(dt)}</td></tr>`;
+  }).join('');
+  const added = CUR.rows.filter((r) => !BAS.rows.some((b) => b.id === r.id)).map((r) => r.code);
+  const removed = BAS.rows.filter((r) => !CUR.rows.some((b) => b.id === r.id)).map((r) => r.code);
+  $('delta-hint').textContent = `范围差异：纳入 ${added.join('、') || '无'}；移出 ${removed.join('、') || '无'}。` + (CUR.span < BAS.span ? ' 小作业填平轨道空窗，收口反而提前——贪心排布的模型效应，见口径说明。' : '');
+}
+function renderGantt() {
+  const show = P.gantt;
+  $('impact-gantt').style.display = show ? '' : 'none';
+  if (!show) return;
+  const colW = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--col-w')) || 24;
+  const rowH = 40, headH = 34;
+  const W = Math.max(CUR.span * colW + 20, 300);
+  const H = headH + CUR.rows.length * rowH + 8;
+  $('g-labels').innerHTML = '<div class="lh">里程碑 / 工作日</div>' + CUR.rows.map((r) => `<div class="lr${r.crit ? ' crit' : ''}"><i style="background:${CATS[r.cat].color}"></i><span class="code">${esc(r.code)}</span><span class="nm">${esc(r.name)}</span></div>`).join('');
+  const g = [`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="当前采纳范围甘特">`];
+  g.push('<defs><marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#55688c"/></marker></defs>');
+  for (let w = 0; w < CUR.span; w += 5) {
+    const x = w * colW;
+    g.push(`<line x1="${x}" y1="14" x2="${x}" y2="${H}" stroke="#1c2740"/>`);
+    g.push(`<text x="${x + 3}" y="26" font-size="9" fill="#55688c">${fmtShort(CUR.cal[w])}</text>`);
+  }
+  CUR.rows.forEach((r, i) => { g.push(`<line x1="0" y1="${headH + (i + 1) * rowH}" x2="${W}" y2="${headH + (i + 1) * rowH}" stroke="rgba(28,39,64,0.5)"/>`); });
+  const pos = new Map(CUR.rows.map((r, i) => [r.id, { x2: (r.end + 1) * colW, x1: r.start * colW, y: headH + i * rowH + rowH / 2 }]));
+  for (const r of CUR.rows) for (const d of r.deps) {
+    const a = pos.get(d), b = pos.get(r.id);
+    if (a && b) g.push(`<path d="M ${a.x2} ${a.y} H ${a.x2 + 6} V ${b.y} H ${b.x1 - 3}" fill="none" stroke="#55688c" stroke-width="1.1" marker-end="url(#arr)" opacity="0.85"/>`);
+  }
+  CUR.rows.forEach((r, i) => {
+    const y = headH + i * rowH + 10, x = r.start * colW + 2, w = r.dur * colW - 4, c = CATS[r.cat].color;
+    if (r.crit) g.push(`<rect x="${x - 2}" y="${y - 2}" width="${w + 4}" height="24" rx="8" fill="none" stroke="#f2b558" stroke-width="1.3" opacity="0.9"/>`);
+    g.push(`<rect x="${x}" y="${y}" width="${w}" height="20" rx="5" fill="${c}" fill-opacity="0.26" stroke="${c}" stroke-width="1.1"/>`);
+    g.push(`<rect x="${x}" y="${y}" width="${Math.max(w * 0.34, 5)}" height="20" rx="5" fill="${c}" fill-opacity="0.55"/>`);
+    if (w >= 30) g.push(`<text x="${x + 6}" y="${y + 14}" font-size="9" fill="#e8eefc">${r.dur}d</text>`);
+  });
+  g.push('</svg>');
+  $('g-plot').innerHTML = g.join('');
+  $('g-range').textContent = CUR.finish ? `${P.start} → ${fmtD(CUR.finish)} · ${CUR.span} 工作日` : '—';
+  $('g-legend').innerHTML = Object.entries(CATS).filter(([k]) => CUR.rows.some((r) => r.cat === k)).map(([k, v]) => `<span><i style="background:${v.color}"></i>${esc(v.name)}</span>`).join('') + '<span><i style="background:none;border:1.3px solid #f2b558"></i>关键</span>';
+  $('g-foot').innerHTML = `<span>单轨日产能 <b>${(P.capacity / P.parallel / 5).toFixed(2)}</b></span><span>缓冲 <b>${P.buffer}%</b></span><span>并行 <b>${P.parallel} 轨</b></span><span>顺序 <b>${esc($('c-order').selectedOptions[0].textContent)}</b></span>`;
+}
+function renderSum() {
+  $('sum-body').innerHTML = DEC.map((d) => {
+    const v = VERDICTS[d.verdict];
+    const m = d.map ? ALL.find((a) => a.id === d.map) : null;
+    return `<tr><td>${esc(d.title)}</td><td>${esc(d.status)}</td><td class="v" style="color:${v.color}">${esc(v.label)}</td><td>${m ? esc(m.code) + '（' + m.effort + ' 人日）' + (S[d.map] ? ' · 已纳入' : ' · 未纳入') : '无工期影响'}</td><td>${esc(d.trigger)}</td></tr>`;
+  }).join('');
+  $('guard-grid').innerHTML = GUARDS.map(([t, d, c]) => `<div class="guard" style="--gc:${c}"><b>${esc(t)}</b><span>${esc(d)}</span></div>`).join('');
+}
+function renderAll() {
+  CUR = computeSchedule(S);
+  BAS = computeSchedule(BASELINE);
+  renderDossiers(); renderReadout(); renderDelta(); renderGantt(); renderSum();
+}
+
+function exportMarkdown() {
+  const L = [];
+  L.push('# 决策建议简报：八项悬而未决的建议与重启触发器');
+  L.push('');
+  L.push(`> 生成时刻 ${fmtD(new Date())}；承接 docs/03-direction-assessment.html 与 docs/04-phase2-schedule.html。证据为只读探针实测（中心库 2026-11-20 快照、WorkBuddy 库结构与日志事件清点、Codex 源 mtime）。建议不替代拍板。`);
+  L.push('');
+  L.push('## 一、建议一览');
+  L.push('');
+  L.push('| 决策 | 原状态 | 建议 | 排期影响 | 重启触发器 |');
+  L.push('|---|---|---|---|---|');
+  for (const d of DEC) {
+    const m = d.map ? ALL.find((a) => a.id === d.map) : null;
+    L.push(`| ${d.title} | ${d.status} | ${VERDICTS[d.verdict].label} | ${m ? m.code + '（' + m.effort + ' 人日）' : '无工期影响'} | ${d.trigger} |`);
+  }
+  L.push('');
+  L.push('## 二、逐条依据');
+  for (const d of DEC) {
+    L.push('');
+    L.push(`### ${d.title} —— ${VERDICTS[d.verdict].label}`);
+    L.push('');
+    L.push(`- 实测证据：${d.ev}`);
+    L.push(`- 理由：${d.why}`);
+    L.push(`- 等待成本（0–5）：${d.wait} · ${d.waitNote}；行动成本（0–5）：${d.do} · ${d.doNote}。`);
+    L.push(`- 重启触发器：${d.trigger}`);
+  }
+  L.push('');
+  L.push('## 三、采纳范围与排期影响');
+  L.push('');
+  L.push(`- 当前采纳：${CUR.rows.map((r) => r.code).join('、')}。`);
+  L.push(`- 参数：起跑 ${P.start}、每周 ${P.capacity} 人日、${P.parallel} 轨、缓冲 ${P.buffer}%、顺序 ${$('c-order').selectedOptions[0].textContent}。`);
+  L.push(`- 当前收口 ${CUR.finish ? fmtD(CUR.finish) : '—'}（${CUR.span} 工作日）；04 基线收口 ${BAS.finish ? fmtD(BAS.finish) : '—'}（${BAS.span} 工作日）；Δ ${CUR.span - BAS.span} 工作日。`);
+  L.push(`- 含缓冲投入 ${CUR.adjEffort} 人日；关键路径 ${CUR.critLen} 工作日。`);
+  L.push('- 贪心双轨排布对插入敏感：加入小作业可能填平轨道空窗使收口提前；数字为模型估计而非承诺。');
+  L.push('');
+  L.push('## 四、护栏');
+  L.push('');
+  for (const [t, d] of GUARDS) L.push(`- ${t}：${d}`);
+  L.push('');
+  return L.join('\n');
+}
+function download(name, text, mime) {
+  const blob = new Blob([text], { type: mime });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+let toastTimer = null;
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 2600); }
+
+function syncControls() {
+  $('c-start').value = P.start;
+  $('c-cap').value = P.capacity; $('o-cap').textContent = `${P.capacity} 人日`;
+  $('c-buffer').value = P.buffer; $('o-buffer').textContent = `${P.buffer}%`;
+  $('o-par').textContent = String(P.parallel);
+  $('c-order').value = P.order;
+  $('c-gantt').classList.toggle('on', P.gantt); $('c-gantt').setAttribute('aria-checked', String(P.gantt));
+}
+$('c-start').addEventListener('change', (e) => { if (e.target.value) { P.start = e.target.value; renderAll(); } });
+$('c-cap').addEventListener('input', (e) => { P.capacity = +e.target.value; $('o-cap').textContent = `${P.capacity} 人日`; renderAll(); });
+$('c-buffer').addEventListener('input', (e) => { P.buffer = +e.target.value; $('o-buffer').textContent = `${P.buffer}%`; renderAll(); });
+$('c-par-minus').addEventListener('click', () => { P.parallel = Math.max(1, P.parallel - 1); syncControls(); renderAll(); });
+$('c-par-plus').addEventListener('click', () => { P.parallel = Math.min(4, P.parallel + 1); syncControls(); renderAll(); });
+$('c-order').addEventListener('change', (e) => { P.order = e.target.value; renderAll(); });
+$('c-gantt').addEventListener('click', () => { P.gantt = !P.gantt; syncControls(); renderGantt(); });
+$('c-adopt').addEventListener('click', () => { S = { ...RECOMMENDED }; renderAll(); toast('已采纳全部建议 · 收口 ' + (CUR.finish ? fmtD(CUR.finish) : '—')); });
+$('c-base').addEventListener('click', () => { S = { ...BASELINE }; renderAll(); toast('已回到 04 基线范围'); });
+$('c-export-md').addEventListener('click', () => { download('lens-decision-brief.md', exportMarkdown(), 'text/markdown'); toast('简报 Markdown 已导出'); });
+$('c-export-json').addEventListener('click', () => {
+  download('lens-decision-brief.json', JSON.stringify({ params: P, scope: S, decisions: DEC.map((d) => ({ id: d.id, title: d.title, status: d.status, verdict: VERDICTS[d.verdict].label, map: d.map, trigger: d.trigger })), current: { finish: CUR.finish ? fmtD(CUR.finish) : null, span: CUR.span, adjEffort: CUR.adjEffort, critLen: CUR.critLen, codes: CUR.rows.map((r) => r.code) }, baseline: { finish: BAS.finish ? fmtD(BAS.finish) : null, span: BAS.span } }, null, 2), 'application/json');
+  toast('JSON 已导出');
+});
+
+const secs = ['overview', 'dec', 'impact', 'sum', 'guards'];
+const navLinks = [...document.querySelectorAll('#nav a')];
+const spy = new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) navLinks.forEach((a) => a.classList.toggle('on', a.getAttribute('href') === '#' + e.target.id)); }, { rootMargin: '-40% 0px -55% 0px' });
+secs.forEach((id) => spy.observe($(id)));
+const rev = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); rev.unobserve(e.target); } }), { threshold: 0.08 });
+document.querySelectorAll('.sec-head, .sec-sub, .delta-panel, .table-panel, .guard-grid, .assume').forEach((el) => { el.classList.add('reveal'); rev.observe(el); });
+
+syncControls();
+renderAll();
+window.exportMarkdown = exportMarkdown;
+window.briefState = () => ({ scope: S, params: P, cur: { finish: CUR.finish ? fmtD(CUR.finish) : null, span: CUR.span, codes: CUR.rows.map((r) => r.code), crit: CUR.critLen, adj: CUR.adjEffort, rows: CUR.rows.map((r) => ({ code: r.code, start: r.start, end: r.end, dur: r.dur, track: r.track })) }, bas: { finish: BAS.finish ? fmtD(BAS.finish) : null, span: BAS.span } });
+</script>
+</body>
+</html>
