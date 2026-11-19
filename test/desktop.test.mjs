@@ -66,6 +66,11 @@ test('float hero reads today total with animated spectrum readout', () => {
   assert.ok(css.includes('.th-value'));
   assert.ok(css.includes('.th-sweep'));
   assert.ok(css.includes('@keyframes th-hue'));
+  assert.ok(html.includes('id="th-delta"'), 'per-refresh delta badge beside the hero number');
+  assert.ok(js.includes('prevDay === day'), 'delta must compare within the same local day');
+  assert.ok(css.includes('.th-delta.up'));
+  assert.ok(css.includes('.th-delta.zero'));
+  assert.ok(css.includes('@keyframes th-pop'));
   assert.ok(css.includes('.f-body.col-mode .readout'), 'hero hides with readouts in collectors mode');
 });
 

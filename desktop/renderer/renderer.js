@@ -112,10 +112,14 @@ const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').match
 let heroRaw = 0;
 let heroRaf = 0;
 let heroTickTimer = 0;
+let heroDay = null;
+let heroDeltaTimer = 0;
 
-function setHero(total, input, output, requests) {
+function setHero(total, input, output, requests, day = null) {
   const valueEl = $('th-value');
   const target = Number(total) || 0;
+  const prevTotal = heroRaw;
+  const prevDay = heroDay;
   const changed = target !== heroRaw;
   if (heroRaf) cancelAnimationFrame(heroRaf);
   heroRaf = 0;
@@ -145,6 +149,25 @@ function setHero(total, input, output, requests) {
   $('th-out').style.width = outW;
   const reqText = (Number(requests) || 0).toLocaleString('en-US');
   $('th-sub').textContent = `入 ${fmtTokens(inTok)} / 出 ${fmtTokens(outTok)} · ${reqText} 次请求`;
+  // 每次刷新的增量徽标：同日取差值，跨日从 0 起算，首读无基线记 +0。
+  if (day !== null) {
+    let delta = 0;
+    if (prevDay !== null) delta = prevDay === day ? target - prevTotal : target;
+    heroDay = day;
+    const deltaEl = $('th-delta');
+    const sign = delta < 0 ? '−' : '+';
+    const deltaText = sign + fmtTokens(Math.abs(delta)).replace(/\.0(?=[万亿])/g, '');
+    const deltaCls = delta > 0 ? 'up' : (delta < 0 ? 'down' : 'zero');
+    deltaEl.textContent = deltaText;
+    deltaEl.className = 'th-delta ' + deltaCls;
+    if (delta > 0 && !reduceMotion) {
+      deltaEl.classList.remove('pop');
+      void deltaEl.offsetWidth;
+      deltaEl.classList.add('pop');
+      if (heroDeltaTimer) clearTimeout(heroDeltaTimer);
+      heroDeltaTimer = setTimeout(() => deltaEl.classList.remove('pop'), 700);
+    }
+  }
   if (changed && !reduceMotion) {
     const hero = $('today-hero');
     hero.classList.remove('tick');
@@ -192,7 +215,7 @@ function render(snap) {
     : '无';
 
   const tt = snap.today?.total ?? null;
-  setHero(tt?.total_tokens ?? 0, tt?.input_tokens ?? 0, tt?.output_tokens ?? 0, tt?.requests ?? 0);
+  setHero(tt?.total_tokens ?? 0, tt?.input_tokens ?? 0, tt?.output_tokens ?? 0, tt?.requests ?? 0, snap.today?.day ?? null);
 
   const statusEl = $('status');
   const active = lastEventTs && now - lastEventTs < 5000;
