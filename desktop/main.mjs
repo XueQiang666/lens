@@ -3,10 +3,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { loadSettings, saveSettings } from './settings.mjs';
+import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let settings = loadSettings();
 let win = null;
+let floatRect = null;
 let mainWin = null;
 let settingsWin = null;
 let tray = null;
@@ -15,21 +17,13 @@ const ASSETS = path.join(__dirname, 'assets');
 const APP_ICON = path.join(ASSETS, 'icon.ico');
 const TRAY_ICON = nativeImage.createFromPath(path.join(ASSETS, 'tray.png'));
 
-const FLOAT_MIN = { width: 260, height: 220 };
-const FLOAT_MAX = { width: 720, height: 680 };
-const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
-
 function createWindow() {
   const area = screen.getPrimaryDisplay().workAreaSize;
-  const saved = settings.floatBounds;
-  const bounds = saved && Number.isFinite(saved.width) && Number.isFinite(saved.height)
-    ? {
-        width: clamp(saved.width, FLOAT_MIN.width, FLOAT_MAX.width),
-        height: clamp(saved.height, FLOAT_MIN.height, FLOAT_MAX.height),
-        x: Number.isFinite(saved.x) ? saved.x : area.width - 340,
-        y: Number.isFinite(saved.y) ? saved.y : 40,
-      }
-    : { width: 320, height: 380, x: area.width - 340, y: 40 };
+  const bounds = applyFloatPatch(
+    { width: 320, height: 380, x: area.width - 340, y: 40 },
+    settings.floatBounds ?? {},
+  );
+  floatRect = { ...bounds };
   win = new BrowserWindow({
     width: bounds.width,
     height: bounds.height,
@@ -192,26 +186,23 @@ ipcMain.handle('open-settings', () => {
 });
 
 // Float move/resize: the renderer drives frameless drag + corner/edge grips and
-// streams absolute bounds here (fire-and-forget for low latency); size is
-// clamped authoritatively in main. Bounds persist on drag/resize end.
-ipcMain.handle('float-get-bounds', () => (win ? win.getBounds() : null));
+// streams patches here (fire-and-forget for low latency). floatRect is the
+// authoritative rect: reads and merges use it, never live win.getBounds(), whose
+// Windows transparent-window roundtrip inflation would grow the float per frame.
+ipcMain.handle('float-get-bounds', () => (floatRect ? { ...floatRect } : null));
 // Raw cursor point shares the coordinate space of win.getBounds() (both DIP, or
 // both physical under Windows DPI virtualization). Using the main-process cursor
 // instead of renderer MouseEvent.screenX keeps the drag delta in the same unit as
 // the bounds, so high-DPI displays never desync the move.
 ipcMain.handle('float-get-cursor', () => screen.getCursorScreenPoint());
 ipcMain.on('float-set-bounds', (_event, b) => {
-  if (!win || !b) return;
-  const next = win.getBounds();
-  if (Number.isFinite(b.x)) next.x = Math.round(b.x);
-  if (Number.isFinite(b.y)) next.y = Math.round(b.y);
-  if (Number.isFinite(b.width)) next.width = clamp(Math.round(b.width), FLOAT_MIN.width, FLOAT_MAX.width);
-  if (Number.isFinite(b.height)) next.height = clamp(Math.round(b.height), FLOAT_MIN.height, FLOAT_MAX.height);
-  win.setBounds(next, false);
+  if (!win || !b || !floatRect) return;
+  floatRect = applyFloatPatch(floatRect, b);
+  win.setBounds(floatRect, false);
 });
 ipcMain.handle('float-persist', () => {
-  if (!win) return null;
-  settings.floatBounds = win.getBounds();
+  if (!win || !floatRect) return null;
+  settings.floatBounds = { ...floatRect };
   saveSettings(settings);
   return settings.floatBounds;
 });

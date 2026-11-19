@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.26 — 2026-11-19
+
+修复悬浮框“拖动会自动变大”：切断 bounds 反馈环，尺寸逐帧恒定。
+
+- **根因**：Windows 透明无边框窗口每次 setBounds→getBounds 往返会把高度 inflate 1px；旧 float-set-bounds 对渲染端未发送的轴从实时 win.getBounds() 合并，拖动（只发 x/y）与边缩放（只发单轴）因此每帧把 inflate 后的高度喂回 setBounds，逐帧累积变大（实测 8 次部分调用 +8px）。
+- **修复**：主进程改持权威 floatRect 缓存——读取（float-get-bounds）、合并（float-set-bounds）、持久化（float-persist）一律用“我们最后设置的矩形”，不再回读实时 OS bounds；合并/圆整/clamp 抽为纯函数 applyFloatPatch（desktop/float-rect.mjs，260×220 ~ 720×680 守卫不变）。
+- **回归测试**：新增 test/float-rect.test.mjs 四项（移动型部分补丁 200 轮尺寸不变、边型部分补丁 untouched 轴恒定、min/max clamp、圆整与非有限值忽略），先红后绿。
+- **验证**：真光标实测连续 3 次 20 帧拖动各 +60/+40 且尺寸恒定 320×380；角缩放 +80/+64、右边缘 +50/0 精确；修复后往返探针 move/full/edge 三轮 24 次调用尺寸全恒定；控制台零报错；116 项单测全绿。
+
 ## 0.1.25 — 2026-11-19
 
 悬浮框升级为“棱镜控制台”随身仪表，并修复无法选中/拖动/缩放的问题。
