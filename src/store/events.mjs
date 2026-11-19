@@ -123,7 +123,7 @@ export function normalizeEvent(raw, { timezone = 'Asia/Shanghai', ingestedAt = n
   return { ok: true, row };
 }
 
-export function insertEvents(db, events, { timezone = 'Asia/Shanghai' } = {}) {
+export function insertEvents(db, events, { timezone = 'Asia/Shanghai', transaction = true } = {}) {
   const ingestedAt = new Date().toISOString();
   const placeholders = EVENT_COLUMNS.map(() => '?').join(', ');
   const statement = db.prepare(
@@ -135,7 +135,7 @@ export function insertEvents(db, events, { timezone = 'Asia/Shanghai' } = {}) {
   let inserted = 0;
   let duplicates = 0;
 
-  db.exec('BEGIN');
+  if (transaction) db.exec('BEGIN');
   try {
     for (const event of events ?? []) {
       const normalized = normalizeEvent(event, { timezone, ingestedAt });
@@ -151,9 +151,9 @@ export function insertEvents(db, events, { timezone = 'Asia/Shanghai' } = {}) {
         duplicates += 1;
       }
     }
-    db.exec('COMMIT');
+    if (transaction) db.exec('COMMIT');
   } catch (error) {
-    db.exec('ROLLBACK');
+    if (transaction) db.exec('ROLLBACK');
     throw error;
   }
 

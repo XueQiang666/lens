@@ -73,17 +73,26 @@ export function createCollector({
         }
         const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
 
+        const events = (result?.events ?? []).map((raw) => adapter.normalize(raw, sourceCfg)).filter(Boolean);
+
+        let inserted;
         if (result?.rebuild) {
-          run.rowsRemoved += purgeRebuildEvents(db, adapter.id, result?.scannedFiles);
-          run.rebuild = true;
+          db.exec('BEGIN');
+          try {
+            run.rowsRemoved += purgeRebuildEvents(db, adapter.id, result?.scannedFiles);
+            run.rebuild = true;
+            inserted = insertEvents(db, events, { timezone: config.timezone, transaction: false });
+            db.exec('COMMIT');
+          } catch (error) {
+            db.exec('ROLLBACK');
+            throw error;
+          }
         } else {
           for (const relPath of result?.rotatedFiles ?? []) {
             run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
           }
+          inserted = insertEvents(db, events, { timezone: config.timezone });
         }
-
-        const events = (result?.events ?? []).map((raw) => adapter.normalize(raw, sourceCfg)).filter(Boolean);
-        const inserted = insertEvents(db, events, { timezone: config.timezone });
         run.rowsNew = inserted.inserted;
         run.rowsDup = inserted.duplicates;
         run.rowsBad = inserted.bad.length + Number(result?.badLines ?? 0);

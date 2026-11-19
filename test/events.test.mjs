@@ -169,3 +169,39 @@ test('purgeRebuildEvents handles non-BMP file paths', () => {
     cleanup();
   }
 });
+
+test('insertEvents with transaction:false leaves commit to the caller', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = openDatabase(dbPath);
+    const event = { source: 'workbuddy', event_id: 'tx-1', ts_utc: '2026-11-19T10:00:00.000Z', input_tokens: 1, output_tokens: 1 };
+    db.exec('BEGIN');
+    insertEvents(db, [event], { transaction: false });
+    // uncommitted rows must be invisible to a second connection
+    const other = openDatabase(dbPath);
+    const visible = other.prepare("SELECT COUNT(*) c FROM usage_event WHERE event_id = 'tx-1'").get().c;
+    closeDatabase(other);
+    assert.equal(visible, 0, 'insertEvents must not COMMIT when transaction:false');
+    db.exec('ROLLBACK');
+    const after = db.prepare("SELECT COUNT(*) c FROM usage_event WHERE event_id = 'tx-1'").get().c;
+    closeDatabase(db);
+    assert.equal(after, 0, 'caller ROLLBACK discards the rows');
+  } finally {
+    cleanup();
+  }
+});
+
+test('insertEvents default still commits on its own', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = openDatabase(dbPath);
+    insertEvents(db, [{ source: 'workbuddy', event_id: 'tx-2', ts_utc: '2026-11-19T10:00:00.000Z' }]);
+    const other = openDatabase(dbPath);
+    const visible = other.prepare("SELECT COUNT(*) c FROM usage_event WHERE event_id = 'tx-2'").get().c;
+    closeDatabase(other);
+    closeDatabase(db);
+    assert.equal(visible, 1);
+  } finally {
+    cleanup();
+  }
+});
