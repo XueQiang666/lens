@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { insertEvents } from '../src/store/events.mjs';
+import { listBackups, parseRetention, pruneBackups, runBackup } from '../src/store/backup.mjs';
+import { makeTempHome, runCli } from './helpers.mjs';
+
+function seed(dbPath, count = 5) {
+  const db = openDatabase(dbPath);
+  const events = Array.from({ length: count }, (_, i) => ({
+    source: 'zcode',
+    event_id: `bk-${i}`,
+    ts_utc: new Date(Date.UTC(2026, 10, 18, 0, i)).toISOString(),
+    input_tokens: 100 + i,
+    output_tokens: 10,
+  }));
+  insertEvents(db, events, { timezone: 'Asia/Shanghai' });
+  closeDatabase(db);
+}
+
+test('parseRetention accepts "N" and "Nd" and rejects nonsense', () => {
+  assert.equal(parseRetention('7'), 7);
+  assert.equal(parseRetention('7d'), 7);
+  assert.equal(parseRetention(' 30 '), 30);
+  assert.equal(parseRetention('0'), 0);
+  assert.equal(parseRetention('-1'), null);
+  assert.equal(parseRetention('abc'), null);
+  assert.equal(parseRetention(''), null);
+});
+
+test('runBackup writes a consistent snapshot that opens and verifies', () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    seed(dbPath, 5);
+    mkdirSync(dir, { recursive: true });
+
+    const result = runBackup({ dbPath, backupsDir: join(dir, 'backups') });
+    assert.equal(result.ok, true);
+    assert.ok(existsSync(result.path));
+    assert.match(result.path, /lens-2026-\d{2}-\d{2}-/);
+    assert.equal(result.integrity, 'ok');
+    assert.equal(result.rows, 5);
+
+    // The snapshot must be a standalone database (no -wal dependency).
+    const snap = openDatabase(result.path, { readOnly: true });
+    const cols = snap.prepare('PRAGMA table_info(usage_event)').all().map((c) => c.name);
+    const rows = snap.prepare('SELECT COUNT(*) n FROM usage_event').get().n;
+    const sums = snap.prepare('SELECT COALESCE(SUM(input_tokens),0) i FROM usage_event').get().i;
+    snap.close();
+    assert.equal(rows, 5);
+    assert.equal(sums, 100 + 101 + 102 + 103 + 104);
+    assert.ok(cols.includes('event_id'));
+
+    // VACUUM INTO writes a fresh file without WAL sidecars.
+    assert.equal(existsSync(`${result.path}-wal`), false);
+    assert.equal(result.bytes > 0, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('runBackup reflects committed rows that still live in the WAL', () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    seed(dbPath, 3);
+    // Keep the writer open (simulating the resident collector) and commit more
+    // rows; a file copy would miss them, a transactional snapshot must not.
+    const db = openDatabase(dbPath);
+    const extra = Array.from({ length: 4 }, (_, i) => ({
+      source: 'zcode',
+      event_id: `wal-${i}`,
+      ts_utc: new Date(Date.UTC(2026, 10, 18, 1, i)).toISOString(),
+      input_tokens: 1,
+      output_tokens: 1,
+    }));
+    insertEvents(db, extra, { timezone: 'Asia/Shanghai' });
+
+    const result = runBackup({ dbPath, backupsDir: join(dir, 'backups') });
+    const snap = openDatabase(result.path, { readOnly: true });
+    const rows = snap.prepare('SELECT COUNT(*) n FROM usage_event').get().n;
+    snap.close();
+    closeDatabase(db);
+    assert.equal(rows, 7, 'snapshot must include commits sitting in the WAL');
+    assert.equal(result.rows, 7);
+  } finally {
+    cleanup();
+  }
+});
+
+test('pruneBackups keeps the newest N and never touches foreign files', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const backupsDir = join(dir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    const names = [
+      'lens-2026-11-16-090000.db',
+      'lens-2026-11-17-090000.db',
+      'lens-2026-11-18-090000.db',
+      'lens-2026-11-19-090000.db',
+    ];
+    for (const name of names) writeFileSync(join(backupsDir, name), 'x', 'utf8');
+    writeFileSync(join(backupsDir, 'keep-me.txt'), 'notes', 'utf8');
+    writeFileSync(join(backupsDir, 'other-2026-11-01-000000.db'), 'x', 'utf8');
+
+    const removed = pruneBackups({ backupsDir, keep: 2 });
+    assert.deepEqual(removed.sort(), ['lens-2026-11-16-090000.db', 'lens-2026-11-17-090000.db']);
+    const left = readdirSync(backupsDir).sort();
+    assert.deepEqual(left, ['keep-me.txt', 'lens-2026-11-18-090000.db', 'lens-2026-11-19-090000.db', 'other-2026-11-01-000000.db']);
+
+    // keep: 0 is "delete all backups" but still leaves unrelated files alone.
+    const removedAll = pruneBackups({ backupsDir, keep: 0 });
+    assert.equal(removedAll.length, 2);
+    assert.deepEqual(readdirSync(backupsDir).sort(), ['keep-me.txt', 'other-2026-11-01-000000.db']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('listBackups reports name, size and time in newest-first order', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const backupsDir = join(dir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    writeFileSync(join(backupsDir, 'lens-2026-11-18-090000.db'), 'abc', 'utf8');
+    writeFileSync(join(backupsDir, 'lens-2026-11-19-090000.db'), 'abcd', 'utf8');
+    writeFileSync(join(backupsDir, 'notes.txt'), 'x', 'utf8');
+    const items = listBackups({ backupsDir });
+    assert.equal(items.length, 2);
+    assert.equal(items[0].name, 'lens-2026-11-19-090000.db');
+    assert.equal(items[0].bytes, 4);
+    assert.equal(items[1].bytes, 3);
+  } finally {
+    cleanup();
+  }
+});
+
+test('cli backup writes a snapshot, applies retention and reports JSON', () => {
+  const { dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+
+    const first = runCli(['backup', '--json', '--db', dbPath], { env });
+    assert.equal(first.status, 0, first.stderr);
+    const out = JSON.parse(first.stdout);
+    assert.equal(out.ok, true);
+    assert.equal(out.rows, 10);
+    assert.equal(out.integrity, 'ok');
+    assert.match(out.path, /backups/);
+
+    // A second run must not clobber the first snapshot.
+    const second = runCli(['backup', '--json', '--db', dbPath, '--keep', '1'], { env });
+    const out2 = JSON.parse(second.stdout);
+    assert.notEqual(out2.path, out.path);
+    assert.equal(out2.kept, 1);
+    assert.equal(out2.keptLimit, 1);
+    assert.ok(Array.isArray(out2.pruned));
+    assert.equal(out2.prunedCount, out2.pruned.length);
+    assert.equal(out2.prunedCount + out2.kept, 2, 'the two runs together account for both snapshots');
+    assert.ok(existsSync(out.path) === false || out.path !== out2.path);
+
+    const listed = runCli(['backup', '--list', '--json', '--db', dbPath], { env });
+    const listOut = JSON.parse(listed.stdout);
+    assert.equal(listOut.backups.length, 1);
+    assert.equal(listOut.backups[0].path, out2.path);
+  } finally {
+    cleanup();
+  }
+});
+
+test('backup refuses to run when the database is missing', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const missing = join(dir, 'nope.db');
+    assert.throws(() => runBackup({ dbPath: missing, backupsDir: join(dir, 'backups') }), /database not found/i);
+    const cli = runCli(['backup', '--json', '--db', missing], { env: { LENS_HOME: dir } });
+    assert.notEqual(cli.status, 0);
+    assert.match(`${cli.stderr}${cli.stdout}`, /not found|database/i);
+  } finally {
+    cleanup();
+  }
+});

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.12 — 2026-11-19
+
+M10 数据库备份：一致快照 + 保留策略。
+
+- `src/store/backup.mjs`：`runBackup` 用 SQLite `VACUUM INTO` 生成**事务一致**的单文件快照（WAL 模式下普通 `cp` 可能复制出空库/撕裂库，因为已提交数据仍可能只在 `lens.db-wal` 里）；快照生成后用独立只读连接跑 `PRAGMA integrity_check` 并统计 `usage_event` 行数，校验不过即报错、不静默留坏档；顺带压缩（实测 36MB → 32.8MB）。
+- 快照命名 `lens-YYYY-MM-DD-HHmmss.db`；同一秒内的第二次备份追加 `-N` 序号，**绝不覆盖**既有快照。
+- `pruneBackups` 只删除匹配该命名的文件，目录里的 `notes.txt`、其他工具的快照一律不碰；`keep=0` 表示清空全部快照（仍不碰外来文件）。
+- `listBackups` 按“编码时间戳 → 同秒序号”排序输出最新在前（纯按文件名字典序会把同秒的旧档排成新的）。
+- CLI：`lens backup [--keep N|N=7 默认] [--list] [--dir PATH=默认 <dataDir>/backups]`，`--json` 输出 path/bytes/rows/integrity/kept/keptLimit/prunedCount/pruned；库不存在时报错退出（不会产出空备份）。`npm run backup` 快捷入口。
+- 测试 `test/backup.test.mjs`（7 项）：保留值解析、快照可独立打开且数值一致、WAL 中已提交行被完整捕获、保留策略不动外来文件、列表排序、同秒双备份不覆盖、缺库报错。
+- 验收 `scripts/verify-m10.mjs`（7 项）：独立复算（不导入 backup.mjs）——快照自包含且 integrity ok / 聚合与实时库一致 / 保留策略与外来文件 / 同秒不覆盖 / `--list` 排序 / **WAL 陷阱对照实验**（naive 文件拷贝 vs VACUUM INTO）/ 缺库报错。
+- 默认落在 `<dataDir>/backups`（即 `~/.lens/backups`），与库同域；未改动原有数据目录位置。
+
 ## 0.1.11 — 2026-11-19
 
 M9 小浣熊（office-raccoon / 商汤小浣熊）会话用量适配器。

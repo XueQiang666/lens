@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { join } from 'node:path';
+
 import { databasePath, ensureDatabaseFile, loadConfig } from './config.mjs';
 import {
   CURRENT_SCHEMA_VERSION,
@@ -16,8 +18,9 @@ import { createCollector } from './realtime/collector.mjs';
 import { createRealtimeServer } from './realtime/server.mjs';
 import { buildQuery, buildReport } from './report/engine.mjs';
 import { loadSourceState, recentIngestRuns, recordIngestRun, saveSourceState } from './store/state.mjs';
+import { DEFAULT_KEEP, listBackups, parseRetention, runBackup } from './store/backup.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'status', 'serve', 'help'];
+const COMMANDS = ['init', 'ingest', 'query', 'report', 'status', 'serve', 'backup', 'help'];
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -314,6 +317,42 @@ async function commandServe(flags) {
   process.on('SIGTERM', shutdown);
 }
 
+function commandBackup(flags) {
+  const config = loadConfig(flagString(flags, 'config'));
+  const dbPath = databasePath(config, flagString(flags, 'db'));
+  const backupsDir = flagString(flags, 'dir') ?? join(config.dataDir, 'backups');
+
+  if (flags.list) {
+    output({ ok: true, dir: backupsDir, backups: listBackups({ backupsDir }) }, flags);
+    return;
+  }
+
+  let keep = DEFAULT_KEEP;
+  if (flagString(flags, 'keep') !== null) {
+    const parsed = parseRetention(flags.keep);
+    if (parsed === null) throw new Error(`invalid --keep value: ${flags.keep} (expected N or Nd)`);
+    keep = parsed;
+  }
+
+  const result = runBackup({ dbPath, backupsDir, keep });
+  output({
+    ok: true,
+    path: result.path,
+    bytes: result.bytes,
+    rows: result.rows,
+    integrity: result.integrity,
+    kept: result.kept,
+    keptLimit: keep,
+    prunedCount: result.pruned.length,
+    pruned: result.pruned,
+    dir: result.dir,
+  }, flags);
+  if (!flags.json) {
+    console.log(`backup written: ${result.path}`);
+    console.log(`rows: ${result.rows} · ${(result.bytes / 1048576).toFixed(1)} MB · integrity: ${result.integrity} · kept ${result.kept}/${keep}`);
+  }
+}
+
 function commandHelp() {
   console.log(`lens — cross-agent usage collector
 
@@ -324,6 +363,7 @@ Commands:
   report <kind>                grouped report (daily|weekly|monthly|source|model|project|session|agent|reconcile|latency)
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
+  backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
 
 Common flags:
   --json                       machine-readable output
@@ -359,6 +399,9 @@ async function main() {
       break;
     case 'serve':
       await commandServe(flags);
+      break;
+    case 'backup':
+      commandBackup(flags);
       break;
     case 'help':
     case '--help':

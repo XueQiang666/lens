@@ -8,6 +8,31 @@ M9 小浣熊适配器已完成：只读 `~/.office-raccoon/agent/sessions/**/ses
 
 M8 完整程序界面：`npm run desktop` 启动即开主窗口（总览 / 时间 / 编辑器 / 模型 / 时延 / 实时六视图），按时间 × 编辑器 × 模型 × 口径筛选，行点击下钻到请求级明细；实时页 SSE 秒级推送请求流。主界面与 CLI 共用 `src/report/engine.mjs` 报表引擎，serve 提供只读 `/api/report`、`/api/query`、`/api/dimensions`，界面数字与 `lens report` 同口径永不漂移。53 项单元测试与 M6（含 live 连接断言）/ M7 / M8 / M9 四套自动化验收全绿。剩可选的 M4 Codex（10-19 后已停更）。M6 悬浮框的透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 仍需手工验证（`npm run desktop`）。
 
+## 数据在哪、怎么备份
+
+三层要分清，别混：
+
+| 层 | 位置 | 说明 |
+|---|---|---|
+| **中心库（唯一真相源）** | `~/.lens/lens.db`（`LENS_HOME` 可改） | 采集结果的副本；界面、报表、API 全从它算。源文件被清理也不影响已入库历史 |
+| 项目仓库 | 本目录 | **只有代码**；`*.db` / `data/` / `.lens/` 已 `.gitignore`。换机器 clone 是空库，需重新采集 |
+| 编辑器源 | WorkBuddy 日志 / ZCode 库 / Qoder JSONL / 小浣熊 JSONL | **只读**，仅在 ingest 时读增量；验收断言源 mtime 不变 |
+
+因此：**源被人清掉，历史还在；库被删掉，历史全丢**。`~/.lens/` 是该备份/迁移的单位。
+
+备份用事务快照，**不要 `cp` 主库文件**——WAL 模式下已提交数据可能还在 `lens.db-wal`，直接复制会得到空库或撕裂库（`verify:m10` 有对照实验）：
+
+```bash
+npm run backup                                  # 默认保留 7 份，落在 ~/.lens/backups
+node src/cli.mjs backup --keep 30               # 保留 30 份
+node src/cli.mjs backup --dir D:/lens-backups   # 指定备份目录（不要放进项目里）
+node src/cli.mjs backup --list                  # 列出快照（最新在前）
+```
+
+快照是 `VACUUM INTO` 产物：单文件、无 `-wal` 依赖、生成后自动 `integrity_check`，顺带压缩（实测 36MB → 32.8MB）。同一秒内多次备份会加 `-N` 序号，绝不覆盖旧档；保留策略只删自家命名的快照，不碰目录里的其他文件。
+
+恢复：停掉 serve/桌面，把选中的 `lens-YYYY-MM-DD-HHmmss.db` 复制成 `~/.lens/lens.db` 即可。
+
 ## 数据源结论
 
 | 来源 | 能否采集 | 说明 |
@@ -53,6 +78,7 @@ M8 完整程序界面：`npm run desktop` 启动即开主窗口（总览 / 时�
 - Markdown 报表：`node src/cli.mjs report daily --range 7d --format md`
 - 下钻明细：`node src/cli.mjs query --session <id> --rows --json`
 - 状态：`node src/cli.mjs status`
+- 备份（一致快照 + 保留策略）：`npm run backup`，列表 `node src/cli.mjs backup --list`
 - 实时层（常驻采集器 + 本地 HTTP/SSE，默认端口 8787）：`node src/cli.mjs serve`
 - 分析 API（serve 自带，只读）：`/api/report?kind=source&range=7d`、`/api/query?source=zcode&rows=1`、`/api/dimensions`
 - 桌面（先启动 serve，再开界面；主窗口 + 悬浮框）：`npm run desktop`
@@ -66,6 +92,7 @@ M8 完整程序界面：`npm run desktop` 启动即开主窗口（总览 / 时�
 - M7 验收（来源求和 / 口径标签 / 分位数与缓存命中率独立复算 / 对账 / 下钻 / JSON 字段稳定）：`npm run verify:m7`
 - M8 验收（API 与 CLI/SQL 三方一致 / 时间求和 / 下钻 / 口径保留 / 主窗口 live 连接）：`npm run verify:m8`
 - M9 验收（真实源只读对账 / 逐条 token 一致 / 中断步报告 / 增量幂等 / 坏行 / 轮转 / 半行重试）：`npm run verify:m9`
+- M10 验收（快照自包含与 integrity / 聚合一致 / 保留策略 / 同秒不覆盖 / WAL 陷阱对照 / 缺库报错）：`npm run verify:m10`
 - 配置：复制 `lens.config.example.json` 为 `lens.config.json` 做本地覆盖（已被忽略）。数据库默认在 `~/.lens/lens.db`，可用 `LENS_HOME` 或 `--db` 覆盖。
 
 ## 约定

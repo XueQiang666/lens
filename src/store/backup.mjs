@@ -1,0 +1,131 @@
+// Database backups for the local lens store.
+//
+// The store runs in WAL mode, so a plain file copy can silently produce an
+// empty or torn database (committed rows may still live in lens.db-wal).
+// Backups therefore use SQLite's transactional `VACUUM INTO`, which writes a
+// single standalone file with no sidecars and compacts it while copying.
+//
+// Snapshots are named `lens-YYYY-MM-DD-HHmmss.db`; retention only ever removes
+// files matching that pattern, so unrelated files in the backups directory
+// (notes, exports, snapshots of other tools) are never touched.
+
+import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+import { DatabaseSync } from 'node:sqlite';
+
+// Snapshots are named lens-YYYY-MM-DD-HHmmss.db; a same-second collision gets
+// an extra -N suffix, so the pattern must accept it or those snapshots would be
+// invisible to listing and retention (and accumulate forever).
+export const BACKUP_PATTERN = /^lens-(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.db$/;
+export const DEFAULT_KEEP = 7;
+
+function pad(n) {
+  return String(n).padStart(2, '0');
+}
+
+// Snapshot name encodes the local clock time so a directory listing sorts
+// chronologically even on filesystems with coarse mtime granularity.
+function snapshotName(now = new Date()) {
+  return `lens-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.db`;
+}
+
+// `7` or `7d` -> 7; anything else -> null (caller reports the bad value).
+export function parseRetention(value) {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim().toLowerCase();
+  const match = /^(\d+)(?:d)?$/.exec(text);
+  if (!match) return null;
+  return Number(match[1]);
+}
+
+export function listBackups({ backupsDir }) {
+  if (!backupsDir || !existsSync(backupsDir)) return [];
+  const items = [];
+  for (const name of readdirSync(backupsDir)) {
+    if (!BACKUP_PATTERN.test(name)) continue;
+    const path = join(backupsDir, name);
+    let stat;
+    try {
+      stat = statSync(path);
+    } catch {
+      continue;
+    }
+    items.push({ name, path, bytes: stat.size, mtime: stat.mtime.toISOString() });
+  }
+  // Sort by the encoded clock time, then by the same-second sequence number.
+  // Plain name ordering is wrong here: "...-112700.db" sorts before
+  // "...-112700-2.db" because '-' > '.', which would report the older twin as
+  // newer and make retention keep the wrong file.
+  items.sort((a, b) => {
+    const am = BACKUP_PATTERN.exec(a.name);
+    const bm = BACKUP_PATTERN.exec(b.name);
+    if (am[1] !== bm[1]) return bm[1].localeCompare(am[1]);
+    return Number(bm[2] ?? 1) - Number(am[2] ?? 1);
+  });
+  return items;
+}
+
+// Delete snapshots beyond the newest `keep`; returns the removed names.
+export function pruneBackups({ backupsDir, keep = DEFAULT_KEEP }) {
+  const items = listBackups({ backupsDir });
+  if (keep <= 0) {
+    for (const item of items) unlinkSync(item.path);
+    return items.map((i) => i.name);
+  }
+  const doomed = items.slice(keep);
+  for (const item of doomed) unlinkSync(item.path);
+  return doomed.map((i) => i.name);
+}
+
+export function runBackup({ dbPath, backupsDir, keep = null, now = new Date() }) {
+  if (!dbPath || !existsSync(dbPath)) {
+    throw new Error(`database not found: ${dbPath ?? '(unset)'}`);
+  }
+  mkdirSync(backupsDir, { recursive: true });
+
+  // Never clobber an existing snapshot (two backups within one second).
+  let target = join(backupsDir, snapshotName(now));
+  let attempt = 1;
+  while (existsSync(target)) {
+    attempt += 1;
+    target = join(backupsDir, snapshotName(now).replace('.db', `-${attempt}.db`));
+  }
+
+  const db = new DatabaseSync(dbPath);
+  let rows = null;
+  let integrity = null;
+  try {
+    db.exec(`VACUUM INTO '${target.replaceAll('\\', '/').replaceAll("'", "''")}'`);
+    // Verify the copy in its own read-only connection: a snapshot that cannot
+    // be opened (or fails integrity_check) must be reported, not silently kept.
+    const snap = new DatabaseSync(target, { readOnly: true });
+    try {
+      const check = snap.prepare('PRAGMA integrity_check').get();
+      integrity = Object.values(check ?? {})[0] ?? null;
+      rows = snap.prepare('SELECT COUNT(*) AS n FROM usage_event').get().n;
+    } finally {
+      snap.close();
+    }
+  } finally {
+    db.close();
+  }
+
+  if (integrity !== 'ok') {
+    throw new Error(`backup integrity check failed: ${integrity}`);
+  }
+
+  const bytes = statSync(target).size;
+  const pruned = keep === null ? [] : pruneBackups({ backupsDir, keep });
+
+  return {
+    ok: true,
+    path: target,
+    bytes,
+    rows,
+    integrity,
+    pruned,
+    kept: listBackups({ backupsDir }).length,
+    dir: dirname(target),
+  };
+}
