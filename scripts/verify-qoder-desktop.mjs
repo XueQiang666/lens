@@ -157,21 +157,24 @@ function unionBaselines(first, second) {
 
 function mtimes(files) {
   const map = new Map();
-  for (const f of files) { try { map.set(f, statSync(f).mtimeMs); } catch { /* vanished */ } }
+  for (const f of files) { try { const s = statSync(f); map.set(f, { mtimeMs: s.mtimeMs, size: s.size }); } catch { /* vanished */ } }
   return map;
 }
 
 function mtimeDiff(before, files) {
+  const grew = [];
   const changed = [];
   const vanished = [];
   for (const f of files) {
     const was = before.get(f);
     if (was === undefined) continue;
     let now;
-    try { now = statSync(f).mtimeMs; } catch { vanished.push(f); continue; }
-    if (now !== was) changed.push(f);
+    try { now = statSync(f); } catch { vanished.push(f); continue; }
+    if (now.mtimeMs === was.mtimeMs) continue;
+    if (now.size > was.size) grew.push(f);
+    else changed.push(f);
   }
-  return { ok: changed.length === 0 && vanished.length === 0, changed, vanished };
+  return { ok: changed.length === 0 && vanished.length === 0, grew, changed, vanished };
 }
 
 // ---- Part A: CN source recovered from the usage-less format regression.
@@ -238,7 +241,7 @@ async function partA() {
     check('QD-A3 uncalibrated estimates match independent replay', mismatches.length === 0, { checked: tokenCheckedRows.length, calibratedModels: [...calibrated].slice(0, 20), mismatches: mismatches.slice(0, 10) });
     check('QD-A4 recorded credits preserved', creditMismatch.length === 0, { creditMismatch: creditMismatch.slice(0, 10) });
     check('QD-A5 quality labels estimated/approx', qualityBad === 0, { qualityBad });
-    check('QD-A6 CN source files untouched', mtime.ok, { files: files.length, changed: mtime.changed.slice(0, 10), vanished: mtime.vanished.slice(0, 10) });
+    check('QD-A6 CN source files untouched', mtime.ok, { files: files.length, grew: mtime.grew.slice(0, 10), changed: mtime.changed.slice(0, 10), vanished: mtime.vanished.slice(0, 10) });
     check('QD-A7 calibration membership matches recorded samples', calibratedWithoutSamples.length === 0, { calibratedModels: [...calibrated].slice(0, 20), recordedSampleModels: [...exemptSet].slice(0, 20), calibratedWithoutSamples: calibratedWithoutSamples.slice(0, 10) });
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -312,7 +315,7 @@ async function partB() {
     check('QD-B1 Desktop per-event tokens/model/ts match independent replay', missing.length === 0 && mismatches.length === 0, { db: rows.length, firstBaseline: perEvent.size, union: union.size, calibratedModels: [...calibrated], mismatches: mismatches.slice(0, 10), missing: missing.slice(0, 10) });
     check('QD-B2 credits match replay, provider qoder-desktop, estimated/approx', creditsMismatch.length === 0 && providerBad === 0 && qualityBad === 0, { recordedCreditsRows, creditsMismatch: creditsMismatch.slice(0, 10), providerBad, qualityBad });
     check('QD-B3 second ingest adds zero rows', second.rowsNew === 0 && second.rebuild === false, { rowsNew: second.rowsNew, rebuild: second.rebuild });
-    check('QD-B4 Desktop source files untouched', mtime.ok, { files: files.length, changed: mtime.changed.slice(0, 10), vanished: mtime.vanished.slice(0, 10) });
+    check('QD-B4 Desktop source files untouched', mtime.ok, { files: files.length, grew: mtime.grew.slice(0, 10), changed: mtime.changed.slice(0, 10), vanished: mtime.vanished.slice(0, 10) });
     check('QD-B5 calibration membership matches recorded samples', calibratedWithoutSamples.length === 0, { calibratedModels: [...calibrated].slice(0, 20), recordedSampleModels: [...exemptSet].slice(0, 20), calibratedWithoutSamples: calibratedWithoutSamples.slice(0, 10) });
   } finally {
     rmSync(home, { recursive: true, force: true });

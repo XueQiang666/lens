@@ -138,6 +138,7 @@ export function createQoderAdapter({ id, provider }) {
         records = [];
         for (const file of files) {
           const text = await readChunk(file, 0);
+          bytesRead += Buffer.byteLength(text, 'utf8');
           const parsed = parseSessionChunk(text, initialFileState(), metaOf(file));
           records.push(...parsed.records);
           accumulateRecords(sums, parsed.records);
@@ -157,6 +158,7 @@ export function createQoderAdapter({ id, provider }) {
       });
 
       let skippedNoEnd = 0;
+      // Incremental runs report the delta; rebuild runs report the all-time total.
       for (const [relPath, fileState] of Object.entries(nextFiles)) {
         const prevCount = rebuild ? 0 : (prevFiles[relPath]?.state?.skippedNoEnd ?? 0);
         skippedNoEnd += (fileState.state?.skippedNoEnd ?? 0) - prevCount;

@@ -573,3 +573,20 @@ test('stale parser with empty scan does not wipe calibration state', async () =>
     cleanup();
   }
 });
+
+test('rebuild run accounts bytesRead for the full re-read', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir, full } = setupProjects(dir);
+    const cfg = { projectsDir };
+    const discovery = await qoderAdapter.discover(cfg);
+    const first = await qoderAdapter.readIncremental({}, cfg, discovery);
+    const stale = { ...first.cursor };
+    delete stale.parserVersion;
+    const rebuilt = await qoderAdapter.readIncremental(stale, cfg, discovery);
+    assert.equal(rebuilt.rebuild, true);
+    assert.equal(rebuilt.bytesRead, statSync(full).size);
+  } finally {
+    cleanup();
+  }
+});
