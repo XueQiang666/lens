@@ -464,7 +464,7 @@ async function loadDimensions() {
     const dims = await api('/api/dimensions');
     const srcSel = $('f-source');
     const keepSrc = state.filters.source;
-    srcSel.innerHTML = '<option value="">全部</option>' + dims.sources.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+    srcSel.innerHTML = '<option value="">全部</option>' + dims.sources.map((s) => `<option value="${esc(s)}">${esc(srcLabel(s))}</option>`).join('');
     srcSel.value = keepSrc;
     const modelSel = $('f-model');
     const keepModel = state.filters.model;
