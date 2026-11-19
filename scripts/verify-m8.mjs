@@ -133,9 +133,10 @@ try {
 
   closeDatabase(db);
 
-  // M8-9: Electron launches with the dashboard window and the renderer really
-  // connects to serve (SSE clients > 0) — the regression guard for the preload
-  // ESM bug that M6 automation missed.
+  // M8-9: Electron launches with the dashboard window and the shell really has
+  // a live feed. Since M20 that single SSE socket lives in the main process
+  // (renderers hold none), so clients===1 is the positive signal — still the
+  // regression guard for the preload ESM bug that M6 automation missed.
   const settingsFile = join(home, 'desktop-settings.json');
   writeFileSync(settingsFile, JSON.stringify({ autostart: false, clickThrough: true, port }), 'utf8');
   let electronOut = '';
@@ -149,11 +150,11 @@ try {
   try { diag = diagLine ? JSON.parse(diagLine) : null; } catch { diag = null; }
   const connected = await waitFor(async () => {
     const h = JSON.parse((await get(port, '/health')).body);
-    return h.clients >= 2;
+    return h.clients === 1;
   }, 20000);
   const finalHealth = JSON.parse((await get(port, '/health')).body);
   const noPreloadError = !/Cannot use import statement|window\.lens|getPort/.test(electronErr);
-  check('M8-9 Electron dashboard connects live (clients>=2, no preload errors)', ready && Boolean(diag?.mainWindow?.created) && connected && noPreloadError, { ready, mainWindow: diag?.mainWindow, clients: finalHealth.clients, stderrTail: electronErr.slice(-300) });
+  check('M8-9 Electron dashboard connects live (one main-process feed, no preload errors)', ready && Boolean(diag?.mainWindow?.created) && connected && noPreloadError, { ready, mainWindow: diag?.mainWindow, clients: finalHealth.clients, stderrTail: electronErr.slice(-300) });
 } finally {
   if (electron && electron.pid) killTree(electron.pid);
   if (serve && serve.pid) killTree(serve.pid);

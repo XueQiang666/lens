@@ -4,8 +4,9 @@
     <meta charset="utf-8" />
     <!-- ECharts writes inline styles at runtime (canvas sizing, tooltip
          placement), so style-src must allow them. script-src stays 'self':
-         no inline scripts, and connect-src stays loopback-only. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:" />
+         no inline scripts, and connect-src is 'none' — all data arrives over
+         the preload IPC bridge, never from a renderer socket. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" />
     <link rel="stylesheet" href="dashboard.css" />
     <title>lens · 用量分析</title>
   </head>

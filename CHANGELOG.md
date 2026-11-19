@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.40 — 2026-11-20
+
+M20 webSecurity → IPC 桥接硬化：渲染端零网络权限，全部数据经主进程桥。
+
+- **桥策略（desktop/ipc-bridge.mjs）**：白名单（`/snapshot`、`/health`、`/api/*`；仅 GET/POST，POST 限 `/api/*`）+ 拒绝 scheme、`//`、`..`、空白/控制字符、`#`、超长路径；请求体上限 64KB、超时 10s；传输失败归一为 `{ok:false,status:0,error}`，serve 掉线退化为“重连中”而非 IPC 抛错；另校验可信发送者只允许自家 `file://…/desktop/renderer/` 页面。
+- **主进程（desktop/main.mjs）**：两处 `webSecurity:false` 删除（显式 `true`）；`ipcMain.handle('api-request')` 走白名单桥；托盘原有的 SSE 单连接升级为唯一数据通道——逐帧解析后 `server-frame` 广播到所有窗口、`stream-state` 维护连接状态（新窗口 invoke 补发），托盘 alert/mute 处理与 `alertApi` 复用同一桥。
+- **preload**：新增 `api(path,{method,body})`、`getStreamState()`、`onServerFrame()`、`onStreamState()`。
+- **渲染端**：悬浮框与主界面删除全部 `fetch`/`EventSource`/硬编码 loopback URL 与 `resolveBase` 直连分支；读走 `window.lens.api`，实时走帧订阅。CSP `connect-src http://127.0.0.1:*` → `'none'`，渲染端“零连接”可被静态审计。
+- **测试**：180 项单测全绿（桥白名单/拒绝面/传输错误归一/SSE 帧解析/可信发送者五组 + 渲染端零直连静态审计一组）。
+- **验收**：新增 verify:m20 十项证据——静态零直连（含 CSP none）、webSecurity 双窗、白名单拦截、真窗桥读与独立 HTTP snapshot 逐值一致、桥 POST 静音往返持久化、SSE 帧经 IPC 到达且 stream connected、15 个视图全部渲染无异常、悬浮框读数且零安全警告、serve 仅 1 个 SSE 客户端（主进程）。verify:m6/m8 的 clients 断言随架构改为 `===1`（语义：主进程单流），全量 gate 20 个 verify 全绿。
+
 ## 0.1.39 — 2026-11-20
 
 raccoon 数据完整性修复（推送前全量 gate 暴露的真实 bug）+ gate 脚本过期断言修复。

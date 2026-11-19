@@ -1,4 +1,3 @@
-let base = 'http://127.0.0.1:8787';
 let lastEventTs = 0;
 let throughMode = false;
 let collectorsMode = false;
@@ -237,15 +236,21 @@ function render(snap) {
   statusEl.className = 'status' + (active ? ' on' : '');
 }
 
+// Data plane: no sockets in the renderer, everything goes through the preload
+// bridge (the main process owns the loopback connection).
+async function request(path) {
+  const res = await window.lens.api(path);
+  if (!res?.ok) throw new Error(res?.error ?? `HTTP ${res?.status}`);
+  return res.json;
+}
+
 async function refresh() {
   try {
     if (collectorsMode) {
-      const res = await fetch(`${base}/api/collectors`);
-      renderCollectors(await res.json());
+      renderCollectors(await request('/api/collectors'));
       return;
     }
-    const res = await fetch(`${base}/snapshot`);
-    render(await res.json());
+    render(await request('/snapshot'));
   } catch {
     const statusEl = $('status');
     statusEl.textContent = '重连中';
@@ -348,38 +353,42 @@ function setupControls() {
   });
 }
 
+function setStreamState(connected) {
+  if (connected) {
+    refresh();
+    return;
+  }
+  const statusEl = $('status');
+  statusEl.textContent = '重连中';
+  statusEl.className = 'status bad';
+}
+
 async function main() {
   const settings = await window.lens.getSettings();
   setThrough(settings.clickThrough === true);
   setupButtons();
   setupControls();
-  const port = await window.lens.getPort();
-  base = `http://127.0.0.1:${port}`;
   await refresh();
-  const es = new EventSource(`${base}/events`);
-  es.addEventListener('usage', () => {
-    lastEventTs = Date.now();
-    refresh();
+  window.lens.onServerFrame(({ event, data }) => {
+    if (event === 'usage') {
+      lastEventTs = Date.now();
+      refresh();
+    } else if (event === 'alert') {
+      try {
+        const alert = JSON.parse(data);
+        if (alert.muted) return setAlertBadge(0);
+        setAlertBadge(alertCount + 1, alert.message);
+      } catch { /* malformed frame: ignore */ }
+    } else if (event === 'mute') {
+      try {
+        if (JSON.parse(data).muted) setAlertBadge(0);
+      } catch { /* malformed frame: ignore */ }
+    }
   });
-  es.addEventListener('alert', (msg) => {
-    try {
-      const alert = JSON.parse(msg.data);
-      if (alert.muted) return setAlertBadge(0);
-      setAlertBadge(alertCount + 1, alert.message);
-    } catch { /* malformed frame: ignore */ }
-  });
-  es.addEventListener('mute', (msg) => {
-    try {
-      if (JSON.parse(msg.data).muted) setAlertBadge(0);
-    } catch { /* malformed frame: ignore */ }
-  });
+  window.lens.onStreamState(({ connected }) => setStreamState(connected));
+  const stream = await window.lens.getStreamState();
+  setStreamState(stream?.connected === true);
   $('alert-badge').addEventListener('click', () => window.lens.openDashboard());
-  es.onopen = () => refresh();
-  es.onerror = () => {
-    const statusEl = $('status');
-    statusEl.textContent = '重连中';
-    statusEl.className = 'status bad';
-  };
   setInterval(refresh, 5000);
 }
 

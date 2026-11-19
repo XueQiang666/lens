@@ -93,7 +93,7 @@ test('float renderer escapes dynamic strings and keeps the loopback-only CSP', (
     }
   }
   assert.ok(!/message\.content|promptPreview|firstPrompt|toolUseResult|\.thinking/.test(js), 'no message body fields');
-  assert.ok(/connect-src http:\/\/127\.0\.0\.1:\*/.test(html), 'CSP must only allow loopback connections');
+  assert.ok(/connect-src 'none'/.test(html), 'CSP must allow no renderer connections (IPC bridge only)');
 });
 
 test('tray notifies alerts without dialogs and offers one-click mute', () => {
@@ -105,12 +105,33 @@ test('tray notifies alerts without dialogs and offers one-click mute', () => {
   assert.ok(main.includes('静音'), 'tray menu carries the mute toggle');
 });
 
-test('float shows an alert badge fed by SSE and hides it when muted', () => {
+test('float shows an alert badge fed by the bridge and hides it when muted', () => {
   const html = readFileSync(join(desktopDir, 'renderer', 'index.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
   const css = readFileSync(join(desktopDir, 'renderer', 'style.css'), 'utf8');
   assert.ok(html.includes('id="alert-badge"'));
-  assert.ok(js.includes("addEventListener('alert'"));
-  assert.ok(js.includes("addEventListener('mute'"));
+  assert.ok(js.includes('onServerFrame'), 'frames arrive over the preload bridge');
+  assert.ok(js.includes("event === 'alert'"));
+  assert.ok(js.includes("event === 'mute'"));
   assert.ok(css.includes('.alert-badge'));
+});
+
+test('renderers hold no network privileges: webSecurity restored, bridge only', () => {
+  const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
+  assert.ok(!/webSecurity:\s*false/.test(main), 'webSecurity:false must never come back');
+  assert.ok((main.match(/webSecurity:\s*true/g) ?? []).length >= 2, 'both windows opt into webSecurity');
+
+  const preload = readFileSync(join(desktopDir, 'preload.cjs'), 'utf8');
+  for (const channel of ['api-request', 'stream-state']) {
+    assert.ok(preload.includes(channel), `preload must expose ${channel}`);
+  }
+
+  for (const file of ['renderer.js', 'dashboard.js']) {
+    const js = readFileSync(join(desktopDir, 'renderer', file), 'utf8');
+    assert.ok(!/\bfetch\s*\(/.test(js), `${file} must not call fetch directly`);
+    assert.ok(!/new\s+EventSource/.test(js), `${file} must not open SSE directly`);
+    assert.ok(!/XMLHttpRequest/.test(js), `${file} must not use XMLHttpRequest`);
+    assert.ok(!/https?:\/\/(127\.0\.0\.1|localhost)/.test(js), `${file} must not hardcode a loopback URL`);
+    assert.ok(js.includes('window.lens.api'), `${file} must read through the bridge`);
+  }
 });

@@ -31,7 +31,7 @@ test('main window renderer escapes dynamic strings and never renders message bod
   }
   assert.ok(!/message\.content|promptPreview|firstPrompt|toolUseResult|\.thinking/.test(js), 'no message body fields');
   assert.ok(html.includes('dashboard.js'));
-  assert.ok(/connect-src http:\/\/127\.0\.0\.1:\*/.test(html), 'CSP must only allow loopback connections');
+  assert.ok(/connect-src 'none'/.test(html), 'CSP must allow no renderer connections (IPC bridge only)');
 });
 
 test('missing duration renders as 未记录 instead of a fake zero or dash', () => {
@@ -96,7 +96,7 @@ test('dashboard covers time/source/model dimensions and realtime view', () => {
   assert.ok(js.includes('/api/query'));
   assert.ok(js.includes('/api/dimensions'));
   assert.ok(js.includes('/snapshot'));
-  assert.ok(js.includes('EventSource'));
+  assert.ok(js.includes('onServerFrame'), 'live frames arrive over the preload bridge');
   for (const id of ['range', 'source', 'model']) {
     assert.ok(js.includes(id), `missing filter ${id}`);
   }
@@ -134,8 +134,9 @@ test('charts render through the locally bundled ECharts build without remote loa
   assert.ok(existsSync(vendor), 'ECharts must be vendored locally (no CDN in a private local app)');
   assert.ok(html.includes('vendor/echarts.min.js'), 'the page must load the vendored build');
   assert.ok(!/https?:\/\/cdn\.|unpkg|jsdelivr|cdnjs/.test(html), 'no CDN references allowed');
-  // CSP stays loopback-only: the chart library must not need a remote origin.
-  assert.match(html, /connect-src http:\/\/127\.0\.0\.1:\*/);
+  // CSP allows no renderer sockets at all: the chart library needs no origin,
+  // and every byte of data comes through the IPC bridge.
+  assert.match(html, /connect-src 'none'/);
   // ECharts needs inline styles at runtime; scripts must still be self-only.
   assert.match(html, /style-src 'self' 'unsafe-inline'/);
   assert.ok(!/script-src[^;]*'unsafe-inline'/.test(html), 'inline scripts must stay forbidden');
@@ -289,7 +290,7 @@ test('alerts view exposes history, thresholds, mute switch and nav badge', () =>
   assert.ok(html.includes('id="alerts-nav-badge"'));
   assert.ok(js.includes('alerts: renderAlerts'));
   assert.ok(js.includes('async function renderAlerts'));
-  assert.ok(js.includes("addEventListener('alert'"), 'SSE alert frames refresh the view');
-  assert.ok(js.includes("addEventListener('mute'"), 'SSE mute frames sync the switch');
+  assert.ok(js.includes("event === 'alert'"), 'alert frames refresh the view');
+  assert.ok(js.includes("event === 'mute'"), 'mute frames sync the switch');
   assert.ok(js.includes('/api/alerts/mute'), 'mute switch posts to the API');
 });

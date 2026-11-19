@@ -76,19 +76,21 @@ try {
   check('M6-2 window is frameless/transparent/always-on-top/focusable-for-interaction', Boolean(diag) && diag.window.alwaysOnTop === true && diag.window.transparent === true && diag.window.focusable === true && diag.window.frame === false, { window: diag?.window });
   check('M6-3 autostart defaults to off', Boolean(diag) && diag.autostart === false, { autostart: diag?.autostart });
 
-  // M6-6 (live regression guard): the renderer must actually connect to serve.
+  // M6-6 (live regression guard): the shell must actually have a live feed.
+  // Since M20 the socket lives in the main process (renderers have none), so a
+  // single /events client plus a clean preload is the positive signal.
   // This catches the preload ESM class of bugs that window-property checks miss.
   const connected = port > 0 && await waitFor(async () => {
     try {
       const h = await getJson(port, '/health');
-      return h.clients >= 1;
+      return h.clients === 1;
     } catch {
       return false;
     }
   }, 20000);
   const health = port > 0 ? await getJson(port, '/health').catch(() => null) : null;
   const noPreloadError = !/Cannot use import statement|window\.lens|getPort/.test(stderr);
-  check('M6-6 renderer connects live to serve (clients>0, no preload errors)', connected && noPreloadError, { port, clients: health?.clients, noPreloadError, stderrTail: stderr.slice(-300) });
+  check('M6-6 shell holds one live feed (main-process SSE, no preload errors)', connected && noPreloadError, { port, clients: health?.clients, noPreloadError, stderrTail: stderr.slice(-300) });
 } finally {
   if (child && child.pid) killTree(child.pid);
   if (serve && serve.pid) killTree(serve.pid);

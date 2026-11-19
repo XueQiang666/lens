@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { loadSettings, saveSettings } from './settings.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
+import { isTrustedSenderUrl, parseSseFrame, requestLoopback } from './ipc-bridge.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let settings = loadSettings();
@@ -49,9 +50,9 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      // Trusted local-only window: renderer (file://) calls the 127.0.0.1 collector.
-      // Relax same-origin here so the server can stay CORS-tight (external sites cannot read it).
-      webSecurity: false,
+      // The renderer holds no network privileges: reads, POSTs and the SSE
+      // feed all arrive over the preload bridge (desktop/ipc-bridge.mjs).
+      webSecurity: true,
     },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
@@ -97,9 +98,9 @@ function createMainWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      // Same trusted-local tradeoff as the floating window: the file:// renderer
-      // talks to the 127.0.0.1 collector while the server stays CORS-tight.
-      webSecurity: false,
+      // Same posture as the floating window: no renderer networking, all data
+      // arrives through the main-process loopback bridge.
+      webSecurity: true,
     },
   });
   mainWin.loadFile(path.join(__dirname, 'renderer', 'dashboard.html'));
@@ -165,13 +166,7 @@ function createTray() {
 
 // Alerts reach the tray over the same loopback SSE stream the windows use.
 // Notification is a balloon only — never a dialog — and mute is one click.
-function handleAlertFrame(frame) {
-  let event = 'usage';
-  let data = '';
-  for (const line of frame.split('\n')) {
-    if (line.startsWith('event: ')) event = line.slice(7).trim();
-    else if (line.startsWith('data: ')) data += line.slice(6);
-  }
+function handleAlertFrame({ event, data }) {
   if (event === 'alert') {
     try {
       const alert = JSON.parse(data);
@@ -187,6 +182,30 @@ function handleAlertFrame(frame) {
   }
 }
 
+// Renderers have no network privileges (webSecurity:true), so the single SSE
+// connection lives here and every frame is fanned out over IPC. Windows replay
+// their connection state on load via `stream-state`.
+let streamConnected = false;
+
+function broadcastToWindows(channel, payload) {
+  for (const w of [win, mainWin, settingsWin]) {
+    if (w && !w.isDestroyed()) w.webContents.send(channel, payload);
+  }
+}
+
+function setStreamState(connected) {
+  if (streamConnected === connected) return;
+  streamConnected = connected;
+  broadcastToWindows('stream-state', { connected });
+}
+
+function dispatchFrame(frame) {
+  const parsed = parseSseFrame(frame);
+  if (!parsed) return;
+  handleAlertFrame(parsed);
+  broadcastToWindows('server-frame', parsed);
+}
+
 function scheduleAlertRetry() {
   alertStream = null;
   if (!alertRetry) {
@@ -199,6 +218,7 @@ function scheduleAlertRetry() {
 
 function startAlertStream() {
   const req = http.get({ host: '127.0.0.1', port: settings.port, path: '/events', headers: { Accept: 'text/event-stream' } }, (res) => {
+    setStreamState(true);
     let buf = '';
     res.setEncoding('utf8');
     res.on('data', (chunk) => {
@@ -207,30 +227,28 @@ function startAlertStream() {
       while ((idx = buf.indexOf('\n\n')) >= 0) {
         const frame = buf.slice(0, idx);
         buf = buf.slice(idx + 2);
-        handleAlertFrame(frame);
+        dispatchFrame(frame);
       }
     });
-    res.on('end', scheduleAlertRetry);
-    res.on('error', scheduleAlertRetry);
+    res.on('end', () => {
+      setStreamState(false);
+      scheduleAlertRetry();
+    });
+    res.on('error', () => {
+      setStreamState(false);
+      scheduleAlertRetry();
+    });
   });
-  req.on('error', scheduleAlertRetry);
+  req.on('error', () => {
+    setStreamState(false);
+    scheduleAlertRetry();
+  });
   alertStream = req;
 }
 
 function alertApi(method, path, payload, onDone) {
-  const data = payload ? JSON.stringify(payload) : null;
-  const req = http.request({
-    host: '127.0.0.1', port: settings.port, path, method,
-    headers: data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {},
-  }, (res) => {
-    let body = '';
-    res.on('data', (chunk) => { body += chunk; });
-    res.on('end', () => {
-      try { onDone(JSON.parse(body)); } catch { onDone(null); }
-    });
-  });
-  req.on('error', () => onDone(null));
-  req.end(data);
+  requestLoopback({ port: settings.port, payload: { path, method, body: payload } })
+    .then((result) => onDone(result.ok ? result.json : null));
 }
 
 function toggleAlertMute() {
@@ -270,6 +288,14 @@ app.whenReady().then(() => {
 
 ipcMain.handle('get-settings', () => settings);
 ipcMain.handle('get-port', () => settings.port);
+// Renderer → main-process loopback bridge. Only our own file:// pages may call
+// it, and only whitelisted read models plus the two mutating endpoints proceed.
+ipcMain.handle('api-request', (event, payload) => {
+  const senderUrl = event.senderFrame?.url ?? event.sender?.getURL?.() ?? '';
+  if (!isTrustedSenderUrl(senderUrl)) return { ok: false, status: 0, error: 'untrusted sender' };
+  return requestLoopback({ port: settings.port, payload });
+});
+ipcMain.handle('stream-state', () => ({ connected: streamConnected }));
 ipcMain.handle('set-autostart', (_event, value) => {
   settings.autostart = Boolean(value);
   saveSettings(settings);

@@ -1,0 +1,128 @@
+// Loopback bridge between the sandboxed renderers and the local `serve`
+// process. The renderers never open sockets themselves (webSecurity stays on):
+// every read/POST goes through `ipcMain.handle('api-request')` and the single
+// main-process SSE stream is fanned out as `server-frame` IPC messages.
+//
+// Kept dependency-free and side-effect-free so the policy can be unit tested
+// without Electron.
+import http from 'node:http';
+
+export const API_METHODS = new Set(['GET', 'POST']);
+export const MAX_PATH_LENGTH = 2048;
+export const MAX_BODY_BYTES = 64 * 1024;
+
+// Only the read models the windows actually render, plus the two mutating
+// endpoints they expose (collector toggle, alert mute).
+const ALLOWED_EXACT = new Set(['/snapshot', '/health']);
+const API_PREFIX = '/api/';
+
+/**
+ * Normalise and validate a renderer request. Returns `{ path, method }` or
+ * throws a short reason; the error is surfaced to the renderer as a failed
+ * response instead of being forwarded anywhere.
+ */
+export function validateRequest(payload) {
+  if (!payload || typeof payload !== 'object') throw new Error('bad request');
+  const rawPath = payload.path;
+  const rawMethod = payload.method ?? 'GET';
+  if (typeof rawPath !== 'string') throw new Error('bad path');
+  if (typeof rawMethod !== 'string') throw new Error('bad method');
+
+  const method = rawMethod.toUpperCase();
+  if (!API_METHODS.has(method)) throw new Error('method not allowed');
+
+  if (rawPath.length === 0 || rawPath.length > MAX_PATH_LENGTH) throw new Error('bad path');
+  if (!rawPath.startsWith('/') || rawPath.startsWith('//')) throw new Error('path must be loopback-relative');
+  if (/[\\\s\u0000-\u001f]/.test(rawPath)) throw new Error('bad path');
+  if (rawPath.includes('#') || rawPath.includes('://')) throw new Error('bad path');
+  if (rawPath.includes('..')) throw new Error('path traversal');
+
+  const queryAt = rawPath.indexOf('?');
+  const pathname = queryAt >= 0 ? rawPath.slice(0, queryAt) : rawPath;
+  const allowed = ALLOWED_EXACT.has(pathname) || pathname.startsWith(API_PREFIX);
+  if (!allowed) throw new Error('path not allowed');
+  if (method === 'POST' && !pathname.startsWith(API_PREFIX)) throw new Error('read-only endpoint');
+
+  return { path: rawPath, method };
+}
+
+/**
+ * Perform one loopback request from the main process. Never rejects on
+ * transport errors: the renderer gets `{ ok:false, status:0, error }` so a
+ * stopped serve degrades to the existing "重连中" UI instead of an IPC throw.
+ */
+export function requestLoopback({ port, host = '127.0.0.1', payload, timeoutMs = 10000 }) {
+  return new Promise((resolve) => {
+    let target;
+    try {
+      target = validateRequest(payload);
+    } catch (error) {
+      resolve({ ok: false, status: 0, error: String(error.message ?? error) });
+      return;
+    }
+
+    let body;
+    if (target.method === 'POST') {
+      const source = payload?.body;
+      body = typeof source === 'string' ? source : JSON.stringify(source ?? {});
+      if (Buffer.byteLength(body) > MAX_BODY_BYTES) {
+        resolve({ ok: false, status: 0, error: 'body too large' });
+        return;
+      }
+    }
+
+    const headers = body === undefined
+      ? {}
+      : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) };
+
+    const req = http.request({ host, port, path: target.path, method: target.method, headers }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { text += chunk; });
+      res.on('end', () => {
+        let json = null;
+        try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, json });
+      });
+      res.on('error', (error) => resolve({ ok: false, status: 0, error: String(error?.message ?? error) }));
+    });
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      resolve({ ok: false, status: 0, error: 'timeout' });
+    });
+    req.on('error', (error) => resolve({ ok: false, status: 0, error: String(error?.message ?? error) }));
+    req.end(body);
+  });
+}
+
+/**
+ * Split one raw SSE frame into `{ event, data }`. Comment-only frames
+ * (heartbeat `: ping`) return null so they are neither broadcast nor parsed.
+ */
+export function parseSseFrame(raw) {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  let event = 'usage';
+  let data = '';
+  let hasData = false;
+  for (const line of raw.split('\n')) {
+    if (line.startsWith(':')) continue;
+    if (line.startsWith('event:')) event = line.slice(6).trim();
+    else if (line.startsWith('data:')) {
+      const value = line.slice(5);
+      data += value.startsWith(' ') ? value.slice(1) : value;
+      hasData = true;
+    }
+  }
+  if (!hasData) return null;
+  return { event, data };
+}
+
+/**
+ * Only our own file:// renderer pages may talk to the bridge. A remote page
+ * loaded into a window (or a devtools extension) must not inherit it.
+ */
+export function isTrustedSenderUrl(url) {
+  if (typeof url !== 'string' || !url.startsWith('file://')) return false;
+  const normalised = url.replace(/\\/g, '/');
+  return normalised.includes('/desktop/renderer/');
+}

@@ -15,4 +15,14 @@ contextBridge.exposeInMainWorld('lens', {
   setFloatIgnore: (value) => ipcRenderer.send('float-set-ignore', value),
   persistFloat: () => ipcRenderer.invoke('float-persist'),
   hideFloat: () => ipcRenderer.invoke('float-hide'),
+  // Loopback data plane: the renderer never opens a socket. `api()` resolves to
+  // { ok, status, json }; `onServerFrame()` receives the main-process SSE fan-out.
+  api: (path, options = {}) => ipcRenderer.invoke('api-request', {
+    path,
+    method: options.method ?? 'GET',
+    body: options.body ?? null,
+  }),
+  getStreamState: () => ipcRenderer.invoke('stream-state'),
+  onServerFrame: (cb) => ipcRenderer.on('server-frame', (_e, frame) => cb(frame)),
+  onStreamState: (cb) => ipcRenderer.on('stream-state', (_e, state) => cb(state)),
 });

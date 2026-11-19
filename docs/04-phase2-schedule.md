@@ -115,7 +115,7 @@
 
 ### M20 webSecurity → IPC 桥接硬化
 
-- 泳道：工程硬化；窗口 2026-12-04 → 2026-12-11（6 工作日，第 2 轨）。
+- 泳道：工程硬化；窗口 2026-12-04 → 2026-12-11（6 工作日，第 2 轨）。**2026-11-20 提前完成（0.1.40，verify:m20 十项全绿）。**
 - 快照证据：悬浮框 / 主窗 webSecurity:false 换取 file:// 连回环；serve CORS 紧闭保隐私；Electron dev 期有安全警告。
 - 范围与理由：去掉 webSecurity:false、改主进程 fetch+SSE 经 IPC 转发，是分发前最值得做的安全收敛；渲染端不再直连网络。
 - 验收标准：
@@ -123,6 +123,7 @@
   2. webSecurity 恢复 true 后全视图回归
   3. CSP 与回环绑定不变
 - 备注：回归面大（13 视图 + 悬浮框 + SSE），需整轮 CDP 验收；建议打包前完成。
+- 实际落地：桥策略独立成 `desktop/ipc-bridge.mjs`（白名单 + 可信发送者 + 传输错误归一）；SSE 收敛为主进程单连接并广播 `server-frame`/`stream-state`，`/health clients` 恒为 1；CSP 进一步收紧为 `connect-src 'none'`（比“仅回环”更强）；真窗实测 15 个视图全渲染、桥读与独立 HTTP 逐值一致、零安全警告。
 
 ### M16 定价与成本视图
 

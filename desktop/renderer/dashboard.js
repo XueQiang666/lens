@@ -3,7 +3,8 @@
 // All dynamic strings go through esc(); only numbers, model names and ids
 // are rendered — never message bodies.
 
-let base = 'http://127.0.0.1:8787';
+// Display-only: the actual data plane is the preload IPC bridge.
+let bridgeLabel = 'IPC 桥';
 const $ = (id) => document.getElementById(id);
 
 const state = {
@@ -122,10 +123,10 @@ function sourceTag(r) {
   return r.estimated_ratio > 0 ? '<span class="tag est">含估算</span>' : '<span class="tag rec">真实</span>';
 }
 
-async function api(path) {
-  const res = await fetch(`${base}${path}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+async function api(path, options) {
+  const res = await window.lens.api(path, options);
+  if (!res?.ok) throw new Error(res?.error ?? `HTTP ${res?.status}`);
+  return res.json;
 }
 
 function filterQuery(extra = {}) {
@@ -1299,12 +1300,7 @@ async function toggleCollector(sw) {
   const enabled = sw.getAttribute('aria-checked') !== 'true';
   sw.disabled = true;
   try {
-    const res = await fetch(`${base}/api/collectors`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source, enabled }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    await api('/api/collectors', { method: 'POST', body: { source, enabled } });
     await refreshView();
   } catch (err) {
     sw.disabled = false;
@@ -1490,9 +1486,9 @@ async function refreshView() {
     } else if (view === 'collectors') {
       $('filter-note').textContent = state.viewSummary;
     } else {
-      const base = `当前筛选：${rangeLabel()}${state.filters.source ? ` · ${srcLabel(state.filters.source)}` : ''}${state.filters.model ? ` · ${state.filters.model}` : ''}`;
+      const filterText = `当前筛选：${rangeLabel()}${state.filters.source ? ` · ${srcLabel(state.filters.source)}` : ''}${state.filters.model ? ` · ${state.filters.model}` : ''}`;
       // Renderers may contribute a one-line summary (counts for the active view).
-      $('filter-note').textContent = state.viewSummary ? `${base} · ${state.viewSummary}` : base;
+      $('filter-note').textContent = state.viewSummary ? `${filterText} · ${state.viewSummary}` : filterText;
     }
   } catch (err) {
     if (state.view !== view) return;
@@ -1514,57 +1510,53 @@ function readFilters() {
 }
 
 function connectStream() {
-  const es = new EventSource(`${base}/events`);
-  es.addEventListener('usage', (msg) => {
-    try {
-      const event = JSON.parse(msg.data);
-      pushStream(event);
-      if (state.view === 'live') renderStream();
-      if (state.view === 'overview') {
-        renderLiveStrip();
-        // Keep the newest 12 for the overview table.
-        state.recentFromDb = [event, ...(state.recentFromDb ?? [])].slice(0, 12);
-        renderRecentRequests();
+  // The main process owns the single loopback SSE connection and fans frames
+  // out over the preload bridge; the renderer has no network access of its own.
+  window.lens.onServerFrame(({ event, data }) => {
+    if (event === 'usage') {
+      try {
+        const item = JSON.parse(data);
+        pushStream(item);
+        if (state.view === 'live') renderStream();
+        if (state.view === 'overview') {
+          renderLiveStrip();
+          // Keep the newest 12 for the overview table.
+          state.recentFromDb = [item, ...(state.recentFromDb ?? [])].slice(0, 12);
+          renderRecentRequests();
+        }
+      } catch {
+        // ignore malformed frames
       }
-    } catch {
-      // ignore malformed frames
+    } else if (event === 'alert') {
+      try {
+        const alert = JSON.parse(data);
+        if (!alert.muted) bumpAlertsNav();
+        if (state.view === 'alerts') renderAlerts();
+      } catch {
+        // ignore malformed frames
+      }
+    } else if (event === 'mute') {
+      try {
+        state.alertsMuted = JSON.parse(data).muted === true;
+        syncAlertsMute();
+        if (state.alertsMuted) resetAlertsNav();
+      } catch {
+        // ignore malformed frames
+      }
     }
   });
-  es.addEventListener('alert', (msg) => {
-    try {
-      const alert = JSON.parse(msg.data);
-      if (!alert.muted) bumpAlertsNav();
-      if (state.view === 'alerts') renderAlerts();
-    } catch {
-      // ignore malformed frames
-    }
-  });
-  es.addEventListener('mute', (msg) => {
-    try {
-      state.alertsMuted = JSON.parse(msg.data).muted === true;
-      syncAlertsMute();
-      if (state.alertsMuted) resetAlertsNav();
-    } catch {
-      // ignore malformed frames
-    }
-  });
-  es.onopen = () => setConn(true);
-  es.onerror = () => setConn(false);
+  window.lens.onStreamState(({ connected }) => setConn(connected));
+  window.lens.getStreamState().then((s) => setConn(s?.connected === true));
 }
 
-async function resolveBase() {
-  // Electron: the preload bridge knows the configured port.
+async function resolveBridgeLabel() {
+  // Footer provenance only. The real data plane is the preload bridge; a plain
+  // browser without it renders the shell but cannot load data (by design).
   try {
     const port = await window.lens.getPort();
-    return `http://127.0.0.1:${port}`;
+    return `IPC 桥 · 127.0.0.1:${port}`;
   } catch {
-    // Plain-browser context (e.g. visual QA behind a same-origin proxy):
-    // use relative URLs when served over http(s); fall back to the default port.
-    // Note the serve is CORS-tight by design, so a non-forwarding origin (e.g.
-    // a static preview host) will render the shell but cannot load data —
-    // the real surface is the Electron window.
-    if (location.protocol === 'http:' || location.protocol === 'https:') return '';
-    return 'http://127.0.0.1:8787';
+    return 'IPC 桥不可用';
   }
 }
 
@@ -1580,7 +1572,7 @@ function startClock() {
 }
 
 async function main() {
-  base = await resolveBase();
+  bridgeLabel = await resolveBridgeLabel();
   startClock();
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1640,14 +1632,8 @@ async function main() {
     const btn = $('alerts-mute');
     btn.disabled = true;
     try {
-      const res = await fetch(`${base}/api/alerts/mute`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ muted: !state.alertsMuted }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       // The SSE mute frame syncs every window; refresh locally as a fallback.
-      const data = await res.json();
+      const data = await api('/api/alerts/mute', { method: 'POST', body: { muted: !state.alertsMuted } });
       state.alertsMuted = data.muted === true;
       syncAlertsMute();
       if (state.alertsMuted) resetAlertsNav();

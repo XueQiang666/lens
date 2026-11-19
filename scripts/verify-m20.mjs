@@ -1,0 +1,286 @@
+#!/usr/bin/env node
+// M20 acceptance: webSecurity restored, renderers hold zero network privileges.
+// Static policy checks (no renderer fetch/SSE, whitelist, CSP), then a real
+// Electron on a temp serve: bridge reads match an independent HTTP snapshot,
+// a bridge POST reaches serve, live SSE frames are fanned out over IPC, all
+// views render, and no renderer security warning or exception appears.
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import electronPath from 'electron';
+
+import { isTrustedSenderUrl, validateRequest } from '../desktop/ipc-bridge.mjs';
+
+const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
+const results = [];
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function check(name, pass, evidence) {
+  results.push({ name, pass: Boolean(pass), evidence });
+}
+function get(port, path) {
+  return new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    }).on('error', reject);
+  });
+}
+async function waitFor(predicate, timeoutMs, stepMs = 200) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await predicate()) return true;
+    await wait(stepMs);
+  }
+  return false;
+}
+function killTree(pid) {
+  if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' });
+  else process.kill(pid, 'SIGTERM');
+}
+function cli(args, env) {
+  return spawnSync(process.execPath, [CLI_PATH, ...args, '--json'], { encoding: 'utf8', env: { ...process.env, ...env } });
+}
+function nowStamp() {
+  const d = new Date();
+  const pad = (n, w = 2) => String(n).padStart(w, '0');
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+function quaLine(time, messageId) {
+  const payload = {
+    conversation_id: 'c1', conversation_request_id: `r-${messageId}`, message_id: messageId, model: 'hy4flash-free',
+    prompt_tokens: '1000', completion_tokens: '100', total_tokens: '1100', ttft_ms: '800', total_cost_ms: '4000',
+    finish_flag: 'done', finish_reason: 'stop',
+  };
+  return `[${time}] [Info] [pid=1] [ModelProvider]  [SseMonitor#m20] qua.end: ${JSON.stringify(payload)}`;
+}
+function startServe(home, dbPath) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_PATH, 'serve', '--db', dbPath, '--port', '0', '--interval', '200', '--idle-interval', '500', '--json'], { env: { ...process.env, LENS_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`serve startup timeout: ${stderr || stdout}`)); }, 20000);
+    child.stderr.on('data', (c) => { stderr += c; });
+    child.stdout.on('data', (c) => {
+      stdout += c;
+      try {
+        const hello = JSON.parse(stdout.trim());
+        if (hello?.ok && hello.port) { clearTimeout(timer); resolve({ child, port: hello.port }); }
+      } catch { /* wait for the complete banner */ }
+    });
+    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`serve exited early (${code}): ${stderr || stdout}`)); });
+  });
+}
+function cdpTargets(port) {
+  return new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path: '/json/list' }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => { try { resolve(JSON.parse(body)); } catch (error) { reject(error); } });
+    }).on('error', reject);
+  });
+}
+
+// ---- static audit (no Electron needed) -------------------------------------
+const rendererDir = join(projectRoot, 'desktop', 'renderer');
+const rendererFiles = ['renderer.js', 'dashboard.js'];
+const offenders = [];
+for (const file of rendererFiles) {
+  const js = readFileSync(join(rendererDir, file), 'utf8');
+  for (const [label, re] of [
+    ['fetch(', /\bfetch\s*\(/],
+    ['EventSource', /new\s+EventSource/],
+    ['XMLHttpRequest', /XMLHttpRequest/],
+    ['hardcoded loopback URL', /https?:\/\/(127\.0\.0\.1|localhost)/],
+  ]) {
+    if (re.test(js)) offenders.push(`${file}: ${label}`);
+  }
+}
+const csp = ['index.html', 'dashboard.html'].map((f) => readFileSync(join(rendererDir, f), 'utf8'));
+const cspNone = csp.every((html) => /connect-src 'none'/.test(html));
+check('M20-1 renderers open no sockets (no fetch/SSE/XHR, CSP connect-src none)', offenders.length === 0 && cspNone, { offenders, cspNone });
+
+const mainSrc = readFileSync(join(projectRoot, 'desktop', 'main.mjs'), 'utf8');
+const preloadSrc = readFileSync(join(projectRoot, 'desktop', 'preload.cjs'), 'utf8');
+check('M20-2 webSecurity restored on both windows, bridge exposed by preload',
+  !/webSecurity:\s*false/.test(mainSrc)
+  && (mainSrc.match(/webSecurity:\s*true/g) ?? []).length >= 2
+  && preloadSrc.includes("'api-request'") && preloadSrc.includes("'server-frame'"), {
+    webSecurityTrue: (mainSrc.match(/webSecurity:\s*true/g) ?? []).length,
+    bridgeChannels: ['api-request', 'server-frame', 'stream-state'].filter((c) => preloadSrc.includes(c)),
+  });
+
+const blocked = [];
+for (const payload of [
+  { path: 'http://127.0.0.1:8787/snapshot' },
+  { path: '/events' },
+  { path: '/api/../secret' },
+  { path: '/api/query', method: 'DELETE' },
+  { path: '/snapshot', method: 'POST' },
+]) {
+  try { validateRequest(payload); } catch { blocked.push(payload.path); }
+}
+const trustedOk = isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/dashboard.html')
+  && !isTrustedSenderUrl('https://evil.example/app.html');
+check('M20-3 bridge whitelist blocks foreign paths/methods/senders', blocked.length === 5 && trustedOk, { blocked: blocked.length, trustedOk });
+
+// ---- runtime ----------------------------------------------------------------
+const home = mkdtempSync(join(tmpdir(), 'lens-m20-'));
+const dbPath = join(home, 'lens.db');
+const logsDir = join(home, 'logs');
+const logFile = join(logsDir, '2026-11-20', 'bridge-probe__m20.log');
+mkdirSync(dirname(logFile), { recursive: true });
+writeFileSync(logFile, quaLine(nowStamp(), 'm20-seed') + '\n', 'utf8');
+const disabled = Object.fromEntries(['fixture', 'workbuddy-intl', 'zcode', 'qoder', 'qoder-desktop', 'raccoon', 'dsh', 'codex'].map((id) => [id, { enabled: false }]));
+writeFileSync(join(home, 'lens.config.json'), JSON.stringify({
+  timezone: 'Asia/Shanghai',
+  sources: { ...disabled, workbuddy: { enabled: true, logsDir } },
+}, null, 2), 'utf8');
+const env = { LENS_HOME: home };
+
+let serve = null;
+let electron = null;
+try {
+  cli(['init'], env);
+  cli(['ingest', '--source', 'workbuddy'], env);
+  serve = await startServe(home, dbPath);
+  const { port } = serve;
+  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: false, port }), 'utf8');
+
+  const httpSnapshot = JSON.parse((await get(port, '/snapshot')).body);
+  let electronOut = '';
+  let electronErr = '';
+  electron = spawn(electronPath, ['.', '--remote-debugging-port=9224'], { cwd: projectRoot, env: { ...process.env, LENS_HOME: home } });
+  electron.stdout.on('data', (c) => { electronOut += c; });
+  electron.stderr.on('data', (c) => { electronErr += c; });
+  const ready = await waitFor(() => electronOut.includes('desktop-ready'), 30000);
+  await wait(2500);
+
+  const targets = await cdpTargets(9224).catch(() => []);
+  const dash = targets.find((t) => t.type === 'page' && t.url.includes('dashboard.html'));
+  const float = targets.find((t) => t.type === 'page' && t.url.includes('index.html'));
+  check('M20-4a Electron shell boots with both bridge windows', ready && Boolean(dash) && Boolean(float), { ready, targets: targets.length, dash: Boolean(dash), float: Boolean(float) });
+
+  const openProbe = async (target) => {
+    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    let id = 0;
+    const pending = new Map();
+    const exceptions = [];
+    const warnings = [];
+    const send = (method, params = {}) => new Promise((res) => { const mid = ++id; pending.set(mid, res); ws.send(JSON.stringify({ id: mid, method, params })); });
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg.result ?? msg.error); pending.delete(msg.id); }
+      if (msg.method === 'Runtime.exceptionThrown') exceptions.push(msg.params.exceptionDetails?.exception?.description ?? 'exception');
+      if (msg.method === 'Runtime.consoleAPICalled') {
+        const text = (msg.params.args ?? []).map((a) => a.value ?? a.description ?? '').join(' ');
+        if (/security warning/i.test(text)) warnings.push(text.slice(0, 200));
+      }
+      if (msg.method === 'Log.entryAdded' && /security warning/i.test(msg.params.entry?.text ?? '')) {
+        warnings.push(msg.params.entry.text.slice(0, 200));
+      }
+    };
+    await new Promise((res) => { ws.onopen = res; });
+    await send('Runtime.enable');
+    await send('Log.enable');
+    const evaluate = async (expression) => {
+      const out = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      if (out?.exceptionDetails) exceptions.push(out.exceptionDetails.text ?? 'evaluate failed');
+      return out?.result?.value;
+    };
+    return { evaluate, exceptions, warnings, close: () => ws.close() };
+  };
+
+  const probe = await openProbe(dash);
+  try {
+    const { evaluate } = probe;
+    const heroReady = await waitFor(async () => {
+      const value = await evaluate(`document.getElementById('ov-hero-value')?.textContent ?? ''`);
+      return Boolean(value) && value !== '—';
+    }, 15000);
+    const bridgeSnap = await evaluate(`window.lens.api('/snapshot')`);
+    const bridgeTotal = bridgeSnap?.json?.today?.total?.total_tokens ?? null;
+    const httpTotal = httpSnapshot?.today?.total?.total_tokens ?? null;
+    check('M20-4b bridge read matches an independent HTTP snapshot', heroReady && bridgeSnap?.ok === true
+      && bridgeTotal !== null && bridgeTotal === httpTotal && (bridgeSnap.json.today.total.requests ?? 0) > 0, {
+      heroReady, bridgeOk: bridgeSnap?.ok, bridgeTotal, httpTotal,
+    });
+
+    // M20-5: mutating POST goes through the same bridge and reaches serve.
+    const muteOn = await evaluate(`window.lens.api('/api/alerts/mute', { method: 'POST', body: { muted: true } })`);
+    const mutedState = JSON.parse((await get(port, '/api/alerts')).body).muted;
+    const muteOff = await evaluate(`window.lens.api('/api/alerts/mute', { method: 'POST', body: { muted: false } })`);
+    const unmutedState = JSON.parse((await get(port, '/api/alerts')).body).muted;
+    check('M20-5 bridge POST reaches serve and persists', muteOn?.ok === true && mutedState === true
+      && muteOff?.ok === true && unmutedState === false, { muteOn: muteOn?.status, mutedState, muteOff: muteOff?.status, unmutedState });
+
+    // M20-6: the main-process SSE stream is fanned out to the renderer as IPC.
+    await evaluate(`window.__m20Frames = []; window.lens.onServerFrame((f) => window.__m20Frames.push(f));`);
+    appendFileSync(logFile, quaLine(nowStamp(), 'm20-live') + '\n', 'utf8');
+    const gotFrame = await waitFor(async () => {
+      const frames = await evaluate(`window.__m20Frames.map((f) => f.event)`);
+      return Array.isArray(frames) && frames.includes('usage');
+    }, 12000);
+    const frames = await evaluate(`window.__m20Frames.map((f) => f.event)`);
+    const streamState = await evaluate(`window.lens.getStreamState()`);
+    check('M20-6 live SSE frames arrive over the IPC bridge (renderer opens none)', gotFrame
+      && streamState?.connected === true, { gotFrame, frames: frames ?? [], streamState });
+
+    // Regression sweep: every nav view renders without a renderer exception.
+    const navViews = await evaluate(`[...document.querySelectorAll('.nav-item')].map((b) => b.dataset.view)`);
+    const viewReport = {};
+    const exceptionsBefore = probe.exceptions.length;
+    for (const view of navViews ?? []) {
+      await evaluate(`document.querySelector('.nav-item[data-view="${view}"]').click()`);
+      await wait(700);
+      viewReport[view] = await evaluate(`(() => {
+        const section = document.getElementById('view-${view}');
+        return section ? { text: section.innerText.trim().length, height: Math.round(section.getBoundingClientRect().height) } : null;
+      })()`);
+    }
+    const renderedViews = Object.values(viewReport).filter((v) => v && v.text > 0 && v.height > 0).length;
+    check('M20-7 all nav views render through the bridge (13-view sweep)', (navViews?.length ?? 0) >= 13
+      && renderedViews === navViews.length && probe.exceptions.length === exceptionsBefore, {
+      navViews: navViews?.length, renderedViews, report: viewReport, exceptions: probe.exceptions.slice(-3),
+    });
+  } finally {
+    probe.close();
+  }
+
+  const floatProbe = await openProbe(float);
+  try {
+    const value = await floatProbe.evaluate(`document.getElementById('th-value')?.textContent ?? ''`);
+    const status = await floatProbe.evaluate(`document.getElementById('status')?.textContent ?? ''`);
+    check('M20-8 float renders live data and no security warnings/exceptions appear', value && value !== '—'
+      && (status === '活跃' || status === '空闲')
+      && floatProbe.exceptions.length === 0 && floatProbe.warnings.length === 0
+      && !/Security Warning|webSecurity/i.test(electronErr), {
+      value, status, exceptions: floatProbe.exceptions.slice(-3), warnings: floatProbe.warnings,
+      stderrSecurity: /Security Warning|webSecurity/i.test(electronErr),
+    });
+  } finally {
+    floatProbe.close();
+  }
+
+  // M20-9: exactly one SSE client — the main process. Renderers hold none.
+  const health = JSON.parse((await get(port, '/health')).body);
+  check('M20-9 serve keeps one SSE client (main process) on loopback only', health.clients === 1 && health.ok === true, { clients: health.clients });
+} finally {
+  if (electron && electron.pid) killTree(electron.pid);
+  if (serve && serve.child?.pid) killTree(serve.child.pid);
+  await wait(400);
+  try {
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch {
+    // Windows may briefly lock SQLite WAL files; leftover temp dir is harmless.
+  }
+}
+
+const failed = results.filter((result) => !result.pass);
+process.stdout.write(`${JSON.stringify({ ok: failed.length === 0, results }, null, 2)}\n`);
+process.exit(failed.length === 0 ? 0 : 1);
