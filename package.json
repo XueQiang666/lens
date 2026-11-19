@@ -24,6 +24,7 @@
     "verify:m9": "node scripts/verify-m9.mjs",
     "verify:m10": "node scripts/verify-m10.mjs",
     "verify:m11": "node scripts/verify-m11.mjs",
+    "verify:qoder-desktop": "node scripts/verify-qoder-desktop.mjs",
     "backup": "node src/cli.mjs backup",
     "lens": "node src/cli.mjs",
     "desktop": "electron ."
