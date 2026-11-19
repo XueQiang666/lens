@@ -18,6 +18,11 @@ import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
 
+// v2 adds a per-step message ordinal to event ids: a step can carry several
+// usage-bearing assistant/messages without explicit modelRound, and the old
+// turn:step:round key collided, silently deduping away real calls.
+const PARSER_VERSION = 2;
+
 function toInt(value) {
   if (value === null || value === undefined || value === '') return null;
   const num = Number(value);
@@ -145,6 +150,8 @@ export function parseRaccoonSession(input) {
 
   const requests = [];
   const skippedNoUsage = [];
+  let stepsWithUsage = 0;
+  let requestCount = 0;
   for (const key of stepOrder) {
     const state = stepState.get(key);
     // A step that issued a request (header) or streamed chunks but never
@@ -155,12 +162,14 @@ export function parseRaccoonSession(input) {
       if (issuedRequest) skippedNoUsage.push(key);
       continue;
     }
+    stepsWithUsage += 1;
+    requestCount += state.messages.length;
     if (state.startedAt === null) continue;
     const ttftMs = state.firstChunkAt !== null && state.firstChunkAt >= state.startedAt
       ? state.firstChunkAt - state.startedAt
       : null;
     let lastEnded = state.startedAt;
-    for (const message of state.messages) {
+    state.messages.forEach((message, messageIndex) => {
       const durationMs = message.endedAt !== null && message.endedAt >= state.startedAt
         ? message.endedAt - state.startedAt
         : null;
@@ -173,6 +182,10 @@ export function parseRaccoonSession(input) {
         turn: state.turn,
         step: state.step,
         modelRound: message.modelRound,
+        // One step can carry several usage-bearing messages without explicit
+        // modelRound (real calls, not retries); the ordinal keeps their ids
+        // distinct so the store's dedup never swallows a real request.
+        messageIndex,
         model: state.model,
         provider: state.provider,
         usage: message.usage,
@@ -184,7 +197,7 @@ export function parseRaccoonSession(input) {
         finishReason: message.finishReason,
       });
       if (message.endedAt !== null) lastEnded = message.endedAt;
-    }
+    });
   }
 
   return {
@@ -192,7 +205,8 @@ export function parseRaccoonSession(input) {
     requests,
     steps: {
       total: stepOrder.length,
-      withUsage: requests.length,
+      withUsage: stepsWithUsage,
+      requests: requestCount,
       skippedNoUsage,
     },
     badLines,
@@ -214,7 +228,7 @@ export function normalizeRaccoon(request, { sessionId = null, cwd = null, origin
   // unknown). Never emit "null:..." into the unique key: fall back to the
   // file-relative identity carried on raw_ref.
   const sessionKey = sessionId ?? (relPath ? `file:${relPath}` : 'file:unknown');
-  const eventId = `${sessionKey}:${request.turn}:${request.step}:${request.modelRound ?? 0}`;
+  const eventId = `${sessionKey}:${request.turn}:${request.step}:${request.modelRound ?? 0}:${request.messageIndex ?? 0}`;
   const tsUtc = request.endedAt !== null ? new Date(request.endedAt).toISOString() : null;
 
   return {
@@ -303,6 +317,10 @@ export const raccoonAdapter = defineAdapter({
   async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
     const files = discovery.files ?? (await walkSessions(sourceConfig.sessionsDir));
     const prevFiles = cursor?.files ?? {};
+    // v2: event ids carry a per-step message ordinal (several real calls can
+    // share turn:step without modelRound); older cursors force a full rebuild
+    // so history is re-emitted under the new keys.
+    const staleParser = (cursor?.parserVersion ?? 1) < PARSER_VERSION;
     const nextFiles = {};
     const events = [];
     const rotatedFiles = [];
@@ -310,6 +328,7 @@ export const raccoonAdapter = defineAdapter({
     let badLines = 0;
     let stepsTotal = 0;
     let stepsWithUsage = 0;
+    let requestsTotal = 0;
     const skippedNoUsage = [];
 
     for (const file of files) {
@@ -319,9 +338,9 @@ export const raccoonAdapter = defineAdapter({
       // line: the remaining bytes are not a valid record boundary, so re-read
       // the whole file (duplicate events are dropped by the unique key).
       const partial = prev !== undefined && prev.size === -1;
-      const offset = rotated || partial ? 0 : (prev?.offset ?? 0);
+      const offset = rotated || partial || staleParser ? 0 : (prev?.offset ?? 0);
       if (rotated) rotatedFiles.push(file.relPath);
-      if (prev && !rotated && !partial && prev.size === file.size && prev.mtimeMs === file.mtimeMs) {
+      if (prev && !rotated && !partial && !staleParser && prev.size === file.size && prev.mtimeMs === file.mtimeMs) {
         nextFiles[file.relPath] = { ...prev };
         continue;
       }
@@ -383,6 +402,7 @@ export const raccoonAdapter = defineAdapter({
         badLines += parsed.badLines;
         stepsTotal += parsed.steps.total;
         stepsWithUsage += parsed.steps.withUsage;
+        requestsTotal += parsed.steps.requests;
         for (const key of parsed.steps.skippedNoUsage) skippedNoUsage.push(`${file.relPath}:${key}`);
         const identity = parsed.session ?? {};
         for (const request of parsed.requests) {
@@ -407,6 +427,7 @@ export const raccoonAdapter = defineAdapter({
         badLines += parsed.badLines;
         stepsTotal += parsed.steps.total;
         stepsWithUsage += parsed.steps.withUsage;
+        requestsTotal += parsed.steps.requests;
         for (const key of parsed.steps.skippedNoUsage) skippedNoUsage.push(`${file.relPath}:${key}`);
         const identity = {
           id: prev?.sessionId ?? null,
@@ -429,16 +450,20 @@ export const raccoonAdapter = defineAdapter({
       }
     }
 
+    const rebuild = files.length > 0 && (rotatedFiles.length > 0 || staleParser);
     return {
       events,
-      cursor: { files: nextFiles },
+      cursor: { files: nextFiles, parserVersion: PARSER_VERSION },
       filesScanned: files.length,
       bytesRead,
       badLines,
       rotatedFiles,
+      rebuild,
+      scannedFiles: files.map((file) => file.relPath),
       coverage: {
         steps: stepsTotal,
         stepsWithUsage,
+        requests: requestsTotal,
         skippedNoUsage,
         missingUsage: stepsTotal - stepsWithUsage,
       },

@@ -31,6 +31,8 @@ function jsonl(records) {
 }
 
 // Independent source scan: no adapter code, mirrors the documented record types.
+// Ids carry a per-step usage-message ordinal (v2): several real calls can share
+// turn:step without an explicit modelRound.
 function scanSource(sessionsDir) {
   const out = { requests: [], steps: 0, skipped: [] };
   for (const entry of fs.readdirSync(sessionsDir, { withFileTypes: true })) {
@@ -45,19 +47,28 @@ function scanSource(sessionsDir) {
       try { rec = JSON.parse(line); } catch { continue; }
       if (rec.type === 'session') { sid = rec.id; continue; }
       const d = rec.data ?? {};
+      if (!Number.isFinite(d.turn) || !Number.isFinite(d.step)) continue;
       const key = `${d.turn}:${d.step}`;
-      if (rec.type === 'step/start') { out.steps += 1; stepSeen.set(key, false); }
-      if (rec.type === 'request/header' && stepSeen.has(key)) stepSeen.set(key, true);
-      if (rec.type === 'assistant/message' && d.message?.usage && Number.isFinite(d.message.usage.prompt_tokens)) {
-        out.requests.push({
-          id: `${sid}:${d.turn}:${d.step}:${d.modelRound ?? 0}`,
-          prompt: d.message.usage.prompt_tokens,
-          completion: d.message.usage.completion_tokens,
-        });
-        if (stepSeen.has(key)) stepSeen.set(key, 'usage');
+      if (rec.type === 'step/start') { out.steps += 1; stepSeen.set(key, { issued: false, usage: 0 }); continue; }
+      const st = stepSeen.get(key);
+      if (!st) continue;
+      if (rec.type === 'request/header') st.issued = true;
+      if (rec.type === 'assistant/chunk') st.issued = true;
+      if (rec.type === 'assistant/message') {
+        const usage = d.message?.usage;
+        if (usage && Number.isFinite(usage.prompt_tokens)) {
+          out.requests.push({
+            id: `${sid}:${d.turn}:${d.step}:${d.modelRound ?? 0}:${st.usage}`,
+            prompt: usage.prompt_tokens,
+            completion: usage.completion_tokens,
+          });
+          st.usage += 1;
+        } else if (st.usage === 0) {
+          st.issued = true;
+        }
       }
     }
-    for (const [key, state] of stepSeen) if (state === true) out.skipped.push(`${entry.name}:${key}`);
+    for (const [key, st] of stepSeen) if (st.issued && st.usage === 0) out.skipped.push(`${entry.name}/session.jsonl:${key}`);
   }
   return out;
 }
@@ -110,10 +121,23 @@ try {
   const dims = dl.prepare("SELECT COUNT(DISTINCT session_id) s, COUNT(DISTINCT project_key) p, COUNT(DISTINCT model_raw) m FROM usage_event WHERE source='raccoon'").get();
   check('M9-4 session/project/model dimensions populated', dims.s >= 1 && dims.p >= 1 && dims.m >= 1, dims);
 
-  // M9-5: interrupted steps reported, not silently dropped.
-  const skipped = ingest.runs[0].coverage?.skippedNoUsage ?? [];
-  const missingUsage = ingest.runs[0].coverage?.missingUsage ?? -1;
-  check('M9-5 interrupted steps explicitly reported', Array.isArray(skipped) && missingUsage === skipped.length && ingest.runs[0].coverage.steps === ingest.runs[0].coverage.stepsWithUsage + missingUsage, { steps: ingest.runs[0].coverage?.steps, withUsage: ingest.runs[0].coverage?.stepsWithUsage, missingUsage, skippedSample: skipped.slice(0, 3) });
+  // M9-5: interrupted steps reported, not silently dropped. withUsage counts
+  // distinct steps (a step may carry several real calls); steps without usage
+  // split into interrupted (issued a request) and empty (never issued one),
+  // so skippedNoUsage is a subset of missingUsage, not necessarily equal.
+  const cov = ingest.runs[0].coverage ?? {};
+  const skipped = cov.skippedNoUsage ?? [];
+  const scanSkipped = new Set(source.skipped);
+  const inventedSkips = skipped.filter((k) => !scanSkipped.has(k));
+  const growthSkips = source.skipped.filter((k) => !skipped.includes(k));
+  check('M9-5 interrupted steps explicitly reported', Array.isArray(skipped)
+    && cov.steps === cov.stepsWithUsage + cov.missingUsage
+    && cov.requests >= cov.stepsWithUsage
+    && skipped.length <= cov.missingUsage
+    && inventedSkips.length === 0 && growthSkips.length <= 5, {
+    steps: cov.steps, withUsage: cov.stepsWithUsage, requests: cov.requests, missingUsage: cov.missingUsage,
+    skippedReported: skipped.length, skippedIndependent: source.skipped.length, inventedSkips: inventedSkips.slice(0, 3), growthSkips: growthSkips.slice(0, 3),
+  });
   dl.close();
   db.close();
 } finally {
@@ -168,7 +192,7 @@ try {
   const third = cli(['ingest', '--source', 'raccoon', '--json', '--config', configFile, '--db', playDb], playEnv);
   const pdb2 = openDatabase(playDb);
   const countAfterAppend = pdb2.prepare("SELECT COUNT(*) c FROM usage_event WHERE source='raccoon'").get().c;
-  const t2 = pdb2.prepare("SELECT input_tokens, output_tokens FROM usage_event WHERE source='raccoon' AND event_id='sess-play:2:1:2'").get();
+  const t2 = pdb2.prepare("SELECT input_tokens, output_tokens FROM usage_event WHERE source='raccoon' AND event_id='sess-play:2:1:2:0'").get();
   pdb2.close();
   check('M9-8 appended tail is ingested incrementally with correct labels', third.totals.rowsNew === 1 && countAfterAppend === 2 && t2?.input_tokens === 2000 && t2?.output_tokens === 50, { rowsNew: third.totals.rowsNew, countAfterAppend, t2 });
 
@@ -200,7 +224,7 @@ try {
   writeFileSync(tornFile, '"completion_tokens":20,"total_tokens":1020}}}}' + String.fromCharCode(10), { flag: 'a' });
   const completed = cli(['ingest', '--source', 'raccoon', '--json', '--config', configFile, '--db', playDb], playEnv);
   const tdb = openDatabase(playDb);
-  const tornRow = tdb.prepare("SELECT input_tokens, output_tokens FROM usage_event WHERE source='raccoon' AND event_id='sess-torn:1:1:1'").get();
+  const tornRow = tdb.prepare("SELECT input_tokens, output_tokens FROM usage_event WHERE source='raccoon' AND event_id='sess-torn:1:1:1:0'").get();
   tdb.close();
   check('M9-11 torn trailing line is retried and completed after the writer finishes', completed.totals.rowsNew === 1 && tornRow?.input_tokens === 1000 && tornRow?.output_tokens === 20, { partialRowsNew: partial.totals.rowsNew, completedRowsNew: completed.totals.rowsNew, tornRow });
 } finally {

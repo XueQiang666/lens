@@ -109,7 +109,7 @@ test('normalizeRaccoon maps to the lens event shape with recorded tokens and app
   });
 
   assert.equal(event.source, 'raccoon');
-  assert.equal(event.event_id, 'sess-1:1:1:1');
+  assert.equal(event.event_id, 'sess-1:1:1:1:0');
   assert.equal(event.session_id, 'sess-1');
   assert.equal(event.project_path, 'D:\\workspace\\lens');
   assert.equal(event.project_key, 'D--workspace-lens');
@@ -130,7 +130,7 @@ test('normalizeRaccoon maps to the lens event shape with recorded tokens and app
   assert.equal(event.status, 'completed');
   assert.equal(event.cache_read_tokens, null);
   assert.equal(event.reasoning_tokens, null);
-  assert.equal(event.raw_ref, 'sessions:sess-1:1:1:1');
+  assert.equal(event.raw_ref, 'sessions:sess-1:1:1:1:0');
 });
 
 test('normalizeRaccoon marks subagent sessions and keeps parent linkage in raw_ref', () => {
@@ -158,7 +158,7 @@ test('parseRaccoonSession tolerates torn JSONL lines and unknown record types', 
 test('extractSessionEvents yields one event per usage-bearing request', () => {
   const events = extractSessionEvents(sampleRecords(), { timezone: 'Asia/Shanghai' });
   assert.equal(events.length, 2);
-  assert.deepEqual(events.map((e) => e.event_id).sort(), ['sess-1:1:1:1', 'sess-1:1:3:2']);
+  assert.deepEqual(events.map((e) => e.event_id).sort(), ['sess-1:1:1:1:0', 'sess-1:1:3:2:0']);
   assert.ok(events.every((e) => e.token_quality === 'recorded' && e.timing_quality === 'approx'));
 });
 
@@ -204,7 +204,7 @@ test('raccoon adapter discovers session files and ingests incrementally by offse
 
     // The adapter protocol normalizes raw records into lens events.
     const normalized = raccoonAdapter.normalize(second.events[0], config);
-    assert.equal(normalized.event_id, 'sess-1:2:1:1');
+    assert.equal(normalized.event_id, 'sess-1:2:1:1:0');
     assert.equal(normalized.model_raw, 'sn-qwen4-max');
     assert.equal(normalized.input_tokens, 10);
 
@@ -250,12 +250,62 @@ test('a torn trailing line is retried instead of being lost to the size shortcut
     const second = await raccoonAdapter.readIncremental(first.cursor, config);
     assert.equal(second.events.length, 1, 'the completed request must be ingested, not skipped');
     const event = raccoonAdapter.normalize(second.events[0], config);
-    assert.equal(event.event_id, 'sess-torn:1:1:1');
+    assert.equal(event.event_id, 'sess-torn:1:1:1:0');
     assert.equal(event.input_tokens, 1000);
     assert.equal(event.output_tokens, 20);
 
     const third = await raccoonAdapter.readIncremental(second.cursor, config);
     assert.equal(third.events.length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('multiple usage messages without modelRound keep distinct ids and tokens', () => {
+  const t0 = 1_700_000_000_000;
+  const records = [
+    { type: 'session', version: 1, id: 'sess-multi', createdAt: t0, cwd: 'D:\\workspace\\x' },
+    { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 3 } },
+    { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 3, header: { config: { model: 'm', provider: 'p' } } } },
+    { type: 'assistant/message', seq: 3, time: t0 + 2000, data: { turn: 1, step: 3, message: { role: 'assistant', content: 'a', usage: { prompt_tokens: 13274, completion_tokens: 606, total_tokens: 13880 } } } },
+    { type: 'assistant/message', seq: 4, time: t0 + 3000, data: { turn: 1, step: 3, message: { role: 'assistant', content: 'b', usage: { prompt_tokens: 20032, completion_tokens: 4145, total_tokens: 24177 } }, contextUsage: {} } },
+    { type: 'step/end', seq: 5, time: t0 + 3200, data: { turn: 1, step: 3 } },
+  ];
+  const events = extractSessionEvents(records);
+  assert.equal(events.length, 2, 'the second real call must not be deduped away');
+  assert.deepEqual(events.map((e) => e.event_id), ['sess-multi:1:3:0:0', 'sess-multi:1:3:0:1']);
+  assert.equal(events[0].input_tokens, 13274);
+  assert.equal(events[0].output_tokens, 606);
+  assert.equal(events[1].input_tokens, 20032);
+  assert.equal(events[1].output_tokens, 4145);
+  const parsed = parseRaccoonSession(records);
+  assert.equal(parsed.steps.total, 1);
+  assert.equal(parsed.steps.withUsage, 1, 'withUsage counts distinct steps, not messages');
+  assert.equal(parsed.steps.requests, 2);
+});
+
+test('raccoon parser version bump triggers a full rebuild rescan', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const fileDir = join(sessionsDir, 'hash1');
+    mkdirSync(fileDir, { recursive: true });
+    writeFileSync(join(fileDir, 'session.jsonl'), jsonl(sampleRecords()), 'utf8');
+    const { raccoonAdapter } = await import('../src/adapters/raccoon.mjs');
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const discovery = await raccoonAdapter.discover(config);
+    const first = await raccoonAdapter.readIncremental({}, config, discovery);
+    assert.equal(first.cursor.parserVersion, 2);
+    assert.equal(first.rebuild, true, 'cold start under a new parser version rebuilds');
+    const second = await raccoonAdapter.readIncremental(first.cursor, config, discovery);
+    assert.equal(second.rebuild, false);
+    assert.equal(second.events.length, 0);
+    const stale = { files: first.cursor.files };
+    const third = await raccoonAdapter.readIncremental(stale, config, discovery);
+    assert.equal(third.rebuild, true, 'pre-version cursor forces a full rescan');
+    assert.ok(third.events.length >= 2);
+    assert.deepEqual(third.scannedFiles, ['hash1/session.jsonl']);
+    assert.equal(third.cursor.parserVersion, 2);
   } finally {
     cleanup();
   }
