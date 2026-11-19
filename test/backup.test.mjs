@@ -137,6 +137,27 @@ test('listBackups reports name, size and time in newest-first order', () => {
   }
 });
 
+test('listBackups orders same-second twins by sequence, not bytewise name', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const backupsDir = join(dir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    // '-2.db' < '.db' bytewise ('-' > '.'), so plain name sort would report
+    // the older base snapshot as newer than its same-second twin.
+    writeFileSync(join(backupsDir, 'lens-2026-11-20-054613.db'), 'a', 'utf8');
+    writeFileSync(join(backupsDir, 'lens-2026-11-20-054613-2.db'), 'ab', 'utf8');
+    writeFileSync(join(backupsDir, 'lens-2026-11-20-054612.db'), 'abc', 'utf8');
+    const items = listBackups({ backupsDir });
+    assert.deepEqual(items.map((i) => i.name), [
+      'lens-2026-11-20-054613-2.db',
+      'lens-2026-11-20-054613.db',
+      'lens-2026-11-20-054612.db',
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
 test('cli backup writes a snapshot, applies retention and reports JSON', () => {
   const { dbPath, env, cleanup } = makeTempHome();
   try {

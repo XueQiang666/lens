@@ -72,9 +72,24 @@ try {
   const twinFiles = readdirSync(join(home, 'twins'));
   check('M10-4 same-second backups create distinct files', twins[0].path !== twins[1].path && twinFiles.length === 2 && twinFiles.every((n) => /^lens-\d{4}-\d{2}-\d{2}-\d{6}(-\d+)?\.db$/.test(n)), { paths: twins.map((t) => t.path), twinFiles });
 
-  // M10-5: list reports every snapshot newest-first.
+  // M10-5: list reports every snapshot newest-first, by (timestamp, seq)
+  // lexicographic order. Same-second twins carry a -N suffix; plain string
+  // order is the trap the implementation avoids ('-2.db' < '.db' bytewise).
+  // The two backups may land in the same second or adjacent ones, so the
+  // check must hold for both, not only for twins.
   const listed = json(cli(['backup', '--list', '--json', '--db', dbPath, '--dir', join(home, 'twins')], env));
-  check('M10-5 --list reports snapshots newest-first', listed.backups.length === 2 && listed.backups[0].name > listed.backups[1].name && listed.backups.every((b) => b.bytes > 0), { backups: listed.backups.map((b) => b.name) });
+  const parseName = (name) => {
+    const m = name.match(/^lens-(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.db$/);
+    return { stamp: m?.[1] ?? '', seq: Number(m?.[2] ?? 0) };
+  };
+  const newerFirst = (a, b) => {
+    const pa = parseName(a);
+    const pb = parseName(b);
+    return pa.stamp > pb.stamp || (pa.stamp === pb.stamp && pa.seq > pb.seq);
+  };
+  check('M10-5 --list reports snapshots newest-first', listed.backups.length === 2
+    && newerFirst(listed.backups[0].name, listed.backups[1].name)
+    && listed.backups.every((b) => b.bytes > 0), { backups: listed.backups.map((b) => b.name) });
 
   // M10-6: the WAL trap. Keep a writer open with uncheckpointed commits, then
   // prove a naive file copy loses them while the snapshot does not.

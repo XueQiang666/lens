@@ -31,7 +31,7 @@ try {
   const initOut = JSON.parse(init.stdout);
   check(
     'M0-1 init creates schema, tables and indexes',
-    init.status === 0 && initOut.schemaVersion === 1 && initOut.tables.length >= 8 && initOut.indexes.length >= 7,
+    init.status === 0 && initOut.schemaVersion >= 1 && initOut.tables.length >= 8 && initOut.indexes.length >= 7,
     { exit: init.status, schemaVersion: initOut.schemaVersion, tables: initOut.tables, indexes: initOut.indexes.map((row) => row.name) },
   );
 

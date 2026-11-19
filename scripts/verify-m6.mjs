@@ -73,7 +73,7 @@ try {
     diag = null;
   }
   check('M6-1 Electron shell starts without crashing', ready && Boolean(diag) && child.exitCode === null, { ready, exitCode: child.exitCode, stderrTail: stderr.slice(-300) });
-  check('M6-2 window is frameless/transparent/always-on-top/non-focusable', Boolean(diag) && diag.window.alwaysOnTop === true && diag.window.transparent === true && diag.window.focusable === false && diag.window.frame === false, { window: diag?.window });
+  check('M6-2 window is frameless/transparent/always-on-top/focusable-for-interaction', Boolean(diag) && diag.window.alwaysOnTop === true && diag.window.transparent === true && diag.window.focusable === true && diag.window.frame === false, { window: diag?.window });
   check('M6-3 autostart defaults to off', Boolean(diag) && diag.autostart === false, { autostart: diag?.autostart });
 
   // M6-6 (live regression guard): the renderer must actually connect to serve.
