@@ -45,6 +45,7 @@
           <button class="nav-item" data-view="session"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 8a6 6 0 0 1-8.7 5.3L2 14l.8-3.2A6 6 0 1 1 14 8z"/></svg><span>会话</span></button>
           <button class="nav-item" data-view="composition"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M8 1.8V8l4.4 4.4"/></svg><span>构成</span></button>
           <button class="nav-item" data-view="latency"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1.6 8.6h3l1.8-4.4 2.6 7.6 1.7-3.2h3.7"/></svg><span>时延</span></button>
+          <button class="nav-item" data-view="status"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4l6 10.4H2z"/><path d="M8 6.6v2.8M8 11.6v.2"/></svg><span>状态</span></button>
           <button class="nav-item" data-view="caliber"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.6l5.4 2v4.2c0 3.4-2.2 5.6-5.4 6.6-3.2-1-5.4-3.2-5.4-6.6V3.6z"/><path d="M5.6 7.8l1.7 1.7 3.1-3.1"/></svg><span>口径</span></button>
           <button class="nav-item" data-view="collectors"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="3.8" rx="5.2" ry="2"/><path d="M2.8 3.8v8.4c0 1.1 2.33 2 5.2 2s5.2-.9 5.2-2V3.8"/><path d="M2.8 8c0 1.1 2.33 2 5.2 2s5.2-.9 5.2-2"/></svg><span>采集器</span></button>
           <button class="nav-item" data-view="live"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/><path d="M4.9 11.1a4.4 4.4 0 0 1 0-6.2M11.1 4.9a4.4 4.4 0 0 1 0 6.2M2.7 13.3a7.5 7.5 0 0 1 0-10.6M13.3 2.7a7.5 7.5 0 0 1 0 10.6"/></svg><span>实时</span></button>
@@ -271,6 +272,23 @@
             <div class="panel-title">首字 / 速率 / 时长（均值与 P50/P90）</div>
             <div id="latency-table" class="table-wrap"></div>
             <div class="caliber-note">分位数为 nearest-rank 口径；缓存命中率 = sum(cache_read) / sum(input)；Qoder 时序为近似。</div>
+          </div>
+        </section>
+        <section id="view-status" class="view hidden">
+          <div class="panel">
+            <div class="panel-title">状态 × 编辑器矩阵 <span class="panel-sub">点击单元格下钻到请求 · 非完成状态置顶</span></div>
+            <div id="status-summary" class="drill-summary"></div>
+            <div id="status-matrix" class="table-wrap"></div>
+            <div class="caliber-note">“截断”列统计 stop_reason = max_tokens 的请求（输出触顶被截，可能发生在 completed 内）；unknown 表示源未记录状态，计入非完成。</div>
+          </div>
+          <div class="panel">
+            <div class="panel-title">状态语义 <span class="panel-sub">中文注释</span></div>
+            <div id="status-semantics" class="table-wrap"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-title">max_tokens 截断 <span class="panel-sub">点击行下钻</span></div>
+            <div id="status-truncated" class="table-wrap"></div>
+            <div class="caliber-note">截断请求的输出 token 触达上限被截停；单独标记以免淹没在完成请求里。</div>
           </div>
         </section>
         <section id="view-caliber" class="view hidden">

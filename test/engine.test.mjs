@@ -362,3 +362,73 @@ test('project report normalizes per-source key styles so one repo is one row', (
     cleanup();
   }
 });
+
+const STATUS_SEED = [
+  { source: 'zcode', event_id: 's-c1', session_id: 's1', project_key: 'p1', ts_utc: '2026-11-18T02:00:00.000Z', model_raw: 'glm-4.6', model_display: 'GLM-4.6', input_tokens: 100, output_tokens: 10, token_quality: 'recorded', timing_quality: 'exact', status: 'completed', stop_reason: 'end_turn' },
+  { source: 'zcode', event_id: 's-c2', session_id: 's1', project_key: 'p1', ts_utc: '2026-11-18T02:01:00.000Z', model_raw: 'glm-4.6', model_display: 'GLM-4.6', input_tokens: 100, output_tokens: 10, token_quality: 'recorded', timing_quality: 'exact', status: 'completed', stop_reason: 'end_turn' },
+  { source: 'zcode', event_id: 's-x1', session_id: 's1', project_key: 'p1', ts_utc: '2026-11-18T02:02:00.000Z', model_raw: 'glm-4.6', model_display: 'GLM-4.6', input_tokens: 100, output_tokens: 0, token_quality: 'recorded', timing_quality: 'exact', status: 'cancelled', stop_reason: null },
+  { source: 'zcode', event_id: 's-e1', session_id: 's1', project_key: 'p1', ts_utc: '2026-11-18T02:03:00.000Z', model_raw: 'glm-4.6', model_display: 'GLM-4.6', input_tokens: 100, output_tokens: 0, token_quality: 'recorded', timing_quality: 'exact', status: 'error', stop_reason: null },
+  { source: 'workbuddy', event_id: 's-w1', session_id: 's2', project_key: 'p1', ts_utc: '2026-11-18T03:00:00.000Z', model_raw: 'hy4flash', model_display: 'HY4 Flash', input_tokens: 200, output_tokens: 20, token_quality: 'recorded', timing_quality: 'exact', status: 'completed', stop_reason: 'end_turn' },
+  { source: 'workbuddy', event_id: 's-i1', session_id: 's2', project_key: 'p1', ts_utc: '2026-11-18T03:01:00.000Z', model_raw: 'hy4flash', model_display: 'HY4 Flash', input_tokens: 200, output_tokens: 5, token_quality: 'recorded', timing_quality: 'exact', status: 'interrupt', stop_reason: null },
+  { source: 'workbuddy', event_id: 's-m1', session_id: 's2', project_key: 'p1', ts_utc: '2026-11-18T03:02:00.000Z', model_raw: 'hy4flash', model_display: 'HY4 Flash', input_tokens: 200, output_tokens: 5, token_quality: 'recorded', timing_quality: 'exact', status: 'manualStop', stop_reason: null },
+  { source: 'qoder', event_id: 's-q1', session_id: 's3', project_key: 'p2', ts_utc: '2026-11-18T04:00:00.000Z', model_raw: 'auto-x', model_display: 'Auto X', input_tokens: 300, output_tokens: 30, token_quality: 'estimated', timing_quality: 'approx', status: 'completed', stop_reason: 'end_turn' },
+  { source: 'qoder', event_id: 's-q2', session_id: 's3', project_key: 'p2', ts_utc: '2026-11-18T04:01:00.000Z', model_raw: 'auto-x', model_display: 'Auto X', input_tokens: 300, output_tokens: 300, token_quality: 'estimated', timing_quality: 'approx', status: 'completed', stop_reason: 'max_tokens' },
+];
+
+test('engine status report builds a status x source matrix with semantics and truncation', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = seedDb(dbPath, STATUS_SEED);
+  try {
+    const report = buildReport(db, { kind: 'status', flags: {}, config: { timezone: TZ } });
+    assert.equal(report.kind, 'status');
+    assert.deepEqual(report.sources, ['zcode', 'workbuddy', 'qoder'], 'columns ordered by request volume');
+    const byStatus = Object.fromEntries(report.rows.map((r) => [r.status, r]));
+    assert.equal(byStatus.completed.total, 5);
+    assert.deepEqual(byStatus.completed.bySource, { zcode: 2, workbuddy: 1, qoder: 2 });
+    assert.equal(byStatus.completed.truncated, 1, 'max_tokens inside completed is counted as truncation');
+    assert.equal(byStatus.cancelled.total, 1);
+    assert.deepEqual(byStatus.cancelled.bySource, { zcode: 1 });
+    assert.equal(byStatus.error.total, 1);
+    assert.equal(byStatus.interrupt.total, 1);
+    assert.equal(byStatus.manualStop.total, 1);
+    for (const row of report.rows) {
+      assert.equal(typeof row.semantics, 'string');
+      assert.ok(row.semantics.length > 0, `${row.status} needs a Chinese semantic note`);
+    }
+    assert.notEqual(byStatus.interrupt.semantics, byStatus.cancelled.semantics);
+    assert.notEqual(byStatus.cancelled.semantics, byStatus.manualStop.semantics);
+    const order = report.rows.map((r) => r.status);
+    assert.equal(order[order.length - 1], 'completed', 'operational signals first, completed last');
+    assert.deepEqual(order.slice(0, 4).sort(), ['cancelled', 'error', 'interrupt', 'manualStop']);
+    assert.deepEqual(report.truncatedBySource, [{ source: 'qoder', requests: 1 }]);
+    assert.equal(report.summary.totalRequests, 9);
+    assert.equal(report.summary.nonCompleted, 4);
+    assert.equal(report.summary.truncated, 1);
+    assert.equal(report.summary.crossSourceTokenSum, null);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('engine status report honors filters and stop-reason drill-down', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = seedDb(dbPath, STATUS_SEED);
+  try {
+    const zcode = buildReport(db, { kind: 'status', flags: { source: 'zcode' }, config: { timezone: TZ } });
+    assert.deepEqual(zcode.sources, ['zcode']);
+    assert.equal(zcode.summary.totalRequests, 4);
+    assert.equal(zcode.summary.nonCompleted, 2);
+    const errorsOnly = buildReport(db, { kind: 'status', flags: { status: 'error' }, config: { timezone: TZ } });
+    assert.deepEqual(errorsOnly.rows.map((r) => r.status), ['error']);
+    const truncated = buildQuery(db, { flags: { 'stop-reason': 'max_tokens', rows: '1' }, config: { timezone: TZ } });
+    assert.equal(truncated.aggregate.requests, 1);
+    assert.equal(truncated.rows[0].event_id, 's-q2');
+    const interrupted = buildQuery(db, { flags: { status: 'interrupt', source: 'workbuddy', rows: '1' }, config: { timezone: TZ } });
+    assert.equal(interrupted.aggregate.requests, 1);
+    assert.equal(interrupted.rows[0].event_id, 's-i1');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});

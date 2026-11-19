@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.36 — 2026-11-20
+
+M14 状态与中断视图：status × source 矩阵 + 中文语义注释 + max_tokens 截断单独标记，单元格下钻到请求。
+
+- **status 报表种类**：引擎新增 kind=status——状态行 × 编辑器列矩阵，非完成状态置顶（失败/中断第一眼可见），completed 垫底；NULL 状态归一为 unknown（源未记录）并诚实计入非完成。每行带中文语义注释（STATUS_SEMANTICS 词表：interrupt＝生成中途被打断、cancelled＝请求被取消含用户主动取消属浪费性消耗、manualStop＝用户手动停止整个任务，语义均锚定适配器实际记录的字段）；summary 给总请求 / 非完成数与占比 / 截断数。
+- **max_tokens 截断单独标记**：截断计数随矩阵行展示（截断可能发生在 completed 内，不单独标会淹没在完成请求里），truncatedBySource 单列面板；下钻表新增“停止原因”列，max_tokens 行挂“截断”标记。新增 stop-reason 过滤器（CLI --stop-reason / API ?stop-reason=），截断面板行点击即下钻到该源全部截断请求。
+- **界面**：主界面新增“状态”视图——摘要条（请求 / 非完成 / 截断）、可点击矩阵（单元格→status×source 下钻、状态列→整状态下钻）、状态语义表、截断面板；下钻表补停止原因列。全部动态字符串过 esc()，插值审计通过。
+- **CLI**：report status --json 直出矩阵；--format md 展平 bySource 为逐源列并保留语义列（不再泄漏 [object Object]）；帮助文本登记新种类。
+- **测试**：152 项单测全绿——新增矩阵计数/语义/排序/截断、过滤器与 stop-reason 下钻、CLI json+md、API 契约、视图审计五组断言。
+- **验收**：新增 verify:m14 八项证据（独立只读 SQL 复算，不信任引擎输出）——逐单元格一致、语义互异且有据、summary 三计数一致、截断逐源一致、非完成单元格下钻数精确、stop-reason 下钻 id 集精确、md 展平、重跑确定性与 7d 窗口一致。CDP 真窗两轮实测：近 7 天矩阵 5 行 16 可点单元格 + 语义表 + interrupt 下钻 3 条；全量范围 60,050 请求 / 非完成 37 / 截断 1，截断面板下钻“max_tokens截断”标记命中，带源单元格下钻单源精确，两窗零未捕获异常。verify:m7 / m8 回归全绿。
+
 ## 0.1.35 — 2026-11-20
 
 M15 空闲 CPU/性能仪器化：serve 新增只读 /api/perf 采样端点，空闲/活跃两态 CPU+RSS 实测入验收，M5“空闲 <1%”承诺首次仪器化证实。

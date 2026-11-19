@@ -147,3 +147,34 @@ test('api report rejects unknown kind with 400 and keeps existing endpoints inta
     assert.equal(missing.status, 404);
   });
 });
+test('api status report and status/stop-reason drill-down share the engine contract', async () => {
+  const events = [
+    ...SEED,
+    { source: 'workbuddy', event_id: 'i1', session_id: 's4', project_key: 'p1', ts_utc: '2026-11-18T05:00:00.000Z', model_raw: 'hy4flash', model_display: 'HY4 Flash', input_tokens: 100, output_tokens: 5, token_quality: 'recorded', timing_quality: 'exact', status: 'interrupt' },
+    { source: 'qoder', event_id: 't1', session_id: 's2', project_key: 'p2', ts_utc: '2026-11-18T05:01:00.000Z', model_raw: 'auto-x', model_display: 'Auto X', input_tokens: 300, output_tokens: 300, token_quality: 'estimated', timing_quality: 'approx', status: 'completed', stop_reason: 'max_tokens' },
+  ];
+  await withServer(events, async (port) => {
+    const res = await get(port, '/api/report?kind=status');
+    assert.equal(res.status, 200);
+    const data = JSON.parse(res.body);
+    assert.equal(data.kind, 'status');
+    assert.equal(data.summary.totalRequests, 5);
+    // SEED rows carry no status: NULL groups as unknown and counts as
+    // non-completed (honest: not confirmed completed), alongside interrupt.
+    assert.equal(data.summary.nonCompleted, 4);
+    assert.equal(data.summary.truncated, 1);
+    const unknown = data.rows.find((r) => r.status === 'unknown');
+    assert.equal(unknown.total, 3);
+    assert.equal(unknown.semantics, '源未记录状态');
+    const interrupt = data.rows.find((r) => r.status === 'interrupt');
+    assert.ok(interrupt.semantics.length > 0);
+    assert.deepEqual(interrupt.bySource, { workbuddy: 1 });
+
+    const drill = JSON.parse((await get(port, '/api/query?status=interrupt&source=workbuddy&rows=1')).body);
+    assert.equal(drill.aggregate.requests, 1);
+    assert.equal(drill.rows[0].event_id, 'i1');
+    const truncated = JSON.parse((await get(port, '/api/query?stop-reason=max_tokens&rows=1')).body);
+    assert.equal(truncated.aggregate.requests, 1);
+    assert.equal(truncated.rows[0].event_id, 't1');
+  });
+});

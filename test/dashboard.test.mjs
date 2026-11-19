@@ -261,3 +261,19 @@ test('source labels cover both qoder builds and mark them estimated', () => {
   const floating = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
   assert.ok(floating.includes("['qoder', 'qoder-desktop'].includes(r.source)"), 'floating est tag covers both');
 });
+
+test('status view exposes the matrix, Chinese semantics, truncation panel and request drill-down', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  assert.ok(html.includes('data-view="status"'), 'nav entry for the status view');
+  assert.ok(html.includes('id="view-status"'));
+  assert.ok(html.includes('id="status-matrix"'));
+  assert.ok(html.includes('id="status-semantics"'));
+  assert.ok(html.includes('id="status-truncated"'));
+  assert.ok(js.includes('status: renderStatus'));
+  assert.ok(js.includes('async function renderStatus'));
+  assert.ok(/openDrill\(\{ status/.test(js) || /openDrill\(extra/.test(js), 'matrix cells drill down by status');
+  assert.ok(js.includes("'stop-reason'"), 'truncation drill uses the stop-reason filter');
+  assert.ok(/截断/.test(js), 'truncated requests carry a visible marker');
+  assert.ok(js.includes("title: '停止原因'"), 'drill table shows stop_reason');
+});

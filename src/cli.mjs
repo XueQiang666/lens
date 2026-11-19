@@ -262,6 +262,15 @@ function mdTable(rows, columns) {
 
 function outputReport(data, flags) {
   if (flagString(flags, 'format') === 'md') {
+    if (data.kind === 'status') {
+      const columns = ['status', 'semantics', 'total', 'truncated', ...(data.sources ?? [])];
+      const rows = (data.rows ?? []).map((row) => ({
+        ...row,
+        ...Object.fromEntries((data.sources ?? []).map((source) => [source, row.bySource?.[source] ?? 0])),
+      }));
+      process.stdout.write(`# report ${data.kind}\n\n${mdTable(rows, columns)}`);
+      return;
+    }
     const rows = data.rows ?? data.perSource ?? [];
     const columns = rows.length ? Object.keys(rows[0]) : [];
     process.stdout.write(`# report ${data.kind}\n\n${mdTable(rows, columns)}`);
@@ -377,7 +386,7 @@ Commands:
   init                         create or migrate the local database
   ingest [--source id]         run enabled adapters and write events
   query [filters]              aggregate usage events
-  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency)
+  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status)
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention

@@ -768,6 +768,51 @@ async function renderLatency() {
   ], data.rows);
 }
 
+async function renderStatus() {
+  const data = await api(`/api/report?kind=status&${filterQuery()}`);
+  const s = data.summary;
+  $('status-summary').textContent = `${rangeLabel()} · ${fmtInt(s.totalRequests)} 次请求 · 非完成 ${fmtInt(s.nonCompleted)}（${pct(s.nonCompletedRatio)}）· max_tokens 截断 ${fmtInt(s.truncated)}`;
+  const sources = data.sources ?? [];
+  let html = '<table><thead><tr><th>状态</th>';
+  for (const source of sources) html += `<th>${esc(srcLabel(source))}</th>`;
+  html += '<th>合计</th><th>截断</th></tr></thead><tbody>';
+  for (const row of data.rows ?? []) {
+    const abnormal = row.status !== 'completed' && row.status !== 'unknown';
+    const truncCell = row.truncated ? fmtInt(row.truncated) : '—';
+    html += `<tr><td class="mcell clickable" data-status="${esc(row.status)}">${esc(row.status)}${abnormal ? '<span class="tag bad">异常</span>' : ''}</td>`;
+    for (const source of sources) {
+      const n = row.bySource?.[source] ?? 0;
+      html += n > 0
+        ? `<td class="mcell clickable" data-status="${esc(row.status)}" data-source="${esc(source)}">${fmtInt(n)}</td>`
+        : '<td class="mzero">0</td>';
+    }
+    html += `<td>${fmtInt(row.total)}</td><td>${truncCell}</td></tr>`;
+  }
+  html += '</tbody></table>';
+  const host = $('status-matrix');
+  host.innerHTML = html;
+  host.querySelectorAll('td.mcell').forEach((td) => {
+    td.addEventListener('click', () => {
+      const extra = { status: td.dataset.status };
+      if (td.dataset.source) extra.source = td.dataset.source;
+      const label = td.dataset.source ? `${esc(srcLabel(td.dataset.source))} · ` : '';
+      openDrill(extra, `${label}${esc(td.dataset.status)} 请求`);
+    });
+  });
+  table($('status-semantics'), [
+    { title: '状态', render: (r) => esc(r.status) },
+    { title: '语义', render: (r) => esc(r.semantics) },
+    { title: '请求数', render: (r) => fmtInt(r.total) },
+  ], data.rows ?? []);
+  table($('status-truncated'), [
+    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
+    { title: '截断请求', render: (r) => fmtInt(r.requests) },
+  ], data.truncatedBySource ?? [], {
+    onRowClick: (r) => openDrill({ 'stop-reason': 'max_tokens', source: r.source }, `${esc(srcLabel(r.source))} · max_tokens 截断请求`),
+    emptyText: '当前筛选下没有 max_tokens 截断',
+  });
+}
+
 // ---------- rhythm / agent / composition / caliber views ----------
 
 const DOW_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -1292,6 +1337,7 @@ async function openDrill(extra, title, from = null) {
     { title: '速率 t/s', render: (r) => fmtTps(r.output_tps) },
     { title: '积分', render: (r) => r.credits ? fmtInt(r.credits) : '—' },
     { title: '状态', render: (r) => esc(r.status || '—') },
+    { title: '停止原因', render: (r) => `${esc(r.stop_reason || '—')}${r.stop_reason === 'max_tokens' ? '<span class="tag bad">截断</span>' : ''}` },
   ], data.rows ?? [], { emptyText: '该筛选条件下没有请求' });
 }
 
@@ -1341,6 +1387,7 @@ const RENDERERS = {
   session: renderSession,
   composition: renderComposition,
   latency: renderLatency,
+  status: renderStatus,
   caliber: renderCaliber,
   collectors: renderCollectors,
   live: renderLive,
