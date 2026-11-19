@@ -1,7 +1,7 @@
 import { fixtureAdapter } from './fixture.mjs';
 import { workbuddyAdapter, workbuddyIntlAdapter } from './workbuddy.mjs';
 import { zcodeAdapter } from './zcode.mjs';
-import { qoderAdapter } from './qoder.mjs';
+import { qoderAdapter, qoderDesktopAdapter } from './qoder.mjs';
 import { raccoonAdapter } from './raccoon.mjs';
 import { dshAdapter } from './dsh.mjs';
 
@@ -40,5 +40,6 @@ registerAdapter(workbuddyAdapter);
 registerAdapter(workbuddyIntlAdapter);
 registerAdapter(zcodeAdapter);
 registerAdapter(qoderAdapter);
+registerAdapter(qoderDesktopAdapter);
 registerAdapter(raccoonAdapter);
 registerAdapter(dshAdapter);

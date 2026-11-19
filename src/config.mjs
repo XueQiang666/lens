@@ -32,6 +32,7 @@ export function defaultConfig() {
       'workbuddy-intl': { enabled: true, logsDir: expand('~/.workbuddy-ai/logs') },
       zcode: { enabled: true, dbPath: expand('~/.zcode/cli/db/db.sqlite') },
       qoder: { enabled: true, projectsDir: expand('~/.qoder-cn/projects') },
+      'qoder-desktop': { enabled: true, projectsDir: expand('~/.qoder/projects') },
       raccoon: { enabled: true, sessionsDir: expand('~/.office-raccoon/agent/sessions') },
       dsh: { enabled: true, sessionsDir: expand('~/.dsh/sessions') },
       codex: {

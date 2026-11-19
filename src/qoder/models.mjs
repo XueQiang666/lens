@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const APP_ID = 'com.qodercn.app.stable';
+const APP_IDS = ['com.qodercn.app.stable', 'com.qoder.app.stable'];
 
 const STATIC_FALLBACK = new Map([
   ['dfmodel', 'DeepSeek-V4-Flash'],
@@ -26,15 +26,18 @@ let labelCache = null;
 
 function candidateFiles() {
   const files = [];
-  if (process.platform === 'win32' && process.env.APPDATA) {
-    files.push(path.join(process.env.APPDATA, APP_ID, 'dynamic-text', 'qoder.v1.json'));
-  } else if (process.platform === 'darwin') {
-    files.push(path.join(os.homedir(), 'Library', 'Application Support', APP_ID, 'dynamic-text', 'qoder.v1.json'));
-  } else {
-    files.push(path.join(os.homedir(), '.config', APP_ID, 'dynamic-text', 'qoder.v1.json'));
+  for (const appId of APP_IDS) {
+    if (process.platform === 'win32' && process.env.APPDATA) {
+      files.push(path.join(process.env.APPDATA, appId, 'dynamic-text', 'qoder.v1.json'));
+    } else if (process.platform === 'darwin') {
+      files.push(path.join(os.homedir(), 'Library', 'Application Support', appId, 'dynamic-text', 'qoder.v1.json'));
+    } else {
+      files.push(path.join(os.homedir(), '.config', appId, 'dynamic-text', 'qoder.v1.json'));
+    }
   }
   const qoderHome = process.env.QODER_HOME || path.join(os.homedir(), '.qoder-cn');
   files.push(path.join(qoderHome, '.auth', 'dynamic-texts.json'));
+  files.push(path.join(os.homedir(), '.qoder', '.auth', 'dynamic-texts.json'));
   return files;
 }
 

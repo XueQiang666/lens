@@ -7,6 +7,9 @@ import { estimateTokens } from '../src/qoder/estimate.mjs';
 import { parseSessionChunk, initialFileState } from '../src/qoder/parse.mjs';
 import { recomputeCalibration, calibratedEstimate } from '../src/qoder/calibration.mjs';
 import { normalizeQoder, qoderAdapter, qoderDesktopAdapter } from '../src/adapters/qoder.mjs';
+import { defaultConfig } from '../src/config.mjs';
+import { listAdapters, resolveAdapters } from '../src/adapters/index.mjs';
+import { resolveModelName } from '../src/qoder/models.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { makeTempHome, runCli } from './helpers.mjs';
@@ -347,4 +350,19 @@ test('ingest skips unavailable source, preserving history and cursor', () => {
   } finally {
     cleanup();
   }
+});
+
+test('qoder-desktop is configured, registered and resolvable', () => {
+  const cfg = defaultConfig();
+  assert.equal(cfg.sources['qoder-desktop'].enabled, true);
+  assert.match(cfg.sources['qoder-desktop'].projectsDir, /\.qoder[\\/]projects$/);
+  assert.ok(listAdapters().includes('qoder-desktop'));
+  const ids = resolveAdapters(cfg).map((t) => t.adapter.id);
+  assert.ok(ids.includes('qoder-desktop'));
+  assert.ok(ids.includes('qoder'));
+});
+
+test('model resolution keeps working for known keys', () => {
+  assert.equal(resolveModelName('dfmodel'), 'DeepSeek-V4-Flash');
+  assert.equal(resolveModelName(''), 'unknown');
 });
