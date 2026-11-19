@@ -34,6 +34,24 @@ test('main window renderer escapes dynamic strings and never renders message bod
   assert.ok(/connect-src http:\/\/127\.0\.0\.1:\*/.test(html), 'CSP must only allow loopback connections');
 });
 
+test('collectors management view exposes per-source switches wired to the toggle API', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const css = readFileSync(join(desktopDir, 'renderer', 'dashboard.css'), 'utf8');
+  assert.ok(html.includes('id="open-collectors"'), 'sidebar footer must carry the collectors button');
+  assert.ok(html.includes('data-view="collectors"'), 'nav entry for the management view');
+  assert.ok(html.includes('id="view-collectors"'));
+  assert.ok(html.includes('id="col-grid"'));
+  assert.ok(html.includes('id="col-cards"'));
+  assert.ok(js.includes('collectors: renderCollectors'));
+  assert.ok(js.includes("method: 'POST'"), 'switches must POST the toggle');
+  assert.ok(js.includes('role="switch"'));
+  assert.ok(js.includes('function toggleCollector'));
+  assert.ok(js.includes('function toggleRuns'));
+  assert.ok(css.includes('.switch.on'));
+  assert.ok(css.includes('.mgr-card'));
+});
+
 test('main window is a normal focusable window and the shell stays decoupled from the collector', () => {
   const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
   assert.ok(main.includes('createMainWindow'), 'main process must create the dashboard window');
