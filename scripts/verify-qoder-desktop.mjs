@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -155,12 +156,42 @@ function unionBaselines(first, second) {
   return new Map([...second.perEvent, ...first.perEvent]);
 }
 
+// Hash exactly the first `size` bytes of a file, chunked so large sessions
+// never require a single size-sized allocation.
+function hashPrefix(path, size) {
+  const hash = createHash('sha256');
+  const fd = openSync(path, 'r');
+  try {
+    const buf = Buffer.alloc(Math.min(size, 1 << 20));
+    let pos = 0;
+    while (pos < size) {
+      const n = readSync(fd, buf, 0, Math.min(buf.length, size - pos), pos);
+      if (n <= 0) break;
+      hash.update(buf.subarray(0, n));
+      pos += n;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
 function mtimes(files) {
   const map = new Map();
-  for (const f of files) { try { const s = statSync(f); map.set(f, { mtimeMs: s.mtimeMs, size: s.size }); } catch { /* vanished */ } }
+  for (const f of files) {
+    try {
+      const s = statSync(f);
+      map.set(f, { mtimeMs: s.mtimeMs, size: s.size, hash: hashPrefix(f, s.size) });
+    } catch { /* vanished */ }
+  }
   return map;
 }
 
+// JSONL sources are append-only; growth is tolerated only when the original
+// byte prefix is unchanged (prefix hash proves no rewrite-and-grow). Appended
+// bytes cannot be attributed to a specific writer, and files newly created in
+// source dirs mid-run are outside the snapshot set — both accepted assumptions.
+// Shrink, same-size mtime change and vanish still fail.
 function mtimeDiff(before, files) {
   const grew = [];
   const changed = [];
@@ -171,7 +202,7 @@ function mtimeDiff(before, files) {
     let now;
     try { now = statSync(f); } catch { vanished.push(f); continue; }
     if (now.mtimeMs === was.mtimeMs) continue;
-    if (now.size > was.size) grew.push(f);
+    if (now.size > was.size && hashPrefix(f, was.size) === was.hash) grew.push(f);
     else changed.push(f);
   }
   return { ok: changed.length === 0 && vanished.length === 0, grew, changed, vanished };

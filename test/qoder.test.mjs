@@ -574,6 +574,30 @@ test('stale parser with empty scan does not wipe calibration state', async () =>
   }
 });
 
+test('rebuild bytesRead adds incremental delta and full re-read', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir, full } = setupProjects(dir);
+    const cfg = { projectsDir };
+    const first = await qoderAdapter.readIncremental({}, cfg, await qoderAdapter.discover(cfg));
+    // Take the stale cursor BEFORE appending so the rebuild-triggering run
+    // still has un-consumed incremental bytes: delta + full re-read.
+    const stale = { ...first.cursor };
+    delete stale.parserVersion;
+    const appendText = jsonl([
+      { type: 'user', promptId: 'p2', timestamp: '2026-11-18T11:00:00.000Z', message: { content: 'more' } },
+      { type: 'assistant', uuid: 'b1', parentUuid: null, timestamp: '2026-11-18T11:00:02.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: 'reply' }], stop_reason: 'stop' } },
+    ]);
+    writeFileSync(full, appendText, { flag: 'a' });
+    const delta = Buffer.byteLength(appendText, 'utf8');
+    const rebuilt = await qoderAdapter.readIncremental(stale, cfg, await qoderAdapter.discover(cfg));
+    assert.equal(rebuilt.rebuild, true);
+    assert.equal(rebuilt.bytesRead, delta + statSync(full).size);
+  } finally {
+    cleanup();
+  }
+});
+
 test('rebuild run accounts bytesRead for the full re-read', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

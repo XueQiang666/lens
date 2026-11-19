@@ -20,13 +20,13 @@ function factorSignature(calibration) {
 
 async function readChunk(file, offset) {
   const length = file.size - offset;
-  if (length <= 0) return '';
+  if (length <= 0) return { text: '', bytesRead: 0 };
   let handle;
   try {
     handle = await fs.open(file.path, 'r');
     const buffer = Buffer.alloc(length);
     const { bytesRead } = await handle.read(buffer, 0, length, offset);
-    return buffer.subarray(0, bytesRead).toString('utf8');
+    return { text: buffer.subarray(0, bytesRead).toString('utf8'), bytesRead };
   } finally {
     await handle?.close().catch(() => {});
   }
@@ -120,8 +120,8 @@ export function createQoderAdapter({ id, provider }) {
           continue;
         }
         const offset = prev?.offset ?? 0;
-        const text = await readChunk(file, offset);
-        bytesRead += Buffer.byteLength(text, 'utf8');
+        const { text, bytesRead: chunkBytes } = await readChunk(file, offset);
+        bytesRead += chunkBytes;
         const parsed = parseSessionChunk(text, prev?.state ?? initialFileState(), metaOf(file));
         records.push(...parsed.records);
         accumulateRecords(sums, parsed.records);
@@ -137,8 +137,8 @@ export function createQoderAdapter({ id, provider }) {
         sums = emptySums();
         records = [];
         for (const file of files) {
-          const text = await readChunk(file, 0);
-          bytesRead += Buffer.byteLength(text, 'utf8');
+          const { text, bytesRead: chunkBytes } = await readChunk(file, 0);
+          bytesRead += chunkBytes;
           const parsed = parseSessionChunk(text, initialFileState(), metaOf(file));
           records.push(...parsed.records);
           accumulateRecords(sums, parsed.records);
