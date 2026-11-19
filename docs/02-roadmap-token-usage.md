@@ -26,8 +26,9 @@
 | M6 | 桌面悬浮框与设置 | M5 | 1.5 | 数字与 CLI 一致；置顶/穿透可用；自启开关默认关 |
 | M7 | 事后多维查询与报表 | M1–M3 | 1.0 | 维度查询、口径分列、对账可复算 |
 | M8 | 完整程序界面：主窗口多维分析 + 实时 | M5、M7 | 1.0 | 界面与 CLI 同口径；三维筛选 + 下钻 + 实时页；live 连接断言 |
+| M9 | 小浣熊（office-raccoon）会话适配器 | M0 | 1.0 | 逐请求 usage 与源一致；中断步显式报告；增量/轮转/半行重试 |
 
-合计约 8.0 人日（含可选的 M4）。M4 可单独决定做或不做。
+合计约 9.0 人日（含可选的 M4 与 M9）。M4 可单独决定做或不做。
 
 ## 三、M0 数据基座
 
@@ -226,6 +227,30 @@
 7. Electron 主窗口创建且渲染端真实连接 serve（SSE clients≥2，无 preload 报错）——防 preload 类回归。
 8. 界面只显示数字与模型名，动态字符串全部转义；CSP 仅允许回环连接；无消息正文。
 9. 视觉项（多 DPI / 窄屏堆叠）至少手工或截图验证一次：1280×800 五视图截图 + 438px 窄屏堆叠截图；100%/150% DPI 手感仍列手工。
+
+## 十一之二、M9 小浣熊（office-raccoon）适配器
+
+### 范围
+
+- 只读 `~/.office-raccoon/agent/sessions/<哈希目录>/session.jsonl`；目录名是存储哈希，真实会话 id 取首行 `session` 记录。
+- 请求识别：`step/start` → `request/header`（模型/provider）→ `assistant/chunk*` → `assistant/message`（带 usage）→ `step/end`。
+- token：取 `assistant/message.message.usage` 的 `prompt_tokens / completion_tokens / total_tokens`，`token_quality=recorded`。
+- 时序：`step/start` → 首个 `assistant/chunk` 为首字，`step/start` → `assistant/message` 为时长，`timing_quality=approx`。
+- 维度：会话 id、`session.cwd` → 项目键（`D--workspace-lens` 风格）、模型真名、`origin=subagent` → `agent_role`。
+- 增量：offset tail + size/mtime 快捷判定；半行（`size === -1`）下轮整文件重读去重；文件变小重扫并删除旧事件。
+- 覆盖审计：中断 step（有请求头/片段但无 usage）计入 `coverage.skippedNoUsage` 与 `missingUsage`。
+- 隐私：JSONL 含正文，只取 usage/模型/标识/时序，正文不入库、不出适配器。
+
+### 验收标准
+
+1. 源内每个 usage 请求 id 均已入库，库内不存在源里没有的 id（活源追加窗口容忍 ≤10 条落后）。
+2. 抽样逐条 `input_tokens / output_tokens` 与源 usage 完全一致。
+3. `total_tokens = input + output` 全表成立；`token_quality` 全为 recorded、`timing_quality` 全为 approx。
+4. 会话 / 项目 / 模型三维度均有数据（distinct 计数 ≥1）。
+5. 中断 step 显式报告，且 `steps = stepsWithUsage + missingUsage`。
+6. 临时副本：首轮入库 1 条并报 1 个中断步；重跑 rowsNew=0 且源 mtime 不变。
+7. 追加 tail 增量入库且标签正确；坏行计 rowsBad 不中断；文件变小触发重扫并清除旧事件。
+8. 半行回归：写到一半时不得声称整文件已读（`size=-1`），补全后该请求必须入库。
 
 ## 十二、非功能验收（每个里程碑都适用）
 

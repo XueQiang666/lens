@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.11 — 2026-11-19
+
+M9 小浣熊（office-raccoon / 商汤小浣熊）会话用量适配器。
+
+- `src/adapters/raccoon.mjs`：只读 `~/.office-raccoon/agent/sessions/<哈希目录>/session.jsonl`。目录名是存储哈希而非会话 id，真实 id 取首行 `session` 记录；每个 `request/header` + `assistant/message` 组合是一条请求。token 取 `assistant/message.message.usage` 的 `prompt_tokens / completion_tokens / total_tokens`（服务端真实计数），标 `token_quality=recorded`；时序由 `step/start` → 首个 `assistant/chunk`（首字）与 → `assistant/message`（时长）推导，标 `timing_quality=approx`。
+- 事件键 `session_id:turn:step:modelRound`（实测 923 条零重复）；模型真名取 `request/header.config.model`；项目维度取 `session.cwd` 并按分隔符转 `D--workspace-lens` 与 WorkBuddy/fixture 对齐；子代理 `origin=subagent` 映射 `agent_role=subagent` 并在 `raw_ref` 记 parent。
+- 覆盖审计：中断的 step（有 request/header 或流式片段但无 usage）显式记入 `coverage.skippedNoUsage`，`missingUsage` 计差额，不静默丢弃。
+- 增量与轮转：文件 offset tail + `size/mtime` 快捷判定；`size === -1` 表示上次停在半行，下轮整文件重读（唯一键去重），避免半行被 size 快捷判定永久跳过；文件变小触发重扫并删除该文件旧事件（CLI 按 `raw_ref` 前缀删除，与 WorkBuddy 同约定）。
+- 隐私：session.jsonl 含完整对话正文，适配器只取 usage/模型/标识/时序字段，正文不出模块。
+- `test/raccoon.test.mjs`（7 项）：解析用量与首字/时长/生成时长、事件映射与口径、子代理映射、坏行容错、单请求抽取、增量 tail 与幂等、半行重试回归。
+- 双轴 code-review 修复：一个 step 可含多条 `assistant/message`（多轮/重试）时此前只留首条会静默丢 token——改为逐条产出请求（真实源重建后从 1036 增至 1085 条，找回 49 条）；`total_tokens` 在 `usageOf` 与 `normalizeRaccoon` 两处强制复算为 input+output，源值只作审计字段；模型真名以 `request/header` 为准、`message.model` 仅兜底；尾读缺会话头时 `event_id` 用 `file:<relPath>` 兜底不再产生 `null:` 前缀；截断为空文件的会话不再被 `walkFiles` 跳过，轮转删除照常触发；清理 `hasToolCalls`/`delegationDepth`/`createdAt` 死字段与未使用的 `timezone` 参数。
+- `scripts/verify-m9.mjs`（12 项）：真实源只读对账（无编造 id、全量逐条 input/output 与源一致、total=input+output、recorded/approx 统一、三维度齐备、中断步显式报告）+ 临时副本增量/幂等/坏行/轮转，并补半行重试与 total 复算两条验收（对应 spec 第 8 条）。
+- 配置与注册：`config.mjs` 新增 `sources.raccoon.sessionsDir`（默认 `~/.office-raccoon/agent/sessions`，enabled），`adapters/index.mjs` 注册；主界面与 CLI 报表经共用引擎自动获得 `raccoon` 维度，无需改界面代码。
+- 实测：真实源入库 957+ 条，`total=input+output` 零误差，3 个项目 / 5 个模型 / 7 个会话；52→53 项单测全绿。
+
 ## 0.1.10 — 2026-11-19
 
 M8 完整程序界面：主窗口多维用量分析 + 实时数据（时间 / 编辑器 / 模型三维 + 下钻 + 实时页）。

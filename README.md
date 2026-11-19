@@ -4,9 +4,9 @@
 
 ## 当前阶段
 
-M8 完整程序界面已完成：`npm run desktop` 启动即开主窗口（总览 / 时间 / 编辑器 / 模型 / 时延 / 实时六视图），按时间 × 编辑器 × 模型 × 口径筛选，行点击下钻到请求级明细；实时页 SSE 秒级推送请求流。主界面与 CLI 共用 `src/report/engine.mjs` 报表引擎，serve 新增只读 `/api/report`、`/api/query`、`/api/dimensions` 端点，界面数字与 `lens report` 同口径永不漂移。46 项单元测试与 M6（含 live 连接断言）/ M7 / M8 三套自动化验收全绿；六视图真实数据截图 + 窄屏堆叠视觉验收通过。悬浮框保留，托盘可互开主界面与悬浮框。
+M9 小浣熊适配器已完成：只读 `~/.office-raccoon/agent/sessions/**/session.jsonl`，按 `request/header` + `assistant/message` 还原每次请求，token 取服务端真实 `usage`（recorded），时序由 `step/start` 与流式片段推导（approx）；中断的 step 显式报告差额，半行写入下轮整文件重读去重。主界面与 CLI 报表经共用引擎自动多出“小浣熊”维度，界面零改动。
 
-此前 M7 事后多维报表：`report` 支持 daily / weekly / monthly / source / model / project / session / agent / reconcile / latency 十种报表，`--format md` 输出 Markdown 表格，`--quality` / `--timing-quality` 按口径过滤；分位数用 nearest-rank（P50/P90）可独立复算，缓存命中率 = sum(cache_read) / sum(input)，跨源总表不给单一 token 加总（`crossSourceTokenSum=null`）只报估算占比，Qoder 全标 estimated/approx、积分单列。第一阶段主线 M0–M3、M5–M8 全部落地，剩可选的 M4 Codex（10-19 后已停更，不阻塞主线）。M6 悬浮框的透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 仍需手工验证（`npm run desktop`）。
+M8 完整程序界面：`npm run desktop` 启动即开主窗口（总览 / 时间 / 编辑器 / 模型 / 时延 / 实时六视图），按时间 × 编辑器 × 模型 × 口径筛选，行点击下钻到请求级明细；实时页 SSE 秒级推送请求流。主界面与 CLI 共用 `src/report/engine.mjs` 报表引擎，serve 提供只读 `/api/report`、`/api/query`、`/api/dimensions`，界面数字与 `lens report` 同口径永不漂移。53 项单元测试与 M6（含 live 连接断言）/ M7 / M8 / M9 四套自动化验收全绿。剩可选的 M4 Codex（10-19 后已停更）。M6 悬浮框的透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 仍需手工验证（`npm run desktop`）。
 
 ## 数据源结论
 
@@ -15,6 +15,7 @@ M8 完整程序界面已完成：`npm run desktop` 启动即开主窗口（总�
 | WorkBuddy | 能，字段最全 | 主源是 `~/.workbuddy-ai/logs/**/*.log` 的 `qua.end` 请求指标行，含 TTFT、总时长、输入/输出 token、分片间隔；数据库只有会话级上下文占用与积分 |
 | ZCode | 能，精确 | `~/.zcode/cli/db/db.sqlite` 的 `model_usage`，含首 token 时间、耗时、四类 token、错误与子代理 |
 | Qoder CN | 能，但 token 是估算 | 会话 JSONL 只有积分真实，token 靠上下文估算；首字与时长只能近似 |
+| 小浣熊（office-raccoon） | 能，token 精确、时序近似 | `~/.office-raccoon/agent/sessions/**/session.jsonl` 的 `assistant/message.usage` 是服务端真实计数；首字/时长由 step 与流式片段推导；中断步显式报差额 |
 | Codex | 能，精确但量小 | rollout 里的 `token_usage_record`；10-19 后已停更 |
 | Trae | 第一阶段不做 | 会话库是加密或私有格式，日志没有用量字段；官方用量接口需要登录态，粒度未知 |
 | Claude Code / QWork / Qoder 国际版 | 本机暂无数据 | 留适配器位 |
@@ -44,6 +45,7 @@ M8 完整程序界面已完成：`npm run desktop` 启动即开主窗口（总�
 - 采集 WorkBuddy（只读日志，增量幂等）：`node src/cli.mjs ingest --source workbuddy`
 - 采集 ZCode（只读数据库，水位增量）：`node src/cli.mjs ingest --source zcode`
 - 采集 Qoder CN（只读 JSONL，估算 + 校准）：`node src/cli.mjs ingest --source qoder`
+- 采集小浣熊（只读会话 JSONL，真实 token + 近似时序）：`node src/cli.mjs ingest --source raccoon`
 - 采集 fixture（合成验收源）：`node src/cli.mjs ingest --source fixture`
 - 查询：`node src/cli.mjs query --range 7d --json`
 - 报表：`node src/cli.mjs report source --json`（kind 可选 daily/weekly/monthly/source/model/project/session/agent/reconcile/latency）
@@ -63,6 +65,7 @@ M8 完整程序界面已完成：`npm run desktop` 启动即开主窗口（总�
 - M6 验收（Electron 启动 / 窗口属性 / 自启默认关 / 无正文 / 进程分离；视觉项手工）：`npm run verify:m6`
 - M7 验收（来源求和 / 口径标签 / 分位数与缓存命中率独立复算 / 对账 / 下钻 / JSON 字段稳定）：`npm run verify:m7`
 - M8 验收（API 与 CLI/SQL 三方一致 / 时间求和 / 下钻 / 口径保留 / 主窗口 live 连接）：`npm run verify:m8`
+- M9 验收（真实源只读对账 / 逐条 token 一致 / 中断步报告 / 增量幂等 / 坏行 / 轮转 / 半行重试）：`npm run verify:m9`
 - 配置：复制 `lens.config.example.json` 为 `lens.config.json` 做本地覆盖（已被忽略）。数据库默认在 `~/.lens/lens.db`，可用 `LENS_HOME` 或 `--db` 覆盖。
 
 ## 约定

@@ -2,6 +2,7 @@ import { fixtureAdapter } from './fixture.mjs';
 import { workbuddyAdapter } from './workbuddy.mjs';
 import { zcodeAdapter } from './zcode.mjs';
 import { qoderAdapter } from './qoder.mjs';
+import { raccoonAdapter } from './raccoon.mjs';
 
 const registry = new Map();
 
@@ -37,3 +38,4 @@ registerAdapter(fixtureAdapter);
 registerAdapter(workbuddyAdapter);
 registerAdapter(zcodeAdapter);
 registerAdapter(qoderAdapter);
+registerAdapter(raccoonAdapter);

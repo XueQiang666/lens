@@ -1,0 +1,262 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { extractSessionEvents, normalizeRaccoon, parseRaccoonSession } from '../src/adapters/raccoon.mjs';
+import { makeTempHome } from './helpers.mjs';
+
+function jsonl(records) {
+  return `${records.map((r) => JSON.stringify(r)).join('\n')}\n`;
+}
+
+// A realistic slice mirroring the real files: session header, one request per
+// step, thinking/text chunks with epoch-ms times, usage only on the final
+// assistant/message, and one interrupted step with no usage.
+function sampleRecords({ sessionId = 'sess-1', cwd = 'D:\\workspace\\lens', origin = undefined } = {}) {
+  const t0 = 1_700_000_000_000;
+  const header = {
+    type: 'session',
+    version: 1,
+    id: sessionId,
+    createdAt: t0,
+    cwd,
+    ...(origin ? { origin, parentSession: 'parent-1', delegationDepth: 1 } : {}),
+  };
+  return [
+    header,
+    { type: 'turn/start', seq: 0, time: t0, data: { turn: 1 } },
+    { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 1 } },
+    { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 1, header: { config: { provider: 'openai', model: 'sn-qwen4-max-p', maxOutputTokens: 100000 } } } },
+    { type: 'assistant/chunk', seq: 3, time: t0 + 1500, data: { turn: 1, step: 1, kind: 'thinking', content: 'Let' } },
+    { type: 'assistant/chunk', seq: 4, time: t0 + 1600, data: { turn: 1, step: 1, kind: 'text', content: 'Hi' } },
+    {
+      type: 'assistant/message',
+      seq: 5,
+      time: t0 + 4000,
+      data: {
+        turn: 1,
+        step: 1,
+        modelRound: 1,
+        message: { role: 'assistant', content: 'Hi', thinking: 'Let me think', usage: { prompt_tokens: 1000, completion_tokens: 20, total_tokens: 1020 } },
+      },
+    },
+    { type: 'step/end', seq: 6, time: t0 + 4200, data: { turn: 1, step: 1 } },
+    // step 2: interrupted, no usage record
+    { type: 'step/start', seq: 7, time: t0 + 5000, data: { turn: 1, step: 2 } },
+    { type: 'request/header', seq: 8, time: t0 + 5010, data: { turn: 1, step: 2, header: { config: { provider: 'openai', model: 'sn-qwen4-max-p' } } } },
+    { type: 'assistant/chunk', seq: 9, time: t0 + 5200, data: { turn: 1, step: 2, kind: 'thinking', content: 'partial' } },
+    { type: 'step/end', seq: 10, time: t0 + 5300, data: { turn: 1, step: 2 } },
+    // step 3: second non-interrupted request
+    { type: 'step/start', seq: 11, time: t0 + 9000, data: { turn: 1, step: 3 } },
+    { type: 'request/header', seq: 12, time: t0 + 9010, data: { turn: 1, step: 3, header: { config: { provider: 'openai', model: 'sn-sensenova-6-8-flash' } } } },
+    { type: 'assistant/chunk', seq: 13, time: t0 + 9400, data: { turn: 1, step: 3, kind: 'text', content: 'OK' } },
+    {
+      type: 'assistant/message',
+      seq: 14,
+      time: t0 + 12000,
+      data: {
+        turn: 1,
+        step: 3,
+        modelRound: 2,
+        message: { role: 'assistant', content: 'OK', usage: { prompt_tokens: 2000, completion_tokens: 50, total_tokens: 2050 } },
+      },
+    },
+    { type: 'step/end', seq: 15, time: t0 + 12300, data: { turn: 1, step: 3 } },
+    { type: 'turn/end', seq: 16, time: t0 + 13000, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+}
+
+test('parseRaccoonSession extracts usage-bearing requests with real token counts', () => {
+  const records = sampleRecords();
+  const parsed = parseRaccoonSession(records);
+
+  assert.equal(parsed.session.id, 'sess-1');
+  assert.equal(parsed.session.cwd, 'D:\\workspace\\lens');
+  assert.equal(parsed.requests.length, 2);
+  assert.equal(parsed.steps.total, 3);
+  assert.equal(parsed.steps.withUsage, 2);
+  assert.equal(parsed.steps.skippedNoUsage.length, 1);
+  assert.equal(parsed.steps.skippedNoUsage[0], '1:2');
+
+  const [first, second] = parsed.requests;
+  assert.equal(first.turn, 1);
+  assert.equal(first.step, 1);
+  assert.equal(first.model, 'sn-qwen4-max-p');
+  assert.equal(first.provider, 'openai');
+  assert.equal(first.usage.prompt_tokens, 1000);
+  assert.equal(first.usage.completion_tokens, 20);
+  assert.equal(first.usage.total_tokens, 1020);
+  // First chunk after step/start is thinking+text; first any-chunk is the ttft anchor.
+  assert.equal(first.ttftMs, 500);
+  assert.equal(first.durationMs, 3000);
+  // generation = duration - ttft
+  assert.equal(first.generationMs, 2500);
+  assert.equal(second.model, 'sn-sensenova-6-8-flash');
+  // modelRound 2 is a follow-up round inside the same step: no own first-token
+  // latency (the round starts after the previous round finished).
+  assert.equal(second.modelRound, 2);
+  assert.equal(second.ttftMs, null);
+  assert.equal(second.durationMs, 3000);
+});
+
+test('normalizeRaccoon maps to the lens event shape with recorded tokens and approx timing', () => {
+  const parsed = parseRaccoonSession(sampleRecords());
+  const event = normalizeRaccoon(parsed.requests[0], {
+    sessionId: parsed.session.id,
+    cwd: parsed.session.cwd,
+    timezone: 'Asia/Shanghai',
+  });
+
+  assert.equal(event.source, 'raccoon');
+  assert.equal(event.event_id, 'sess-1:1:1:1');
+  assert.equal(event.session_id, 'sess-1');
+  assert.equal(event.project_path, 'D:\\workspace\\lens');
+  assert.equal(event.project_key, 'D--workspace-lens');
+  assert.equal(event.model_raw, 'sn-qwen4-max-p');
+  assert.equal(event.provider, 'openai');
+  assert.equal(event.agent_role, 'main');
+  assert.equal(event.input_tokens, 1000);
+  assert.equal(event.output_tokens, 20);
+  assert.equal(event.total_tokens, 1020);
+  assert.equal(event.token_quality, 'recorded');
+  assert.equal(event.timing_quality, 'approx');
+  assert.equal(event.ttft_ms, 500);
+  assert.equal(event.duration_ms, 3000);
+  assert.equal(event.generation_ms, 2500);
+  assert.equal(event.output_tps, 8);
+  // Local day for Asia/Shanghai (+8): 1700000004000 ms = 2023-11-15T06:13:24Z -> local 14:13
+  assert.equal(event.ts_utc, new Date(1_700_000_004_000).toISOString());
+  assert.equal(event.status, 'completed');
+  assert.equal(event.cache_read_tokens, null);
+  assert.equal(event.reasoning_tokens, null);
+  assert.equal(event.raw_ref, 'sessions:sess-1:1:1:1');
+});
+
+test('normalizeRaccoon marks subagent sessions and keeps parent linkage in raw_ref', () => {
+  const parsed = parseRaccoonSession(sampleRecords({ sessionId: 'subagent-abc', origin: 'subagent' }));
+  const event = normalizeRaccoon(parsed.requests[0], {
+    sessionId: parsed.session.id,
+    cwd: parsed.session.cwd,
+    origin: parsed.session.origin,
+    parentSession: parsed.session.parentSession,
+    timezone: 'Asia/Shanghai',
+  });
+  assert.equal(event.agent_role, 'subagent');
+  assert.equal(event.session_id, 'subagent-abc');
+  assert.ok(event.raw_ref.includes('parent-1'));
+});
+
+test('parseRaccoonSession tolerates torn JSONL lines and unknown record types', () => {
+  const records = sampleRecords();
+  const text = `${jsonl(records)}{"type":"assistant/chunk","seq":99,"time":1,"data":{"turn":1,"step":9,"kind":"text","content":"x"`;
+  const parsed = parseRaccoonSession(text);
+  assert.equal(parsed.badLines, 1);
+  assert.equal(parsed.requests.length, 2);
+});
+
+test('extractSessionEvents yields one event per usage-bearing request', () => {
+  const events = extractSessionEvents(sampleRecords(), { timezone: 'Asia/Shanghai' });
+  assert.equal(events.length, 2);
+  assert.deepEqual(events.map((e) => e.event_id).sort(), ['sess-1:1:1:1', 'sess-1:1:3:2']);
+  assert.ok(events.every((e) => e.token_quality === 'recorded' && e.timing_quality === 'approx'));
+});
+
+test('raccoon adapter discovers session files and ingests incrementally by offset', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const dirName = 'ab'.repeat(32);
+    const fileDir = join(sessionsDir, dirName);
+    mkdirSync(fileDir, { recursive: true });
+    const file = join(fileDir, 'session.jsonl');
+    const records = sampleRecords();
+    writeFileSync(file, jsonl(records), 'utf8');
+
+    const { raccoonAdapter } = await import('../src/adapters/raccoon.mjs');
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+
+    const discovery = await raccoonAdapter.discover(config);
+    assert.equal(discovery.available, true);
+    assert.equal(discovery.files.length, 1);
+    assert.equal(discovery.files[0].relPath, `${dirName}/session.jsonl`);
+
+    const first = await raccoonAdapter.readIncremental({}, config, discovery);
+    assert.equal(first.events.length, 2);
+    assert.equal(first.coverage.steps, 3);
+    assert.equal(first.coverage.stepsWithUsage, 2);
+    assert.deepEqual(first.coverage.skippedNoUsage, [`${dirName}/session.jsonl:1:2`]);
+    assert.equal(first.cursor.files[`${dirName}/session.jsonl`].offset, Buffer.byteLength(jsonl(records), 'utf8'));
+
+    const appended = [
+      { type: 'step/start', seq: 17, time: 1_700_000_020_000, data: { turn: 2, step: 1 } },
+      { type: 'request/header', seq: 18, time: 1_700_000_020_010, data: { turn: 2, step: 1, header: { config: { provider: 'openai', model: 'sn-qwen4-max' } } } },
+      { type: 'assistant/chunk', seq: 19, time: 1_700_000_020_300, data: { turn: 2, step: 1, kind: 'text', content: 'y' } },
+      { type: 'assistant/message', seq: 20, time: 1_700_000_021_000, data: { turn: 2, step: 1, modelRound: 1, message: { role: 'assistant', content: 'y', usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } } } },
+      { type: 'step/end', seq: 21, time: 1_700_000_021_100, data: { turn: 2, step: 1 } },
+    ];
+    writeFileSync(file, jsonl(appended), { flag: 'a' });
+    const second = await raccoonAdapter.readIncremental(first.cursor, config);
+    assert.equal(second.events.length, 1);
+    assert.equal(second.events[0].request.model, 'sn-qwen4-max');
+    assert.equal(second.events[0].session.id, 'sess-1');
+    assert.equal(second.coverage.steps, 1);
+
+    // The adapter protocol normalizes raw records into lens events.
+    const normalized = raccoonAdapter.normalize(second.events[0], config);
+    assert.equal(normalized.event_id, 'sess-1:2:1:1');
+    assert.equal(normalized.model_raw, 'sn-qwen4-max');
+    assert.equal(normalized.input_tokens, 10);
+
+    const third = await raccoonAdapter.readIncremental(second.cursor, config);
+    assert.equal(third.events.length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a torn trailing line is retried instead of being lost to the size shortcut', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const dirName = 'ef'.repeat(32);
+    mkdirSync(join(sessionsDir, dirName), { recursive: true });
+    const file = join(sessionsDir, dirName, 'session.jsonl');
+
+    // First tick: header + step/start only, then a half-written message line.
+    const t0 = 1_700_000_000_000;
+    const head = [
+      { type: 'session', version: 1, id: 'sess-torn', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+      { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 1 } },
+      { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 1, header: { config: { provider: 'openai', model: 'sn-qwen4-max-p' } } } },
+    ];
+    writeFileSync(file, jsonl(head), 'utf8');
+    const half = '{"type":"assistant/message","seq":3,"time":1700000004000,"data":{"turn":1,"step":1,"modelRound":1,"message":{"usage":{"prompt_tokens":1000,';
+    writeFileSync(file, half, { flag: 'a' });
+
+    const { raccoonAdapter } = await import('../src/adapters/raccoon.mjs');
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+
+    const first = await raccoonAdapter.readIncremental({}, config);
+    assert.equal(first.events.length, 0, 'the request is incomplete, nothing to emit yet');
+    // Cursor must NOT claim the full size while a partial line remains.
+    const cursorEntry = first.cursor.files[`${dirName}/session.jsonl`];
+    assert.equal(cursorEntry.size, -1);
+
+    // Second tick: the writer completes the line.
+    const tail = '"completion_tokens":20,"total_tokens":1020}}}}\n{"type":"step/end","seq":4,"time":1700000004200,"data":{"turn":1,"step":1}}\n';
+    writeFileSync(file, tail, { flag: 'a' });
+
+    const second = await raccoonAdapter.readIncremental(first.cursor, config);
+    assert.equal(second.events.length, 1, 'the completed request must be ingested, not skipped');
+    const event = raccoonAdapter.normalize(second.events[0], config);
+    assert.equal(event.event_id, 'sess-torn:1:1:1');
+    assert.equal(event.input_tokens, 1000);
+    assert.equal(event.output_tokens, 20);
+
+    const third = await raccoonAdapter.readIncremental(second.cursor, config);
+    assert.equal(third.events.length, 0);
+  } finally {
+    cleanup();
+  }
+});
