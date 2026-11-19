@@ -11,9 +11,9 @@ let mainWin = null;
 let settingsWin = null;
 let tray = null;
 
-const ICON = nativeImage.createFromDataURL(
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg==',
-);
+const ASSETS = path.join(__dirname, 'assets');
+const APP_ICON = path.join(ASSETS, 'icon.ico');
+const TRAY_ICON = nativeImage.createFromPath(path.join(ASSETS, 'tray.png'));
 
 function createWindow() {
   const area = screen.getPrimaryDisplay().workAreaSize;
@@ -65,6 +65,7 @@ function createMainWindow() {
     focusable: true,
     show: false,
     title: 'lens · 用量分析',
+    icon: APP_ICON,
     backgroundColor: '#0a0c12',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -95,6 +96,7 @@ function createSettingsWindow() {
     transparent: false,
     resizable: false,
     focusable: true,
+    icon: APP_ICON,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -108,7 +110,7 @@ function createSettingsWindow() {
 }
 
 function createTray() {
-  tray = new Tray(ICON);
+  tray = new Tray(TRAY_ICON);
   const menu = Menu.buildFromTemplate([
     { label: '打开主界面', click: createMainWindow },
     {
