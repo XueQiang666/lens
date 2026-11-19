@@ -11,10 +11,13 @@ import {
 import { resolveAdapters, listAdapters } from './adapters/index.mjs';
 import { deleteEventsByRawRefPrefix, insertEvents, upsertProject, upsertSession } from './store/events.mjs';
 import { upsertCalibration } from './store/calibration.mjs';
+import { RingBuffer } from './realtime/ring-buffer.mjs';
+import { createCollector } from './realtime/collector.mjs';
+import { createRealtimeServer } from './realtime/server.mjs';
 import { loadSourceState, recentIngestRuns, recordIngestRun, saveSourceState } from './store/state.mjs';
 import { parseRange } from './time.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'status', 'help'];
+const COMMANDS = ['init', 'ingest', 'query', 'report', 'status', 'serve', 'help'];
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -426,6 +429,32 @@ function commandStatus(flags) {
   });
 }
 
+async function commandServe(flags) {
+  const config = loadConfig(flagString(flags, 'config'));
+  const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
+  const port = Number(flagString(flags, 'port') ?? config.realtime?.port ?? 8787);
+  const ring = new RingBuffer(Number(flagString(flags, 'buffer') ?? 500));
+  const server = createRealtimeServer({ dbPath, config, ring, port });
+  const collector = createCollector({
+    config,
+    dbPath,
+    ring,
+    onEvents: (item) => server.broadcast(item),
+    only: flagString(flags, 'source'),
+    activeIntervalMs: Number(flagString(flags, 'interval') ?? 1000),
+    idleIntervalMs: Number(flagString(flags, 'idle-interval') ?? 5000),
+  });
+  const actualPort = await server.listen();
+  collector.start();
+  output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health'] }, flags);
+  const shutdown = () => {
+    collector.stop();
+    server.close().then(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
 function commandHelp() {
   console.log(`lens — cross-agent usage collector
 
@@ -435,6 +464,7 @@ Commands:
   query [filters]              aggregate usage events
   report <kind>                grouped report (daily|source|model|project|session|agent|reconcile)
   status                       schema, adapters, event counts, ingest history
+  serve [--port N]             resident collector + local HTTP/SSE realtime layer
 
 Common flags:
   --json                       machine-readable output
@@ -465,6 +495,9 @@ async function main() {
       break;
     case 'status':
       commandStatus(flags);
+      break;
+    case 'serve':
+      await commandServe(flags);
       break;
     case 'help':
     case '--help':

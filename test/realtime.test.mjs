@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+
+import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
+import { todayTotals, activeSessions, lastRequest } from '../src/realtime/aggregate.mjs';
+import { createCollector } from '../src/realtime/collector.mjs';
+import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { insertEvents } from '../src/store/events.mjs';
+import { makeTempHome } from './helpers.mjs';
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function logLine(time, messageId) {
+  const payload = {
+    conversation_id: 'c1', conversation_request_id: 'r1', message_id: messageId, model: 'hy4flash-free',
+    prompt_tokens: '1000', completion_tokens: '100', total_tokens: '1100', ttft_ms: '800', total_cost_ms: '4000',
+    finish_flag: 'done', finish_reason: 'stop',
+  };
+  return `[${time}] [Info] [pid=1] [ModelProvider]  [SseMonitor#x] qua.end: ${JSON.stringify(payload)}`;
+}
+
+test('RingBuffer assigns monotonic seq, replays since and caps capacity', () => {
+  const ring = new RingBuffer(3);
+  const a = ring.push({ event_id: 'a' });
+  const b = ring.push({ event_id: 'b' });
+  const c = ring.push({ event_id: 'c' });
+  ring.push({ event_id: 'd' });
+  assert.equal(a, 1);
+  assert.equal(ring.lastSeq, 4);
+  assert.equal(ring.size, 3);
+  assert.deepEqual(ring.since(b).map((item) => item.event.event_id), ['c', 'd']);
+  assert.deepEqual(ring.recent(2).map((item) => item.event.event_id), ['c', 'd']);
+});
+
+test('aggregate reads today totals, active sessions and last request from SQLite', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = openDatabase(dbPath);
+    const now = new Date();
+    const recent = { source: 'workbuddy', event_id: 'e1', session_id: 's1', project_key: 'p1', ts_utc: now.toISOString(), input_tokens: 100, output_tokens: 20, total_tokens: 120 };
+    const old = { source: 'workbuddy', event_id: 'e2', session_id: 's2', ts_utc: new Date(now.getTime() - 60 * 60 * 1000).toISOString(), input_tokens: 1, output_tokens: 1, total_tokens: 2 };
+    insertEvents(db, [recent, old]);
+    const totals = todayTotals(db, 'Asia/Shanghai', now);
+    assert.equal(totals.total.requests, 2);
+    assert.equal(totals.total.total_tokens, 122);
+    const sessions = activeSessions(db, { now: now.getTime() });
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].session_id, 's1');
+    assert.equal(lastRequest(db).event_id, 'e1');
+    closeDatabase(db);
+  } finally {
+    cleanup();
+  }
+});
+
+test('collector ingests incrementally, pushes new events and isolates a failing source', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const logsDir = join(dir, 'logs');
+    const full = join(logsDir, '2026-11-18/proj__x.log');
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, `${logLine('2026/11/18 21:17:31.668', 'm1')}\n`, 'utf8');
+
+    const config = {
+      timezone: 'Asia/Shanghai',
+      sources: {
+        workbuddy: { enabled: true, logsDir },
+        zcode: { enabled: true, dbPath: join(dir, 'missing.sqlite') },
+        qoder: { enabled: false },
+        fixture: { enabled: false },
+      },
+    };
+    const ring = new RingBuffer(100);
+    const pushed = [];
+    const collector = createCollector({ config, dbPath, ring, onEvents: (item) => pushed.push(item), activeIntervalMs: 40, idleIntervalMs: 120 });
+    collector.start();
+    await wait(120);
+    assert.equal(pushed.length, 1);
+    assert.equal(pushed[0].event.event_id, 'm1');
+
+    writeFileSync(full, `${logLine('2026/11/18 21:20:00.000', 'm2')}\n`, { flag: 'a' });
+    await wait(200);
+    assert.equal(pushed.length, 2);
+    assert.equal(pushed[1].event.event_id, 'm2');
+    collector.stop();
+
+    const db = openDatabase(dbPath);
+    const count = db.prepare("SELECT COUNT(*) c FROM usage_event WHERE source='workbuddy'").get().c;
+    const zcodeError = db.prepare("SELECT error FROM ingest_run WHERE source='zcode' AND error IS NOT NULL LIMIT 1").get();
+    closeDatabase(db);
+    assert.equal(count, 2);
+    assert.ok(zcodeError, 'failing zcode source should record an error while workbuddy keeps ingesting');
+  } finally {
+    cleanup();
+  }
+});
+
+test('collector restart resumes from cursor without re-ingesting', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const logsDir = join(dir, 'logs');
+    const full = join(logsDir, '2026-11-18/proj__x.log');
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, `${logLine('2026/11/18 21:17:31.668', 'm1')}\n`, 'utf8');
+    const config = { timezone: 'Asia/Shanghai', sources: { workbuddy: { enabled: true, logsDir }, zcode: { enabled: false }, qoder: { enabled: false }, fixture: { enabled: false } } };
+
+    const ring1 = new RingBuffer(100);
+    const c1 = createCollector({ config, dbPath, ring: ring1, activeIntervalMs: 40, idleIntervalMs: 120 });
+    c1.start();
+    await wait(120);
+    c1.stop();
+
+    const ring2 = new RingBuffer(100);
+    const pushed2 = [];
+    const c2 = createCollector({ config, dbPath, ring: ring2, onEvents: (item) => pushed2.push(item), activeIntervalMs: 40, idleIntervalMs: 120 });
+    c2.start();
+    await wait(150);
+    c2.stop();
+    assert.equal(pushed2.length, 0);
+
+    const db = openDatabase(dbPath);
+    const count = db.prepare("SELECT COUNT(*) c FROM usage_event WHERE source='workbuddy'").get().c;
+    closeDatabase(db);
+    assert.equal(count, 1);
+  } finally {
+    cleanup();
+  }
+});

@@ -12,7 +12,7 @@ export function makeTempHome() {
     dir,
     dbPath: join(dir, 'lens.db'),
     env: { LENS_HOME: dir },
-    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
   };
 }
 

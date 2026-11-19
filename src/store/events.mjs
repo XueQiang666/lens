@@ -131,6 +131,7 @@ export function insertEvents(db, events, { timezone = 'Asia/Shanghai' } = {}) {
   );
 
   const bad = [];
+  const insertedEvents = [];
   let inserted = 0;
   let duplicates = 0;
 
@@ -143,8 +144,12 @@ export function insertEvents(db, events, { timezone = 'Asia/Shanghai' } = {}) {
         continue;
       }
       const result = statement.run(...EVENT_COLUMNS.map((column) => normalized.row[column]));
-      if (result.changes > 0) inserted += 1;
-      else duplicates += 1;
+      if (result.changes > 0) {
+        inserted += 1;
+        insertedEvents.push(normalized.row);
+      } else {
+        duplicates += 1;
+      }
     }
     db.exec('COMMIT');
   } catch (error) {
@@ -152,7 +157,7 @@ export function insertEvents(db, events, { timezone = 'Asia/Shanghai' } = {}) {
     throw error;
   }
 
-  return { inserted, duplicates, bad };
+  return { inserted, duplicates, bad, insertedEvents };
 }
 
 export function upsertSession(db, session) {

@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M3 Qoder CN 适配器已完成并通过验收：迁移 token-panel 的文件扫描、链式片段合并（parentUuid）、启发式估算（ASCII/4 + CJK/1.6）与按模型校准（桶级阈值 estIn≥2000 / estOut≥500，因子 clamp 0.5–2），并扩展近似时序（提问到链首为首字、链首到链尾为时长）。与 token-panel 索引快照按 id 交集全量对账：36,675 条逐事件校准估算一致，总量零误差，校准因子 1.662 / 1.233 与 sample_count 69 落库，全部标 estimated / approx。校准因子变化或文件轮转触发全量重建以保证口径一致。23 项单元测试与 11 项验收检查全绿。下一步是 M5 实时层。
+M5 实时层已完成并通过验收：常驻采集器（`serve` 命令）轮询各源增量入库并推送，内存 ring buffer 保留最近窗口，本地 HTTP + SSE（绑定 127.0.0.1）推送新事件，`/snapshot` 从 SQLite 实时聚合今日总量 / 活跃会话 / 最近请求。新请求 201ms 内到达 SSE 流（<2s），流事件与 SQLite 字段一致，断线重连按 `Last-Event-ID` 补发不重不漏，实时今日总量与 CLI 同区间一致，单源失效隔离不影响其他源，重启从游标恢复不重复入库。27 项单元测试与 7 项验收检查全绿。下一步是 M6 Electron 悬浮框与设置（M4 Codex 已拍板暂缓）。
 
 ## 数据源结论
 
@@ -45,11 +45,13 @@ M3 Qoder CN 适配器已完成并通过验收：迁移 token-panel 的文件扫�
 - 查询：`node src/cli.mjs query --range 7d --json`
 - 报表：`node src/cli.mjs report source --json`
 - 状态：`node src/cli.mjs status`
+- 实时层（常驻采集器 + 本地 HTTP/SSE，默认端口 8787）：`node src/cli.mjs serve`
 - 测试：`npm test`
 - M0 验收：`npm run verify:m0`
 - M1 验收（真实日志只读对账 + 临时副本增量/坏行/轮转）：`npm run verify:m1`
 - M2 验收（真实库只读独立复算对账 + 轮级交叉校验）：`npm run verify:m2`
 - M3 验收（与 token-panel 索引同口径对账 + 时序/增量/重建）：`npm run verify:m3`
+- M5 验收（SSE 计时 / 断线补发 / 聚合对账 / 重启恢复 / 单源隔离）：`npm run verify:m5`
 - 配置：复制 `lens.config.example.json` 为 `lens.config.json` 做本地覆盖（已被忽略）。数据库默认在 `~/.lens/lens.db`，可用 `LENS_HOME` 或 `--db` 覆盖。
 
 ## 约定

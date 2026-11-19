@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 — 2026-11-19
+
+M5 实时层。
+
+- `src/realtime/ring-buffer.mjs`：内存最近窗口（默认 500 条），单调 seq 作 SSE event id；全量历史仍以 SQLite 为准。
+- `src/realtime/collector.mjs`：常驻采集器，定时轮询各启用适配器增量入库 + 推送 ring / SSE；有新事件走活跃间隔（默认 1s）、空闲降频（默认 5s）；单源 try/catch 隔离并记 `ingest_run` 错误；游标持久化，重启不重复入库；stop 等待在途 tick 完成再关库，避免写已关闭连接。
+- `src/realtime/aggregate.mjs`：今日总量 / 活跃会话（最近 5 分钟）/ 最近请求 / 快照，全部从 SQLite 计算，保证与 `report`/`query` 同区间一致。
+- `src/realtime/server.mjs`：`node:http` 本地服务，绑定 127.0.0.1；`/events` SSE 推送 + `Last-Event-ID` 补发最近 50 条 + 15s 心跳；`/snapshot` 实时聚合；`/health`。
+- `store/events.insertEvents` 返回 `insertedEvents`（仅新插入行），采集器只把真正新增的事件推入实时流，重复入库不重推。
+- CLI 新增 `serve` 命令（`--port` / `--interval` / `--idle-interval` / `--buffer` / `--source`），SIGINT/SIGTERM 优雅停。
+- 测试：`test/realtime.test.mjs` 覆盖 ring / 聚合 / 采集器增量与单源隔离 / 重启恢复；`scripts/verify-m5.mjs` 端到端 SSE 计时（201ms）/ 字段一致 / 断线补发 / 聚合对账 / 重启恢复 / 单源隔离 / 空闲只读，7 项检查。
+- 修复：ring push 的 seq 简写引用错误；采集器 stop 与在途 tick 的关库时序；测试临时目录清理在 Windows 的 EPERM 重试。
+
 ## 0.4.0 — 2026-11-19
 
 M3 Qoder CN 适配器。
