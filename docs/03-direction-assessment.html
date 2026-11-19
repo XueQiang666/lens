@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lens · 后续发展方向评估 · 2026-11-20</title>
+<style>
+/* lens 棱镜控制台 PRISM CONSOLE —— 发展方向评估报告。
+   墨蓝深空底 + 光谱签名 + 电青交互色；数据数字用 JetBrains Mono，标题用 Space Grotesk。 */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+@font-face { font-family: "Space Grotesk"; src: url("../desktop/renderer/vendor/fonts/SpaceGrotesk-var.woff2") format("woff2"); font-weight: 300 700; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("../desktop/renderer/vendor/fonts/JetBrainsMono-var.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
+:root {
+  --bg: #070a12; --panel: #0d1120; --panel-2: #131a2e; --panel-3: #1a2340;
+  --line: rgba(150,165,200,0.13); --line-strong: rgba(150,165,200,0.26);
+  --text: #e9edf6; --text-dim: #b6bdd0; --muted: #8b93a7; --faint: #626b80;
+  --cyan: #6fd6ff; --cyan-bright: #9defff; --cyan-dim: rgba(111,214,255,0.12);
+  --green: #63d3a6; --violet: #b18cff; --amber: #f2b558; --coral: #f28b82;
+  --teal: #7ee0d2; --magenta: #d9a9ff;
+  --spectrum: linear-gradient(100deg, #b18cff, #6fd6ff 25%, #63d3a6 50%, #ffd97a 75%, #b18cff 100%);
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-data: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+html { scroll-behavior: smooth; }
+body {
+  font-family: var(--font); font-size: 14px; color: var(--text); background: var(--bg);
+  background-image:
+    radial-gradient(1100px 700px at 82% -12%, rgba(111,214,255,0.08), transparent 60%),
+    radial-gradient(900px 650px at -8% 108%, rgba(177,140,255,0.07), transparent 55%);
+  background-attachment: fixed;
+  overflow-x: hidden;
+}
+body::before { content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 0; opacity: 0.5;
+  background-image: linear-gradient(rgba(150,165,200,0.045) 1px, transparent 1px), linear-gradient(90deg, rgba(150,165,200,0.045) 1px, transparent 1px);
+  background-size: 44px 44px; mask-image: radial-gradient(900px 600px at 50% 0%, #000 30%, transparent 80%); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: rgba(7,10,18,0.6); }
+::-webkit-scrollbar-thumb { background: rgba(111,214,255,0.28); border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: rgba(111,214,255,0.5); background-clip: padding-box; }
+.wrap { position: relative; z-index: 1; max-width: 1240px; margin: 0 auto; padding: 0 22px 90px; }
+
+/* 顶栏 */
+header.top { position: sticky; top: 0; z-index: 40; backdrop-filter: blur(14px) saturate(1.2);
+  background: rgba(7,10,18,0.82); border-bottom: 1px solid var(--line); }
+.top-in { max-width: 1240px; margin: 0 auto; padding: 10px 22px; display: flex; align-items: center; gap: 14px; }
+.brand { display: flex; align-items: center; gap: 9px; flex: none; }
+.iris { width: 11px; height: 11px; border-radius: 50%; background: conic-gradient(from 210deg, #b18cff, #6fd6ff, #63d3a6, #ffd97a, #b18cff); box-shadow: 0 0 10px rgba(111,214,255,0.55); animation: spin 14s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.brand b { font-family: var(--font-display); font-size: 17px; letter-spacing: 0.04em; }
+.brand span { font-family: var(--font-data); font-size: 10px; color: var(--muted); letter-spacing: 0.14em; }
+nav.anchors { display: flex; gap: 4px; margin-left: auto; overflow-x: auto; scrollbar-width: none; }
+nav.anchors::-webkit-scrollbar { display: none; }
+nav.anchors a { flex: none; font-size: 12px; color: var(--muted); text-decoration: none; padding: 6px 10px; border-radius: 8px; border: 1px solid transparent; transition: color .15s var(--ease), background .15s var(--ease); }
+nav.anchors a:hover { color: var(--cyan-bright); background: var(--cyan-dim); }
+nav.anchors a.on { color: var(--cyan); border-color: rgba(111,214,255,0.4); background: var(--cyan-dim); }
+
+/* 英雄 */
+.hero { padding: 54px 0 30px; position: relative; }
+.hero::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--spectrum); background-size: 200% 100%; animation: hue 9s linear infinite; opacity: 0.9; }
+@keyframes hue { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
+.eyebrow { font-family: var(--font-data); font-size: 10px; letter-spacing: 0.22em; color: var(--cyan); text-transform: uppercase; }
+.hero h1 { font-family: var(--font-display); font-size: clamp(30px, 4.6vw, 50px); font-weight: 700; line-height: 1.12; margin: 10px 0 8px; }
+.hero h1 em { font-style: normal; background: var(--spectrum); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; animation: hue 9s linear infinite; }
+.hero p.lede { color: var(--text-dim); max-width: 760px; line-height: 1.7; }
+.hero .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.chip { font-family: var(--font-data); font-size: 10.5px; color: var(--text-dim); padding: 4px 10px; border-radius: 20px; border: 1px solid var(--line); background: rgba(13,17,32,0.6); }
+.chip b { color: var(--cyan); font-weight: 600; }
+
+section { scroll-margin-top: 74px; padding-top: 40px; }
+.sec-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+.sec-head .no { font-family: var(--font-data); font-size: 11px; color: var(--amber); letter-spacing: 0.18em; }
+.sec-head h2 { font-family: var(--font-display); font-size: 24px; font-weight: 700; }
+.sec-sub { color: var(--muted); font-size: 12.5px; margin-bottom: 18px; line-height: 1.6; }
+
+.panel { background: linear-gradient(150deg, rgba(19,26,46,0.72), rgba(13,17,32,0.55)); border: 1px solid var(--line); border-radius: 14px; padding: 18px; position: relative; overflow: hidden; }
+.panel::before, .panel::after { content: ''; position: absolute; width: 12px; height: 12px; border: 1.5px solid rgba(111,214,255,0.45); pointer-events: none; }
+.panel::before { top: 6px; left: 6px; border-right: 0; border-bottom: 0; border-top-left-radius: 7px; }
+.panel::after { bottom: 6px; right: 6px; border-left: 0; border-top: 0; border-bottom-right-radius: 7px; }
+.panel-title { font-family: var(--font-display); font-size: 14px; font-weight: 600; margin-bottom: 12px; display: flex; align-items: baseline; gap: 10px; }
+.panel-title small { font-family: var(--font-data); font-size: 10px; color: var(--faint); letter-spacing: 0.1em; font-weight: 400; }
+.grid { display: grid; gap: 14px; }
+.g-stats { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.g-2 { grid-template-columns: 1.35fr 1fr; }
+.g-3 { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 980px) { .g-2, .g-3 { grid-template-columns: 1fr; } }
+
+.stat { padding: 14px 16px; }
+.stat .k { font-family: var(--font-data); font-size: 9.5px; letter-spacing: 0.16em; color: var(--muted); text-transform: uppercase; }
+.stat .v { font-family: var(--font-display); font-size: 27px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.stat .v.spec { background: var(--spectrum); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; animation: hue 9s linear infinite; }
+.stat .s { font-size: 11px; color: var(--faint); margin-top: 3px; }
+
+/* 源条 */
+.srcbar { display: grid; grid-template-columns: 118px 1fr 128px; align-items: center; gap: 10px; padding: 5px 0; }
+.srcbar .lab { font-family: var(--font-data); font-size: 11px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srcbar .track { height: 10px; border-radius: 5px; background: var(--panel-3); overflow: hidden; }
+.srcbar .fill { display: block; height: 100%; border-radius: 5px; transition: width .8s var(--ease); }
+.srcbar .num { font-family: var(--font-data); font-size: 10.5px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-data); font-size: 10px; color: var(--muted); }
+.legend i { width: 9px; height: 9px; border-radius: 3px; }
+
+/* 缺口 */
+.gaps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.gap { border: 1px solid rgba(242,181,88,0.3); background: rgba(242,181,88,0.07); border-radius: 10px; padding: 11px 13px; }
+.gap b { display: block; font-size: 12.5px; color: var(--amber); margin-bottom: 4px; }
+.gap p { font-size: 11.5px; color: var(--text-dim); line-height: 1.55; }
+.gap .fig { font-family: var(--font-data); font-size: 10.5px; color: var(--muted); margin-top: 5px; }
+
+/* 控制区 */
+.controls { position: sticky; top: 52px; z-index: 30; display: grid; grid-template-columns: repeat(3, 1fr) repeat(3, auto) auto auto; gap: 12px; align-items: end;
+  background: rgba(13,17,32,0.92); backdrop-filter: blur(12px); border: 1px solid var(--line-strong); border-radius: 14px; padding: 14px 16px; margin-bottom: 16px; }
+@media (max-width: 1080px) { .controls { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 640px) { .controls { grid-template-columns: 1fr 1fr; position: static; } svg.scatter .dotlab { display: none; } }
+.ctl label { display: block; font-family: var(--font-data); font-size: 9.5px; letter-spacing: 0.14em; color: var(--muted); text-transform: uppercase; margin-bottom: 6px; }
+.ctl label output { color: var(--cyan); float: right; }
+.ctl input[type=range] { width: 100%; appearance: none; height: 6px; border-radius: 3px; background: var(--panel-3); outline: none; }
+.ctl input[type=range]::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 10px rgba(111,214,255,0.6); cursor: grab; border: 2px solid #0b1020; }
+.ctl input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--cyan); border: 2px solid #0b1020; cursor: grab; }
+.ctl input[type=range]:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+.ctl select, .ctl input[type=search] { width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 9px; font-family: var(--font); font-size: 12px; }
+.ctl select:focus-visible, .ctl input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+.btn { font-family: var(--font-data); font-size: 11px; letter-spacing: 0.06em; color: var(--cyan); background: var(--cyan-dim); border: 1px solid rgba(111,214,255,0.45); border-radius: 8px; padding: 8px 13px; cursor: pointer; transition: background .15s var(--ease), box-shadow .15s var(--ease); white-space: nowrap; }
+.btn:hover { background: rgba(111,214,255,0.2); box-shadow: 0 0 12px rgba(111,214,255,0.3); }
+.btn.ghost { color: var(--muted); border-color: var(--line-strong); background: transparent; }
+.btn.ghost:hover { color: var(--text); }
+.btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+/* 散点 */
+.scatter-wrap { position: relative; }
+svg.scatter { width: 100%; height: auto; display: block; }
+svg.scatter circle.dot { cursor: pointer; transition: r .2s var(--ease), opacity .2s var(--ease); }
+svg.scatter circle.dot:hover { stroke-width: 3; }
+svg.scatter text { font-family: var(--font-data); fill: var(--muted); }
+svg.scatter .quad { fill: rgba(150,165,200,0.03); }
+svg.scatter .qlab { fill: var(--faint); font-size: 10px; letter-spacing: 0.14em; }
+.tip { position: absolute; pointer-events: none; z-index: 20; min-width: 190px; max-width: 260px; background: rgba(13,17,32,0.97); border: 1px solid var(--line-strong); border-radius: 10px; padding: 10px 12px; font-size: 11.5px; color: var(--text-dim); box-shadow: 0 12px 30px rgba(0,0,0,0.5); opacity: 0; transform: translateY(4px); transition: opacity .15s var(--ease), transform .15s var(--ease); }
+.tip.on { opacity: 1; transform: none; }
+.tip b { color: var(--text); display: block; margin-bottom: 4px; font-size: 12.5px; }
+.tip .row { display: flex; justify-content: space-between; gap: 10px; font-family: var(--font-data); font-size: 10.5px; padding: 1px 0; }
+
+/* 清单 */
+.rank { display: flex; flex-direction: column; gap: 10px; }
+.item { display: grid; grid-template-columns: 44px 1fr 190px; gap: 14px; align-items: center; padding: 13px 16px; border: 1px solid var(--line); border-left: 3px solid var(--faint); border-radius: 12px; background: linear-gradient(150deg, rgba(19,26,46,0.6), rgba(13,17,32,0.42)); cursor: pointer; transition: border-color .15s var(--ease), transform .15s var(--ease), box-shadow .15s var(--ease); }
+.item:hover { transform: translateX(3px); box-shadow: 0 8px 24px rgba(0,0,0,0.35); }
+.item:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.item .idx { font-family: var(--font-display); font-size: 21px; font-weight: 700; color: var(--faint); font-variant-numeric: tabular-nums; }
+.item h3 { font-size: 14.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.item .ev { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.55; }
+.item .tags { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.tag { font-family: var(--font-data); font-size: 9.5px; padding: 2px 8px; border-radius: 20px; border: 1px solid var(--line); color: var(--muted); }
+.tag.now { color: var(--green); border-color: rgba(99,211,166,0.4); background: rgba(99,211,166,0.1); }
+.tag.next { color: var(--cyan); border-color: rgba(111,214,255,0.4); background: rgba(111,214,255,0.1); }
+.tag.watch { color: var(--amber); border-color: rgba(242,181,88,0.4); background: rgba(242,181,88,0.1); }
+.tag.blocked { color: var(--coral); border-color: rgba(242,139,130,0.4); background: rgba(242,139,130,0.1); }
+.score { text-align: right; }
+.score .n { font-family: var(--font-display); font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.score .bar { height: 6px; border-radius: 3px; background: var(--panel-3); overflow: hidden; margin-top: 5px; }
+.score .bar i { display: block; height: 100%; background: var(--spectrum); background-size: 200% 100%; transition: width .5s var(--ease); }
+.score .wer { font-family: var(--font-data); font-size: 9.5px; color: var(--faint); margin-top: 4px; }
+@media (max-width: 760px) { .item { grid-template-columns: 34px 1fr; } .item .score { grid-column: 2; text-align: left; } }
+
+/* 路线 */
+.road { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+@media (max-width: 980px) { .road { grid-template-columns: 1fr; } }
+.lane { border: 1px solid var(--line); border-radius: 14px; padding: 16px; background: rgba(13,17,32,0.5); }
+.lane h3 { font-family: var(--font-display); font-size: 15px; display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.lane h3 i { width: 8px; height: 8px; border-radius: 50%; }
+.lane .why { font-size: 11px; color: var(--faint); margin-bottom: 12px; line-height: 1.5; }
+.lane ol { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.lane li { border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; background: rgba(19,26,46,0.5); cursor: pointer; transition: border-color .15s var(--ease); }
+.lane li:hover { border-color: rgba(111,214,255,0.4); }
+.lane li b { font-size: 12.5px; display: block; }
+.lane li span { font-size: 10.5px; color: var(--muted); display: block; margin-top: 3px; line-height: 1.5; }
+.lane li .pd { font-family: var(--font-data); font-size: 9.5px; color: var(--amber); }
+
+/* 决策 & 护栏 */
+.dec { display: flex; flex-direction: column; gap: 9px; }
+.dec .row { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; border: 1px solid var(--line); border-radius: 10px; padding: 11px 14px; background: rgba(19,26,46,0.45); }
+.dec .row b { font-size: 13px; display: block; }
+.dec .row p { font-size: 11.5px; color: var(--muted); margin-top: 3px; line-height: 1.55; }
+.guard { display: flex; flex-wrap: wrap; gap: 9px; }
+.guard span { font-size: 11.5px; color: var(--text-dim); border: 1px solid rgba(99,211,166,0.3); background: rgba(99,211,166,0.07); border-radius: 10px; padding: 8px 12px; }
+.guard span b { color: var(--green); }
+
+/* 抽屉 */
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 94vw); z-index: 60; background: rgba(10,14,26,0.98); backdrop-filter: blur(16px); border-left: 1px solid var(--line-strong); box-shadow: -20px 0 60px rgba(0,0,0,0.55); transform: translateX(102%); transition: transform .32s var(--ease); overflow-y: auto; padding: 22px; }
+.drawer.on { transform: none; }
+.drawer .close { position: sticky; top: 0; float: right; }
+.drawer h3 { font-family: var(--font-display); font-size: 20px; margin: 6px 0 4px; padding-right: 60px; }
+.drawer .cat { font-family: var(--font-data); font-size: 10px; letter-spacing: 0.14em; }
+.drawer .blk { margin-top: 16px; }
+.drawer .blk h4 { font-family: var(--font-data); font-size: 10px; letter-spacing: 0.16em; color: var(--cyan); text-transform: uppercase; margin-bottom: 7px; }
+.drawer .blk p, .drawer .blk li { font-size: 12.5px; color: var(--text-dim); line-height: 1.65; }
+.drawer .blk ul { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.drawer .blk li::before { content: '▸ '; color: var(--cyan); }
+.drawer .nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.drawer .nums div { border: 1px solid var(--line); border-radius: 9px; padding: 8px; text-align: center; }
+.drawer .nums b { font-family: var(--font-display); font-size: 19px; display: block; }
+.drawer .nums span { font-family: var(--font-data); font-size: 9px; color: var(--muted); letter-spacing: 0.1em; }
+.scrim { position: fixed; inset: 0; z-index: 55; background: rgba(4,6,12,0.6); backdrop-filter: blur(2px); opacity: 0; pointer-events: none; transition: opacity .3s var(--ease); }
+.scrim.on { opacity: 1; pointer-events: auto; }
+
+.toast { position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px); z-index: 80; background: rgba(13,17,32,0.97); border: 1px solid rgba(99,211,166,0.45); color: var(--green); font-family: var(--font-data); font-size: 11.5px; padding: 10px 18px; border-radius: 24px; opacity: 0; pointer-events: none; transition: opacity .25s var(--ease), transform .25s var(--ease); box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+footer { margin-top: 60px; border-top: 1px solid var(--line); padding-top: 18px; color: var(--faint); font-size: 11.5px; line-height: 1.7; }
+footer b { color: var(--muted); }
+
+.reveal { opacity: 0; transform: translateY(16px); transition: opacity .6s var(--ease), transform .6s var(--ease); }
+.reveal.in { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } html { scroll-behavior: auto; } .reveal { opacity: 1; transform: none; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <div class="brand"><span class="iris"></span><b>lens</b><span>DIRECTION REVIEW</span></div>
+    <nav class="anchors" id="anchors">
+      <a href="#state">现状</a><a href="#matrix">方向矩阵</a><a href="#rank">加权清单</a><a href="#road">路线建议</a><a href="#dec">开放决策</a><a href="#guard">护栏</a>
+    </nav>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="hero">
+    <div class="eyebrow">lens · 跨智能体用量观测 · 发展方向评估</div>
+    <h1>第一阶段已闭环，<em>下一步把“看得见”变成“信得过、算得清、带得走”</em></h1>
+    <p class="lede">采集（7 源）、实时层、桌面悬浮框、13 视图分析、备份与采集器管理均已落地并真窗验收。本评估以 2026-11-20 中心库只读快照为据，把后续方向拆成 15 个候选，用价值 / 成本 / 风险三维加权排序——权重由你实时调节，路线随之重排。所有数字可在 lens 主界面同口径复算。</p>
+    <div class="meta" id="hero-meta"></div>
+  </div>
+
+  <section id="state">
+    <div class="sec-head"><span class="no">01</span><h2>现状盘点</h2></div>
+    <p class="sec-sub">快照时刻 2026-11-20 00:3x（Asia/Shanghai）。只读查询 lens.db，不触碰任何源数据文件。</p>
+    <div class="grid g-stats" id="stats"></div>
+    <div class="grid g-2" style="margin-top:14px">
+      <div class="panel reveal">
+        <div class="panel-title">来源结构 <small>REQUESTS / TOKENS · 全量 47 天</small></div>
+        <div id="srcbars"></div>
+        <div class="legend" id="srclegend"></div>
+      </div>
+      <div class="panel reveal">
+        <div class="panel-title">口径与时序覆盖 <small>数据可信度基线</small></div>
+        <div id="quality"></div>
+        <div class="panel-title" style="margin-top:16px">首字时延（均值） <small>TTFT · 按源</small></div>
+        <div id="latency"></div>
+      </div>
+    </div>
+    <div class="panel reveal" style="margin-top:14px">
+      <div class="panel-title">四个数据缺口 <small>决定哪些方向"现在能做"、哪些"被源卡住"</small></div>
+      <div class="gaps" id="gaps"></div>
+    </div>
+  </section>
+
+  <section id="matrix">
+    <div class="sec-head"><span class="no">02</span><h2>方向矩阵与加权控制台</h2></div>
+    <p class="sec-sub">横轴成本（人日）、纵轴价值、点大小＝风险、颜色＝类别。拖动权重滑杆，散点大小不变但清单与路线实时重排；点击任意点或卡片打开详情抽屉。</p>
+    <div class="controls" id="controls">
+      <div class="ctl"><label>价值权重 <output id="oV">50</output></label><input type="range" id="wV" min="0" max="100" value="50" /></div>
+      <div class="ctl"><label>成本权重 <output id="oE">30</output></label><input type="range" id="wE" min="0" max="100" value="30" /></div>
+      <div class="ctl"><label>风险权重 <output id="oR">20</output></label><input type="range" id="wR" min="0" max="100" value="20" /></div>
+      <div class="ctl"><label>阶段</label><select id="fH"><option value="all">全部阶段</option><option value="now">立即</option><option value="next">下一批</option><option value="watch">观察</option><option value="blocked">受阻</option></select></div>
+      <div class="ctl"><label>类别</label><select id="fC"><option value="all">全部类别</option></select></div>
+      <div class="ctl"><label>排序</label><select id="fS"><option value="score">加权分</option><option value="value">价值</option><option value="effort">成本升序</option><option value="risk">风险升序</option></select></div>
+      <div class="ctl"><label>检索</label><input type="search" id="fQ" placeholder="名称 / 依据…" /></div>
+      <div class="ctl"><label>&nbsp;</label><button class="btn ghost" id="reset" type="button">重置</button></div>
+      <div class="ctl"><label>&nbsp;</label><button class="btn" id="export" type="button">导出评估</button></div>
+    </div>
+    <div class="grid g-2">
+      <div class="panel reveal scatter-wrap">
+        <div class="panel-title">价值 × 成本 <small>点大小＝风险 · 点击看详情</small></div>
+        <svg class="scatter" id="scatter" viewBox="0 0 640 420" role="img" aria-label="方向价值成本散点图"></svg>
+        <div class="tip" id="tip"></div>
+      </div>
+      <div class="panel reveal">
+        <div class="panel-title">类别图例与判读 <small>HOW TO READ</small></div>
+        <div class="legend" id="catlegend" style="margin-top:0"></div>
+        <p style="font-size:12px;color:var(--text-dim);line-height:1.7;margin-top:12px">左上＝<b style="color:var(--green)">快赢</b>（高价值低成本）：优先清空；右上＝<b style="color:var(--cyan)">战略</b>（高价值高成本）：排期立项；左下＝<b style="color:var(--amber)">填补</b>（低价值低成本）：顺手做；右下＝<b style="color:var(--coral)">慎入</b>（低价值高成本）：观察或放弃。风险以点半径表达，同分时风险低者靠前。</p>
+        <p style="font-size:11.5px;color:var(--muted);line-height:1.7;margin-top:10px">加权分 = (价值×wV − 成本×wE − 风险×wR) 归一到 0–100；阶段由分数阈值 + 受阻标记 + 依赖门控推导，随权重实时变化。分数是助手判断的默认值，<b style="color:var(--cyan)">权重才是你的立场</b>。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="rank">
+    <div class="sec-head"><span class="no">03</span><h2>加权清单</h2></div>
+    <p class="sec-sub" id="rank-sub"></p>
+    <div class="rank" id="rank-list"></div>
+  </section>
+
+  <section id="road">
+    <div class="sec-head"><span class="no">04</span><h2>路线建议（随权重实时重排）</h2></div>
+    <p class="sec-sub">三条泳道由当前加权分与依赖门控推导；每条附一句"为什么是现在 / 为什么再等"。受阻项单列，标明被什么卡住。</p>
+    <div class="road" id="road-lanes"></div>
+  </section>
+
+  <section id="dec">
+    <div class="sec-head"><span class="no">05</span><h2>开放决策（需要你拍板）</h2></div>
+    <p class="sec-sub">这些方向的技术路径已清楚，但是否做、何时做属于你的取舍；未拍板前不动代码。</p>
+    <div class="dec" id="dec-list"></div>
+  </section>
+
+  <section id="guard">
+    <div class="sec-head"><span class="no">06</span><h2>不可逾越的护栏</h2></div>
+    <p class="sec-sub">任何后续方向都必须在这六条之内设计；违反即否掉，无论分数多高。</p>
+    <div class="guard" id="guard-list"></div>
+  </section>
+
+  <footer>
+    <b>方法说明</b>：现状数字来自 lens.db 只读聚合（2026-11-20 快照，与主界面 / CLI 同口径）；候选方向的价值 / 成本 / 风险为助手基于代码现状与遗留清单的判断默认值，成本单位为人日；加权与阶段推导在浏览器内实时计算，可导出 JSON / Markdown 留档。本页为静态自包含报告，双击即可离线打开，不发起任何网络请求。<br />
+    <b>关联文档</b>：docs/01-token-usage-analysis.md（立项分析）、docs/02-roadmap-token-usage.md（第一阶段排期，M0–M11 已闭环）、.keep-memory/open-loops.md（接力棒）。
+  </footer>
+</div>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" aria-modal="true" role="dialog"></aside>
+<div class="toast" id="toast"></div>
+
+<script>
+'use strict';
+/* ---------- 快照数据（2026-11-20 只读聚合） ---------- */
+const SNAP = {
+  at: '2026-11-20 00:3x CST', version: '0.1.31', commits: 89, tests: 128,
+  requests: 59080, tokens: 33643448840, days: 47, projects: 36, sessions: 371,
+  sources: [
+    { id: 'qoder', label: 'Qoder CN', requests: 39528, tokens: 29939381076, credits: 25201.60, ttft: 10935, est: true },
+    { id: 'dsh', label: 'DSH', requests: 8116, tokens: 1279242346, credits: 0, ttft: 8988, est: false },
+    { id: 'zcode', label: 'ZCode CLI', requests: 7137, tokens: 1712259925, credits: 0, ttft: 3214, est: false },
+    { id: 'qoder-desktop', label: 'Qoder Desktop', requests: 1798, tokens: 174726765, credits: 2712.63, ttft: 22458, est: true },
+    { id: 'workbuddy', label: 'WorkBuddy 国内', requests: 1361, tokens: 187696643, credits: 0, ttft: 2079, est: false },
+    { id: 'raccoon', label: '小浣熊', requests: 1133, tokens: 349979290, credits: 0, ttft: 5417, est: false },
+    { id: 'workbuddy-intl', label: 'WorkBuddy 国际', requests: 7, tokens: 162795, credits: 0, ttft: 3311, est: false },
+  ],
+  quality: { estimated: 41326, recordedApprox: 9249, recordedExact: 8505 },
+  status: { completed: 59052, error: 21, interrupt: 3, cancelled: 3, manualStop: 1 },
+  stop: { tool_use: 40276, 'tool-calls': 7009, tool_calls: 1322, end_turn: 1031, stop: 144, stop_sequence: 18, max_tokens: 1 },
+  cache: { read: 2271064529, write: 0, reasoning: 433263, input: 33605268359, output: 38180481 },
+  priceRows: 0,
+};
+const SERIES = ['#6fd6ff', '#f2b558', '#63d3a6', '#b18cff', '#f28b82', '#7ee0d2', '#d9a9ff'];
+const CATS = {
+  trust: { name: '数据可信', color: '#6fd6ff' },
+  cost: { name: '成本与价值', color: '#f2b558' },
+  obs: { name: '观测与告警', color: '#63d3a6' },
+  product: { name: '产品化', color: '#b18cff' },
+  harden: { name: '工程硬化', color: '#f28b82' },
+  breadth: { name: '采集广度', color: '#7ee0d2' },
+  arch: { name: '架构演进', color: '#d9a9ff' },
+};
+/* ---------- 15 个候选方向 ---------- */
+const DIRS = [
+  { id: 'calib', name: '估算校准与真实口径覆盖', cat: 'trust', value: 5, effort: 2, risk: 2, deps: [],
+    ev: '69.9% 请求（41,326 条）token 为估算；校准样本仅 69 条、只有 1 个模型有因子，其余按 1 计。',
+    why: '估算占比是全局最大不确定性：所有 token 结论都背着 ±未知误差。扩校准样本 + 按模型落因子，能把"估"逐步换"真"。',
+    acc: ['校准样本扩到 ≥500 条且覆盖 Top5 模型', '估算源报表显式给出置信区间 / 因子版本', '对账脚本复算估算偏差 ≤10%'],
+    note: 'compactUsage 偶发真实 token 样本是否采集仍待你拍板（已搁置一项）。' },
+  { id: 'status', name: '状态与中断视图', cat: 'obs', value: 3, effort: 1, risk: 1, deps: [],
+    ev: '非 completed 28 条：error 21 / interrupt 3 / cancelled 3 / manualStop 1；stop_reason 有 max_tokens 截断 1 条。',
+    why: '失败 / 中断 / 截断是运维最关心的信号，目前散落在时延视图一个 errors 计数里；独立视图 + 下钻成本极低。',
+    acc: ['status × source 矩阵 + 行下钻到请求', 'interrupt / cancelled / manualStop 语义中文注释', 'max_tokens 截断单独标记'],
+    note: '样本量小（28 条），视图价值在"以后出错时立刻看见"，而非当前统计意义。' },
+  { id: 'norm', name: 'stop_reason 与字段归一化', cat: 'trust', value: 3, effort: 0.5, risk: 1, deps: [],
+    ev: '同义异拼：tool_use 40,276 / tool-calls 7,009 / tool_calls 1,322；qoder 系 duration_ms 全 0。',
+    why: '跨源同义字段不归一，任何按 stop_reason / 时长的分组都会分裂成假类别；属数据卫生快赢。',
+    acc: ['归一映射表 + 迁移回填', '分组报表不再出现同义异拼', 'duration 缺失显式标"未记录"而非 0'],
+    note: '与 0.1.15 项目键归一化同一思路，复用 normalizeProjectKey 的模式。' },
+  { id: 'cpu', name: '空闲 CPU / 性能仪器化', cat: 'obs', value: 3, effort: 0.5, risk: 1, deps: [],
+    ev: 'M5 遗留：空闲占用 <1% 仅以"空闲降频 + 只读 mtime 不变"佐证，未仪器化实测。',
+    why: '常驻采集器的资源承诺需要真实测量背书；顺带验证 5s 轮询在 7 源下的开销。',
+    acc: ['serve 空闲 / 活跃两态 CPU 与 RSS 采样脚本', '验收阈值写入 verify 脚本', '悬浮框渲染帧率抽查'],
+    note: '上线前硬化清单成员，成本低，建议随下一批顺手做。' },
+  { id: 'price', name: '定价与成本视图', cat: 'cost', value: 4, effort: 2, risk: 3, deps: [],
+    ev: 'model_price 表已建但 0 行；qoder 系真实积分 27,914.23 已在库；缓存读 22.7 亿 token 无计价。',
+    why: '从"用了多少 token"到"花了多少钱"是产品价值跃迁；积分源可先算真实成本，其余按定价表估算并标口径。',
+    acc: ['model_price 录入 Top 模型单价（含缓存读 / 写 / 推理差价）', '成本视图：真实积分 vs 估算金额分列', '币种与价格版本可追溯'],
+    note: '风险在价格准确性与时效：需标注价格来源与日期，估算金额显式标"估"。' },
+  { id: 'matrix', name: '项目 × 来源矩阵与成本归属', cat: 'cost', value: 3, effort: 1, risk: 1, deps: ['price'],
+    ev: '36 个归一化项目、371 会话已在库；项目键跨源归一已修复假分裂。',
+    why: '回答"哪个仓库烧钱最多"：项目 × 来源交叉表 + 每项目 token / 成本 / 请求趋势，是分析层最后一块主维度。',
+    acc: ['项目 × 来源交叉热力表 + 下钻', '项目成本列依赖定价视图口径', '空项目 / 日期型假项目过滤沿用现规则'],
+    note: '依赖定价视图提供成本口径；无定价时先出 token 口径矩阵。' },
+  { id: 'alert', name: '预算阈值与异常告警', cat: 'obs', value: 4, effort: 2, risk: 2, deps: ['status'],
+    ev: '实时 ring + SSE + 托盘已具备推送通道；qoder-desktop 平均首字 22.5s 属可告警异常。',
+    why: '从"事后看"到"当时知道"：日预算 / 单请求 token / 首字时延 / 错误率阈值触发托盘通知与悬浮框徽标。',
+    acc: ['阈值配置持久化 + 默认建议值', '触发走托盘通知 + 悬浮框徽标，不弹窗打断', '告警历史可查、可静音'],
+    note: '依赖状态视图提供错误 / 中断信号；通知必须可一键静音。' },
+  { id: 'export', name: '导出与周期报告', cat: 'product', value: 3, effort: 1, risk: 1, deps: [],
+    ev: 'report 引擎 13 种类 + --format md 已存在；CLI --json 齐全。',
+    why: '周报 / 月报 CSV / Markdown 一键导出 + 可选定时 digest，把观测变成可分享产物；复用引擎零新口径。',
+    acc: ['report --out csv/md 落盘', '周报 digest（请求 / token / 成本 / Top 项目）', '导出含口径与快照时刻水印'],
+    note: '定时任务若做须默认关、显式开启，遵守自启默认关纪律。' },
+  { id: 'ipc', name: 'webSecurity → IPC 桥接硬化', cat: 'harden', value: 4, effort: 2.5, risk: 2, deps: [],
+    ev: '悬浮框 / 主窗 webSecurity:false 换取 file:// 连回环；serve CORS 紧闭保隐私；Electron dev 期有安全警告。',
+    why: '去掉 webSecurity:false、改主进程 fetch+SSE 经 IPC 转发，是分发前最值得做的安全收敛；渲染端不再直连网络。',
+    acc: ['渲染端零直连，全部经 preload 桥', 'webSecurity 恢复 true 后全视图回归', 'CSP 与回环绑定不变'],
+    note: '回归面大（13 视图 + 悬浮框 + SSE），需整轮 CDP 验收；建议打包前完成。' },
+  { id: 'pack', name: '打包分发与更新通道', cat: 'product', value: 4, effort: 2, risk: 2, deps: ['ipc'],
+    ev: 'icon.ico / tray.png 已备；electron-builder 未引入；自启开关已持久化。',
+    why: '从"npm run desktop 开发态"到"双击安装常驻"：安装包 + 版本号展示 + 可选更新检查，是产品化临门一脚。',
+    acc: ['electron-builder 出 Windows 安装包', '关于页显示版本 / 提交 / 快照', '更新检查默认关、显式开启'],
+    note: '依赖 IPC 硬化先收敛安全面；更新通道若联网须明确告知并默认关。' },
+  { id: 'codex', name: 'M4 Codex 适配器', cat: 'breadth', value: 2, effort: 0.5, risk: 1, deps: [],
+    ev: 'config 已留 codex 位（enabled:false）；源 10-19 后停更；第一阶段排期列为可选。',
+    why: '补全采集广度最后一块；但源已停更，边际价值低，属"有空再做"。',
+    acc: ['sessions jsonl 对账通过', '中断步显式报告', '不重复采集 archived 目录'],
+    note: '待你拍板做或不做；不做不影响主线。' },
+  { id: 'cachew', name: '缓存写成本口径', cat: 'cost', value: 2, effort: 1.5, risk: 3, deps: ['price'], blocked: '所有源 cache_write_tokens 均为 0 / null：源日志不记录缓存写，无米下锅。',
+    ev: 'cache_write 全源合计 0；缓存读 22.7 亿已单列。',
+    why: '缓存写通常计价高于普通输入，是成本模型完整性缺口；但当前没有任何源提供该字段。',
+    acc: ['先确认哪些源未来会记录 cache_write', '有数据后接入定价与构成视图', '无数据期间界面显式"未记录"'],
+    note: '受阻于源数据而非工程：建议观察源更新，不主动立项。' },
+  { id: 'trae', name: 'Trae 官方接口调研', cat: 'breadth', value: 2, effort: 1.5, risk: 4, deps: [],
+    ev: 'ide_user_ent_usage 接口需登录态、粒度未知；遗留清单待调研。',
+    why: '若官方接口提供真实用量可补一个高可信源；但登录态与隐私边界风险高，与"只读本地"原则张力大。',
+    acc: ['先只读调研粒度与鉴权方式', '隐私评审通过才立项', '不存任何凭据入库'],
+    note: '风险最高项：涉及登录态与远端接口，须你明确授权才动。' },
+  { id: 'sync', name: '多机汇聚 / 同步', cat: 'arch', value: 2, effort: 4, risk: 4, deps: ['ipc'],
+    ev: '当前单机回环架构；隐私原则要求数据不出本机。',
+    why: '多设备合并视图有需求想象空间，但直接冲突"数据不出本机"护栏；需端到端加密 + 显式授权设计。',
+    acc: ['先出隐私设计文档评审', '默认关、显式开启、可一键清除远端', '不引入第三方云依赖'],
+    note: '架构级方向，放观察泳道；除非你明确要跨机，否则不排期。' },
+  { id: 'docs', name: 'README.en 与开源准备', cat: 'product', value: 2, effort: 0.5, risk: 1, deps: [],
+    ev: 'README.en.md 仍是 Gitee 占位模板；遗留清单待拍板。',
+    why: '若计划开源 / 分享，英文 README + 截图 + 隐私声明是门面；成本极低但价值取决于是否开源。',
+    acc: ['英文 README 与中文对齐', '隐私声明（只读 / 不出本机 / 无正文）置顶', '截图与安装说明更新到 0.1.3x'],
+    note: '是否开源待你拍板；不开源则降为观察。' },
+];
+const DECISIONS = [
+  { t: 'M4 Codex 适配器做或不做', d: '源已停更，边际价值低；排期列为可选。不做不影响主线。', s: '待拍板' },
+  { t: 'webSecurity → IPC 硬化是否现在做', d: '分发前安全收敛的关键一步，回归面大；建议打包前完成。', s: '待拍板' },
+  { t: 'compactUsage 真实 token 样本是否采集', d: '已搁置一项；扩校准样本可部分替代，是否另采偶发真实样本待你定。', s: '已搁置' },
+  { t: 'WorkBuddy 请求计数基准', d: 'qua.start/end 覆盖差额已报告，但 start 是否覆盖全部真实请求未知；需另找计数基准。', s: '待调研' },
+  { t: 'Trae 官方接口是否调研', d: '需登录态、粒度未知；隐私风险高，须明确授权才动。', s: '待授权' },
+  { t: '是否开源 / 补 README.en', d: '决定文档与打包方向的优先级；不开源则降为观察。', s: '待拍板' },
+  { t: '账号维度', d: '0.1.15 时你已决定暂不做；此处仅留档，不重提。', s: '已搁置' },
+  { t: '多机汇聚', d: '冲突"数据不出本机"护栏；除非明确要跨机，否则不排期。', s: '观察' },
+];
+const GUARDS = [
+  ['采集只读', '不写 / 不迁移 / 不删除任何源数据文件，采集前后 mtime 不变'],
+  ['隐私最小化', '中心库与界面不存消息正文 / 密钥 / 完整提示词，只显示数字与模型名'],
+  ['回环绑定', 'serve 仅 127.0.0.1，CSP connect-src 仅回环，数据不出本机'],
+  ['口径不混', '真实 / 估算 / 近似 / 积分分列，跨源 token 不直接加总'],
+  ['版本纪律', '只自裁升 patch，minor/major 与 push 须你明确指令'],
+  ['本地自包含', '禁 CDN / 远程加载，图表与字体本地内置'],
+];
+const HORIZONS = { now: ['立即', '#63d3a6'], next: ['下一批', '#6fd6ff'], watch: ['观察', '#f2b558'], blocked: ['受阻', '#f28b82'] };
+
+/* ---------- 工具 ---------- */
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtInt = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const fmtTok = (n) => { const x = Number(n) || 0; if (x >= 1e8) return (x / 1e8).toFixed(2) + '亿'; if (x >= 1e4) return (x / 1e4).toFixed(1) + '万'; return String(Math.round(x)); };
+const fmtMs = (n) => n == null ? '—' : (n >= 1000 ? (n / 1000).toFixed(1) + 's' : Math.round(n) + 'ms');
+const state = { wV: 50, wE: 30, wR: 20, h: 'all', c: 'all', s: 'score', q: '' };
+const scoreOf = (d) => {
+  const sum = state.wV + state.wE + state.wR || 1;
+  const raw = (d.value / 5) * state.wV - (d.effort / 5) * state.wE - (d.risk / 5) * state.wR;
+  return Math.max(0, Math.min(100, ((raw + state.wE + state.wR) / sum) * 100));
+};
+const horizonOf = (d, scores) => {
+  if (d.blocked) return 'blocked';
+  const s = scores.get(d.id);
+  let h = s >= 72 ? 'now' : s >= 52 ? 'next' : 'watch';
+  if (h === 'now' && d.deps.some((dep) => { const dh = horizonOf(DIRS.find((x) => x.id === dep), scores); return dh === 'watch' || dh === 'blocked'; })) h = 'next';
+  return h;
+};
+const filtered = () => DIRS.filter((d) =>
+  (state.c === 'all' || d.cat === state.c) &&
+  (state.q === '' || (d.name + d.ev + d.why).toLowerCase().includes(state.q.toLowerCase())));
+const sorted = (list, scores) => [...list].sort((a, b) => {
+  if (state.s === 'value') return b.value - a.value || scoreOf(b) - scoreOf(a);
+  if (state.s === 'effort') return a.effort - b.effort || scoreOf(b) - scoreOf(a);
+  if (state.s === 'risk') return a.risk - b.risk || scoreOf(b) - scoreOf(a);
+  return scores.get(b.id) - scores.get(a.id);
+});
+
+/* ---------- 现状 ---------- */
+function renderStats() {
+  const q = SNAP.quality; const tot = q.estimated + q.recordedApprox + q.recordedExact;
+  const cards = [
+    ['累计请求', fmtInt(SNAP.requests), SNAP.days + ' 天 · ' + SNAP.sources.length + ' 源', true],
+    ['累计 token', fmtTok(SNAP.tokens), '输入 ' + fmtTok(SNAP.cache.input) + ' / 输出 ' + fmtTok(SNAP.cache.output), true],
+    ['真实口径占比', ((q.recordedApprox + q.recordedExact) / tot * 100).toFixed(1) + '%', '估算 ' + (q.estimated / tot * 100).toFixed(1) + '% 待校准', false],
+    ['精确时序占比', (q.recordedExact / tot * 100).toFixed(1) + '%', '其余为近似时序', false],
+    ['项目 / 会话', SNAP.projects + ' / ' + SNAP.sessions, '项目键已跨源归一', false],
+    ['单测 / 提交', SNAP.tests + ' / ' + SNAP.commits, '版本 ' + SNAP.version + ' · 全绿', false],
+  ];
+  $('stats').innerHTML = cards.map((c) => `<div class="panel stat reveal"><div class="k">${esc(c[0])}</div><div class="v${c[3] ? ' spec' : ''}">${esc(c[1])}</div><div class="s">${esc(c[2])}</div></div>`).join('');
+  $('hero-meta').innerHTML = [
+    ['快照', SNAP.at], ['版本', SNAP.version], ['单测', SNAP.tests + ' 全绿'], ['候选方向', DIRS.length + ' 个'], ['开放决策', DECISIONS.length + ' 项'],
+  ].map((m) => `<span class="chip">${esc(m[0])} <b>${esc(m[1])}</b></span>`).join('');
+  const maxReq = Math.max(...SNAP.sources.map((s) => s.requests));
+  $('srcbars').innerHTML = SNAP.sources.map((s, i) => `<div class="srcbar"><span class="lab" title="${esc(s.label)}">${esc(s.label)}${s.est ? ' <span style="color:var(--violet)">估</span>' : ''}</span><span class="track"><span class="fill" style="width:${(s.requests / maxReq * 100).toFixed(1)}%;background:linear-gradient(90deg,${SERIES[i]}88,${SERIES[i]})"></span></span><span class="num">${fmtInt(s.requests)} 次 · ${fmtTok(s.tokens)}</span></div>`).join('');
+  $('srclegend').innerHTML = SNAP.sources.map((s, i) => `<span><i style="background:${SERIES[i]}"></i>${esc(s.id)}</span>`).join('');
+  const qb = [['真实+精确', q.recordedExact, '#63d3a6'], ['真实+近似', q.recordedApprox, '#7ee0d2'], ['估算+近似', q.estimated, '#b18cff']];
+  $('quality').innerHTML = qb.map((r) => `<div class="srcbar"><span class="lab">${esc(r[0])}</span><span class="track"><span class="fill" style="width:${(r[1] / tot * 100).toFixed(1)}%;background:${r[2]}"></span></span><span class="num">${fmtInt(r[1])} · ${(r[1] / tot * 100).toFixed(1)}%</span></div>`).join('') +
+    `<div class="srcbar"><span class="lab">缓存读占输入</span><span class="track"><span class="fill" style="width:${(SNAP.cache.read / SNAP.cache.input * 100).toFixed(1)}%;background:var(--cyan)"></span></span><span class="num">${fmtTok(SNAP.cache.read)} · ${(SNAP.cache.read / SNAP.cache.input * 100).toFixed(1)}%</span></div>`;
+  const maxT = Math.max(...SNAP.sources.map((s) => s.ttft));
+  $('latency').innerHTML = SNAP.sources.map((s, i) => `<div class="srcbar"><span class="lab">${esc(s.label)}</span><span class="track"><span class="fill" style="width:${(s.ttft / maxT * 100).toFixed(1)}%;background:${s.ttft > 15000 ? 'var(--coral)' : SERIES[i]}"></span></span><span class="num">${fmtMs(s.ttft)}</span></div>`).join('');
+  const gaps = [
+    ['估算占七成', '41,326 条请求 token 靠链尾反推，校准因子仅覆盖 1 个模型——所有 token 结论背着未知误差。', 'estimated 69.9% · 校准样本 69'],
+    ['定价表空转', 'model_price 已建表但 0 行；真实积分 27,914 已在库却无成本视图承接。', 'model_price 0 行 · credits 27,914.23'],
+    ['缓存写无数据', '全源 cache_write_tokens 合计 0：源日志不记录，缓存写成本方向被源卡住。', 'cache_write 0 · cache_read 22.7亿'],
+    ['字段同义异拼', 'tool_use / tool-calls / tool_calls 三种拼写并存；qoder 系 duration 全 0 被当真实值。', '7,009 + 1,322 条异拼 · duration 0'],
+  ];
+  $('gaps').innerHTML = gaps.map((g) => `<div class="gap"><b>${esc(g[0])}</b><p>${esc(g[1])}</p><div class="fig">${esc(g[2])}</div></div>`).join('');
+}
+
+/* ---------- 散点 ---------- */
+function renderScatter(scores, horizons) {
+  const W = 640, H = 420, L = 52, R = 20, T = 24, B = 44;
+  const x = (e) => L + (e / 5) * (W - L - R);
+  const y = (v) => H - B - (v / 5) * (H - T - B);
+  const list = filtered();
+  const dim = (d) => state.h !== 'all' && horizons.get(d.id) !== state.h;
+  let s = `<rect class="quad" x="${L}" y="${T}" width="${(x(2.5) - L)}" height="${(y(2.5) - T)}"></rect>`;
+  s += `<text class="qlab" x="${L + 8}" y="${T + 16}">快赢 QUICK WINS</text>`;
+  s += `<text class="qlab" x="${x(2.5) + 8}" y="${T + 16}">战略 STRATEGIC</text>`;
+  s += `<text class="qlab" x="${L + 8}" y="${H - B - 8}">填补 FILL-IN</text>`;
+  s += `<text class="qlab" x="${x(2.5) + 8}" y="${H - B - 8}">慎入 CAUTION</text>`;
+  for (let i = 0; i <= 5; i++) {
+    s += `<line x1="${x(i)}" y1="${T}" x2="${x(i)}" y2="${H - B}" stroke="rgba(150,165,200,0.08)"/>`;
+    s += `<line x1="${L}" y1="${y(i)}" x2="${W - R}" y2="${y(i)}" stroke="rgba(150,165,200,0.08)"/>`;
+    s += `<text x="${x(i)}" y="${H - B + 18}" text-anchor="middle" font-size="10">${i}</text>`;
+    s += `<text x="${L - 10}" y="${y(i) + 3}" text-anchor="end" font-size="10">${i}</text>`;
+  }
+  s += `<text x="${W - R}" y="${H - 8}" text-anchor="end" font-size="10">成本（人日）→</text>`;
+  s += `<text x="${L - 34}" y="${T - 8}" font-size="10">价值↑</text>`;
+  s += `<line x1="${x(2.5)}" y1="${T}" x2="${x(2.5)}" y2="${H - B}" stroke="rgba(150,165,200,0.2)" stroke-dasharray="4 4"/>`;
+  s += `<line x1="${L}" y1="${y(2.5)}" x2="${W - R}" y2="${y(2.5)}" stroke="rgba(150,165,200,0.2)" stroke-dasharray="4 4"/>`;
+  for (const d of list) {
+    const c = CATS[d.cat].color;
+    const r = 6 + d.risk * 3;
+    const op = dim(d) ? 0.18 : 0.9;
+    s += `<circle class="dot" data-id="${esc(d.id)}" cx="${x(d.effort).toFixed(1)}" cy="${y(d.value).toFixed(1)}" r="${r}" fill="${c}22" stroke="${c}" stroke-width="2" opacity="${op}"><title>${esc(d.name)}</title></circle>`;
+    s += `<text class="dotlab" x="${x(d.effort).toFixed(1)}" y="${(y(d.value) - r - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="${c}" opacity="${dim(d) ? 0.25 : 0.95}">${esc(d.name.slice(0, 8))}</text>`;
+  }
+  $('scatter').innerHTML = s;
+  $('scatter').querySelectorAll('circle.dot').forEach((el) => {
+    el.addEventListener('mouseenter', () => showTip(el));
+    el.addEventListener('mouseleave', hideTip);
+    el.addEventListener('click', () => openDrawer(el.dataset.id));
+  });
+}
+function showTip(el) {
+  const d = DIRS.find((x) => x.id === el.dataset.id);
+  const scores = computeScores();
+  const h = horizonOf(d, scores);
+  const tip = $('tip');
+  tip.innerHTML = `<b>${esc(d.name)}</b>` +
+    `<div class="row"><span>类别</span><span style="color:${CATS[d.cat].color}">${esc(CATS[d.cat].name)}</span></div>` +
+    `<div class="row"><span>价值 / 成本 / 风险</span><span>${d.value} / ${d.effort}人日 / ${d.risk}</span></div>` +
+    `<div class="row"><span>加权分</span><span>${scores.get(d.id).toFixed(0)}</span></div>` +
+    `<div class="row"><span>阶段</span><span style="color:${HORIZONS[h][1]}">${esc(HORIZONS[h][0])}</span></div>`;
+  const wrap = el.closest('.scatter-wrap').getBoundingClientRect();
+  const cr = el.getBoundingClientRect();
+  tip.style.left = Math.min(wrap.width - 270, Math.max(6, cr.left - wrap.left + 14)) + 'px';
+  tip.style.top = (cr.top - wrap.top + 16) + 'px';
+  tip.classList.add('on');
+}
+function hideTip() { $('tip').classList.remove('on'); }
+
+/* ---------- 清单 / 路线 ---------- */
+function computeScores() { return new Map(DIRS.map((d) => [d.id, scoreOf(d)])); }
+function renderRank(scores, horizons) {
+  const list = sorted(filtered().filter((d) => state.h === 'all' || horizons.get(d.id) === state.h), scores);
+  $('rank-sub').textContent = `当前权重 ${state.wV}/${state.wE}/${state.wR} · 显示 ${list.length}/${DIRS.length} 个方向 · 点击卡片看依据与验收标准`;
+  $('rank-list').innerHTML = list.map((d, i) => {
+    const h = horizons.get(d.id); const sc = scores.get(d.id); const c = CATS[d.cat].color;
+    return `<div class="item reveal in" tabindex="0" role="button" data-id="${esc(d.id)}" style="border-left-color:${c}">
+      <div class="idx">${String(i + 1).padStart(2, '0')}</div>
+      <div><h3>${esc(d.name)} <span class="tag" style="color:${c};border-color:${c}55">${esc(CATS[d.cat].name)}</span> <span class="tag ${h}">${esc(HORIZONS[h][0])}</span>${d.blocked ? '<span class="tag blocked">源缺数据</span>' : ''}</h3>
+        <div class="ev">${esc(d.ev)}</div>
+        <div class="tags">${d.deps.map((dep) => `<span class="tag">依赖 ${esc(DIRS.find((x) => x.id === dep).name.slice(0, 6))}</span>`).join('')}<span class="tag">${d.effort} 人日</span></div></div>
+      <div class="score"><div class="n" style="color:${c}">${sc.toFixed(0)}</div><div class="bar"><i style="width:${sc.toFixed(0)}%"></i></div><div class="wer">V${d.value} · E${d.effort} · R${d.risk}</div></div>
+    </div>`;
+  }).join('') || '<div class="panel" style="color:var(--muted)">当前筛选下没有方向；放宽筛选或重置。</div>';
+  $('rank-list').querySelectorAll('.item').forEach((el) => {
+    el.addEventListener('click', () => openDrawer(el.dataset.id));
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDrawer(el.dataset.id); } });
+  });
+}
+function renderRoad(scores, horizons) {
+  const lanes = [
+    ['now', '为什么是现在：高加权分、低成本或解锁后续依赖；清空快赢为战略项腾出手。'],
+    ['next', '为什么排下一批：价值高但成本 / 回归面大，或依赖立即项先落地。'],
+    ['watch', '为什么再等：边际价值低、源停更、或需你先拍板 / 授权；受阻项单列标明卡点。'],
+  ];
+  $('road-lanes').innerHTML = lanes.map(([key, why]) => {
+    const items = sorted(DIRS.filter((d) => horizons.get(d.id) === key), scores);
+    const extra = key === 'watch' ? sorted(DIRS.filter((d) => horizons.get(d.id) === 'blocked'), scores) : [];
+    const all = [...items, ...extra];
+    return `<div class="lane reveal in"><h3><i style="background:${HORIZONS[key][1]}"></i>${esc(HORIZONS[key][0])} <span style="font-family:var(--font-data);font-size:10px;color:var(--faint)">${all.length} 项</span></h3>
+      <div class="why">${esc(why)}</div>
+      <ol>${all.map((d) => `<li data-id="${esc(d.id)}"><b>${esc(d.name)}</b><span>${esc(d.blocked ? '受阻：' + d.blocked : d.why.slice(0, 64) + '…')}</span><span class="pd">${d.effort} 人日 · 加权 ${scores.get(d.id).toFixed(0)}</span></li>`).join('') || '<li style="cursor:default;color:var(--faint)">当前权重下此泳道为空</li>'}</ol></div>`;
+  }).join('');
+  $('road-lanes').querySelectorAll('li[data-id]').forEach((el) => el.addEventListener('click', () => openDrawer(el.dataset.id)));
+}
+
+/* ---------- 抽屉 / 决策 / 护栏 ---------- */
+function openDrawer(id) {
+  const d = DIRS.find((x) => x.id === id); if (!d) return;
+  const scores = computeScores(); const h = horizonOf(d, scores); const c = CATS[d.cat].color;
+  $('drawer').innerHTML = `<button class="btn ghost close" id="dclose" type="button">关闭 ✕</button>
+    <div class="cat" style="color:${c}">${esc(CATS[d.cat].name)} · ${esc(HORIZONS[h][0])}</div>
+    <h3>${esc(d.name)}</h3>
+    <div class="nums"><div><b style="color:${c}">${scores.get(d.id).toFixed(0)}</b><span>加权分</span></div><div><b>${d.effort}</b><span>人日</span></div><div><b>${d.value}/${d.risk}</b><span>价值/风险</span></div></div>
+    <div class="blk"><h4>现实依据</h4><p>${esc(d.ev)}</p></div>
+    <div class="blk"><h4>为什么值得做</h4><p>${esc(d.why)}</p></div>
+    ${d.blocked ? `<div class="blk"><h4 style="color:var(--coral)">受阻卡点</h4><p>${esc(d.blocked)}</p></div>` : ''}
+    <div class="blk"><h4>验收标准</h4><ul>${d.acc.map((a) => `<li>${esc(a)}</li>`).join('')}</ul></div>
+    ${d.deps.length ? `<div class="blk"><h4>依赖</h4><p>${d.deps.map((dep) => esc(DIRS.find((x) => x.id === dep).name)).join('、')}</p></div>` : ''}
+    <div class="blk"><h4>备注 / 取舍</h4><p>${esc(d.note)}</p></div>`;
+  $('drawer').classList.add('on'); $('scrim').classList.add('on');
+  $('dclose').addEventListener('click', closeDrawer);
+  $('dclose').focus();
+}
+function closeDrawer() { $('drawer').classList.remove('on'); $('scrim').classList.remove('on'); }
+function renderStatic() {
+  $('fC').innerHTML = '<option value="all">全部类别</option>' + Object.entries(CATS).map(([k, v]) => `<option value="${k}">${esc(v.name)}</option>`).join('');
+  $('catlegend').innerHTML = Object.values(CATS).map((v) => `<span><i style="background:${v.color}"></i>${esc(v.name)}</span>`).join('');
+  $('dec-list').innerHTML = DECISIONS.map((d) => `<div class="row reveal"><div><b>${esc(d.t)}</b><p>${esc(d.d)}</p></div><span class="tag ${d.s === '待拍板' || d.s === '待授权' ? 'next' : d.s === '观察' ? 'watch' : 'blocked'}">${esc(d.s)}</span></div>`).join('');
+  $('guard-list').innerHTML = GUARDS.map((g) => `<span class="reveal"><b>${esc(g[0])}</b> · ${esc(g[1])}</span>`).join('');
+}
+
+/* ---------- 导出 / 提示 ---------- */
+let toastTimer = 0;
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 2600); }
+function exportAssessment() {
+  const scores = computeScores(); const horizons = new Map(DIRS.map((d) => [d.id, horizonOf(d, scores)]));
+  const ranking = sorted(DIRS, scores).map((d, i) => ({ rank: i + 1, id: d.id, name: d.name, category: CATS[d.cat].name, value: d.value, effortDays: d.effort, risk: d.risk, score: +scores.get(d.id).toFixed(1), horizon: HORIZONS[horizons.get(d.id)][0], blocked: d.blocked || null, deps: d.deps, evidence: d.ev }));
+  const payload = { generatedAt: new Date().toISOString(), snapshot: SNAP.at, weights: { value: state.wV, effort: state.wE, risk: state.wR }, ranking, openDecisions: DECISIONS, guards: GUARDS.map((g) => g[0] + '：' + g[1]) };
+  const md = ['# lens 发展方向评估', '', '快照：' + SNAP.at + ' · 权重 V/E/R = ' + state.wV + '/' + state.wE + '/' + state.wR, '', '| # | 方向 | 类别 | 价值 | 人日 | 风险 | 加权分 | 阶段 |', '|---|---|---|---|---|---|---|---|',
+    ...ranking.map((r) => `| ${r.rank} | ${r.name} | ${r.category} | ${r.value} | ${r.effortDays} | ${r.risk} | ${r.score} | ${r.horizon} |`), '',
+    '## 开放决策', ...DECISIONS.map((d) => '- ' + d.t + '（' + d.s + '）：' + d.d), '',
+    '## 护栏', ...GUARDS.map((g) => '- ' + g[0] + '：' + g[1]), ''].join('\n');
+  const dl = (name, mime, text) => { const url = URL.createObjectURL(new Blob([text], { type: mime })); const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000); };
+  dl('lens-direction-assessment.json', 'application/json', JSON.stringify(payload, null, 2));
+  setTimeout(() => dl('lens-direction-assessment.md', 'text/markdown', md), 350);
+  toast('已导出 JSON + Markdown（当前权重与排序）');
+}
+
+/* ---------- 主渲染 / 绑定 ---------- */
+function renderAll() {
+  const scores = computeScores();
+  const horizons = new Map(DIRS.map((d) => [d.id, horizonOf(d, scores)]));
+  $('oV').textContent = state.wV; $('oE').textContent = state.wE; $('oR').textContent = state.wR;
+  renderScatter(scores, horizons); renderRank(scores, horizons); renderRoad(scores, horizons);
+}
+function bind() {
+  for (const [id, key] of [['wV', 'wV'], ['wE', 'wE'], ['wR', 'wR']]) $(id).addEventListener('input', (e) => { state[key] = Number(e.target.value); renderAll(); });
+  $('fH').addEventListener('change', (e) => { state.h = e.target.value; renderAll(); });
+  $('fC').addEventListener('change', (e) => { state.c = e.target.value; renderAll(); });
+  $('fS').addEventListener('change', (e) => { state.s = e.target.value; renderAll(); });
+  $('fQ').addEventListener('input', (e) => { state.q = e.target.value.trim(); renderAll(); });
+  $('reset').addEventListener('click', () => { Object.assign(state, { wV: 50, wE: 30, wR: 20, h: 'all', c: 'all', s: 'score', q: '' }); $('wV').value = 50; $('wE').value = 30; $('wR').value = 20; $('fH').value = 'all'; $('fC').value = 'all'; $('fS').value = 'score'; $('fQ').value = ''; renderAll(); toast('已重置为默认权重与筛选'); });
+  $('export').addEventListener('click', exportAssessment);
+  $('scrim').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+  const links = [...document.querySelectorAll('nav.anchors a')];
+  const secs = links.map((a) => document.querySelector(a.getAttribute('href')));
+  const io = new IntersectionObserver((es) => { es.forEach((en) => { if (en.isIntersecting) { links.forEach((l) => l.classList.toggle('on', l.getAttribute('href') === '#' + en.target.id)); } }); }, { rootMargin: '-40% 0px -55% 0px' });
+  secs.forEach((s) => io.observe(s));
+  const ro = new IntersectionObserver((es) => { es.forEach((en) => { if (en.isIntersecting) { en.target.classList.add('in'); ro.unobserve(en.target); } }); }, { threshold: 0.12 });
+  document.querySelectorAll('.reveal').forEach((el) => ro.observe(el));
+}
+renderStats(); renderStatic(); bind(); renderAll();
+</script>
+</body>
+</html>
