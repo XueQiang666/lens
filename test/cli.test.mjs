@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
@@ -114,6 +116,142 @@ test('cli report status emits the matrix as json and flattened markdown', () => 
     assert.ok(md.includes('| fixture |'), 'md flattens bySource into per-source columns');
     assert.ok(!md.includes('[object Object]'), 'no raw object leakage in md');
     assert.ok(md.includes('生成中途被打断'));
+  } finally {
+    cleanup();
+  }
+});
+
+// Minimal RFC4180 single-line parser for export round-trip checks.
+function parseCsvLine(line) {
+  const cells = [];
+  let cur = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i += 1; } else quoted = false;
+      } else cur += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { cells.push(cur); cur = ''; }
+    else cur += ch;
+  }
+  cells.push(cur);
+  return cells;
+}
+
+test('cli report --out writes csv with watermark comments and parseable rows', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+    const out = join(dir, 'export', 'source.csv');
+    const ack = JSON.parse(runCli(['report', 'source', '--out', out, '--json', '--db', dbPath], { env }).stdout);
+    assert.equal(ack.ok, true);
+    assert.equal(ack.path, out);
+    assert.equal(ack.format, 'csv');
+    assert.equal(ack.rows, 1);
+    const text = readFileSync(out, 'utf8');
+    const lines = text.split('\n');
+    assert.ok(lines[0].startsWith('# lens export'), 'csv carries a watermark comment header');
+    assert.ok(lines[0].includes('generated=') && lines[0].includes('schema=5') && lines[0].includes('dataThrough='));
+    assert.ok(lines[1].startsWith('# caliber') && lines[1].includes('estimatedRatio='));
+    const body = lines.filter((l) => l && !l.startsWith('#'));
+    assert.ok(body[0].startsWith('source,requests'));
+    assert.ok(body[1].startsWith('fixture,10'));
+    assert.equal(ack.watermark.schemaVersion, 5);
+    assert.equal(ack.watermark.dataThrough, '2026-11-18T00:09:00.000Z');
+  } finally {
+    cleanup();
+  }
+});
+
+test('cli report --out writes markdown with watermark and flattened status columns', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+    const db = openDatabase(dbPath);
+    db.prepare("UPDATE usage_event SET status = 'interrupt' WHERE event_id = 'fixture-0'").run();
+    closeDatabase(db);
+    const out = join(dir, 'status.md');
+    const ack = JSON.parse(runCli(['report', 'status', '--out', out, '--json', '--db', dbPath], { env }).stdout);
+    assert.equal(ack.format, 'md');
+    const text = readFileSync(out, 'utf8');
+    assert.ok(text.includes('# report status'));
+    assert.ok(text.includes('> lens export'), 'md carries the watermark block');
+    assert.ok(text.includes('generated=') || text.includes('生成时刻'));
+    assert.ok(text.includes('| semantics |'));
+    assert.ok(text.includes('| fixture |'));
+    assert.ok(text.includes('生成中途被打断'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('cli csv export escapes commas and quotes so values round-trip', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+    const db = openDatabase(dbPath);
+    db.prepare('UPDATE usage_event SET model_display = ? WHERE event_id = ?').run('a,"b" c', 'fixture-0');
+    closeDatabase(db);
+    const out = join(dir, 'model.csv');
+    runCli(['report', 'model', '--out', out, '--json', '--db', dbPath], { env });
+    const body = readFileSync(out, 'utf8').split('\n').filter((l) => l && !l.startsWith('#'));
+    const rows = body.slice(1).map(parseCsvLine);
+    assert.ok(rows.some((cells) => cells.includes('a,"b" c')), 'quoted comma value survives the round-trip');
+  } finally {
+    cleanup();
+  }
+});
+
+test('cli digest --json summarizes the ISO week with per-source tokens and top projects', () => {
+  const { dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+    const digest = JSON.parse(runCli(['digest', '--week', '2026-11-18', '--json', '--db', dbPath], { env }).stdout);
+    assert.equal(digest.kind, 'digest');
+    assert.equal(digest.period.start, '2026-11-16');
+    assert.equal(digest.period.end, '2026-11-22');
+    assert.equal(digest.perSource.length, 1);
+    assert.equal(digest.perSource[0].source, 'fixture');
+    assert.equal(digest.perSource[0].requests, 10);
+    assert.equal(digest.perSource[0].total_tokens, 11765);
+    assert.equal(digest.summary.totalRequests, 10);
+    assert.equal(digest.summary.crossSourceTokenSum, null);
+    assert.equal(digest.summary.creditsSum, null, 'credits stay per-source, never summed across products');
+    assert.equal(digest.topProjects.length, 1);
+    assert.equal(digest.topProjects[0].requests, 10);
+    assert.equal(digest.watermark.dataThrough, '2026-11-18T00:09:00.000Z');
+    assert.equal(digest.watermark.schemaVersion, 5);
+  } finally {
+    cleanup();
+  }
+});
+
+test('cli digest defaults to the current week and writes markdown with watermark', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+    const digest = JSON.parse(runCli(['digest', '--json', '--db', dbPath], { env }).stdout);
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    assert.ok(digest.period.start <= today && today <= digest.period.end, 'default week contains today');
+    const startMs = Date.parse(`${digest.period.start}T00:00:00Z`);
+    const endMs = Date.parse(`${digest.period.end}T00:00:00Z`);
+    assert.equal((endMs - startMs) / 86400000, 6, 'ISO week is Monday through Sunday');
+    assert.equal(new Date(`${digest.period.start}T00:00:00Z`).getUTCDay(), 1, 'week starts on Monday');
+    const out = join(dir, 'digest.md');
+    const ack = JSON.parse(runCli(['digest', '--week', '2026-11-18', '--out', out, '--json', '--db', dbPath], { env }).stdout);
+    assert.equal(ack.ok, true);
+    const text = readFileSync(out, 'utf8');
+    assert.ok(text.includes('# lens digest'));
+    assert.ok(text.includes('2026-11-16 ~ 2026-11-22'));
+    assert.ok(text.includes('> lens export'));
+    assert.ok(text.includes('Top 项目'));
   } finally {
     cleanup();
   }

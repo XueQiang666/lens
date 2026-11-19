@@ -4,8 +4,9 @@
 // contract verified by scripts/verify-m7.mjs.
 
 import { recentIngestRuns } from '../store/state.mjs';
+import { schemaVersion } from '../db/index.mjs';
 import { summarize, ratio, weekStart, monthKey } from './stats.mjs';
-import { parseRange } from '../time.mjs';
+import { parseRange, localDayKey } from '../time.mjs';
 
 function flagString(flags, key) {
   return typeof flags?.[key] === 'string' ? flags[key] : null;
@@ -760,4 +761,81 @@ export function listDimensions(db) {
     )
     .all();
   return { sources, models };
+}
+
+// Watermark for exports: the caliber breakdown and the snapshot instant, so a
+// file that leaves the machine still says what it is and when it was true.
+export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
+  const { clause, params, range } = buildFilters(flags, config);
+  const qualityRows = db
+    .prepare(`SELECT token_quality, COUNT(*) AS c FROM usage_event ${clause} GROUP BY token_quality`)
+    .all(...params);
+  const quality = { recorded: 0, estimated: 0, mixed: 0 };
+  let total = 0;
+  for (const row of qualityRows) {
+    quality[row.token_quality] = (quality[row.token_quality] ?? 0) + row.c;
+    total += row.c;
+  }
+  const dataThrough = db.prepare(`SELECT MAX(ts_utc) AS m FROM usage_event ${clause}`).get(...params).m;
+  return {
+    kind,
+    generatedAt: new Date().toISOString(),
+    schemaVersion: schemaVersion(db),
+    window: { label: range.label, since: range.since, until: range.until },
+    dataThrough,
+    quality,
+    estimatedRatio: ratio(quality.estimated, total),
+    note: '跨源 token 不直接加总；积分按源单列不折算；估算＝会话链尾部反推',
+  };
+}
+
+// Weekly digest: one ISO week (Monday-first, local days), per-source tokens
+// and credits plus the top projects. Tokens and credits never cross-sum into
+// a single global number — the caliber discipline travels with the digest.
+export function buildDigest(db, { flags = {}, config }) {
+  const day = flagString(flags, 'week') ?? localDayKey(new Date().toISOString(), config.timezone);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) {
+    throw new Error(`Invalid week value: ${day}`);
+  }
+  const start = weekStart(day);
+  const [y, m, d] = start.split('-').map(Number);
+  const end = new Date(Date.UTC(y, m - 1, d + 6)).toISOString().slice(0, 10);
+  const windowFlags = { ...flags, since: start, until: end };
+  delete windowFlags.week;
+  delete windowFlags.range;
+  const { clause, params, range } = buildFilters(windowFlags, config);
+  const perSource = db
+    .prepare(
+      `SELECT source,
+              COUNT(*) AS requests,
+              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(total_tokens), 0) AS total_tokens,
+              COALESCE(SUM(credits), 0) AS credits,
+              SUM(CASE WHEN token_quality = 'estimated' THEN 1 ELSE 0 END) AS estimated_requests
+       FROM usage_event ${clause}
+       GROUP BY source
+       ORDER BY requests DESC`,
+    )
+    .all(...params);
+  const topProjects = buildReport(db, { kind: 'project', flags: { ...windowFlags, limit: flagString(flags, 'limit') ?? '5' }, config }).rows;
+  const totalRequests = perSource.reduce((a, r) => a + r.requests, 0);
+  const estimatedRequests = perSource.reduce((a, r) => a + r.estimated_requests, 0);
+  return {
+    kind: 'digest',
+    period: { start, end, label: `${start} ~ ${end}` },
+    range,
+    perSource: perSource.map((row) => ({ ...row, estimated_ratio: ratio(row.estimated_requests, row.requests) })),
+    topProjects,
+    summary: {
+      totalRequests,
+      estimatedRequests,
+      estimatedRatio: ratio(estimatedRequests, totalRequests),
+      crossSourceTokenSum: null,
+      creditsSum: null,
+      note: '跨源 token 不直接加总；积分按源单列不折算；Top 项目按总 token 排序（项目内跨源合并为既定口径）',
+    },
+    watermark: buildExportMeta(db, { kind: 'digest', flags: windowFlags, config }),
+  };
 }

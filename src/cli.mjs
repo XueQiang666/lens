@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 import { databasePath, ensureDatabaseFile, loadConfig } from './config.mjs';
 import {
@@ -16,11 +17,11 @@ import { upsertCalibration } from './store/calibration.mjs';
 import { RingBuffer } from './realtime/ring-buffer.mjs';
 import { createCollector } from './realtime/collector.mjs';
 import { createRealtimeServer } from './realtime/server.mjs';
-import { buildQuery, buildReport } from './report/engine.mjs';
+import { buildQuery, buildReport, buildDigest, buildExportMeta } from './report/engine.mjs';
 import { loadSourceState, recentIngestRuns, recordIngestRun, saveSourceState } from './store/state.mjs';
 import { DEFAULT_KEEP, listBackups, parseRetention, runBackup } from './store/backup.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'status', 'serve', 'backup', 'help'];
+const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'status', 'serve', 'backup', 'help'];
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -260,20 +261,98 @@ function mdTable(rows, columns) {
   return `${header}\n${sep}\n${body}\n`;
 }
 
-function outputReport(data, flags) {
-  if (flagString(flags, 'format') === 'md') {
-    if (data.kind === 'status') {
-      const columns = ['status', 'semantics', 'total', 'truncated', ...(data.sources ?? [])];
-      const rows = (data.rows ?? []).map((row) => ({
-        ...row,
-        ...Object.fromEntries((data.sources ?? []).map((source) => [source, row.bySource?.[source] ?? 0])),
-      }));
-      process.stdout.write(`# report ${data.kind}\n\n${mdTable(rows, columns)}`);
-      return;
+function csvCell(value) {
+  if (value === null || value === undefined) return '';
+  const text = String(value);
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+// One flattening rule for every kind: nested stat objects (latency summarize)
+// become prefix_sub columns; the status matrix spreads bySource into bare
+// source columns, matching the md export.
+function csvRows(data) {
+  if (data.kind === 'status') {
+    const sources = data.sources ?? [];
+    return (data.rows ?? []).map((row) => ({
+      status: row.status,
+      semantics: row.semantics,
+      total: row.total,
+      truncated: row.truncated,
+      ...Object.fromEntries(sources.map((source) => [source, row.bySource?.[source] ?? 0])),
+    }));
+  }
+  return (data.rows ?? data.perSource ?? []).map((row) => {
+    const flat = {};
+    for (const [key, value] of Object.entries(row)) {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        for (const [sub, subValue] of Object.entries(value)) flat[`${key}_${sub}`] = subValue;
+      } else {
+        flat[key] = value;
+      }
     }
-    const rows = data.rows ?? data.perSource ?? [];
-    const columns = rows.length ? Object.keys(rows[0]) : [];
-    process.stdout.write(`# report ${data.kind}\n\n${mdTable(rows, columns)}`);
+    return flat;
+  });
+}
+
+function serializeCsv(data) {
+  const rows = csvRows(data);
+  const columns = [];
+  for (const row of rows) for (const key of Object.keys(row)) if (!columns.includes(key)) columns.push(key);
+  const lines = [columns.map(csvCell).join(',')];
+  for (const row of rows) lines.push(columns.map((column) => csvCell(row[column])).join(','));
+  return `${lines.join('\n')}\n`;
+}
+
+function watermarkComments(meta) {
+  const w = meta.window;
+  return [
+    `# lens export kind=${meta.kind} generated=${meta.generatedAt} window=${w.label} since=${w.since ?? ''} until=${w.until ?? ''} dataThrough=${meta.dataThrough ?? ''} schema=${meta.schemaVersion}`,
+    `# caliber recorded=${meta.quality.recorded} estimated=${meta.quality.estimated} mixed=${meta.quality.mixed} estimatedRatio=${meta.estimatedRatio ?? ''}`,
+    `# note ${meta.note}`,
+  ].join('\n');
+}
+
+function watermarkQuote(meta) {
+  const w = meta.window;
+  const span = w.since || w.until ? `（${w.since ?? '…'} → ${w.until ?? '…'}）` : '';
+  return `> lens export · generated=${meta.generatedAt} · window=${w.label}${span} · dataThrough=${meta.dataThrough ?? '—'} · schema=${meta.schemaVersion}\n> caliber：recorded ${meta.quality.recorded} / estimated ${meta.quality.estimated} / mixed ${meta.quality.mixed} · estimatedRatio=${meta.estimatedRatio ?? '—'} · ${meta.note}`;
+}
+
+function renderReportMd(data) {
+  if (data.kind === 'status') {
+    const columns = ['status', 'semantics', 'total', 'truncated', ...(data.sources ?? [])];
+    const rows = (data.rows ?? []).map((row) => ({
+      ...row,
+      ...Object.fromEntries((data.sources ?? []).map((source) => [source, row.bySource?.[source] ?? 0])),
+    }));
+    return `# report ${data.kind}\n\n${mdTable(rows, columns)}`;
+  }
+  const rows = data.rows ?? data.perSource ?? [];
+  const columns = rows.length ? Object.keys(rows[0]) : [];
+  return `# report ${data.kind}\n\n${mdTable(rows, columns)}`;
+}
+
+function writeExport(text, outPath) {
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, text, 'utf8');
+  return resolve(outPath);
+}
+
+function outputReport(data, flags, db, config) {
+  const out = flagString(flags, 'out');
+  if (out) {
+    const format = flagString(flags, 'format') ?? (out.toLowerCase().endsWith('.csv') ? 'csv' : 'md');
+    const meta = buildExportMeta(db, { kind: data.kind, flags, config });
+    const text = format === 'csv'
+      ? `${watermarkComments(meta)}\n${serializeCsv(data)}`
+      : renderReportMd(data).replace('\n\n', `\n\n${watermarkQuote(meta)}\n\n`);
+    const path = writeExport(text, out);
+    const rows = format === 'csv' ? csvRows(data) : (data.rows ?? data.perSource ?? []);
+    output({ ok: true, path, format, rows: rows.length, watermark: meta }, flags);
+    return;
+  }
+  if (flagString(flags, 'format') === 'md') {
+    process.stdout.write(renderReportMd(data));
     return;
   }
   output(data, flags);
@@ -282,7 +361,50 @@ function outputReport(data, flags) {
 function commandReport(flags, positional) {
   const kind = flagString(flags, 'kind') ?? positional[0] ?? 'source';
   return withDatabase(flags, (db, config) => {
-    outputReport(buildReport(db, { kind, flags, config }), flags);
+    outputReport(buildReport(db, { kind, flags, config }), flags, db, config);
+  });
+}
+
+function renderDigestMd(digest) {
+  const sourceRows = digest.perSource.map((r) => ({
+    source: r.source, requests: r.requests, input_tokens: r.input_tokens, output_tokens: r.output_tokens,
+    total_tokens: r.total_tokens, credits: r.credits, estimated_ratio: r.estimated_ratio,
+  }));
+  const projectRows = digest.topProjects.map((r) => ({
+    project_key: r.project_key, display_name: r.display_name, requests: r.requests, total_tokens: r.total_tokens, sources: r.sources,
+  }));
+  return [
+    `# lens digest · ${digest.period.label}`,
+    '',
+    watermarkQuote(digest.watermark),
+    '',
+    '## 按编辑器',
+    '',
+    mdTable(sourceRows, ['source', 'requests', 'input_tokens', 'output_tokens', 'total_tokens', 'credits', 'estimated_ratio']),
+    '## Top 项目',
+    '',
+    mdTable(projectRows, ['project_key', 'display_name', 'requests', 'total_tokens', 'sources']),
+    '## 汇总',
+    '',
+    `请求 ${digest.summary.totalRequests} · 估算占比 ${digest.summary.estimatedRatio ?? '—'} · ${digest.summary.note}`,
+    '',
+  ].join('\n');
+}
+
+function commandDigest(flags) {
+  return withDatabase(flags, (db, config) => {
+    const digest = buildDigest(db, { flags, config });
+    const out = flagString(flags, 'out');
+    if (out) {
+      const path = writeExport(renderDigestMd(digest), out);
+      output({ ok: true, path, format: 'md', period: digest.period, watermark: digest.watermark }, flags);
+      return;
+    }
+    if (flags.json) {
+      output(digest, flags);
+      return;
+    }
+    process.stdout.write(renderDigestMd(digest));
   });
 }
 
@@ -386,7 +508,8 @@ Commands:
   init                         create or migrate the local database
   ingest [--source id]         run enabled adapters and write events
   query [filters]              aggregate usage events
-  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status)
+  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status); --out <path> exports csv/md with caliber + snapshot watermark
+  digest                       weekly digest (requests/tokens/credits/top projects); --week YYYY-MM-DD picks the ISO week (default: current); --out <path> writes md
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
@@ -419,6 +542,9 @@ async function main() {
       break;
     case 'report':
       commandReport(flags, positional);
+      break;
+    case 'digest':
+      commandDigest(flags);
       break;
     case 'status':
       commandStatus(flags);

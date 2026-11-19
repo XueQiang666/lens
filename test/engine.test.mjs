@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { buildFilters, buildReport, buildQuery, listDimensions } from '../src/report/engine.mjs';
+import { buildFilters, buildReport, buildQuery, buildDigest, listDimensions } from '../src/report/engine.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { upsertCalibration } from '../src/store/calibration.mjs';
@@ -427,6 +427,35 @@ test('engine status report honors filters and stop-reason drill-down', () => {
     const interrupted = buildQuery(db, { flags: { status: 'interrupt', source: 'workbuddy', rows: '1' }, config: { timezone: TZ } });
     assert.equal(interrupted.aggregate.requests, 1);
     assert.equal(interrupted.rows[0].event_id, 's-i1');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('engine digest respects local-week boundaries and carries the export watermark', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = seedDb(dbPath, [
+    { source: 'zcode', event_id: 'w-in', session_id: 's1', project_key: 'p1', ts_utc: '2026-11-15T16:00:00.000Z', model_raw: 'glm', model_display: 'GLM', input_tokens: 100, output_tokens: 10, token_quality: 'recorded', timing_quality: 'exact', status: 'completed' },
+    { source: 'zcode', event_id: 'w-out', session_id: 's1', project_key: 'p1', ts_utc: '2026-11-15T15:59:59.000Z', model_raw: 'glm', model_display: 'GLM', input_tokens: 100, output_tokens: 10, token_quality: 'recorded', timing_quality: 'exact', status: 'completed' },
+    { source: 'qoder', event_id: 'w-end', session_id: 's2', project_key: 'p2', ts_utc: '2026-11-22T15:59:59.000Z', model_raw: 'auto', model_display: 'Auto', input_tokens: 200, output_tokens: 20, token_quality: 'estimated', timing_quality: 'approx', status: 'completed' },
+    { source: 'qoder', event_id: 'w-next', session_id: 's2', project_key: 'p2', ts_utc: '2026-11-22T16:00:00.000Z', model_raw: 'auto', model_display: 'Auto', input_tokens: 200, output_tokens: 20, token_quality: 'estimated', timing_quality: 'approx', status: 'completed' },
+  ]);
+  try {
+    const digest = buildDigest(db, { flags: { week: '2026-11-18' }, config: { timezone: TZ } });
+    assert.equal(digest.period.start, '2026-11-16');
+    assert.equal(digest.period.end, '2026-11-22');
+    const bySource = Object.fromEntries(digest.perSource.map((r) => [r.source, r]));
+    assert.equal(bySource.zcode.requests, 1, 'Monday 00:00 local is inside; Sunday 23:59:59 local is outside');
+    assert.equal(bySource.qoder.requests, 1, 'Sunday 23:59:59 local is inside; next Monday is outside');
+    assert.equal(digest.summary.totalRequests, 2);
+    assert.equal(digest.summary.estimatedRatio, 0.5);
+    assert.equal(digest.watermark.dataThrough, '2026-11-22T15:59:59.000Z');
+    assert.equal(digest.watermark.schemaVersion, 5);
+    assert.equal(digest.watermark.window.since, '2026-11-15T16:00:00.000Z');
+    assert.equal(digest.watermark.window.until, '2026-11-22T15:59:59.999Z');
+    assert.equal(digest.watermark.quality.recorded, 1);
+    assert.equal(digest.watermark.quality.estimated, 1);
   } finally {
     closeDatabase(db);
     cleanup();

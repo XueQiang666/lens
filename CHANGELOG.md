@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.37 — 2026-11-20
+
+M19 导出与周期报告：report --out csv/md 落盘 + 周报 digest + 口径与快照时刻水印，导出离开本机仍自带口径声明。
+
+- **导出落盘**：`report <kind> --out <path>` 按扩展名选 csv/md（--format 可覆盖），自动建父目录，stdout 回 JSON 回执（path/format/rows/watermark）。CSV 统一展平规则：latency 嵌套统计展开为 ttft_avg 等前缀列，status 矩阵 bySource 展平为逐源列（与 md 一致）；RFC4180 转义（逗号/引号/换行），中文与引号逗号值round-trip 验证。
+- **水印（口径 + 快照时刻）**：每份导出携带 buildExportMeta——生成时刻 generatedAt、schema 版本、数据窗口（label/since/until）、数据截至 dataThrough（窗口内 MAX(ts_utc)）、口径三计数 recorded/estimated/mixed 与 estimatedRatio、跨源不加总/积分单列注记。CSV 以 `# lens export / # caliber / # note` 注释行承载，md 以引用块承载；stdout 输出契约不变（verify:m7 守住）。
+- **周报 digest**：`lens digest [--week YYYY-MM-DD] [--out path] [--json]`——ISO 周（周一首、本地日边界，周日 23:59:59.999 含、下周一 00:00 排除），按编辑器给请求/输入/输出/总 token/积分/估算占比，Top 5 项目复用 project 报表既定口径；summary 给总请求与估算占比，crossSourceTokenSum 与 creditsSum 恒 null（积分跨产品不可加总）。默认当前周；md 渲染含水印与汇总。定时 digest 按排期备注纪律不做（默认无调度，verify 断言配置零副作用）。
+- **测试**：158 项单测全绿——新增 csv 水印/值一致、md 水印/展平、转义 round-trip、digest 周窗口/默认周/md 落盘、引擎本地周边界（周一 00:00 本地含/周日 23:59:59 外）与水印事实六组断言。
+- **验收**：新增 verify:m19 八项证据（独立只读 SQL + 独立 RFC4180 解析器）——csv 水印与行数、逐源值一致、md 水印与语义列、转义 round-trip、digest 逐源与周窗 SQL 一致、Top 项目与 project 报表同窗一致、水印 dataThrough/schema/生成时刻为真、重跑确定且配置零副作用。verify:m7 回归全绿。
+- **修复 verify:m8 竞态**：三方对比期间临时库仍被 serve 采集器持续入库（真实源文件在脚本运行期间增长——用户自己的智能体正在写日志），导致 API/CLI/SQL 快照时刻不同而假红（60772 vs 60774）。修复：初始 ingest 后写临时配置禁用全部源冻结库，对比期间零入库；九项恢复全绿。
+
 ## 0.1.36 — 2026-11-20
 
 M14 状态与中断视图：status × source 矩阵 + 中文语义注释 + max_tokens 截断单独标记，单元格下钻到请求。

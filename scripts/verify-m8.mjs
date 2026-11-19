@@ -4,7 +4,7 @@
 // recomputes report numbers from SQLite, and launches Electron with a live
 // serve to assert the renderer actually connects (SSE clients > 0).
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -62,6 +62,11 @@ let port = 0;
 try {
   cli(['init', '--json', '--db', dbPath], env);
   cli(['ingest', '--json', '--db', dbPath], env);
+  // Freeze the temp database for the three-way comparison: the real source
+  // files keep growing while this script runs (the user's own agents are
+  // logging), so serve's collector must not ingest during the checks.
+  const allSources = ['fixture', 'workbuddy', 'workbuddy-intl', 'zcode', 'qoder', 'qoder-desktop', 'raccoon', 'dsh', 'codex'];
+  writeFileSync(join(home, 'lens.config.json'), JSON.stringify({ sources: Object.fromEntries(allSources.map((id) => [id, { enabled: false }])) }), 'utf8');
 
   serve = spawn(process.execPath, [CLI_PATH, 'serve', '--port', '0', '--db', dbPath], { env: { ...process.env, ...env } });
   let serveOut = '';
@@ -132,7 +137,6 @@ try {
   // connects to serve (SSE clients > 0) — the regression guard for the preload
   // ESM bug that M6 automation missed.
   const settingsFile = join(home, 'desktop-settings.json');
-  const { writeFileSync } = await import('node:fs');
   writeFileSync(settingsFile, JSON.stringify({ autostart: false, clickThrough: true, port }), 'utf8');
   let electronOut = '';
   let electronErr = '';
