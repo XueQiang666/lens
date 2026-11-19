@@ -4,26 +4,29 @@ export function loadSourceState(db, source) {
   return {
     source: row.source,
     cursor: row.cursor_json ? safeParse(row.cursor_json) : null,
+    coverage: row.coverage_json ? safeParse(row.coverage_json) : null,
     lastOkAt: row.last_ok_at,
     lastError: row.last_error,
     updatedAt: row.updated_at,
   };
 }
 
-export function saveSourceState(db, source, { cursor = null, error = null } = {}) {
+export function saveSourceState(db, source, { cursor = null, error = null, coverage = null } = {}) {
   const now = new Date().toISOString();
   const cursorJson = cursor === null || cursor === undefined ? null : JSON.stringify(cursor);
+  const coverageJson = coverage === null || coverage === undefined ? null : JSON.stringify(coverage);
   const errorText = error === null || error === undefined ? null : String(error?.message ?? error);
 
   db.prepare(
-    `INSERT INTO source_state(source, cursor_json, last_ok_at, last_error, updated_at)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO source_state(source, cursor_json, coverage_json, last_ok_at, last_error, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(source) DO UPDATE SET
        cursor_json = COALESCE(excluded.cursor_json, source_state.cursor_json),
+       coverage_json = COALESCE(excluded.coverage_json, source_state.coverage_json),
        last_ok_at = CASE WHEN excluded.last_error IS NULL THEN excluded.updated_at ELSE source_state.last_ok_at END,
        last_error = excluded.last_error,
        updated_at = excluded.updated_at`,
-  ).run(source, cursorJson, errorText ? null : now, errorText, now);
+  ).run(source, cursorJson, coverageJson, errorText ? null : now, errorText, now);
 }
 
 export function recordIngestRun(db, run) {

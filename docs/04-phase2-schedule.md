@@ -70,13 +70,14 @@
 
 ### M26 WorkBuddy 覆盖基准限时调研
 
-- 泳道：数据可信；窗口 2026-11-27 → 2026-11-30（2 工作日，第 2 轨）。
+- 泳道：数据可信；窗口 2026-11-27 → 2026-11-30（2 工作日，第 2 轨）。**2026-11-20 提前完成（0.1.34，限时内交付，verify:m26 八项全绿）。**
 - 快照证据：实测全日志窗 qua.enqueue 10 = qua.start 10、qua.end 6；workbuddy.db 无请求计数表（session_usage 53 行是上下文占比，session_turn_interruptions 0 行）。
 - 范围与理由：enqueue 可作覆盖分母：start 对 enqueue 的覆盖已被实测证明相等；0.5 人日限时把 enqueue 纳入覆盖审计并写结论，关闭计数基准悬案，不阻塞主线。
 - 验收标准：
   1. 覆盖审计纳入 qua.enqueue 作分母，start / end / enqueue 三计数同报
   2. 缺 end 归因结论落 reconcile（中断 / 无 usage / 轮转）
   3. 限时 0.5 人日；找不到更早标记则结论冻结为“enqueue 即本地可得最早基准”
+- 落地结论（2026-11-20，独立只读复算）：**结论冻结——qua.enqueue 即本地可得最早请求级基准**（SseMonitor enqueue 先于 start；无其他 qua 标记携带 message_id；request_started 实为云端 HTTP GET 日志）。国内版全窗 enqueue 1,381 ⊇ start 1,378 ⊇ end 1,361，缺 end 20 条全部归因进程重启（同文件后续 pid 变化）；国际版 10 / 10 / 6，缺 end 4 条归因窗口边缘（各为其文件末条 qua，次日活动落在别文件，逐文件证据只支持窗口边缘）。另有 endNoStart 3 条（start 标记未落盘）均被 enqueue 覆盖。覆盖快照（三计数 + 归因）经迁移 v5 落 source_state.coverage_json，reconcile 报表同报。
 - 备注：2026-11-20 用户按 05 简报建议采纳立入基线；证据探针只读，留档当日 log。
 
 ### M14 状态与中断视图

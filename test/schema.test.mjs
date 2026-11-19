@@ -35,7 +35,7 @@ test('migrations create the full schema', () => {
 
     for (const table of EXPECTED_TABLES) assert.ok(tables.includes(table), `missing table ${table}`);
     for (const index of EXPECTED_INDEXES) assert.ok(indexes.includes(index), `missing index ${index}`);
-    assert.equal(schemaVersion(db), 4);
+    assert.equal(schemaVersion(db), 5);
 
     const unique = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
@@ -53,10 +53,22 @@ test('migrations are idempotent across reopens', () => {
   closeDatabase(first);
   const second = openDatabase(dbPath);
   try {
-    assert.equal(schemaVersion(second), 4);
-    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 4);
+    assert.equal(schemaVersion(second), 5);
+    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 5);
   } finally {
     closeDatabase(second);
+    cleanup();
+  }
+});
+
+test('source_state carries a coverage snapshot column', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const columns = db.prepare('PRAGMA table_info(source_state)').all().map((c) => c.name);
+    assert.ok(columns.includes('coverage_json'), 'missing column coverage_json');
+  } finally {
+    closeDatabase(db);
     cleanup();
   }
 });

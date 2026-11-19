@@ -86,6 +86,122 @@ test('workbuddy parses qua.end, counts bad lines and coverage gap', async () => 
   }
 });
 
+test('workbuddy coverage audits the enqueue denominator with missing-end attribution', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const logsDir = join(dir, 'logs');
+    const full = join(logsDir, REL);
+    mkdirSync(dirname(full), { recursive: true });
+    const pidLine = (time, marker, payload, pid) => `[${time}] [Info] [pid=${pid}] [ModelProvider]  [SseMonitor#x] ${marker} ${JSON.stringify(payload)}`;
+    const idPayload = (id) => ({ conversation_id: 'c1', conversation_request_id: 'r1', message_id: id });
+    const lines = [
+      pidLine('2026/11/18 21:00:00.000', 'qua.enqueue:', idPayload('m1'), 1),
+      pidLine('2026/11/18 21:00:01.000', 'qua.start:', idPayload('m1'), 1),
+      pidLine('2026/11/18 21:00:05.000', 'qua.end:', endPayload('m1'), 1),
+      pidLine('2026/11/18 21:01:00.000', 'qua.enqueue:', idPayload('m2'), 1),
+      pidLine('2026/11/18 21:01:01.000', 'qua.start:', idPayload('m2'), 1),
+      pidLine('2026/11/18 21:01:59.000', 'qua.enqueue:', idPayload('m3'), 2),
+      pidLine('2026/11/18 21:02:00.000', 'qua.start:', idPayload('m3'), 2),
+      pidLine('2026/11/18 21:02:05.000', 'qua.end:', endPayload('m3'), 2),
+      pidLine('2026/11/18 21:03:00.000', 'qua.enqueue:', idPayload('m4'), 2),
+      pidLine('2026/11/18 21:03:05.000', 'qua.end:', endPayload('m4'), 2),
+      pidLine('2026/11/18 21:04:00.000', 'qua.enqueue:', idPayload('m5'), 2),
+      pidLine('2026/11/18 21:04:01.000', 'qua.start:', idPayload('m5'), 2),
+    ];
+    writeFileSync(full, `${lines.join('\n')}\n`, 'utf8');
+    const discovery = await workbuddyAdapter.discover({ logsDir });
+    const result = await workbuddyAdapter.readIncremental({}, { logsDir, timezone: 'Asia/Shanghai' }, discovery);
+
+    assert.equal(result.coverage.enqueueUniqueIds, 5);
+    const totals = result.coverage.totals;
+    assert.equal(totals.enqueueUniqueIds, 5);
+    assert.equal(totals.startUniqueIds, 4);
+    assert.equal(totals.endUniqueIds, 3);
+    assert.deepEqual([...totals.missingEndIds].sort(), ['m2', 'm5']);
+    assert.deepEqual(totals.endNoStartIds, ['m4']);
+    assert.deepEqual(totals.missingEndAttribution.processRestart, ['m2'], 'later pid change proves process restart');
+    assert.deepEqual(totals.missingEndAttribution.windowEdge, ['m5'], 'last qua line of the file may still be in flight');
+    assert.deepEqual(totals.missingEndAttribution.noEndSamePid, []);
+    assert.deepEqual(totals.missingEndAttribution.rotated, []);
+  } finally {
+    cleanup();
+  }
+});
+
+test('workbuddy coverage totals accumulate across increments and survive rotation', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const logsDir = join(dir, 'logs');
+    const full = join(logsDir, REL);
+    mkdirSync(dirname(full), { recursive: true });
+    const idPayload = (id) => ({ conversation_id: 'c1', conversation_request_id: 'r1', message_id: id });
+    writeFileSync(full, [
+      logLine('2026/11/18 21:00:00.000', 'qua.enqueue:', idPayload('m1')),
+      logLine('2026/11/18 21:00:01.000', 'qua.start:', idPayload('m1')),
+      logLine('2026/11/18 21:00:05.000', 'qua.end:', endPayload('m1')),
+    ].join('\n') + '\n', 'utf8');
+    const first = await workbuddyAdapter.readIncremental({}, { logsDir }, await workbuddyAdapter.discover({ logsDir }));
+    assert.equal(first.coverage.totals.enqueueUniqueIds, 1);
+    assert.equal(first.coverage.totals.endUniqueIds, 1);
+
+    writeFileSync(full, [
+      logLine('2026/11/18 21:01:00.000', 'qua.enqueue:', idPayload('m2')),
+      logLine('2026/11/18 21:01:01.000', 'qua.start:', idPayload('m2')),
+    ].join('\n') + '\n', { flag: 'a' });
+    const second = await workbuddyAdapter.readIncremental(first.cursor, { logsDir }, await workbuddyAdapter.discover({ logsDir }));
+    assert.equal(second.coverage.startLines, 1, 'per-run delta stays incremental');
+    assert.equal(second.coverage.totals.enqueueUniqueIds, 2);
+    assert.equal(second.coverage.totals.startUniqueIds, 2);
+    assert.equal(second.coverage.totals.endUniqueIds, 1);
+    assert.deepEqual(second.coverage.totals.missingEndAttribution.windowEdge, ['m2']);
+
+    // Rotation: the file shrinks; m2's open start is lost and must be attributed to rotation.
+    writeFileSync(full, [
+      logLine('2026/11/18 22:00:00.000', 'qua.enqueue:', idPayload('n1')),
+      logLine('2026/11/18 22:00:01.000', 'qua.start:', idPayload('n1')),
+      logLine('2026/11/18 22:00:05.000', 'qua.end:', endPayload('n1')),
+    ].join('\n') + '\n', 'utf8');
+    const third = await workbuddyAdapter.readIncremental(second.cursor, { logsDir }, await workbuddyAdapter.discover({ logsDir }));
+    assert.deepEqual(third.rotatedFiles, [REL]);
+    assert.equal(third.coverage.totals.enqueueUniqueIds, 1);
+    assert.equal(third.coverage.totals.startUniqueIds, 1);
+    assert.equal(third.coverage.totals.endUniqueIds, 1);
+    assert.deepEqual(third.coverage.totals.missingEndIds, []);
+    assert.deepEqual(third.coverage.totals.missingEndAttribution.rotated, ['m2']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('workbuddy stale cursor without auditVersion rescans to build coverage audit', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const { logsDir } = setupLog(dir);
+    const first = await workbuddyAdapter.readIncremental({}, { logsDir }, await workbuddyAdapter.discover({ logsDir }));
+    assert.equal(first.coverage.totals.startUniqueIds, 2);
+    // Simulate a pre-M26 cursor: file states without audit, no auditVersion.
+    const stale = { files: Object.fromEntries(Object.entries(first.cursor.files).map(([k, v]) => [k, { offset: v.offset, size: v.size, mtimeMs: v.mtimeMs, lines: v.lines }])) };
+    const run = await workbuddyAdapter.readIncremental(stale, { logsDir }, await workbuddyAdapter.discover({ logsDir }));
+    assert.equal(run.coverage.totals.startUniqueIds, 2);
+    assert.equal(run.coverage.totals.endUniqueIds, 1);
+    assert.deepEqual(run.coverage.totals.missingEndIds, ['m2']);
+    assert.equal(run.cursor.auditVersion, 1);
+    // The rescan re-emits events; dedup is the store's job (INSERT OR IGNORE).
+    const db = openDatabase(dbPath);
+    try {
+      const a = insertEvents(db, first.events.map((e) => workbuddyAdapter.normalize(e, { logsDir })));
+      const b = insertEvents(db, run.events.map((e) => workbuddyAdapter.normalize(e, { logsDir })));
+      assert.equal(a.inserted, 1);
+      assert.equal(b.inserted, 0);
+      assert.equal(b.duplicates, 1);
+    } finally {
+      closeDatabase(db);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
 test('workbuddy normalize maps metrics and derives rate', () => {
   const raw = {
     payload: endPayload('m1'),

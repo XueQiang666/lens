@@ -218,6 +218,16 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
         .all(),
       recentIngestRuns: recentIngestRuns(db, { limit: 5 }),
       sourceStates: db.prepare('SELECT * FROM source_state ORDER BY source').all(),
+      coverage: db
+        .prepare('SELECT source, coverage_json FROM source_state WHERE coverage_json IS NOT NULL ORDER BY source')
+        .all()
+        .map((row) => {
+          try {
+            return { source: row.source, ...JSON.parse(row.coverage_json) };
+          } catch {
+            return { source: row.source };
+          }
+        }),
     };
   }
 

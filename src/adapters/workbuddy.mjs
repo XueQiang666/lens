@@ -6,7 +6,12 @@ import { wallTimeToUtc } from '../time.mjs';
 
 const END_MARKER = 'qua.end:';
 const START_MARKER = 'qua.start:';
+const ENQUEUE_MARKER = 'qua.enqueue:';
 const PREFIX_RE = /^\[(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})\]/;
+const PID_RE = /\[pid=(\d+)\]/;
+// Bump when the coverage audit state shape changes: cursors written before the
+// audit existed trigger a one-time full rescan so totals are not stuck at zero.
+const AUDIT_VERSION = 1;
 
 async function walkLogs(rootDir) {
   const files = [];
@@ -143,6 +148,65 @@ export function normalizeWorkBuddy(raw, { timezone = 'Asia/Shanghai', source = '
   };
 }
 
+function emptyAudit() {
+  return { enqueueIds: [], startIds: [], endIds: [], startInfo: {}, pidChanges: [], lastQuaSeq: 0, quaSeq: 0 };
+}
+
+function cloneAudit(audit) {
+  if (!audit) return emptyAudit();
+  return {
+    enqueueIds: [...(audit.enqueueIds ?? [])],
+    startIds: [...(audit.startIds ?? [])],
+    endIds: [...(audit.endIds ?? [])],
+    startInfo: { ...(audit.startInfo ?? {}) },
+    pidChanges: (audit.pidChanges ?? []).map((c) => [...c]),
+    lastQuaSeq: audit.lastQuaSeq ?? 0,
+    quaSeq: audit.quaSeq ?? 0,
+  };
+}
+
+// Cumulative coverage across all scanned files. qua.enqueue is the earliest
+// request-level marker the log carries (SseMonitor enqueue precedes start;
+// nothing earlier carries a message_id), so it serves as the denominator.
+// Missing-end attribution: a later pid change in the same file proves the
+// process restarted mid-request; a start on the file's last qua line may
+// still be in flight (window edge); starts lost to rotation are kept apart.
+function coverageTotals(filesState, rotatedMissingIds) {
+  const enqueue = new Set();
+  const start = new Set();
+  const end = new Set();
+  const attribution = { processRestart: [], windowEdge: [], noEndSamePid: [], rotated: [] };
+  const states = Object.values(filesState).map((s) => s?.audit).filter(Boolean);
+  for (const a of states) {
+    for (const id of a.enqueueIds) enqueue.add(id);
+    for (const id of a.startIds) start.add(id);
+    for (const id of a.endIds) end.add(id);
+  }
+  // Missing is a global property (an end may land in another file); the
+  // attribution evidence stays per-file where the start was observed.
+  const missingEndIds = [...start].filter((id) => !end.has(id));
+  for (const id of missingEndIds) {
+    const a = states.find((s) => s.startIds.includes(id) && !s.endIds.includes(id));
+    if (!a) continue;
+    const info = a.startInfo[id];
+    const laterChange = info ? a.pidChanges.find(([seq, pid]) => seq > info.seq && pid !== info.pid) : null;
+    if (laterChange) attribution.processRestart.push(id);
+    else if (info && info.seq === a.lastQuaSeq) attribution.windowEdge.push(id);
+    else attribution.noEndSamePid.push(id);
+  }
+  for (const id of rotatedMissingIds) {
+    if (!end.has(id) && !attribution.rotated.includes(id)) attribution.rotated.push(id);
+  }
+  return {
+    enqueueUniqueIds: enqueue.size,
+    startUniqueIds: start.size,
+    endUniqueIds: end.size,
+    missingEndIds,
+    endNoStartIds: [...end].filter((id) => !start.has(id)),
+    missingEndAttribution: attribution,
+  };
+}
+
 export const workbuddyAdapter = defineAdapter({
   id: 'workbuddy',
   label: 'WorkBuddy 国内版',
@@ -163,15 +227,19 @@ export const workbuddyAdapter = defineAdapter({
     const rotatedFiles = [];
     const startIds = new Set();
     const endIds = new Set();
+    const enqueueIds = new Set();
     let bytesRead = 0;
     let badLines = 0;
     let startLines = 0;
     let endLines = 0;
+    let enqueueLines = 0;
+    const rotatedMissingIds = [...(cursor?.rotatedMissingIds ?? [])];
+    const staleAudit = (cursor?.auditVersion ?? 0) < AUDIT_VERSION;
 
     for (const file of files) {
       const prev = prevFiles[file.relPath];
       const unchanged =
-        prev && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size;
+        !staleAudit && prev && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size;
 
       if (unchanged) {
         nextFiles[file.relPath] = { ...prev };
@@ -180,15 +248,26 @@ export const workbuddyAdapter = defineAdapter({
 
       let offset = prev?.offset ?? 0;
       let lineBase = prev?.lines ?? 0;
+      let audit = cloneAudit(prev?.audit);
       if (prev && file.size < prev.offset) {
         rotatedFiles.push(file.relPath);
+        // Open starts lost to rotation keep their attribution across rescans.
+        const prevEnds = new Set(prev.audit?.endIds ?? []);
+        for (const id of prev.audit?.startIds ?? []) {
+          if (!prevEnds.has(id) && !rotatedMissingIds.includes(id)) rotatedMissingIds.push(id);
+        }
         offset = 0;
         lineBase = 0;
+        audit = emptyAudit();
+      } else if (staleAudit) {
+        offset = 0;
+        lineBase = 0;
+        audit = emptyAudit();
       }
 
       const length = file.size - offset;
       if (length <= 0) {
-        nextFiles[file.relPath] = { offset: file.size, size: file.size, mtimeMs: file.mtimeMs, lines: lineBase };
+        nextFiles[file.relPath] = { offset: file.size, size: file.size, mtimeMs: file.mtimeMs, lines: lineBase, audit };
         continue;
       }
 
@@ -203,7 +282,7 @@ export const workbuddyAdapter = defineAdapter({
       } catch {
         nextFiles[file.relPath] = prev
           ? { ...prev }
-          : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0 };
+          : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0, audit: emptyAudit() };
         continue;
       } finally {
         await handle?.close().catch(() => {});
@@ -221,13 +300,15 @@ export const workbuddyAdapter = defineAdapter({
         if (!line) continue;
         const isEnd = line.includes(END_MARKER);
         const isStart = line.includes(START_MARKER);
-        if (!isEnd && !isStart) continue;
+        const isEnqueue = !isEnd && !isStart && line.includes(ENQUEUE_MARKER);
+        if (!isEnd && !isStart && !isEnqueue) continue;
 
         const prefix = parsePrefix(line);
         const tsUtc = prefix ? wallTimeToUtc(prefix, timezone) : null;
+        const marker = isEnd ? END_MARKER : isStart ? START_MARKER : ENQUEUE_MARKER;
         let payload = null;
         try {
-          payload = extractPayload(line, isEnd ? END_MARKER : START_MARKER);
+          payload = extractPayload(line, marker);
         } catch {
           if (isEnd) badLines += 1;
           continue;
@@ -238,13 +319,34 @@ export const workbuddyAdapter = defineAdapter({
         }
 
         const messageId = payload.message_id || null;
+        const pid = PID_RE.exec(line)?.[1] ?? null;
+        audit.quaSeq += 1;
+        const seq = audit.quaSeq;
+        const lastChange = audit.pidChanges[audit.pidChanges.length - 1];
+        if (pid && (!lastChange || lastChange[1] !== pid)) audit.pidChanges.push([seq, pid]);
+        audit.lastQuaSeq = seq;
+
+        if (isEnqueue) {
+          enqueueLines += 1;
+          if (messageId) {
+            enqueueIds.add(messageId);
+            if (!audit.enqueueIds.includes(messageId)) audit.enqueueIds.push(messageId);
+          }
+        }
         if (isStart) {
           startLines += 1;
-          if (messageId) startIds.add(messageId);
+          if (messageId) {
+            startIds.add(messageId);
+            if (!audit.startIds.includes(messageId)) audit.startIds.push(messageId);
+            audit.startInfo[messageId] = { pid, seq };
+          }
         }
         if (isEnd) {
           endLines += 1;
-          if (messageId) endIds.add(messageId);
+          if (messageId) {
+            endIds.add(messageId);
+            if (!audit.endIds.includes(messageId)) audit.endIds.push(messageId);
+          }
           events.push({ payload, relPath: file.relPath, lineNo, tsUtc });
         }
       }
@@ -254,12 +356,13 @@ export const workbuddyAdapter = defineAdapter({
         size: file.size,
         mtimeMs: file.mtimeMs,
         lines: lineNo,
+        audit,
       };
     }
 
     return {
       events,
-      cursor: { files: nextFiles },
+      cursor: { files: nextFiles, rotatedMissingIds, auditVersion: AUDIT_VERSION },
       filesScanned: files.length,
       bytesRead,
       badLines,
@@ -267,9 +370,12 @@ export const workbuddyAdapter = defineAdapter({
       coverage: {
         startLines,
         endLines,
+        enqueueLines,
         startUniqueIds: startIds.size,
         endUniqueIds: endIds.size,
+        enqueueUniqueIds: enqueueIds.size,
         missingEndIds: [...startIds].filter((id) => !endIds.has(id)),
+        totals: coverageTotals(nextFiles, rotatedMissingIds),
       },
     };
   },

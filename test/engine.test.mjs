@@ -5,6 +5,7 @@ import { buildFilters, buildReport, buildQuery, listDimensions } from '../src/re
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { upsertCalibration } from '../src/store/calibration.mjs';
+import { saveSourceState } from '../src/store/state.mjs';
 import { makeTempHome, runCli } from './helpers.mjs';
 
 const TZ = 'Asia/Shanghai';
@@ -159,6 +160,35 @@ test('engine reconcile exposes calibration metadata and estimated models', () =>
     const qf = report.estimatedModels.find((m) => m.model_raw === 'qfmodel');
     assert.equal(qf.requests, 2);
     assert.ok(!report.estimatedModels.some((m) => m.model_raw === 'dfmodel'), 'recorded-only models are not estimated');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('engine reconcile exposes persisted source coverage snapshots', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = seedDb(dbPath, [
+    { source: 'workbuddy', event_id: 'w1', ts_utc: '2026-11-18T02:00:00.000Z', input_tokens: 1000, output_tokens: 100, token_quality: 'recorded' },
+  ]);
+  try {
+    const coverage = {
+      startLines: 1, endLines: 1,
+      totals: {
+        enqueueUniqueIds: 10, startUniqueIds: 10, endUniqueIds: 6,
+        missingEndIds: ['a', 'b', 'c', 'd'], endNoStartIds: [],
+        missingEndAttribution: { processRestart: ['a', 'b', 'c'], windowEdge: ['d'], noEndSamePid: [], rotated: [] },
+      },
+    };
+    saveSourceState(db, 'workbuddy', { cursor: { files: {} }, coverage });
+    const report = buildReport(db, { kind: 'reconcile', flags: {}, config: { timezone: TZ } });
+    assert.ok(Array.isArray(report.coverage), 'reconcile must carry coverage snapshots');
+    const wb = report.coverage.find((c) => c.source === 'workbuddy');
+    assert.equal(wb.totals.enqueueUniqueIds, 10);
+    assert.equal(wb.totals.startUniqueIds, 10);
+    assert.equal(wb.totals.endUniqueIds, 6);
+    assert.deepEqual(wb.totals.missingEndAttribution.processRestart, ['a', 'b', 'c']);
+    assert.deepEqual(wb.totals.missingEndAttribution.windowEdge, ['d']);
   } finally {
     closeDatabase(db);
     cleanup();

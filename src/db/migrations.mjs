@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 export const migrations = [
   {
@@ -172,6 +172,15 @@ ALTER TABLE calibration ADD COLUMN dev_mean REAL;
 ALTER TABLE calibration ADD COLUMN dev_p50 REAL;
 ALTER TABLE calibration ADD COLUMN dev_p90 REAL;
 `);
+    },
+  },
+  {
+    version: 5,
+    name: 'source-coverage-snapshot',
+    // Latest coverage audit per source (WorkBuddy enqueue/start/end totals and
+    // missing-end attribution), persisted so reconcile can report it.
+    up(db) {
+      db.exec('ALTER TABLE source_state ADD COLUMN coverage_json TEXT;');
     },
   },
 ];

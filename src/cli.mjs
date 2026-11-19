@@ -210,7 +210,7 @@ async function commandIngest(flags) {
       }
 
       deriveDimensions(db, events);
-      saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null });
+      saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null, coverage: result?.coverage ?? null });
     } catch (error) {
       run.error = String(error?.message ?? error);
       saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null, error });

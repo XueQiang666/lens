@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.34 — 2026-11-20
+
+M26 WorkBuddy 覆盖基准限时调研：结论冻结——qua.enqueue 即本地可得最早请求级基准，覆盖审计三计数同报、缺 end 逐条归因。
+
+- **调研结论（独立只读复算，限时内交付）**：SseMonitor 的 qua.enqueue 先于 qua.start，且是唯一更早携带 message_id 的请求级标记（其余 qua 标记无 message_id；request_started 实为云端 HTTP GET 路由日志）。国内版全日志窗 enqueue 1,381 ⊇ start 1,378 ⊇ end 1,361（startNoEnqueue=0）；国际版 10 / 10 / 6。计数基准悬案（2026-11-18 提出）就此关闭。
+- **覆盖审计扩展**：workbuddy 适配器按文件持久审计状态（enqueue/start/end 唯一 id、start 的 pid 与序号、pid 变化点），覆盖输出新增 enqueue 计数与全局 totals——三计数按唯一 message_id 全局去重；缺 end 是全局属性（end 可能落别文件），归因用 start 所在文件的证据：后续 pid 变化＝进程重启（国内 20 条全中）、文件末条 qua＝窗口边缘（国际 4 条，次日活动落别文件，逐文件证据不臆断重启）、其余＝noEndSamePid；轮转丢失的开放 start 持久记入 rotated 归因；endNoStart 单列（国内 3 条，均被 enqueue 覆盖）。
+- **落库与报表**：迁移 v5 给 source_state 加 coverage_json，CLI 与采集器每轮落最新覆盖快照；reconcile 报表新增 coverage 区，三计数与归因结论同报。旧游标无审计状态时按 auditVersion 触发一次性全量重扫（事件靠唯一键去重），totals 不会冷启动恒 0。
+- **测试**：145 项单测全绿——新增 enqueue 分母 / 归因三分类 / 增量累计 / 轮转归因 / 冷启动重扫 / coverage 落库 / reconcile 暴露七组断言。
+- **验收**：新增 verify:m26 八项证据（独立重实现标记扫描与归因，不导入适配器）——三计数一致、enqueue 超集分母证明、归因逐 id 一致、reconcile 与落库快照一致、endNoStart 覆盖、源日志 mtime 不变、二次采集幂等且 totals 稳定、无更早标记证据冻结。verify:m1 回归全绿。
+
 ## 0.1.33 — 2026-11-20
 
 M13 估算校准与真实口径覆盖：compactUsage 真实样本采集、上下文重置建模、校准偏差全透明。
