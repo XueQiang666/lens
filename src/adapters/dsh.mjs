@@ -44,7 +44,20 @@ export function splitFrames(buffer, from = 0) {
 
 // Decode every frame and concatenate. Frames that fail (a half-written tail)
 // are skipped and counted so the caller can report them.
+// Node exposes zstd from v23.8 / v22.15 onwards. On an older runtime the API is
+// missing, and a per-frame catch would silently turn every frame into a
+// "bad frame" — the source would just look empty. Fail loudly instead.
+export function assertZstdAvailable() {
+  if (typeof zlib.zstdDecompressSync !== 'function') {
+    throw new Error(
+      'dsh source needs Node with built-in zstd (zlib.zstdDecompressSync); ' +
+        `current ${process.version} does not provide it. Upgrade Node to >= 22.15 (24.x recommended).`,
+    );
+  }
+}
+
 export function decodeFrames(buffer, { onBadFrame = null, starts = null } = {}) {
+  assertZstdAvailable();
   const offsets = starts ?? splitFrames(buffer);
   let text = '';
   for (let n = 0; n < offsets.length; n += 1) {
@@ -286,6 +299,7 @@ export const dshAdapter = defineAdapter({
   async discover(sourceConfig = {}) {
     const sessionsDir = sourceConfig.sessionsDir;
     if (!sessionsDir) return { available: false, reason: 'sessionsDir not configured', files: [] };
+    assertZstdAvailable();
     const files = await walkSessions(sessionsDir);
     return { available: files.length > 0, sessionsDir, files };
   },

@@ -6,7 +6,7 @@
   "main": "desktop/main.mjs",
   "description": "Personal agent hub: cross-agent token usage collection, realtime monitoring and multi-dimensional analysis",
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.15.0"
   },
   "bin": {
     "lens": "src/cli.mjs"

@@ -8,6 +8,118 @@ M9 小浣熊适配器已完成：只读 `~/.office-raccoon/agent/sessions/**/ses
 
 M8 完整程序界面：`npm run desktop` 启动即开主窗口（总览 / 时间 / 编辑器 / 模型 / 项目 / 会话 / 时延 / 实时八视图），按时间 × 编辑器 × 模型 × 口径筛选，行点击下钻到请求级明细；实时页 SSE 秒级推送请求流。总览页以 token 为主视角：卡片给出总 token / 输入 / 输出（缓存按数据是否存在显示），可切换请求数或总 token 口径查看图表；筛选条件一改即查询（无需点「应用」）。底部还有今日分时趋势与最近请求明细；图表使用**本地内置**的 Apache ECharts（`desktop/renderer/vendor/echarts.min.js`，不走 CDN）；筛选条带自动刷新开关与 5 秒 / 30 秒 / 1 分钟 / 5 分钟间隔，默认勾选 5 秒。主界面与 CLI 共用 `src/report/engine.mjs` 报表引擎，serve 提供只读 `/api/report`、`/api/query`、`/api/dimensions`，界面数字与 `lens report` 同口径永不漂移。53 项单元测试与 M6（含 live 连接断言）/ M7 / M8 / M9 四套自动化验收全绿。剩可选的 M4 Codex（10-19 后已停更）。M6 悬浮框的透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 仍需手工验证（`npm run desktop`）。
 
+## 快速开始（从零跑起来）
+
+三步：装依赖 → 建库 → 采集并启动界面。
+
+### 1. 环境要求
+
+| 项 | 要求 | 说明 |
+|---|---|---|
+| Node.js | **≥ 22.15**（推荐 24.x） | 需内置 `node:sqlite` 与 `zlib.zstdDecompressSync`（dsh 源依赖 zstd，低版本会在采集时明确报错） |
+| npm | 随 Node 附带 | 仅用于装 Electron 等开发依赖 |
+
+```bash
+node --version    # 应输出 v22.15.0 或更高
+npm --version
+```
+
+### 2. 安装依赖
+
+```bash
+git clone https://gitee.com/xuemio/lens.git
+cd lens
+npm install          # 只装 Electron（界面用）；采集器零第三方运行时依赖
+```
+
+### 3. 初始化数据库
+
+```bash
+node src/cli.mjs init
+```
+
+默认建在 `~/.lens/lens.db`。想换位置：
+
+```bash
+# Linux / macOS
+LENS_HOME=/your/path node src/cli.mjs init
+
+# Windows PowerShell（set 是 cmd 的写法，PowerShell 用 $env:）
+$env:LENS_HOME="D:\your\path"; node src/cli.mjs init
+
+# Windows cmd（注意 set 与命令要分两行或同一行用 & ，不能写 set ... && ...）
+set LENS_HOME=D:\your\path
+node src/cli.mjs init
+```
+
+### 4. 采集一次数据
+
+```bash
+node src/cli.mjs ingest            # 采所有启用源，增量幂等
+```
+
+只想采某个源：
+
+```bash
+node src/cli.mjs ingest --source workbuddy
+node src/cli.mjs ingest --source zcode
+node src/cli.mjs ingest --source qoder
+node src/cli.mjs ingest --source raccoon
+node src/cli.mjs ingest --source dsh
+```
+
+确认采到了什么：
+
+```bash
+node src/cli.mjs status            # 各源条数、游标、最近采集记录
+```
+
+### 5. 启动界面（两块，按需开）
+
+**必须先起常驻采集服务**，界面本身不采集、只连它：
+
+```bash
+# 终端 1：常驻采集 + 本地 HTTP/SSE（默认 127.0.0.1:8787）
+node src/cli.mjs serve
+
+# 终端 2：打开桌面（主窗口 + 悬浮框）
+npm run desktop
+```
+
+启动后：
+
+- **主窗口**自动打开，八个视图（总览 / 时间 / 编辑器 / 模型 / 项目 / 会话 / 时延 / 实时），筛选一改即查询
+- **悬浮框**常驻置顶显示今日用量（托盘可显示/隐藏、切换点击穿透）
+- 托盘菜单：打开主界面 / 显示隐藏悬浮框 / 设置 / 退出
+
+只想要命令行，不开界面：
+
+```bash
+node src/cli.mjs report source --range 7d      # 按来源
+node src/cli.mjs report daily --range 7d       # 按天
+node src/cli.mjs report latency                 # 时延与缓存命中率
+```
+
+### 6. 日常使用
+
+lens 不会自己后台常驻，**每次要用时启动 `serve` 即可**；采集是增量的，重复运行不会重复入库。想让它开机就在，可在 `npm run desktop` 的托盘菜单里打开「开机自启」（默认关闭）。
+
+建议定期备份（事务快照，不是复制文件）：
+
+```bash
+npm run backup      # 落到 ~/.lens/backups，默认保留 7 份
+```
+
+### 常见问题
+
+| 现象 | 原因与处理 |
+|---|---|
+| 界面显示「采集器未连接」 | `serve` 没起，或端口不是 8787；先跑 `node src/cli.mjs serve` |
+| 某个源 0 条 | 该客户端没装/没用过，或本机没有它的数据目录；用 `node src/cli.mjs status` 看 `sourceStates` 的错误信息 |
+| dsh 报 `built-in zstd` | Node 版本过低；升到 ≥ 22.15（推荐 24.x） |
+| 悬浮框不显示数据 | 正常现象是它只连 serve；确认 `curl http://127.0.0.1:8787/health` 返回 `ok:true` |
+| 数据看起来是旧的 | 采集是一次性的，界面不会自动重采；需要新数据就再跑一次 `ingest`，或让 `serve` 常驻（它会持续轮询增量） |
+
 ## 数据在哪、怎么备份
 
 三层要分清，别混：
@@ -66,7 +178,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 
 ## 开发
 
-- 运行环境：Node.js 24，使用内置 `node:sqlite`，采集器零第三方运行时依赖；Electron 仅作界面开发依赖（`npm install` 安装）。
+- 运行环境：Node.js **≥22.15**（推荐 24.x），使用内置 `node:sqlite` 与 `zlib.zstd*`（dsh 源需要）；采集器零第三方运行时依赖，Electron 仅作界面开发依赖（`npm install` 安装）。
 - 初始化数据库：`node src/cli.mjs init`
 - 采集 WorkBuddy（只读日志，增量幂等）：`node src/cli.mjs ingest --source workbuddy`
 - 采集 ZCode（只读数据库，水位增量）：`node src/cli.mjs ingest --source zcode`

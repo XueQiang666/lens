@@ -182,3 +182,20 @@ test('dsh adapter discovers .zstd sessions and decodes them incrementally', asyn
     cleanup();
   }
 });
+
+test('dsh fails loudly when the runtime lacks built-in zstd', async () => {
+  const { assertZstdAvailable } = await import('../src/adapters/dsh.mjs');
+  // Current runtime has zstd, so the guard passes here.
+  assert.doesNotThrow(() => assertZstdAvailable());
+
+  // Simulate an old runtime: hide the API and expect an explicit error rather
+  // than a silent "every frame is bad" empty ingest.
+  const original = zlib.zstdDecompressSync;
+  try {
+    delete zlib.zstdDecompressSync;
+    assert.throws(() => assertZstdAvailable(), /built-in zstd/i);
+    assert.throws(() => decodeFrames(Buffer.from('x')), /built-in zstd/i);
+  } finally {
+    zlib.zstdDecompressSync = original;
+  }
+});
