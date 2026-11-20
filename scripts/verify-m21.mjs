@@ -44,6 +44,15 @@ function waitForFile(url, timeoutMs = 25000) {
   });
 }
 
+async function waitUntil(predicate, timeoutMs = 5000) {
+  const started = Date.now();
+  for (;;) {
+    if (await predicate()) return true;
+    if (Date.now() - started > timeoutMs) return false;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+}
+
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const home = mkdtempSync(join(tmpdir(), 'lens-m21-'));
 
@@ -218,13 +227,16 @@ if (dashboardTarget) {
     // Enable + point at the stub, then click the real button.
     await dashboard.evaluate(`window.lens.setUpdateSettings({ updateCheck: true, updateCheckUrl: 'http://127.0.0.1:${FEED_PORT}/latest.json' })`);
     await settingsPage.evaluate(`(() => { document.getElementById('update-check').checked = true; document.getElementById('update-check').dispatchEvent(new Event('change')); })()`);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    // The switch persists asynchronously and only then enables the button; poll
+    // instead of sleeping so a slow disk never turns this into a flaky click.
+    await waitUntil(async () => (await settingsPage.evaluate(`document.getElementById('check-update').disabled`)) === false);
     await settingsPage.evaluate(`document.getElementById('check-update').click()`);
-    await new Promise((resolve) => setTimeout(resolve, 900));
+    await waitUntil(async () => /发现新版本|已是最新|检查失败/.test(await settingsPage.evaluate(`document.getElementById('update-result').textContent`)));
     checkResult = await settingsPage.evaluate(`document.getElementById('update-result').textContent`);
     const hitsAfterFirst = feedHits;
+    await waitUntil(async () => (await settingsPage.evaluate(`document.getElementById('check-update').disabled`)) === false);
     await settingsPage.evaluate(`document.getElementById('check-update').click()`);
-    await new Promise((resolve) => setTimeout(resolve, 900));
+    await waitUntil(async () => /发现新版本|已是最新|检查失败/.test(await settingsPage.evaluate(`document.getElementById('update-result').textContent`)) && feedHits === 2);
     checkAgain = await settingsPage.evaluate(`document.getElementById('update-result').textContent`);
 
     invalidUrl = await settingsPage.evaluate(`window.lens.setUpdateSettings({ updateCheckUrl: 'file:///C:/x.json' })`);
