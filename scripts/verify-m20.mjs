@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import electronPath from 'electron';
 
 import { isTrustedSenderUrl, validateRequest } from '../desktop/ipc-bridge.mjs';
+import { listAdapters } from '../src/adapters/index.mjs';
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
@@ -136,7 +137,10 @@ const logsDir = join(home, 'logs');
 const logFile = join(logsDir, '2026-11-20', 'bridge-probe__m20.log');
 mkdirSync(dirname(logFile), { recursive: true });
 writeFileSync(logFile, quaLine(nowStamp(), 'm20-seed') + '\n', 'utf8');
-const disabled = Object.fromEntries(['fixture', 'workbuddy-intl', 'zcode', 'qoder', 'qoder-desktop', 'raccoon', 'dsh', 'codex'].map((id) => [id, { enabled: false }]));
+// Derived from the registry: a hardcoded disable list went stale when new
+// adapters landed, letting real-machine scans starve the collector loop and
+// push the synthetic workbuddy append past the M20-6 assertion window.
+const disabled = Object.fromEntries(listAdapters().filter((id) => id !== 'workbuddy').map((id) => [id, { enabled: false }]));
 writeFileSync(join(home, 'lens.config.json'), JSON.stringify({
   timezone: 'Asia/Shanghai',
   sources: { ...disabled, workbuddy: { enabled: true, logsDir } },
@@ -172,7 +176,14 @@ try {
     const pending = new Map();
     const exceptions = [];
     const warnings = [];
-    const send = (method, params = {}) => new Promise((res) => { const mid = ++id; pending.set(mid, res); ws.send(JSON.stringify({ id: mid, method, params })); });
+    // Bounded round-trips: a dead Electron must fail the run, not hang it
+    // forever on an evaluate whose response will never arrive.
+    const send = (method, params = {}) => new Promise((res) => {
+      const mid = ++id;
+      const timer = setTimeout(() => { pending.delete(mid); res(undefined); }, 15000);
+      pending.set(mid, (value) => { clearTimeout(timer); res(value); });
+      ws.send(JSON.stringify({ id: mid, method, params }));
+    });
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg.result ?? msg.error); pending.delete(msg.id); }
@@ -186,6 +197,7 @@ try {
       }
     };
     await new Promise((res) => { ws.onopen = res; });
+    ws.onclose = () => { for (const resolve of pending.values()) resolve(undefined); pending.clear(); };
     await send('Runtime.enable');
     await send('Log.enable');
     const evaluate = async (expression) => {
