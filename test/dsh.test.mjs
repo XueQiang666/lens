@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import zlib from 'node:zlib';
@@ -178,6 +178,122 @@ test('dsh adapter discovers .zstd sessions and decodes them incrementally', asyn
     // Re-running with the same cursor changes nothing.
     const third = await dshAdapter.readIncremental(second.cursor, config);
     assert.equal(third.events.length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('dsh cold start and stale cursors rebuild with a scoped purge list', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
+    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-abc');
+    mkdirSync(fileDir, { recursive: true });
+    writeFileSync(join(fileDir, 'session.v4.jsonl.zstd'), zstdFrames([jsonl(sampleSession())]));
+
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const discovery = await dshAdapter.discover(config);
+
+    const first = await dshAdapter.readIncremental({}, config, discovery);
+    assert.equal(first.rebuild, true, 'cold start under a new parser version rebuilds');
+    assert.equal(first.cursor.parserVersion, 2);
+    assert.equal(first.events.length, 2);
+    assert.deepEqual(first.scannedFiles, [relPath], 'purge is scoped to the files just read');
+
+    const second = await dshAdapter.readIncremental(first.cursor, config, discovery);
+    assert.equal(second.rebuild, false, 'a current cursor stays incremental');
+    assert.equal(second.events.length, 0);
+
+    // A v1 cursor stored only `files`; it must re-emit the whole session.
+    const stale = { files: first.cursor.files };
+    const third = await dshAdapter.readIncremental(stale, config, discovery);
+    assert.equal(third.rebuild, true);
+    assert.equal(third.events.length, 2, 'every request is decoded again');
+    assert.deepEqual(third.scannedFiles, [relPath]);
+    assert.equal(third.cursor.parserVersion, 2);
+  } finally {
+    cleanup();
+  }
+});
+
+test('dsh reports a truncated session as rotated and rebuilds it', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
+    const file = join(sessionsDir, '--D-workspace-lens--', 'session-abc', 'session.v4.jsonl.zstd');
+    mkdirSync(join(sessionsDir, '--D-workspace-lens--', 'session-abc'), { recursive: true });
+    writeFileSync(file, zstdFrames([jsonl(sampleSession())]));
+
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const first = await dshAdapter.readIncremental({}, config, await dshAdapter.discover(config));
+    assert.equal(first.events.length, 2);
+
+    // Truncate and start over: the session is rewritten, not appended to.
+    const fresh = sampleSession().slice(0, 6);
+    writeFileSync(file, zstdFrames([jsonl(fresh)]));
+
+    const second = await dshAdapter.readIncremental(first.cursor, config, await dshAdapter.discover(config));
+    assert.deepEqual(second.rotatedFiles, [relPath]);
+    assert.equal(second.rebuild, true, 'rotation rebuilds rather than appending duplicates');
+    assert.deepEqual(second.scannedFiles, [relPath]);
+    assert.equal(second.events.length, 1, 'only the truncated session content is emitted');
+  } finally {
+    cleanup();
+  }
+});
+
+test('dsh keeps unreadable files out of scannedFiles so rebuild cannot purge them', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const readableRel = 'proj-a/sess-a/session.v4.jsonl.zstd';
+    const goneRel = 'proj-b/sess-b/session.v4.jsonl.zstd';
+    for (const [rel, id] of [[readableRel, 'sess-a'], [goneRel, 'sess-b']]) {
+      const filePath = join(sessionsDir, ...rel.split('/'));
+      mkdirSync(join(filePath, '..'), { recursive: true });
+      writeFileSync(filePath, zstdFrames([jsonl(sampleSession({ id }))]));
+    }
+
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const discovery = await dshAdapter.discover(config);
+    assert.equal(discovery.files.length, 2);
+
+    // Vanish between discovery and read: the read fails with ENOENT.
+    rmSync(join(sessionsDir, ...goneRel.split('/')));
+
+    const run = await dshAdapter.readIncremental({}, config, discovery);
+    assert.equal(run.rebuild, true);
+    assert.deepEqual(run.scannedFiles, [readableRel], 'the failed file must not be purged');
+    assert.ok(!(goneRel in run.cursor.files), 'and it must not be marked as read');
+    assert.equal(run.events.length, 2);
+  } finally {
+    cleanup();
+  }
+});
+
+test('dsh keeps a file whose frames all fail outside the purge scope', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
+    const file = join(sessionsDir, '--D-workspace-lens--', 'session-abc', 'session.v4.jsonl.zstd');
+    mkdirSync(join(sessionsDir, '--D-workspace-lens--', 'session-abc'), { recursive: true });
+    writeFileSync(file, zstdFrames([jsonl(sampleSession())]));
+
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const first = await dshAdapter.readIncremental({}, config, await dshAdapter.discover(config));
+    assert.equal(first.events.length, 2);
+
+    // A frame header with nothing decodable behind it: every frame is torn.
+    writeFileSync(file, Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x01, 0x02]));
+
+    const second = await dshAdapter.readIncremental(first.cursor, config, await dshAdapter.discover(config));
+    assert.equal(second.rebuild, true);
+    assert.ok(second.coverage.badFrames > 0, 'the torn frame is reported');
+    assert.deepEqual(second.scannedFiles, [], 'nothing was re-emitted, so nothing may be purged');
+    assert.ok(!(relPath in second.cursor.files), 'the file is retried next round');
   } finally {
     cleanup();
   }

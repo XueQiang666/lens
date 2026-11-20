@@ -286,7 +286,7 @@ export const minimaxAdapter = defineAdapter({
 
     return {
       events,
-      cursor: { files: nextFiles, parserVersion: 1 },
+      cursor: { files: nextFiles },
       filesScanned: files.length,
       bytesRead,
       badLines,

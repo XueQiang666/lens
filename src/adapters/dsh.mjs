@@ -25,6 +25,12 @@ import { projectKeyFromPath } from './raccoon.mjs';
 
 const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 
+// Bump when parse semantics change: cursors written by an older parser trigger
+// a one-time full rebuild so history is re-emitted under the new caliber.
+// v1 cursors carried only `files`; v2 adds the version and the rebuild contract
+// (scannedFiles) that lets the store purge exactly what was re-read.
+const PARSER_VERSION = 2;
+
 function toInt(value) {
   if (value === null || value === undefined || value === '') return null;
   const num = Number(value);
@@ -308,9 +314,16 @@ export const dshAdapter = defineAdapter({
   async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
     const files = discovery.files ?? (await walkSessions(sourceConfig.sessionsDir));
     const prevFiles = cursor?.files ?? {};
+    // v1 cursors have no parserVersion. A cold start under a new parser version
+    // also rebuilds, so a freshly created database never mixes calibers.
+    const staleParser = (cursor?.parserVersion ?? 1) < PARSER_VERSION;
     const nextFiles = {};
     const events = [];
     const rotatedFiles = [];
+    // Files we could not read are kept out of scannedFiles: purging them would
+    // drop history the rebuild cannot re-emit in this pass. Without a cursor
+    // entry the next run re-reads them whole and the unique key dedupes.
+    const unreadable = new Set();
     let bytesRead = 0;
     let badFrames = 0;
     let badLines = 0;
@@ -323,7 +336,7 @@ export const dshAdapter = defineAdapter({
       const rotated = prev !== undefined && (file.size < prev.size || file.size === 0);
       // Multi-frame files are decoded whole: the frame boundary is the only safe
       // resume unit, and per-file decode measured ~55 ms on a 9 MB session.
-      if (prev && !rotated && prev.size === file.size && prev.mtimeMs === file.mtimeMs) {
+      if (prev && !rotated && !staleParser && prev.size === file.size && prev.mtimeMs === file.mtimeMs) {
         nextFiles[file.relPath] = { ...prev };
         continue;
       }
@@ -334,13 +347,16 @@ export const dshAdapter = defineAdapter({
         buffer = await fs.readFile(file.path);
         bytesRead += buffer.length;
       } catch {
-        nextFiles[file.relPath] = prev ? { ...prev } : { size: 0, mtimeMs: file.mtimeMs, frames: 0 };
+        unreadable.add(file.relPath);
+        // Incremental runs keep the old cursor so the tail is retried next
+        // round; a rebuild must not, or the purged rows would never come back.
+        if (prev && !rotated && !staleParser) nextFiles[file.relPath] = { ...prev };
         continue;
       }
 
       const frames = splitFrames(buffer).length;
       let text = '';
-      if (rotated || !prev) {
+      if (rotated || staleParser || !prev) {
         text = decodeFrames(buffer, { onBadFrame: () => { badFrames += 1; } });
       } else {
         // Only decode frames that appeared after the last read. Frames are
@@ -353,6 +369,14 @@ export const dshAdapter = defineAdapter({
         });
       }
 
+      // A whole-file decode that yields nothing from a non-empty file means
+      // every frame was torn. Treat it like an unreadable file: purging it on
+      // rebuild would drop real history that this pass cannot re-emit.
+      if ((rotated || staleParser || !prev) && file.size > 0 && text.length === 0) {
+        unreadable.add(file.relPath);
+        continue;
+      }
+
       const parsed = parseDshSession(text);
       badLines += parsed.badLines;
       stepsTotal += parsed.steps.total;
@@ -360,12 +384,15 @@ export const dshAdapter = defineAdapter({
       for (const key of parsed.steps.skippedNoUsage) skippedNoUsage.push(`${file.relPath}:${key}`);
 
       if (parsed.session || (rotated ? true : text.length > 0)) {
-        const identity = rotated || !prev
-          ? (parsed.session ?? {})
+        // A whole-file decode carries the session header, but a session file
+        // without one must fall back to the cached identity rather than drop
+        // to the `file:` key (which would mint a second set of event ids).
+        const identity = parsed.session ?? (rotated || staleParser || !prev
+          ? {}
           : {
               id: prev.sessionId ?? null,
               cwd: prev.cwd ?? null,
-            };
+            });
         for (const request of parsed.requests) {
           events.push({ request, session: identity, relPath: file.relPath });
         }
@@ -387,19 +414,27 @@ export const dshAdapter = defineAdapter({
       }
     }
 
+    // A multi-frame file is decoded whole on rebuild, so the events above are
+    // the complete history of every readable file. scannedFiles scopes the
+    // purge to exactly those files: sessions deleted upstream keep their rows
+    // (lens is an archive) and unreadable ones are retried instead of purged.
+    const rebuild = files.length > 0 && (rotatedFiles.length > 0 || staleParser);
     return {
       events,
-      cursor: { files: nextFiles },
+      cursor: { files: nextFiles, parserVersion: PARSER_VERSION },
       filesScanned: files.length,
       bytesRead,
       badLines,
       rotatedFiles,
+      rebuild,
+      scannedFiles: files.map((file) => file.relPath).filter((relPath) => !unreadable.has(relPath)),
       coverage: {
         steps: stepsTotal,
         stepsWithUsage,
         skippedNoUsage,
         missingUsage: stepsTotal - stepsWithUsage,
         badFrames,
+        rebuild,
       },
     };
   },
