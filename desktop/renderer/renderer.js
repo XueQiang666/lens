@@ -125,11 +125,17 @@ const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').match
 let heroRaw = 0;
 let heroRaf = 0;
 let heroTickTimer = 0;
-let heroDay = null;
 let heroDeltaTimer = 0;
 
-// 刷新心电图：每个槽位代表一次刷新（节奏见设置页，默认 3 秒一轮）。峰高取
-// 本次增量的对数（百万级打满），零增量画平线，负增量向下刺；跨日清空从头起跳。
+// 采样节拍与刷新频率解耦：数字按设置的节奏更新（1 秒档即每秒刷新），增量
+// 徽标与心电图按固定 3 秒采样。绑在刷新上时，1 秒档没有新请求就每秒归零。
+const BEAT_MS = 3000;
+let beatTotal = 0;
+let beatDay = null;
+let beatAt = 0;
+
+// 心电图：每个槽位代表一次 3 秒采样。峰高取该窗口增量的对数（百万级打满），
+// 零增量画平线，负增量向下刺；跨日清空从头起跳。
 const ECG_SLOTS = 14;
 const ECG_W = 224;
 const ECG_BASE = 28;
@@ -201,11 +207,23 @@ function pushEcg(delta, reset) {
   drawEcg();
 }
 
+function paintDelta(delta) {
+  const deltaEl = $('th-delta');
+  const sign = delta < 0 ? '−' : '+';
+  deltaEl.textContent = sign + fmtTokens(Math.abs(delta)).replace(/\.0(?=[万亿])/g, '');
+  deltaEl.className = 'th-delta ' + (delta > 0 ? 'up' : (delta < 0 ? 'down' : 'zero'));
+  if (delta > 0 && !reduceMotion) {
+    deltaEl.classList.remove('pop');
+    void deltaEl.offsetWidth;
+    deltaEl.classList.add('pop');
+    if (heroDeltaTimer) clearTimeout(heroDeltaTimer);
+    heroDeltaTimer = setTimeout(() => deltaEl.classList.remove('pop'), 700);
+  }
+}
+
 function setHero(total, input, output, requests, day = null) {
   const valueEl = $('th-value');
   const target = Number(total) || 0;
-  const prevTotal = heroRaw;
-  const prevDay = heroDay;
   const changed = target !== heroRaw;
   if (heroRaf) cancelAnimationFrame(heroRaf);
   heroRaf = 0;
@@ -235,25 +253,22 @@ function setHero(total, input, output, requests, day = null) {
   $('th-out').style.width = outW;
   const reqText = (Number(requests) || 0).toLocaleString('en-US');
   $('th-sub').textContent = `入 ${fmtTokens(inTok)} / 出 ${fmtTokens(outTok)} · ${reqText} 次请求`;
-  // 每次刷新的增量徽标：同日取差值，跨日从 0 起算，首读无基线记 +0。
+  // 增量徽标按固定 3 秒节拍采样：同日取窗口差值，跨日从 0 起算，首读记 +0。
+  // 两次节拍之间的刷新只更新数字，徽标保持不变，1 秒档才不会每秒归零。
   if (day !== null) {
-    let delta = 0;
-    if (prevDay !== null) delta = prevDay === day ? target - prevTotal : target;
-    heroDay = day;
-    const ecgReset = prevDay === null || prevDay !== day;
-    pushEcg(ecgReset ? 0 : delta, ecgReset);
-    const deltaEl = $('th-delta');
-    const sign = delta < 0 ? '−' : '+';
-    const deltaText = sign + fmtTokens(Math.abs(delta)).replace(/\.0(?=[万亿])/g, '');
-    const deltaCls = delta > 0 ? 'up' : (delta < 0 ? 'down' : 'zero');
-    deltaEl.textContent = deltaText;
-    deltaEl.className = 'th-delta ' + deltaCls;
-    if (delta > 0 && !reduceMotion) {
-      deltaEl.classList.remove('pop');
-      void deltaEl.offsetWidth;
-      deltaEl.classList.add('pop');
-      if (heroDeltaTimer) clearTimeout(heroDeltaTimer);
-      heroDeltaTimer = setTimeout(() => deltaEl.classList.remove('pop'), 700);
+    const now = performance.now();
+    if (beatDay === null || beatDay !== day) {
+      beatDay = day;
+      beatTotal = target;
+      beatAt = now;
+      pushEcg(0, true);
+      paintDelta(0);
+    } else if (now - beatAt >= BEAT_MS) {
+      const delta = target - beatTotal;
+      beatTotal = target;
+      beatAt = now;
+      pushEcg(delta, false);
+      paintDelta(delta);
     }
   }
   if (changed && !reduceMotion) {

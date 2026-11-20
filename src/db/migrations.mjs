@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 7;
+export const CURRENT_SCHEMA_VERSION = 8;
 
 export const migrations = [
   {
@@ -217,6 +217,64 @@ ALTER TABLE model_price ADD COLUMN reasoning_price REAL;
 ALTER TABLE model_price ADD COLUMN confidence TEXT;
 ALTER TABLE model_price ADD COLUMN note TEXT;
 ALTER TABLE model_price ADD COLUMN aliases_json TEXT;
+`);
+    },
+  },
+  {
+    version: 8,
+    name: 'recap-session-capture',
+    // Recap keeps structural facts only: per-day message/tool/file counts and
+    // rule-matched todo quotes (<=60 chars). No message bodies, no assistant
+    // text. One row per session per local day so any window is a plain range.
+    up(db) {
+      db.exec(`
+CREATE TABLE recap_session (
+  source TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  project_key TEXT,
+  project_path TEXT,
+  model TEXT,
+  subagent INTEGER NOT NULL DEFAULT 0,
+  first_ts TEXT,
+  last_ts TEXT,
+  meta_json TEXT,
+  PRIMARY KEY(source, session_id)
+);
+CREATE INDEX idx_recap_session_project ON recap_session(project_key);
+
+CREATE TABLE recap_day (
+  source TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  day_key TEXT NOT NULL,
+  project_key TEXT,
+  messages INTEGER NOT NULL DEFAULT 0,
+  tools INTEGER NOT NULL DEFAULT 0,
+  tool_json TEXT,
+  files_json TEXT,
+  first_ts TEXT,
+  last_ts TEXT,
+  PRIMARY KEY(source, session_id, day_key)
+);
+CREATE INDEX idx_recap_day_key ON recap_day(day_key);
+CREATE INDEX idx_recap_day_project ON recap_day(project_key);
+
+CREATE TABLE recap_todo (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  ts_utc TEXT NOT NULL,
+  project_key TEXT,
+  quote TEXT NOT NULL,
+  UNIQUE(source, session_id, ts_utc, quote)
+);
+CREATE INDEX idx_recap_todo_ts ON recap_todo(ts_utc);
+
+CREATE TABLE recap_skill (
+  skill TEXT PRIMARY KEY,
+  usage_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT,
+  updated_at TEXT NOT NULL
+);
 `);
     },
   },

@@ -94,6 +94,7 @@ npm run desktop
 - **悬浮框**常驻置顶显示今日用量（托盘可显示/隐藏、切换点击穿透）
 - 托盘菜单：打开主界面 / 显示隐藏悬浮框 / 设置 / 退出
 - **重启后台服务**：采集器视图右上角与设置页“常规”各有一个按钮。主进程先确认监听端口的确实是 `cli.mjs serve`（否则拒绝，绝不误杀），停掉旧进程后按当前端口拉起新的常驻采集器并等 `/health` 就绪；采集器没起时同一个按钮就是“启动”。安装版会调系统 `node` 跑 `app.asar.unpacked/src/cli.mjs`，所以需要 PATH 里有 Node ≥ 22.15
+- **空闲采集间隔**：采集器视图标题栏的下拉可调 1 / 2 / 5 / 10 秒，改完立即生效并写入 `lens.config.json`，不用重启。实测 7 个启用源的空闲 CPU（单核）：1 秒档约 12%，2 秒档约 6.6%，5 秒档约 6%（随源数据量与检查点波动；M15 验收的 0.3% 是单源口径）；有数据时本来就会切回 1 秒一轮，默认保持 5 秒
 
 只想要命令行，不开界面：
 
@@ -101,6 +102,9 @@ npm run desktop
 node src/cli.mjs report source --range 7d      # 按来源
 node src/cli.mjs report daily --range 7d       # 按天
 node src/cli.mjs report latency                 # 时延与缓存命中率
+node src/cli.mjs recap --days 7                 # 采集入库 + 工作骨架（默认增量；--no-collect 只读库）
+node src/cli.mjs recap --days 7 --llm --out week.md   # 加一段本机模型叙述（Ollama，数据只走 127.0.0.1）
+node src/cli.mjs recap --days 30 --rescan       # 清空重建全部会话元数据
 ```
 
 ### 6. 日常使用
@@ -203,6 +207,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 - 备份（一致快照 + 保留策略）：`npm run backup`，列表 `node src/cli.mjs backup --list`
 - 实时层（常驻采集器 + 本地 HTTP/SSE，默认端口 8787）：`node src/cli.mjs serve`
 - 分析 API（serve 自带，只读）：`/api/report?kind=source&range=7d`、`/api/query?source=zcode&rows=1`、`/api/dimensions`
+- 本机报表页（serve 自带，浏览器打开即看；来源 / 模型 / 项目 / 成本四张表，5 秒自动刷新）：`http://127.0.0.1:8787/report`
 - 桌面（先启动 serve，再开界面；主窗口 + 悬浮框）：`npm run desktop`
 - 测试：`npm test`
 - M0 验收：`npm run verify:m0`

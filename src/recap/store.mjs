@@ -1,0 +1,286 @@
+import { promises as fs } from 'node:fs';
+import { readFileSync } from 'node:fs';
+
+import { scanSessionFiles } from '../qoder/scan.mjs';
+import { loadSourceState, saveSourceState } from '../store/state.mjs';
+import { normalizeProjectKey } from '../report/project-key.mjs';
+import { localDayKey } from '../time.mjs';
+import { EDIT_TOOLS, TODO_RE, parseTranscriptRow } from './parse.mjs';
+
+export const RECAP_SOURCE = 'qoder';
+export const RECAP_STATE_SOURCE = 'recap';
+const CURSOR_VERSION = 1;
+
+function emptyCursor() {
+  return { version: CURSOR_VERSION, files: {} };
+}
+
+function loadCursor(db) {
+  const state = loadSourceState(db, RECAP_STATE_SOURCE);
+  const cursor = state?.cursor;
+  if (!cursor || cursor.version !== CURSOR_VERSION || typeof cursor.files !== 'object' || !cursor.files) {
+    return emptyCursor();
+  }
+  return cursor;
+}
+
+async function readSlice(filePath, offset) {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const { size } = await handle.stat();
+    if (size <= offset) return Buffer.alloc(0);
+    const buffer = Buffer.alloc(size - offset);
+    await handle.read(buffer, 0, buffer.length, offset);
+    return buffer;
+  } finally {
+    await handle.close();
+  }
+}
+
+// Only consume up to the last newline so a half-written tail is re-read next
+// round. Offsets are byte offsets: multi-byte UTF-8 makes string indices
+// useless for seeking.
+function completeLines(buffer) {
+  const index = buffer.lastIndexOf(0x0a);
+  if (index < 0) return { lines: [], consumed: 0 };
+  return { lines: buffer.subarray(0, index).toString('utf8').split('\n'), consumed: index + 1 };
+}
+
+function mergeCounts(base, extra) {
+  const out = { ...(base ?? {}) };
+  for (const [key, value] of Object.entries(extra ?? {})) out[key] = (out[key] ?? 0) + value;
+  return out;
+}
+
+function clearSession(db, sessionId) {
+  db.prepare('DELETE FROM recap_day WHERE source = ? AND session_id = ?').run(RECAP_SOURCE, sessionId);
+  db.prepare('DELETE FROM recap_session WHERE source = ? AND session_id = ?').run(RECAP_SOURCE, sessionId);
+  db.prepare('DELETE FROM recap_todo WHERE source = ? AND session_id = ?').run(RECAP_SOURCE, sessionId);
+}
+
+function isoOf(ts) {
+  return new Date(ts).toISOString();
+}
+
+function applyRows(db, { rows, sessionId, projectSlug, timezone, reset, stats }) {
+  const existing = reset
+    ? null
+    : db.prepare('SELECT * FROM recap_session WHERE source = ? AND session_id = ?').get(RECAP_SOURCE, sessionId);
+  const state = {
+    projectPath: existing?.project_path ?? null,
+    projectKey: existing?.project_key ?? normalizeProjectKey(projectSlug, null) ?? null,
+    model: existing?.model ?? null,
+    subagent: Boolean(existing?.subagent),
+    firstTs: existing?.first_ts ?? null,
+    lastTs: existing?.last_ts ?? null,
+  };
+  const days = new Map();
+  const todos = [];
+  let sawClean = Boolean(existing?.subagent);
+
+  for (const line of rows) {
+    if (!line.trim()) continue;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      stats.rowsBad += 1;
+      continue;
+    }
+    const event = parseTranscriptRow(row);
+    if (event.kind === 'workspace') {
+      state.projectPath ??= event.path;
+      continue;
+    }
+    if (event.kind === 'runtime') {
+      state.model = event.model;
+      continue;
+    }
+    if (event.ts === null || event.ts === undefined) continue;
+    const iso = isoOf(event.ts);
+    if (!state.firstTs || iso < state.firstTs) state.firstTs = iso;
+    if (!state.lastTs || iso > state.lastTs) state.lastTs = iso;
+    const dayKey = localDayKey(iso, timezone);
+    const bucket = days.get(dayKey) ?? { messages: 0, tools: 0, toolNames: {}, files: {}, firstTs: iso, lastTs: iso };
+    if (iso < bucket.firstTs) bucket.firstTs = iso;
+    if (iso > bucket.lastTs) bucket.lastTs = iso;
+
+    if (event.kind === 'human') {
+      bucket.messages += 1;
+      if (event.clean) {
+        if (!sawClean && event.text) {
+          state.subagent = /^你是.{0,40}(子代理|代理)/.test(event.text) || event.text.includes('子代理');
+          sawClean = true;
+        }
+        if (TODO_RE.test(event.text)) todos.push({ ts: event.ts, quote: event.text.slice(0, 60) });
+      }
+    } else if (event.kind === 'tools') {
+      for (const tool of event.tools) {
+        bucket.tools += 1;
+        bucket.toolNames[tool.name] = (bucket.toolNames[tool.name] ?? 0) + 1;
+        if (tool.filePath && EDIT_TOOLS.has(tool.name)) {
+          const rel = String(tool.filePath).replace(/^[A-Za-z]:[\\/]/, '').replace(/\\/g, '/');
+          bucket.files[rel] = (bucket.files[rel] ?? 0) + 1;
+        }
+      }
+    }
+    days.set(dayKey, bucket);
+  }
+
+  db.prepare(
+    `INSERT INTO recap_session(source, session_id, project_key, project_path, model, subagent, first_ts, last_ts, meta_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(source, session_id) DO UPDATE SET
+       project_key = excluded.project_key,
+       project_path = excluded.project_path,
+       model = excluded.model,
+       subagent = excluded.subagent,
+       first_ts = excluded.first_ts,
+       last_ts = excluded.last_ts`,
+  ).run(
+    RECAP_SOURCE, sessionId, state.projectKey, state.projectPath, state.model,
+    state.subagent ? 1 : 0, state.firstTs, state.lastTs, null,
+  );
+
+  const selectDay = db.prepare('SELECT * FROM recap_day WHERE source = ? AND session_id = ? AND day_key = ?');
+  const upsertDay = db.prepare(
+    `INSERT INTO recap_day(source, session_id, day_key, project_key, messages, tools, tool_json, files_json, first_ts, last_ts)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(source, session_id, day_key) DO UPDATE SET
+       project_key = excluded.project_key,
+       messages = excluded.messages,
+       tools = excluded.tools,
+       tool_json = excluded.tool_json,
+       files_json = excluded.files_json,
+       first_ts = excluded.first_ts,
+       last_ts = excluded.last_ts`,
+  );
+  for (const [dayKey, bucket] of days) {
+    const current = selectDay.get(RECAP_SOURCE, sessionId, dayKey);
+    const tools = mergeCounts(current?.tool_json ? JSON.parse(current.tool_json) : {}, bucket.toolNames);
+    const files = mergeCounts(current?.files_json ? JSON.parse(current.files_json) : {}, bucket.files);
+    const firstTs = current?.first_ts && current.first_ts < bucket.firstTs ? current.first_ts : bucket.firstTs;
+    const lastTs = current?.last_ts && current.last_ts > bucket.lastTs ? current.last_ts : bucket.lastTs;
+    upsertDay.run(
+      RECAP_SOURCE, sessionId, dayKey, state.projectKey,
+      (current?.messages ?? 0) + bucket.messages,
+      (current?.tools ?? 0) + bucket.tools,
+      JSON.stringify(tools), JSON.stringify(files), firstTs, lastTs,
+    );
+  }
+
+  if (todos.length) {
+    const insertTodo = db.prepare(
+      `INSERT OR IGNORE INTO recap_todo(source, session_id, ts_utc, project_key, quote) VALUES (?, ?, ?, ?, ?)`,
+    );
+    for (const todo of todos) insertTodo.run(RECAP_SOURCE, sessionId, isoOf(todo.ts), state.projectKey, todo.quote);
+  }
+}
+
+function collectSkills(db, skillUsagePath, now) {
+  if (!skillUsagePath) return 0;
+  let data;
+  try {
+    data = JSON.parse(readFileSync(skillUsagePath, 'utf8'));
+  } catch {
+    return 0;
+  }
+  const upsert = db.prepare(
+    `INSERT INTO recap_skill(skill, usage_count, last_used_at, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(skill) DO UPDATE SET
+       usage_count = excluded.usage_count,
+       last_used_at = excluded.last_used_at,
+       updated_at = excluded.updated_at`,
+  );
+  let count = 0;
+  db.exec('BEGIN');
+  try {
+    for (const [skill, value] of Object.entries(data ?? {})) {
+      const usedAt = Number.isFinite(value?.lastUsedAt) ? new Date(value.lastUsedAt).toISOString() : null;
+      upsert.run(skill, Number(value?.usageCount ?? 0), usedAt, new Date(now).toISOString());
+      count += 1;
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return count;
+}
+
+// Incremental collector: one transaction per file keeps the cursor and the
+// rows it covers consistent. A shrunken file means a rewrite, so the session
+// is cleared and re-read from byte 0.
+export async function collectRecap({
+  db, projectsDir, skillUsagePath = null, timezone = 'Asia/Shanghai', rescan = false, now = Date.now(),
+}) {
+  if (!projectsDir) throw new Error('qoder projectsDir is not configured');
+  if (rescan) {
+    db.exec('BEGIN');
+    try {
+      for (const table of ['recap_day', 'recap_session', 'recap_todo']) {
+        db.prepare(`DELETE FROM ${table} WHERE source = ?`).run(RECAP_SOURCE);
+      }
+      saveSourceState(db, RECAP_STATE_SOURCE, { cursor: emptyCursor() });
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  const files = await scanSessionFiles(projectsDir);
+  const cursor = loadCursor(db);
+  const stats = {
+    filesSeen: files.length, filesRead: 0, filesSkipped: 0, filesRebuilt: 0,
+    bytesRead: 0, rowsBad: 0, sessions: 0, errors: 0, skills: 0,
+    lastError: null,
+  };
+
+  for (const file of files) {
+    const prev = cursor.files[file.relPath];
+    const rebuild = Boolean(prev) && file.size < prev.offset;
+    const offset = rebuild ? 0 : (prev?.offset ?? 0);
+    if (!rebuild && file.size === offset) {
+      stats.filesSkipped += 1;
+      continue;
+    }
+    let text;
+    try {
+      text = await readSlice(file.path, offset);
+    } catch (error) {
+      stats.errors += 1;
+      stats.lastError = `${file.relPath}: ${error?.message}`;
+      continue;
+    }
+    const { lines, consumed } = completeLines(text);
+    if (!lines.length) continue;
+    stats.filesRead += 1;
+    if (rebuild) stats.filesRebuilt += 1;
+    db.exec('BEGIN');
+    try {
+      if (rebuild) clearSession(db, file.sessionId);
+      applyRows(db, {
+        rows: lines,
+        sessionId: file.sessionId,
+        projectSlug: file.project,
+        timezone,
+        reset: rebuild || !prev,
+        stats,
+      });
+      cursor.files[file.relPath] = { size: file.size, offset: offset + consumed, sessionId: file.sessionId };
+      saveSourceState(db, RECAP_STATE_SOURCE, { cursor });
+      db.exec('COMMIT');
+      stats.bytesRead += consumed;
+      stats.sessions += 1;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      stats.errors += 1;
+      stats.lastError = `${file.relPath}: ${error?.message}`;
+    }
+  }
+
+  saveSourceState(db, RECAP_STATE_SOURCE, { cursor });
+  stats.skills = collectSkills(db, skillUsagePath, now);
+  return stats;
+}

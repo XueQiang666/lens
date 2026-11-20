@@ -38,7 +38,7 @@ test('migrations create the full schema', () => {
 
     for (const table of EXPECTED_TABLES) assert.ok(tables.includes(table), `missing table ${table}`);
     for (const index of EXPECTED_INDEXES) assert.ok(indexes.includes(index), `missing index ${index}`);
-    assert.equal(schemaVersion(db), 7);
+    assert.equal(schemaVersion(db), 8);
 
     const unique = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
@@ -56,8 +56,8 @@ test('migrations are idempotent across reopens', () => {
   closeDatabase(first);
   const second = openDatabase(dbPath);
   try {
-    assert.equal(schemaVersion(second), 7);
-    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 7);
+    assert.equal(schemaVersion(second), 8);
+    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 8);
   } finally {
     closeDatabase(second);
     cleanup();

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -113,7 +113,7 @@ test('api perf includes live collector status when a collector is attached', asy
     const res = await get(port, '/api/perf');
     assert.equal(res.status, 200);
     const data = JSON.parse(res.body);
-    assert.deepEqual(data.collector, { ticking: false, ticks: 0, lastNew: 0, lastTickAt: null, stopped: false });
+    assert.deepEqual(data.collector, { ticking: false, ticks: 0, lastNew: 0, lastTickAt: null, stopped: false, activeIntervalMs: 1000, idleIntervalMs: 5000 });
   } finally {
     await server.close();
     await stopCollector(collector);
@@ -201,6 +201,9 @@ test('api alerts exposes history, defaults and a persisting mute toggle', async 
   insertAlert(db, { kind: 'ttft', source: 'zcode', ts_utc: '2026-11-18T05:00:00.000Z', ts_local_day: '2026-11-18', value: 45000, threshold: 30000, message: '首字时延超限：45000ms > 30000ms' });
   closeDatabase(db);
   const configPath = join(dir, 'lens.config.json');
+  // resolveConfigPath prefers an existing file; without this the mute toggle
+  // would persist into the real ~/.lens/lens.config.json.
+  writeFileSync(configPath, '{}\n', 'utf8');
   const config = { timezone: TZ };
   const server = createRealtimeServer({ dbPath, config, ring: new RingBuffer(10), port: 0, configPath });
   const port = await server.listen();

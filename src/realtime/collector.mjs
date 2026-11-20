@@ -51,6 +51,8 @@ export function createCollector({
   // writes, so the version counter is driven by onCommit instead of polling.
   const db = dbOverride ?? openDatabase(dbPath);
   const ownsDb = !dbOverride;
+  let activeMs = activeIntervalMs;
+  let idleMs = idleIntervalMs;
   let timer = null;
   let stopped = false;
   let lastNew = 0;
@@ -155,7 +157,7 @@ export function createCollector({
       if (ownsDb) closeDatabase(db);
       return;
     }
-    timer = setTimeout(tick, totalNew > 0 ? activeIntervalMs : idleIntervalMs);
+    timer = setTimeout(tick, totalNew > 0 ? activeMs : idleMs);
   }
 
   return {
@@ -175,8 +177,19 @@ export function createCollector({
     get ticks() {
       return ticks;
     },
+    // Client-side cadence changes take effect immediately: re-arm the pending
+    // tick so the next poll uses the new interval instead of the old one.
+    setIntervals({ activeIntervalMs: nextActive = null, idleIntervalMs: nextIdle = null } = {}) {
+      if (Number.isFinite(nextActive) && nextActive >= 100) activeMs = nextActive;
+      if (Number.isFinite(nextIdle) && nextIdle >= 100) idleMs = nextIdle;
+      if (timer && !stopped && !ticking) {
+        clearTimeout(timer);
+        timer = setTimeout(tick, idleMs);
+      }
+      return { activeIntervalMs: activeMs, idleIntervalMs: idleMs };
+    },
     get status() {
-      return { ticking, ticks, lastNew, lastTickAt, stopped };
+      return { ticking, ticks, lastNew, lastTickAt, stopped, activeIntervalMs: activeMs, idleIntervalMs: idleMs };
     },
     get db() {
       return db;

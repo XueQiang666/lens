@@ -1,0 +1,104 @@
+export const DEFAULT_RECAP_MODEL = 'qwen3.5-9b-writer-tolerant:latest';
+export const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
+
+function shortTime(ms) {
+  const d = new Date(ms);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+// Flattens clean human messages in time order. Bodies stay in memory and are
+// only sent to the loopback Ollama endpoint when --llm is explicit.
+export function buildPolishMessages(sessions, { maxChars = 24000 } = {}) {
+  const rows = [];
+  for (const session of sessions) {
+    for (const item of session.human) {
+      if (!item.clean) continue;
+      rows.push({ ts: item.ts, project: session.project, text: item.text });
+    }
+  }
+  rows.sort((a, b) => a.ts - b.ts);
+  let chosen = rows;
+  let truncated = false;
+  // Even sampling keeps the whole week represented instead of only the tail.
+  while (chosen.length && chosen.reduce((sum, row) => sum + row.text.length + 20, 0) > maxChars && chosen.length > 1) {
+    chosen = chosen.filter((_, index) => index % 2 === 0);
+    truncated = true;
+  }
+  const messages = chosen.map((row) => `[${shortTime(row.ts)}] ${row.project} | ${row.text}`);
+  return { messages, count: messages.length, totalMessages: rows.length, truncated };
+}
+
+export function buildPolishPrompt({ skeletonMd, messages }) {
+  const system = [
+    '你是严谨的中文工作日志整理助手。规则：',
+    '1. 只能使用用户给出的证据，不得编造未出现的事实、项目、文件、框架或数字。',
+    '2. 证据不足时写“证据不足”，不要猜测；拿不准的产品名一律不写。',
+    '3. 待办只能从骨架统计的“待办候选”里挑选并改写，不得新增；每条附不超过 20 字的原话引用。',
+    '4. 输出简体中文 Markdown，不用“首先/其次/最后”套话。',
+  ].join('\n');
+  const user = [
+    '【任务】根据下面的骨架统计与真人输入原话，写出一周工作叙述：',
+    '一、本周主线：3-5 条，每条一句话，标注项目名。',
+    '二、各项目进展：按证据概括每个有活动的项目做了什么，引用骨架里的关键数字（如工具调用、改动文件）不要超过两个。',
+    '三、待办候选：最多 5 条，只能从骨架的待办候选中挑；格式“- [ ] 事项（原话：“…”）”；没有就写“无”。',
+    '总字数 500-800 字。',
+    '',
+    '【骨架统计】',
+    skeletonMd,
+    '',
+    `【真人输入原话】（共 ${messages.length} 条，按时间排序）`,
+    messages.join('\n'),
+    '',
+    '【输出】只输出三段正文，不要解释过程。',
+  ].join('\n');
+  return { system, user, promptChars: system.length + user.length };
+}
+
+export async function polish({
+  model = DEFAULT_RECAP_MODEL,
+  baseUrl = DEFAULT_OLLAMA_URL,
+  system,
+  prompt,
+  fetchImpl = fetch,
+  timeoutMs = 600000,
+}) {
+  const startedAt = Date.now();
+  let response;
+  try {
+    response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/api/generate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    signal: AbortSignal.timeout(timeoutMs),
+    body: JSON.stringify({
+      model,
+      system,
+      prompt,
+      stream: false,
+      think: false,
+      keep_alive: '0',
+      options: { num_ctx: 16384, num_predict: 1400, temperature: 0.4, top_p: 0.9, repeat_penalty: 1.05 },
+    }),
+    });
+  } catch (error) {
+    const cause = error?.cause?.code ?? error?.name ?? error?.message ?? 'unknown';
+    throw new Error(`ollama request failed (${cause}) at ${baseUrl}`);
+  }
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new Error(`ollama HTTP ${response.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`);
+  }
+  const data = await response.json();
+  const text = String(data.response ?? '').trim();
+  if (!text) throw new Error('ollama returned an empty response');
+  return {
+    text,
+    model,
+    elapsedMs: Date.now() - startedAt,
+    stats: {
+      promptEvalCount: data.prompt_eval_count ?? null,
+      evalCount: data.eval_count ?? null,
+      loadMs: data.load_duration ? Math.round(data.load_duration / 1e6) : null,
+      evalMs: data.eval_duration ? Math.round(data.eval_duration / 1e6) : null,
+    },
+  };
+}

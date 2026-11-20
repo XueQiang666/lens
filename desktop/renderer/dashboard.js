@@ -1600,8 +1600,29 @@ function collectorRow(c, live) {
   return el;
 }
 
+// Collector CPU is sampled between refreshes (same single-core reading as
+// /api/perf and the /report page); the first refresh only establishes a base.
+let lastCollectorPerf = null;
+function collectorCpu(perf) {
+  if (!perf || typeof perf.cpu_user_us !== 'number') return null;
+  const cpu = perf.cpu_user_us + perf.cpu_system_us;
+  const at = perf.timestamp_ms || Date.now();
+  if (!lastCollectorPerf) {
+    lastCollectorPerf = { cpu, at };
+    return null;
+  }
+  const dt = at - lastCollectorPerf.at;
+  if (dt <= 0) return null;
+  const pct = ((cpu - lastCollectorPerf.cpu) / (dt * 1000)) * 100;
+  lastCollectorPerf = { cpu, at };
+  return pct;
+}
+
 async function renderCollectors() {
-  const data = await api('/api/collectors');
+  const [data, perf] = await Promise.all([
+    api('/api/collectors'),
+    api('/api/perf').catch(() => null),
+  ]);
   const list = data.collectors ?? [];
   const sum = data.summary ?? {};
   const live = sum.collector?.ticking === true;
@@ -1615,6 +1636,7 @@ async function renderCollectors() {
   const idle = Number(sum.idle) || 0;
   const requests = Number(sum.requests) || 0;
   const poll = live ? '采集中' : `上轮 ${fmtAgo(lastTickAt)}`;
+  const cpuPct = collectorCpu(perf);
   renderCards($('col-cards'), [
     { k: '启用采集器', raw: enabled, fmt: fmtInt, s: `共 ${fmtInt(total)} 个注册适配器` },
     { k: '正常', raw: ok, fmt: fmtInt, s: '最近一轮成功' },
@@ -1622,6 +1644,13 @@ async function renderCollectors() {
     { k: '待采集', raw: idle, fmt: fmtInt, s: '启用但尚未成功过' },
     { k: '在库请求', raw: requests, fmt: fmtInt, s: '全部来源累计' },
     { k: '采集轮次', raw: ticks, fmt: fmtInt, s: poll },
+    {
+      k: 'CPU · 单核',
+      raw: cpuPct,
+      fmt: (value) => (typeof value === 'number' ? value.toFixed(2) + '%' : '采样中…'),
+      s: '最近一个刷新窗口',
+      cls: cpuPct == null ? '' : (cpuPct >= 10 ? 'cpu-hot' : (cpuPct >= 2 ? 'cpu-warn' : '')),
+    },
   ]);
   collectorsCache = new Map(list.map((c) => [c.id, c.recentRuns ?? []]));
   const grid = $('col-grid');
@@ -1629,6 +1658,17 @@ async function renderCollectors() {
   for (const c of list) grid.appendChild(collectorRow(c, live));
   if (!list.length) grid.innerHTML = '<div class="empty">没有注册适配器</div>';
   state.viewSummary = `${fmtInt(total)} 个采集器 · ${fmtInt(enabled)} 启用 · ${fmtInt(ok)} 正常`;
+  const idleSelect = $('collector-idle');
+  if (idleSelect && document.activeElement !== idleSelect) {
+    const idleNow = Number(sum.collector?.idleIntervalMs ?? 5000);
+    if (![...idleSelect.options].some((option) => Number(option.value) === idleNow)) {
+      const extra = document.createElement('option');
+      extra.value = String(idleNow);
+      extra.textContent = `${idleNow} 毫秒`;
+      idleSelect.appendChild(extra);
+    }
+    idleSelect.value = String(idleNow);
+  }
 }
 
 async function toggleCollector(sw) {
@@ -2435,6 +2475,18 @@ async function main() {
   syncNav();
   await refreshView();
   connectStream();
+  $('collector-idle').addEventListener('change', async (event) => {
+    const idleIntervalMs = Number(event.target.value);
+    event.target.disabled = true;
+    try {
+      await api('/api/collectors/interval', { method: 'POST', body: { idleIntervalMs } });
+      await refreshView();
+    } catch (err) {
+      $('filter-note').textContent = `采集间隔保存失败：${err.message}`;
+    } finally {
+      event.target.disabled = false;
+    }
+  });
   $('f-autorefresh').addEventListener('change', () => applyAutoRefresh());
   $('f-interval').addEventListener('change', () => applyAutoRefresh());
   applyAutoRefresh();

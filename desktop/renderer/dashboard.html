@@ -399,6 +399,15 @@
           <div class="panel">
             <div class="panel-title">采集器管理 <span class="panel-sub">开关立即生效并写入配置 · 展开查看最近运行</span>
               <span class="panel-action">
+                <span class="interval-pick">
+                  <label for="collector-idle">空闲采集</label>
+                  <select id="collector-idle" title="没有新数据时的轮询间隔；改完立即生效并写入配置，无需重启">
+                    <option value="1000">1 秒</option>
+                    <option value="2000">2 秒</option>
+                    <option value="5000">5 秒</option>
+                    <option value="10000">10 秒</option>
+                  </select>
+                </span>
                 <span id="serve-restart-note" class="panel-sub" role="status"></span>
                 <button id="serve-restart" class="ghost-btn" type="button" title="结束后台 serve 进程并按当前端口重新拉起；采集器常驻，不随本窗口退出">重启后台服务</button>
               </span>
@@ -474,7 +483,7 @@
               <div class="set-row">
                 <div class="set-info">
                   <div class="set-name">刷新频率</div>
-                  <div class="set-desc">悬浮框轮询快照的节奏；心电图每一格对应一次刷新</div>
+                  <div class="set-desc">悬浮框轮询快照的节奏；增量徽标与心电图固定按 3 秒采样，不受刷新频率影响</div>
                 </div>
                 <select id="float-refresh">
                   <option value="1000">1 秒</option>

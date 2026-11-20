@@ -73,6 +73,9 @@ test('collectors management view exposes per-source switches wired to the toggle
   assert.ok(js.includes('role="switch"'));
   assert.ok(js.includes('function toggleCollector'));
   assert.ok(js.includes('function toggleRuns'));
+  assert.ok(js.includes("'/api/perf'"), 'collector view samples CPU from the perf endpoint');
+  assert.ok(js.includes('CPU · 单核'), 'collector view shows the live CPU card');
+  assert.ok(css.includes('.card.cpu-warn .v'), 'CPU warning tone is styled');
   assert.ok(css.includes('.switch.on'));
   assert.ok(css.includes('.mgr-card'));
 });

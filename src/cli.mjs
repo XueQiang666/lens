@@ -26,8 +26,14 @@ import { loadSourceState, recentIngestRuns, recordIngestRun, saveSourceState } f
 import { DEFAULT_KEEP, listBackups, parseRetention, runBackup } from './store/backup.mjs';
 import { DEFAULT_CATALOG_PATH, loadCatalog } from './pricing/catalog.mjs';
 import { latestPriceSummary, seedCatalog, upsertPriceRow } from './pricing/store.mjs';
+import { RECAP_DEFAULT_DAYS, extractSessions } from './recap/extract.mjs';
+import { aggregateProjects, attachUsage, rankFiles, summarize } from './recap/aggregate.mjs';
+import { renderRecapMd } from './recap/render.mjs';
+import { DEFAULT_OLLAMA_URL, DEFAULT_RECAP_MODEL, buildPolishMessages, buildPolishPrompt, polish } from './recap/llm.mjs';
+import { collectRecap } from './recap/store.mjs';
+import { queryRecap } from './recap/query.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'alerts', 'price', 'status', 'serve', 'backup', 'help'];
+const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'status', 'serve', 'backup', 'help'];
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -606,6 +612,111 @@ function commandDigest(flags) {
   });
 }
 
+async function commandRecap(flags) {
+  const days = Number(flagString(flags, 'days') ?? RECAP_DEFAULT_DAYS);
+  if (!Number.isFinite(days) || days <= 0) throw new Error('--days expects a positive number');
+  const config = loadConfig(flagString(flags, 'config'));
+  const timezone = config.timezone ?? 'Asia/Shanghai';
+  const now = Date.now();
+  const projectsDir = config.sources?.qoder?.projectsDir ?? null;
+  const skillUsagePath = config.recap?.skillUsagePath ?? null;
+  const mode = flags['no-collect'] ? 'read' : 'store';
+
+  const db = openDatabase(ensureDatabaseFile(config, flagString(flags, 'db')));
+  let cost;
+  let collected = null;
+  let window;
+  try {
+    if (!flags['no-collect']) {
+      collected = await collectRecap({
+        db, projectsDir, skillUsagePath, timezone, rescan: Boolean(flags.rescan), now,
+      });
+    }
+    window = queryRecap(db, { days, timezone, now: new Date(now) });
+    attachUsage(db, window.sessions, { since: window.sinceMs, until: window.untilMs });
+    cost = buildReport(db, { kind: 'cost', flags: { range: `${days}d` }, config });
+  } finally {
+    closeDatabase(db);
+  }
+
+  const projects = aggregateProjects(window.sessions);
+  const files = rankFiles(window.sessions);
+  const totals = summarize(window.sessions);
+  totals.days = window.activeDays;
+  const base = {
+    days, since: window.sinceMs, until: now, generatedAt: now, timezone,
+    sessions: window.sessions, projects, files, todos: window.todos, totals, cost,
+    skills: window.skills, collected, mode, badLines: collected?.rowsBad ?? 0,
+  };
+
+  let polished = null;
+  let llmInfo = null;
+  let llmError = null;
+  if (flags.llm) {
+    if (!projectsDir) throw new Error('qoder projectsDir is not configured');
+    const recapConfig = config.recap ?? {};
+    const model = flagString(flags, 'model') ?? recapConfig.model ?? DEFAULT_RECAP_MODEL;
+    const baseUrl = flagString(flags, 'ollama') ?? recapConfig.baseUrl ?? DEFAULT_OLLAMA_URL;
+    // Bodies are read on the fly for narration only; nothing is persisted.
+    const extracted = await extractSessions({ projectsDir, since: window.sinceMs, until: now });
+    const built = buildPolishMessages(extracted.sessions);
+    const prompt = buildPolishPrompt({ skeletonMd: renderRecapMd(base), messages: built.messages });
+    try {
+      const result = await polish({ model, baseUrl, system: prompt.system, prompt: prompt.user });
+      polished = result.text;
+      llmInfo = {
+        requested: true, ok: true, model, promptChars: prompt.promptChars,
+        elapsedMs: result.elapsedMs, stats: result.stats,
+        messages: built.count, truncated: built.truncated,
+      };
+    } catch (error) {
+      llmError = error.message;
+    }
+  }
+
+  const md = renderRecapMd({ ...base, polished, llm: llmInfo, llmError });
+  const summary = {
+    ok: true,
+    days,
+    mode,
+    collected,
+    totals,
+    projects: projects.length,
+    todos: window.todos.length,
+    skills: window.skills.length,
+    llm: llmInfo ?? { requested: Boolean(flags.llm), ok: Boolean(flags.llm) ? false : null, error: llmError },
+  };
+  const out = flagString(flags, 'out');
+  if (out) {
+    const path = writeExport(md, out);
+    output({ ...summary, path, format: 'md' }, flags);
+    return;
+  }
+  if (flags.json) {
+    output({
+      ...summary,
+      projects,
+      files,
+      todos: window.todos,
+      sessions: window.sessions.map((session) => ({
+        session_id: session.sessionId,
+        project: session.project,
+        subagent: session.subagent,
+        model: session.model,
+        human: session.human.length,
+        tools: session.tools,
+        requests: session.requests,
+        tokens: session.tokens,
+        credits: session.credits,
+        first_ts: Number.isFinite(session.firstTs) ? new Date(session.firstTs).toISOString() : null,
+        last_ts: Number.isFinite(session.lastTs) ? new Date(session.lastTs).toISOString() : null,
+      })),
+    }, flags);
+    return;
+  }
+  process.stdout.write(md);
+}
+
 const ALERT_NUMERIC_KEYS = new Set(['requestTokens', 'ttftMs', 'errorRate', 'errorRateWindow', 'errorRateMinSample', 'cooldownMinutes']);
 
 function commandAlerts(flags, positional) {
@@ -709,8 +820,8 @@ async function commandServe(flags) {
       dataVersion.bump();
     },
     only: flagString(flags, 'source'),
-    activeIntervalMs: Number(flagString(flags, 'interval') ?? 1000),
-    idleIntervalMs: Number(flagString(flags, 'idle-interval') ?? 5000),
+    activeIntervalMs: Number(flagString(flags, 'interval') ?? config.realtime?.activeIntervalMs ?? 1000),
+    idleIntervalMs: Number(flagString(flags, 'idle-interval') ?? config.realtime?.idleIntervalMs ?? 5000),
   });
   server = createRealtimeServer({
     dbPath,
@@ -786,6 +897,7 @@ Commands:
   query [filters]              aggregate usage events
   report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost|matrix); --out <path> exports csv/md with caliber + snapshot watermark; --project accepts the normalized key shown in reports (drill-down matches raw adapter keys)
   digest                       weekly digest (requests/tokens/credits/top projects); --week YYYY-MM-DD picks the ISO week (default: current); --out <path> writes md
+  recap [--days N]             capture Qoder transcripts into recap_* (incremental; --rescan rebuilds, --no-collect reads only) then render a work skeleton; --out <path> writes md; --llm adds a local Ollama narration (bodies read on the fly, never stored)
   alerts [list|mute|set]       alert history + thresholds; mute on|off; set <key> <value> (requestTokens/ttftMs/errorRate/errorRateWindow/errorRateMinSample/cooldownMinutes/dailyTokenBudget.<source>)
   price [list|seed|set]        price table: list effective rows; seed the bundled catalog (pricing/catalog.json); set <model_key> --input N --output N --version V [--cache-read N --cache-write N --reasoning N --currency CNY --confidence official|assumed --source-url URL --aliases a,b --note text]
   status                       schema, adapters, event counts, ingest history
@@ -823,6 +935,9 @@ async function main() {
       break;
     case 'digest':
       commandDigest(flags);
+      break;
+    case 'recap':
+      await commandRecap(flags);
       break;
     case 'alerts':
       commandAlerts(flags, positional);

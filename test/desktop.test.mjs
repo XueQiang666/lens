@@ -63,8 +63,9 @@ test('float display mode and refresh cadence persist behind closed value sets', 
   assert.match(preload, /setFloatSettings/);
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   for (const id of ['float-mode', 'float-refresh', 'float-glass', 'float-opacity']) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
-  // 1s is offered in both refresh controls; the defaults stay 3s / 5s.
-  assert.equal((html.match(/<option value="1000">1 秒<\/option>/g) ?? []).length, 2);
+  // 1s is offered for the float, the dashboard and the collector cadence; the
+  // refresh defaults stay 3s / 5s.
+  assert.equal((html.match(/<option value="1000">1 秒<\/option>/g) ?? []).length, 3);
   assert.match(html, /<option value="5000" selected>5 秒<\/option>/);
   assert.match(html, /data-floatmode="compact"/);
   assert.match(html, /data-floatmode="dock"/);
@@ -116,8 +117,9 @@ test('float hero reads today total with animated spectrum readout', () => {
   assert.ok(css.includes('.th-value'));
   assert.ok(css.includes('.th-sweep'));
   assert.ok(css.includes('@keyframes th-hue'));
-  assert.ok(html.includes('id="th-delta"'), 'per-refresh delta badge beside the hero number');
-  assert.ok(js.includes('prevDay === day'), 'delta must compare within the same local day');
+  assert.ok(html.includes('id="th-delta"'), 'sampled delta badge beside the hero number');
+  assert.ok(js.includes('beatDay !== day'), 'delta must compare within the same local day');
+  assert.ok(js.includes('BEAT_MS'), 'delta and ECG sampling must not follow the refresh cadence');
   assert.ok(css.includes('.th-delta.up'));
   assert.ok(css.includes('.th-delta.zero'));
   assert.ok(css.includes('@keyframes th-pop'));

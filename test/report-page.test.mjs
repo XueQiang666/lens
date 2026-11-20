@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
+import { createRealtimeServer } from '../src/realtime/server.mjs';
+import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { insertEvents } from '../src/store/events.mjs';
+import { makeTempHome } from './helpers.mjs';
+
+test('serve exposes a self-contained read-only report page', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  insertEvents(db, [{
+    source: 'workbuddy',
+    event_id: 'e1',
+    session_id: 's1',
+    project_key: 'p1',
+    ts_utc: new Date().toISOString(),
+    input_tokens: 100,
+    output_tokens: 20,
+    total_tokens: 120,
+  }]);
+  const config = { timezone: 'Asia/Shanghai', sources: {}, alerts: {} };
+  const server = createRealtimeServer({ dbPath, db, config, ring: new RingBuffer(10), port: 0 });
+  try {
+    const port = await server.listen();
+    const res = await fetch(`http://127.0.0.1:${port}/report`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') ?? '', /text\/html/);
+    assert.match(res.headers.get('content-security-policy') ?? '', /default-src 'none'/);
+    const html = await res.text();
+    for (const id of ['range', 'auto', 'collector-idle', 'c-cpu', 't-collector', 't-source', 't-model', 't-project', 't-cost']) {
+      assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+    }
+    assert.ok(html.includes('/api/collectors'), 'collector cards read the live collector status');
+    assert.ok(html.includes('/api/perf'), 'CPU and memory read the perf endpoint');
+    assert.ok(html.includes('/api/collectors/interval'), 'the page can hot-swap the idle cadence');
+    assert.ok(html.includes('/api/report?kind=source'), 'source table reads the shared report API');
+    assert.ok(html.includes('/api/report?kind=cost'), 'cost table reads the shared report API');
+    assert.ok(html.includes('function esc('), 'dynamic strings are escaped before rendering');
+    assert.ok(!/https?:\/\//.test(html), 'page must not load external resources');
+  } finally {
+    await server.close();
+    closeDatabase(db);
+    cleanup();
+  }
+});

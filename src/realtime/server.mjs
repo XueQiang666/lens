@@ -8,13 +8,14 @@ import os from 'node:os';
 
 import { closeDatabase, openDatabase } from '../db/index.mjs';
 import { getAdapter } from '../adapters/index.mjs';
-import { saveSourceEnabled, saveAlertsConfig } from '../config.mjs';
+import { saveSourceEnabled, saveAlertsConfig, saveRealtimeConfig } from '../config.mjs';
 import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
 import { ALERT_DEFAULTS, alertThresholds } from '../alerts/rules.mjs';
 import { listAlerts } from '../store/alerts.mjs';
 import { buildCollectors, buildSourceStats } from './collectors.mjs';
 import { canonicalQueryKey, createDataVersion, createResultCache } from './cache.mjs';
 import { createSnapshotState } from './snapshot-state.mjs';
+import { renderReportPage } from './report-page.mjs';
 
 function sseFrame(item) {
   return `id: ${item.seq}\nevent: usage\ndata: ${JSON.stringify(item.event)}\n\n`;
@@ -178,6 +179,28 @@ export function createRealtimeServer({
     });
   }
 
+  // The idle poll cadence is a resident-process setting; changing it re-arms
+  // the collector immediately, so no restart is needed.
+  const IDLE_CHOICES = new Set([1000, 2000, 5000, 10000]);
+  function handleCollectorInterval(req, res) {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      try {
+        if (body.length > 4096) return sendJson(res, { error: 'body too large' }, 413);
+        const payload = JSON.parse(body || '{}');
+        const idleIntervalMs = Number(payload.idleIntervalMs);
+        if (!IDLE_CHOICES.has(idleIntervalMs)) return sendJson(res, { error: 'unsupported idleIntervalMs' }, 400);
+        config.realtime = { ...(config.realtime ?? {}), idleIntervalMs };
+        collector?.setIntervals?.({ idleIntervalMs });
+        const path = saveRealtimeConfig(configPath, { idleIntervalMs });
+        return sendJson(res, { ok: true, idleIntervalMs, configPath: path });
+      } catch (error) {
+        return sendJson(res, { error: String(error?.message ?? error) }, 500);
+      }
+    });
+  }
+
   // POST /api/alerts/mute {muted} silences tray/badge notifications without
   // touching history recording; the flip persists and broadcasts so every
   // connected window and the tray react immediately.
@@ -201,6 +224,17 @@ export function createRealtimeServer({
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/report') {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:",
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      });
+      res.end(renderReportPage());
+      return;
+    }
     if (url.pathname === '/events') return handleEvents(req, res);
     if (url.pathname === '/snapshot') {
       currentVersion();
@@ -217,6 +251,7 @@ export function createRealtimeServer({
     }
     if (url.pathname.startsWith('/api/')) {
       if (req.method === 'POST' && url.pathname === '/api/collectors') return handleCollectorToggle(req, res);
+      if (req.method === 'POST' && url.pathname === '/api/collectors/interval') return handleCollectorInterval(req, res);
       if (req.method === 'POST' && url.pathname === '/api/alerts/mute') return handleAlertMute(req, res);
       if (req.method !== 'GET') return sendJson(res, { error: 'method not allowed' }, 405);
       return handleApi(url, res);

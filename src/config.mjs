@@ -32,7 +32,13 @@ export function defaultConfig() {
   return {
     dataDir: home,
     timezone: 'Asia/Shanghai',
-    realtime: { port: 8787 },
+    realtime: { port: 8787, activeIntervalMs: 1000, idleIntervalMs: 5000 },
+    // recap only talks to a loopback Ollama; the model name is machine-local.
+    recap: {
+      model: 'qwen3.5-9b-writer-tolerant:latest',
+      baseUrl: 'http://127.0.0.1:11434',
+      skillUsagePath: expand('~/.qoder-cn/skill-usage.json'),
+    },
     sources: {
       fixture: { enabled: false },
       // Domestic build: the install this machine uses day to day.
@@ -98,6 +104,17 @@ export function saveSourceEnabled(explicitPath, source, enabled) {
 
 // Alert thresholds and the mute flag persist the same way; per-source daily
 // budgets merge key by key so setting one source never drops the others.
+export function saveRealtimeConfig(explicitPath, patch) {
+  const path = resolveConfigPath(explicitPath);
+  const user = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  user.realtime = { ...(user.realtime ?? {}), ...patch };
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = join(dirname(path), `.lens.config.tmp-${process.pid}`);
+  writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, 'utf8');
+  renameSync(tmp, path);
+  return path;
+}
+
 export function saveAlertsConfig(explicitPath, patch) {
   const path = resolveConfigPath(explicitPath);
   const user = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
