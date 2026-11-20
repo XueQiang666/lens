@@ -1958,8 +1958,20 @@ function restoreUiState() {
 
 function setConn(ok) {
   const el = $('conn');
-  el.textContent = ok ? '已连接采集器' : '采集器未连接（先运行 serve）';
+  el.textContent = ok ? '已连接采集器' : '采集器未连接 · 点击重试';
   el.className = ok ? 'conn ok' : 'conn bad';
+  el.title = ok ? '' : '重新查询当前视图；实时流由主进程自动重连';
+  if (ok) el.removeAttribute('role');
+  else el.setAttribute('role', 'button');
+}
+
+// serve 掉线后除了等自动轮询，给用户一条立即重试的入口：重拉维度再刷新
+// 当前视图，成功与否都由 setConn 如实回报。
+async function retryConnection() {
+  $('conn').textContent = '正在重新查询…';
+  await loadDimensions();
+  readFilters();
+  await refreshView();
 }
 
 function syncNav() {
@@ -2123,11 +2135,28 @@ async function main() {
   bridgeLabel = await resolveBridgeLabel();
   startClock();
   document.querySelectorAll('.nav-item').forEach((btn) => {
+    // The label collapses to an icon under 900px; title/aria-label keep it
+    // identifiable without widening the rail.
+    const label = btn.querySelector('span')?.textContent;
+    if (label) {
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
+    }
     btn.addEventListener('click', () => {
       state.view = btn.dataset.view;
       syncNav();
       refreshView();
     });
+  });
+  const conn = $('conn');
+  conn.addEventListener('click', () => {
+    if (conn.classList.contains('bad')) retryConnection();
+  });
+  conn.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && conn.classList.contains('bad')) {
+      e.preventDefault();
+      retryConnection();
+    }
   });
   document.querySelectorAll('.gran-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
