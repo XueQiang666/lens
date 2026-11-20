@@ -24,6 +24,10 @@
       "enabled": true,
       "logsDir": "~/AppData/Local/CodeBuddyExtension/Logs/CodeBuddyIDE"
     },
+    "minimax": {
+      "enabled": true,
+      "sessionsDir": "~/.minimax/v2/sessions"
+    },
     "codex": {
       "enabled": false,
       "sessionsDir": "~/.codex/sessions",

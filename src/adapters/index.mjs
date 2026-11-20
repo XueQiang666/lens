@@ -5,6 +5,7 @@ import { qoderAdapter, qoderDesktopAdapter } from './qoder.mjs';
 import { raccoonAdapter } from './raccoon.mjs';
 import { dshAdapter } from './dsh.mjs';
 import { codebuddyAdapter } from './codebuddy.mjs';
+import { minimaxAdapter } from './minimax.mjs';
 
 const registry = new Map();
 
@@ -45,3 +46,4 @@ registerAdapter(qoderDesktopAdapter);
 registerAdapter(raccoonAdapter);
 registerAdapter(dshAdapter);
 registerAdapter(codebuddyAdapter);
+registerAdapter(minimaxAdapter);

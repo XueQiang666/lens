@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.46 — 2026-11-20
+
+M28 MiniMax Code（MCode）适配器：把 MCode 的会话 JSONL 纳入账本，token 是服务端真实计数，历史可回溯到 9 月。
+
+- **数据源**：`~/.minimax/v2/sessions/<年>/<月>/<日>/<会话>/messages.jsonl`，一次模型调用一条记录；`message.role=assistant` 的 `usage` 提供 input/output/cacheRead/cacheWrite/totalTokens（`src/adapters/minimax.mjs`，`source=minimax`）。按文件 offset tail，只消费完整行，半行留到下轮；文件缩短按轮转重扫。
+- **口径**：`input` **不含缓存**，实测 2,953/2,953 条满足 `totalTokens = input + output + cacheRead + cacheWrite`；入库折算 `input_tokens = input + cacheRead + cacheWrite`，缓存读写各留一列，`total = input + output` 与源 totalTokens 一致（17 条 cacheWrite>0 的记录同样吻合）。`cost` 全为 0 是未计价占位，`credits` 留空，不折成免费或金额。
+- **时序**：只有完成时间戳，没有时长与首字，`duration_ms` / `ttft_ms` / `output_tps` 留空、`timing_quality=unknown`，不用相邻记录相减估算。
+- **维度**：记录和 `manifest.json` 都没有工作区字段（工作区只出现在提示词正文里），`project_key` 留空归“未归属”；`session_id` 优先从目录名 base64url 解码，失败回退 `manifest.json.sessionId`，避免每 tick 读清单。
+- **停止原因**：共享词表新增 `toolUse → tool_use`；`aborted` 记录状态记为 `aborted`，其余 `completed`。
+- **隐私**：同一 JSONL 带完整提示词、思考与工具输出，适配器只读 id / 模型 / 用量 / 时间戳，正文不出模块（verify:m28 有泄漏断言）。
+- **测试 / 验收**：235 项单测（新增 `test/minimax.test.mjs` 11 组：目录名解码、发现、口径、cacheWrite 折入、跳过非 assistant、增量半行、manifest 回退、轮转、隐私、入库往返与 aborted、注册）；新增 `verify:m28` 十项——真实数据发现与入库、历史 16 天逐日精确对账、抽样 400 条逐字段对账、口径、模型与假项目、只读 mtime、临时增量、半行重试、正文不落库、轮转。
+- **真实库**：39 个会话文件、2,953 条请求、17 天；总 token 546,935,794（输入 544,929,849，其中缓存读 535,238,246 / 缓存写 72,404；输出 2,005,945）；当日 88 条 / 2 个会话；模型 MiniMax-M3.1-Flash 2,550 / M3 248 / M3.1-Flash-Preview 100 / M2.7 55。
+
 ## 0.1.45 — 2026-11-20
 
 客户端加“重启后台服务”：采集器视图与设置页各一个按钮，一次点击完成旧进程结束 + 新进程拉起，不用再回终端。

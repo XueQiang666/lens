@@ -45,6 +45,7 @@ export function defaultConfig() {
       raccoon: { enabled: true, sessionsDir: expand('~/.office-raccoon/agent/sessions') },
       dsh: { enabled: true, sessionsDir: expand('~/.dsh/sessions') },
       codebuddy: { enabled: true, logsDir: codebuddyLogsDir() },
+      minimax: { enabled: true, sessionsDir: expand('~/.minimax/v2/sessions') },
       codex: {
         enabled: false,
         sessionsDir: expand('~/.codex/sessions'),

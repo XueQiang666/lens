@@ -130,7 +130,7 @@ function timingTag(q) {
   return '';
 }
 
-const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-desktop': 'Qoder Desktop', codebuddy: 'CodeBuddy' };
+const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-desktop': 'Qoder Desktop', codebuddy: 'CodeBuddy', minimax: 'MiniMax Code' };
 function srcLabel(id) {
   return SOURCE_LABELS[id] ?? id;
 }

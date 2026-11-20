@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, truncateSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+
+import {
+  minimaxAdapter,
+  normalizeMiniMax,
+  parseMiniMaxLines,
+  sessionIdFromDirName,
+} from '../src/adapters/minimax.mjs';
+import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { insertEvents } from '../src/store/events.mjs';
+import { makeTempHome } from './helpers.mjs';
+
+const SESSION_ID = 'mvs_aecbdb2f9a664c5a828224fdc7bf04e2';
+const SESSION_B64 = Buffer.from(SESSION_ID, 'utf8').toString('base64url');
+const REL = `2026/11/20/10-00-00-000-session_${SESSION_B64}/messages.jsonl`;
+
+function record({
+  role = 'assistant',
+  model = 'MiniMax-M3.1-Flash',
+  input = 32115,
+  output = 345,
+  cacheRead = 3840,
+  cacheWrite = 0,
+  timestamp = 1788318810436,
+  stopReason = 'toolUse',
+  messageId = 'msg-1',
+  text = '这段正文不应入库',
+} = {}) {
+  return JSON.stringify({
+    message_id: messageId,
+    turn_id: 'turn_1',
+    message: {
+      role,
+      content: [{ type: 'text', text }],
+      api: 'anthropic-messages',
+      provider: 'minimax',
+      model,
+      usage: { input, output, cacheRead, cacheWrite, totalTokens: input + output + cacheRead + cacheWrite, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason,
+      timestamp,
+      responseId: 'resp_1',
+    },
+  });
+}
+
+function setupSession(dir, lines, { sibilingManifest = false } = {}) {
+  const sessionsDir = join(dir, 'sessions');
+  const full = join(sessionsDir, REL);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, `${lines.join('\n')}\n`, 'utf8');
+  if (sibilingManifest) {
+    writeFileSync(join(dirname(full), 'manifest.json'), JSON.stringify({ schemaVersion: 1, sessionId: SESSION_ID }), 'utf8');
+  }
+  return { sessionsDir, full };
+}
+
+test('minimax session id decodes from the directory name', () => {
+  assert.equal(sessionIdFromDirName(`session_${SESSION_B64}`), SESSION_ID);
+  assert.equal(sessionIdFromDirName('session_not-base64!!'), null);
+  assert.equal(sessionIdFromDirName('other'), null);
+});
+
+test('minimax discover walks messages.jsonl under dated session dirs', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir } = setupSession(dir, [record()]);
+    const discovery = await minimaxAdapter.discover({ sessionsDir });
+    assert.equal(discovery.available, true);
+    assert.equal(discovery.files.length, 1);
+    assert.equal(discovery.files[0].relPath, REL);
+  } finally {
+    cleanup();
+  }
+});
+
+test('minimax maps usage with cache folded into input', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir } = setupSession(dir, [record()]);
+    const sourceConfig = { sessionsDir };
+    const result = await minimaxAdapter.readIncremental({}, sourceConfig, await minimaxAdapter.discover(sourceConfig));
+    assert.equal(result.events.length, 1);
+
+    const event = minimaxAdapter.normalize(result.events[0]);
+    assert.equal(event.source, 'minimax');
+    assert.equal(event.event_id, 'msg-1');
+    assert.equal(event.session_id, SESSION_ID);
+    assert.equal(event.project_key, null, 'no workspace outside prompt text');
+    assert.equal(event.model_display, 'MiniMax-M3.1-Flash');
+    assert.equal(event.provider, 'minimax');
+    assert.equal(event.input_tokens, 32115 + 3840, 'cache read is a subset of input');
+    assert.equal(event.cache_read_tokens, 3840);
+    assert.equal(event.input_tokens + event.output_tokens, 36300, 'matches the source totalTokens');
+    assert.equal(event.total_tokens, 36300);
+    assert.equal(event.token_quality, 'recorded');
+    assert.equal(event.timing_quality, 'unknown');
+    assert.equal(event.duration_ms, null);
+    assert.equal(event.credits, null, 'cost is all zeros, not a real price');
+    assert.equal(event.status, 'completed');
+    assert.equal(event.stop_reason, 'toolUse');
+    assert.equal(event.raw_ref, `${REL}:1`);
+  } finally {
+    cleanup();
+  }
+});
+
+test('minimax keeps cache writes in the input bucket', () => {
+  const parsed = parseMiniMaxLines(`${record({ input: 0, output: 63, cacheRead: 0, cacheWrite: 26151 })}\n`);
+  assert.equal(parsed.events.length, 1);
+  const event = normalizeMiniMax({ ...parsed.events[0], sessionId: SESSION_ID, relPath: REL });
+  assert.equal(event.input_tokens, 26151);
+  assert.equal(event.cache_write_tokens, 26151);
+  assert.equal(event.total_tokens, 26214, 'equals the source totalTokens');
+});
+
+test('minimax skips non-assistant records, missing usage and bad lines', () => {
+  const withoutUsage = JSON.stringify({ message_id: 'msg-u', message: { role: 'assistant', model: 'MiniMax-M3', content: [] } });
+  const user = record({ role: 'user', messageId: 'msg-user' });
+  const parsed = parseMiniMaxLines([withoutUsage, user, '{bad json', record()].join('\n'));
+  assert.equal(parsed.events.length, 1);
+  assert.equal(parsed.badLines, 1);
+  assert.equal(parsed.skipped, 2);
+});
+
+test('minimax incremental tail waits for a complete line and keeps the session id', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir, full } = setupSession(dir, [record()]);
+    const sourceConfig = { sessionsDir };
+    const first = await minimaxAdapter.readIncremental({}, sourceConfig, await minimaxAdapter.discover(sourceConfig));
+    assert.equal(first.events.length, 1);
+
+    const secondRecord = record({ messageId: 'msg-2', timestamp: 1788318811436 });
+    writeFileSync(full, secondRecord, { flag: 'a' });
+    const torn = await minimaxAdapter.readIncremental(first.cursor, sourceConfig, await minimaxAdapter.discover(sourceConfig));
+    assert.equal(torn.events.length, 0, 'a record without its newline is not parsed yet');
+
+    writeFileSync(full, '\n', { flag: 'a' });
+    const second = await minimaxAdapter.readIncremental(torn.cursor, sourceConfig, await minimaxAdapter.discover(sourceConfig));
+    assert.equal(second.events.length, 1);
+    assert.equal(second.events[0].messageId, 'msg-2');
+    assert.equal(second.events[0].sessionId, SESSION_ID);
+
+    const third = await minimaxAdapter.readIncremental(second.cursor, sourceConfig, await minimaxAdapter.discover(sourceConfig));
+    assert.equal(third.events.length, 0);
+    assert.equal(third.bytesRead, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('minimax falls back to manifest.json when the directory name is opaque', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const sessionDir = join(sessionsDir, '2026', '11', '20', 'plain-dir');
+    mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(join(sessionDir, 'messages.jsonl'), `${record()}\n`, 'utf8');
+    writeFileSync(join(sessionDir, 'manifest.json'), JSON.stringify({ schemaVersion: 1, sessionId: SESSION_ID }), 'utf8');
+
+    const sourceConfig = { sessionsDir };
+    const result = await minimaxAdapter.readIncremental({}, sourceConfig, await minimaxAdapter.discover(sourceConfig));
+    assert.equal(result.events.length, 1);
+    assert.equal(result.events[0].sessionId, SESSION_ID);
+  } finally {
+    cleanup();
+  }
+});
+
+test('minimax rotation rescans from zero', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir, full } = setupSession(dir, [record()]);
+    const sourceConfig = { sessionsDir };
+    const first = await minimaxAdapter.readIncremental({}, sourceConfig, await minimaxAdapter.discover(sourceConfig));
+    truncateSync(full, 5);
+    const rotated = await minimaxAdapter.readIncremental(first.cursor, sourceConfig, await minimaxAdapter.discover(sourceConfig));
+    assert.deepEqual(rotated.rotatedFiles, [REL]);
+  } finally {
+    cleanup();
+  }
+});
+
+test('minimax never carries prompt text into the stored event', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir } = setupSession(dir, [record({ text: 'v28-secret-prompt' })]);
+    const sourceConfig = { sessionsDir };
+    const result = await minimaxAdapter.readIncremental({}, sourceConfig, await minimaxAdapter.discover(sourceConfig));
+    const serialized = JSON.stringify(result.events.map((raw) => minimaxAdapter.normalize(raw)));
+    assert.ok(!serialized.includes('v28-secret-prompt'));
+    assert.ok(!serialized.includes('content'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('minimax events survive the store round trip and map aborted stops', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir } = setupSession(dir, [
+      record({ messageId: 'msg-ok' }),
+      record({ messageId: 'msg-abort', stopReason: 'aborted', timestamp: 1788318812436 }),
+    ]);
+    const sourceConfig = { sessionsDir };
+    const result = await minimaxAdapter.readIncremental({}, sourceConfig, await minimaxAdapter.discover(sourceConfig));
+    const events = result.events.map((raw) => minimaxAdapter.normalize(raw));
+
+    const db = openDatabase(dbPath);
+    try {
+      assert.equal(insertEvents(db, events).inserted, 2);
+      const rows = db.prepare("SELECT event_id, total_tokens, ts_local_day, status, stop_reason FROM usage_event WHERE source='minimax' ORDER BY event_id").all();
+      assert.equal(rows.length, 2);
+      assert.equal(rows[0].status, 'aborted');
+      assert.equal(rows[1].status, 'completed');
+      assert.equal(rows[1].total_tokens, 36300);
+      assert.equal(rows[1].ts_local_day, '2026-09-02');
+      assert.equal(rows[1].stop_reason, 'tool_use', 'toolUse normalizes to the shared vocabulary');
+    } finally {
+      closeDatabase(db);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('minimax is registered as its own source', async () => {
+  const { listAdapters } = await import('../src/adapters/index.mjs');
+  assert.ok(listAdapters().includes('minimax'));
+});

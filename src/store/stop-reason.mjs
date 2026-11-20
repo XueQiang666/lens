@@ -5,6 +5,7 @@
 export const STOP_REASON_ALIASES = Object.freeze({
   'tool-calls': 'tool_use',
   tool_calls: 'tool_use',
+  toolUse: 'tool_use',
   stop: 'end_turn',
 });
 

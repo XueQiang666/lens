@@ -67,6 +67,7 @@ node src/cli.mjs ingest --source qoder
 node src/cli.mjs ingest --source raccoon
 node src/cli.mjs ingest --source dsh
 node src/cli.mjs ingest --source codebuddy
+node src/cli.mjs ingest --source minimax
 ```
 
 确认采到了什么：
@@ -157,6 +158,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 | 小浣熊（office-raccoon） | 能，token 精确、时序近似 | `~/.office-raccoon/agent/sessions/**/session.jsonl` 的 `assistant/message.usage` 是服务端真实计数；首字/时长由 step 与流式片段推导；中断步显式报差额 |
 | dsh（deepseek harness） | 能，字段最全 | `~/.dsh/sessions/**/session.v4.jsonl.zstd` 为多帧 zstd（每追加一批一帧，需逐帧解压）；请求级 `usage` 含 cacheRead/cacheWrite，自带按天聚合与成本分桶；口径需换算（dsh 的 input 不含缓存） |
 | CodeBuddy | 能，token 精确 + 真实积分 | `%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<日期>\<workspace>__<hash>.log` 的 `notifyStepEnd` 行含 input/output/cache/thinking/credit（cache 是 input 子集，credit 单列）；会话/模型/子代理由同文件上下文行补齐；无首字标记，时长按 step 起止差；**日志只保留 2-3 天，必须常驻** |
+| MiniMax Code（MCode） | 能，token 精确 | `~/.minimax/v2/sessions/<年>/<月>/<日>/<会话>/messages.jsonl` 每条 assistant 记录带 `usage`；`totalTokens = input + output + cacheRead + cacheWrite`（实测 2953/2953），input 不含缓存，入库时折算为 `input+cacheRead+cacheWrite`；`cost` 全 0 不是真实价格，积分留空；只有完成时间戳，时序记 unknown；会话里没有工作区字段，项目维度归未归属 |
 | Codex | 能，精确但量小 | rollout 里的 `token_usage_record`；10-19 后已停更 |
 | Trae | 第一阶段不做 | 会话库是加密或私有格式，日志没有用量字段；官方用量接口需要登录态，粒度未知 |
 | Claude Code / QWork / Qoder 国际版 | 本机暂无数据 | 留适配器位 |
@@ -189,6 +191,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 - 采集小浣熊（只读会话 JSONL，真实 token + 近似时序）：`node src/cli.mjs ingest --source raccoon`
 - 采集 dsh（只读多帧 zstd 会话，真实 token + 缓存 + 成本）：`node src/cli.mjs ingest --source dsh`
 - 采集 CodeBuddy（只读 IDE 扩展日志，真实 token + 积分 + step 时长）：`node src/cli.mjs ingest --source codebuddy`
+- 采集 MiniMax Code（只读 MCode 会话 JSONL，真实 token + 缓存分列）：`node src/cli.mjs ingest --source minimax`
 - 采集 fixture（合成验收源）：`node src/cli.mjs ingest --source fixture`
 - 查询：`node src/cli.mjs query --range 7d --json`
 - 报表：`node src/cli.mjs report source --json`（kind 可选 hourly/daily/weekly/monthly/source/model/project/session/agent/reconcile/latency）

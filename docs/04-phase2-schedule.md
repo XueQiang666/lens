@@ -32,6 +32,7 @@
 | M21 | 打包分发与更新通道 | 产品化 | 2 | 2.3 | 2026-12-14 | 2026-12-18 | 5 | 1 | M20 | 是 |
 | M17 | 项目 × 来源矩阵与成本归属 | 成本与价值 | 1 | 1.15 | 2026-12-21 | 2026-12-23 | 3 | 1 | M16 | — |
 | M27 | CodeBuddy 适配器 | 数据可信 | 1 | 1.15 | 2026-11-20 | 2026-11-20 | 1 | 2 | 无 | — |
+| M28 | MiniMax Code 适配器 | 数据可信 | 1 | 1.15 | 2026-11-20 | 2026-11-20 | 1 | 2 | 无 | — |
 
 ## 三、逐里程碑范围与验收
 
@@ -173,6 +174,18 @@
   3. 真实日志逐条对账 + 临时副本覆盖增量/半行/轮转/隐私
 - 备注：无首字标记，`timing_quality` 记 approx，速率留空；子代理无 conversationId 时按“仍打开的父请求”推断并计数。
 - 实际落地：新增 `src/adapters/codebuddy.mjs`（`source=codebuddy`），复用 WorkBuddy 的按日日志 tail 与轮转重扫骨架；游标持久化 `requestId→conversationId`、`conversationId→model`、`agent→model`（provider init 兜底）、step 起止与 finishReason，保证跨 tick 的 step 仍能补全模型与时长。假工作区（`unknown-workspace`、纯时间戳 playground 目录）归“未归属”。真实库 1,346 行全部有模型、总 token 206,448,045、积分 430.15；verify:m27 十一项（逐条对账 400 条、口径、只读 mtime、增量、半行、隐私、轮转）全绿。
+
+### M28 MiniMax Code 适配器
+
+- 泳道：数据可信；窗口 2026-11-20 → 2026-11-20（1 工作日，第 2 轨，计划外新增）。**2026-11-20 当日完成（0.1.46，verify:m28 十项全绿）。**
+- 快照证据：`~/.minimax/v2/sessions/**/messages.jsonl` 39 个会话文件、2,953 条模型调用、17 天、546.9M token；`usage.input` 不含缓存，`totalTokens = input + output + cacheRead + cacheWrite` 命中 2,953/2,953。
+- 范围与理由：MCode 是日常在用的编码 agent，此前完全不在账本；单条记录带服务端真实用量且历史完整（9 月起），比 Qoder 的估算口径可信。
+- 验收标准：
+  1. 只读 JSONL 增量采集，历史日按日精确对账，当日按条抽样对账
+  2. 口径换算 `input = 未缓存 + cacheRead + cacheWrite`，`total = input + output`，缓存分列
+  3. 不解析正文凑项目名、不把 `cost: 0` 当免费；临时副本覆盖增量/半行/轮转/隐私
+- 备注：只有完成时间戳，`timing_quality` 记 unknown；`session_id` 由目录名 base64url 解码，失败回退 `manifest.json`。
+- 实际落地：新增 `src/adapters/minimax.mjs`（`source=minimax`），按文件 offset tail，只消费完整行；停止原因沿用共享词表并新增 `toolUse → tool_use` 别名，`aborted` 单列状态。真实入库 2,953 行、0 坏行，历史 16 天逐日对账 0 差异，抽样 400 条逐字段一致；verify:m28 十项（发现与入库、逐日对账、抽样对账、口径、模型/项目、只读 mtime、临时增量、半行重试、正文不落库、轮转）全绿。
 
 ## 四、可选与受阻
 
