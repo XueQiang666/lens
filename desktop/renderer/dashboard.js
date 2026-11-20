@@ -12,6 +12,8 @@ const state = {
   gran: 'daily',
   metric: 'requests',
   filters: { range: '7d', source: '', model: '', quality: '' },
+  mmMetric: 'total_tokens',
+  matrixData: null,
   drill: null,
   alertsMuted: false,
   alertsNav: 0,
@@ -808,6 +810,77 @@ async function renderProject() {
   state.viewSummary = `${fmtInt(data.summary.projects)} 个项目 · 未归属 ${fmtInt(data.summary.unassignedRequests)} 次请求`;
 }
 
+async function renderMatrix() {
+  const data = await api(`/api/report?kind=matrix&${filterQuery()}&limit=100`);
+  state.matrixData = data;
+  const s = data.summary;
+  const currency = s.currency ?? 'CNY';
+  renderCards($('matrix-cards'), [
+    { k: '项目数', raw: s.projects, fmt: fmtInt, s: `未归属 ${fmtInt(s.unassignedRequests)} 次请求` },
+    { k: '估算金额', raw: s.estimatedAmount, fmt: (n) => fmtMoney(n, currency), s: `official ${fmtMoney(s.officialAmount, currency)} · assumed ${fmtMoney(s.assumedAmount, currency)}` },
+    { k: '真实积分', raw: s.credits, fmt: fmtInt, s: 'Qoder 记录值，不折算金额' },
+    { k: '已定价 token', raw: s.pricedTokenRatio, fmt: pct, s: `${fmtInt(s.unpricedModels)} 个未定价模型` },
+  ]);
+  const versionsText = s.priceVersions?.length ? s.priceVersions.join(', ') : '—';
+  const fetchedText = s.priceFetchedAt ? String(s.priceFetchedAt).slice(0, 10) : '—';
+  const sourcesText = s.priceSources?.length ? s.priceSources.join(' ; ') : '—';
+  $('matrix-sub').textContent = `${rangeLabel()} · ${fmtInt(s.projects)} 个项目 · ${fmtInt(data.sources.length)} 个编辑器`;
+  $('matrix-trace').textContent = `币种 ${currency} · 价格版本 ${versionsText} · 抓取 ${fetchedText} · 来源 ${sourcesText}${s.peakSplit ? ' · 峰谷价按本地时区逐小时拆分' : ''}`;
+  renderMatrixTable(data);
+  state.viewSummary = `项目 ${fmtInt(s.projects)} · 估算 ${fmtMoney(s.estimatedAmount, currency)} · 未定价 ${fmtInt(s.unpricedModels)} 个模型`;
+}
+
+// Heat table: the cell background is the value's share of its column maximum,
+// so "which editor burns this repo" is readable without reading every number.
+function renderMatrixTable(data) {
+  const host = $('matrix-table');
+  const sources = data.sources ?? [];
+  const rows = data.rows ?? [];
+  const metric = state.mmMetric ?? 'total_tokens';
+  const currency = data.summary?.currency ?? 'CNY';
+  const fmt = metric === 'requests' ? fmtInt : metric === 'estimated_amount' ? (value) => fmtMoney(value, currency) : fmtTokens;
+  const maxBySource = new Map(sources.map((source) => [source, Math.max(0, ...rows.map((row) => Number(row.by_source?.[source]?.[metric]) || 0))]));
+
+  let html = '<table><thead><tr><th>项目</th>';
+  for (const source of sources) html += `<th>${esc(srcLabel(source))}</th>`;
+  html += '<th>合计</th><th>估算金额</th><th>积分</th><th>未定价 token</th></tr></thead><tbody>';
+  rows.forEach((row, index) => {
+    const tag = row.unassigned ? '<span class="tag approx">未归属</span>' : '';
+    const unpricedTag = row.unpriced_tokens ? '<span class="tag est">含未定价</span>' : '';
+    html += `<tr class="clickable" data-idx="${index}"><td>${esc(row.display_name)}${tag}${unpricedTag}</td>`;
+    for (const source of sources) {
+      const cell = row.by_source?.[source];
+      const value = Number(cell?.[metric]) || 0;
+      const pricedTokens = Number(cell?.priced_tokens) || 0;
+      if (!cell || !value) {
+        html += `<td class="heat-td" data-source="${esc(source)}"><span class="heat-cell unpriced">—</span></td>`;
+      } else if (metric === 'estimated_amount' && pricedTokens === 0) {
+        html += `<td class="heat-td" data-source="${esc(source)}"><span class="heat-cell unpriced">未定价</span></td>`;
+      } else {
+        const max = maxBySource.get(source) || 0;
+        const heat = max > 0 ? Math.min(1, value / max) : 0;
+        const style = `--heat:${(heat * 0.55).toFixed(3)}`;
+        html += `<td class="heat-td" data-source="${esc(source)}"><span class="heat-cell" style="${style}">${fmt(value)}</span></td>`;
+      }
+    }
+    html += `<td>${fmtTokens(row.total_tokens)}</td><td>${fmtMoney(row.estimated_amount, currency)}</td><td>${fmtInt(row.credits)}</td><td>${fmtTokens(row.unpriced_tokens)}</td></tr>`;
+  });
+  html += '</tbody></table>';
+  host.innerHTML = rows.length ? html : '<div class="empty">当前筛选下没有项目</div>';
+
+  host.querySelectorAll('tr.clickable').forEach((tr) => {
+    tr.addEventListener('click', (event) => {
+      const row = rows[Number(tr.dataset.idx)];
+      const td = event.target.closest('td[data-source]');
+      if (td) {
+        openDrill({ project: row.project_key, source: td.dataset.source }, `${esc(row.display_name)} · ${esc(srcLabel(td.dataset.source))} · 请求明细`);
+      } else {
+        openDrill({ project: row.project_key }, `${esc(row.display_name)} · 请求明细`);
+      }
+    });
+  });
+}
+
 async function renderSession() {
   const data = await api(`/api/report?kind=session&${filterQuery()}&limit=100`);
   table($('session-table'), [
@@ -1541,6 +1614,7 @@ const RENDERERS = {
   cost: renderCost,
   agent: renderAgent,
   project: renderProject,
+  matrix: renderMatrix,
   session: renderSession,
   composition: renderComposition,
   latency: renderLatency,
@@ -1679,6 +1753,13 @@ async function main() {
       } else if (btn.dataset.ovmetric) {
         state.ovMetric = btn.dataset.ovmetric;
         document.querySelectorAll('[data-ovmetric]').forEach((b) => b.classList.toggle('active', b === btn));
+      } else if (btn.dataset.mmmetric) {
+        // The matrix switch only changes the rendered cells: no refetch, the
+        // report already carries tokens, requests and amounts for every cell.
+        state.mmMetric = btn.dataset.mmmetric;
+        document.querySelectorAll('[data-mmmetric]').forEach((b) => b.classList.toggle('active', b === btn));
+        if (state.matrixData) renderMatrixTable(state.matrixData);
+        return;
       } else {
         state.metric = btn.dataset.metric;
         document.querySelectorAll('[data-metric]').forEach((b) => b.classList.toggle('active', b === btn));

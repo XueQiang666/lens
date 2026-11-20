@@ -4,7 +4,8 @@
 // version / fetch date / source URL it was computed from. Models with no price
 // row are listed explicitly instead of being silently priced at zero.
 import { effectivePrices, buildPriceIndex, resolvePrice } from '../pricing/store.mjs';
-import { timezoneOffsetModifier, parsePeakRule, periodFor, unitPricesFor, bucketCost } from '../pricing/peak.mjs';
+import { timezoneOffsetModifier } from '../pricing/peak.mjs';
+import { costForBucket, priceDisplay } from '../pricing/cost.mjs';
 
 const TOKEN_FIELDS = [
   'input_tokens',
@@ -94,50 +95,29 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
 
     if (!price) continue;
 
-    const rule = parsePeakRule(price);
-    const period = rule && offsetModifier ? periodFor(rule, group.dow, group.hour) : 'flat';
-    const prices = unitPricesFor(price, period);
-    const cost = bucketCost(
-      {
+    const cost = costForBucket({
+      price,
+      bucket: {
         inputTokens: group.input_tokens,
         cacheReadTokens: group.cache_read_tokens,
         cacheWriteTokens: group.cache_write_tokens,
         outputTokens: group.output_tokens,
         reasoningTokens: group.reasoning_tokens,
       },
-      prices,
-    );
+      dow: group.dow,
+      hour: group.hour,
+      peakSplit: Boolean(offsetModifier),
+    });
     for (const label of cost.missing) missingFields.add(label);
     agg.estimated_amount += cost.amount;
-    if (period === 'peak') {
+    if (cost.period === 'peak') {
       agg.periods.peak_tokens += Number(group.total_tokens) || 0;
       agg.periods.peak_amount += cost.amount;
-    } else if (period === 'offpeak') {
+    } else if (cost.period === 'offpeak') {
       agg.periods.offpeak_tokens += Number(group.total_tokens) || 0;
       agg.periods.offpeak_amount += cost.amount;
     }
-    if (!agg.price) {
-      // Display values come from the base (off-peak / flat) columns; the peak
-      // band is carried separately so the table can show both without guessing
-      // which band the first group happened to fall into.
-      const base = unitPricesFor(price, 'flat');
-      agg.price = {
-        currency: price.currency,
-        unit: price.unit,
-        input: base.base.input,
-        output: base.base.output,
-        cache_read: base.base.cacheRead ?? null,
-        cache_write: base.base.cacheWrite ?? null,
-        reasoning: base.reasoning ?? null,
-        peak_priced: Boolean(rule) && Boolean(offsetModifier),
-        peak: rule ? { peak: rule.peak, offpeak: rule.offpeak, note: rule.note ?? null } : null,
-        version: price.version,
-        fetched_at: price.fetched_at,
-        source_url: price.source_url,
-        confidence: price.confidence ?? 'official',
-        note: price.note ?? null,
-      };
-    }
+    if (!agg.price) agg.price = priceDisplay(price, { peakSplit: Boolean(offsetModifier) });
   }
 
   const limit = Number(flagString(flags, 'limit') ?? 200);

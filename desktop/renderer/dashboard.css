@@ -418,6 +418,18 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 }
 .metric-switch { display: flex; gap: 6px; margin-bottom: 11px; flex-wrap: wrap; }
 
+/* ---------- 项目 × 来源热力矩阵 ---------- */
+
+.matrix-toolbar { display: flex; align-items: center; }
+.matrix-toolbar .metric-switch { margin-bottom: 9px; }
+#matrix-table td.heat-td { padding: 3px 4px; }
+.heat-cell {
+  display: block; border-radius: 5px; padding: 3px 7px; text-align: right;
+  font-variant-numeric: tabular-nums;
+  background: rgba(177, 140, 255, var(--heat, 0));
+}
+.heat-cell.unpriced { background: transparent; color: var(--faint); text-align: center; }
+
 /* ---------- 总览下半部 ---------- */
 
 .side-panel { width: 300px; min-width: 260px; }

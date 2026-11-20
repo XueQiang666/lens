@@ -355,6 +355,31 @@ function csvCell(value) {
 // become prefix_sub columns; the status matrix spreads bySource into bare
 // source columns, matching the md export.
 function csvRows(data) {
+  if (data.kind === 'matrix') {
+    // Project x source spreads into bare source columns (like the status
+    // matrix): requests / tokens / amount per editor, so the CSV stays a flat
+    // rectangle instead of a nested object per cell.
+    const sources = data.sources ?? [];
+    return (data.rows ?? []).map((row) => {
+      const flat = {
+        project_key: row.project_key,
+        display_name: row.display_name,
+        unassigned: row.unassigned,
+        requests: row.requests,
+        total_tokens: row.total_tokens,
+        estimated_amount: row.estimated_amount,
+        credits: row.credits,
+        unpriced_tokens: row.unpriced_tokens,
+      };
+      for (const source of sources) {
+        const cell = row.by_source?.[source];
+        flat[`${source}_requests`] = cell?.requests ?? 0;
+        flat[`${source}_tokens`] = cell?.total_tokens ?? 0;
+        flat[`${source}_amount`] = cell?.estimated_amount ?? 0;
+      }
+      return flat;
+    });
+  }
   if (data.kind === 'cost') {
     // Arrays (sources / credit units) are joined rather than dumped as
     // comma-joined arrays, which would make each cell quote-escape its own
@@ -421,6 +446,37 @@ function watermarkQuote(meta) {
 }
 
 function renderReportMd(data) {
+  if (data.kind === 'matrix') {
+    const s = data.summary;
+    const sources = data.sources ?? [];
+    const rows = (data.rows ?? []).map((row) => {
+      const flat = { project: row.display_name + (row.unassigned ? '（未归属）' : '') };
+      for (const source of sources) {
+        const cell = row.by_source?.[source];
+        flat[source] = cell && cell.total_tokens ? `${cell.total_tokens} (${cell.requests})` : '';
+      }
+      flat.total_tokens = row.total_tokens;
+      flat.estimated_amount = row.estimated_amount;
+      flat.credits = row.credits;
+      flat.unpriced_tokens = row.unpriced_tokens;
+      return flat;
+    });
+    const lines = [
+      '# report matrix',
+      '',
+      `> 项目 × 来源 · 项目 ${s.projects} · 请求 ${s.totalRequests} · 估算金额 ${s.estimatedAmount} ${s.currency ?? ''}（official ${s.officialAmount} / assumed ${s.assumedAmount}）· 真实积分 ${s.credits}（不折算金额）`,
+      `> 价格版本 ${s.priceVersions.join(', ') || '—'} · 抓取 ${s.priceFetchedAt ?? '—'} · 币种 ${(s.currencies ?? []).join('/') || '—'} · 未定价模型 ${s.unpricedModels}`,
+      `> ${s.note}`,
+      '',
+      '## 项目 × 来源（总 token，括号内为请求数）',
+      '',
+      mdTable(rows, ['project', ...sources, 'total_tokens', 'estimated_amount', 'credits', 'unpriced_tokens']),
+    ];
+    if ((s.unpricedModelNames ?? []).length) {
+      lines.push('## 未定价模型', '', s.unpricedModelNames.join(' / '), '');
+    }
+    return lines.join('\n');
+  }
   if (data.kind === 'cost') {
     const s = data.summary;
     const rows = (data.rows ?? []).map((row) => ({
@@ -696,7 +752,7 @@ Commands:
   init                         create or migrate the local database
   ingest [--source id]         run enabled adapters and write events
   query [filters]              aggregate usage events
-  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost); --out <path> exports csv/md with caliber + snapshot watermark
+  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost|matrix); --out <path> exports csv/md with caliber + snapshot watermark; --project accepts the normalized key shown in reports (drill-down matches raw adapter keys)
   digest                       weekly digest (requests/tokens/credits/top projects); --week YYYY-MM-DD picks the ISO week (default: current); --out <path> writes md
   alerts [list|mute|set]       alert history + thresholds; mute on|off; set <key> <value> (requestTokens/ttftMs/errorRate/errorRateWindow/errorRateMinSample/cooldownMinutes/dailyTokenBudget.<source>)
   price [list|seed|set]        price table: list effective rows; seed the bundled catalog (pricing/catalog.json); set <model_key> --input N --output N --version V [--cache-read N --cache-write N --reasoning N --currency CNY --confidence official|assumed --source-url URL --aliases a,b --note text]

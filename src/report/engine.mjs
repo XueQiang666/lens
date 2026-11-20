@@ -7,6 +7,7 @@ import { recentIngestRuns } from '../store/state.mjs';
 import { schemaVersion } from '../db/index.mjs';
 import { summarize, ratio, weekStart, monthKey } from './stats.mjs';
 import { buildCostReport } from './cost.mjs';
+import { buildMatrixReport } from './matrix.mjs';
 import { parseRange, localDayKey } from '../time.mjs';
 
 function flagString(flags, key) {
@@ -25,7 +26,7 @@ export const STATUS_SEMANTICS = Object.freeze({
   unknown: '源未记录状态',
 });
 
-export function buildFilters(flags, config) {
+export function buildFilters(flags, config, db = null) {
   const where = [];
   const params = [];
 
@@ -43,8 +44,29 @@ export function buildFilters(flags, config) {
 
   const project = flagString(flags, 'project');
   if (project) {
-    where.push('project_key = ?');
-    params.push(project);
+    // Reports show normalized project keys (drive case, proj_ prefix and short
+    // names merged), while the column stores the raw adapter key. Match on the
+    // normalized reading so a drill-down actually lands on the rows behind the
+    // displayed project instead of matching only keys that happened to be clean.
+    const rawKeys = db ? rawProjectKeysFor(db, project) : null;
+    // Empty means the argument is already a raw key that does not normalize
+    // (e.g. a date-shaped folder): fall back to an exact match instead of
+    // returning nothing.
+    if (rawKeys && rawKeys.length) {
+      // NULL is a legitimate raw key for 未归属; `IN (NULL)` never matches NULL,
+      // so the null case needs its own predicate.
+      const named = rawKeys.filter((key) => key !== null);
+      const parts = [];
+      if (named.length) {
+        parts.push(`project_key IN (${named.map(() => '?').join(', ')})`);
+        params.push(...named);
+      }
+      if (rawKeys.includes(null)) parts.push('project_key IS NULL');
+      where.push(parts.length ? `(${parts.join(' OR ')})` : '0');
+    } else {
+      where.push('project_key = ?');
+      params.push(project);
+    }
   }
 
   const session = flagString(flags, 'session');
@@ -103,7 +125,7 @@ export function buildFilters(flags, config) {
 }
 
 export function buildQuery(db, { flags = {}, config }) {
-  const { clause, params, range } = buildFilters(flags, config);
+  const { clause, params, range } = buildFilters(flags, config, db);
   const aggregate = db
     .prepare(
       `SELECT
@@ -167,37 +189,25 @@ function localDowOf(iso, timezone) {
 }
 
 
-// Each adapter derives its own project key: qoder "D--workspace-x", raccoon
-// "d--workspace-x" (lowercased drive), zcode "proj_d-workspace-x" (prefixed),
-// workbuddy sometimes a log-folder date. They all mean the same repo, so the
-// report normalizes before grouping instead of showing four phantom projects.
-export function normalizeProjectKey(key, projectPath = null) {
-  // Always normalize the key itself: sources that carry a path may have a key
-  // in a different style, and sources without a path (qoder) only have a key.
-  // The path is used only when there is no key at all.
-  let text = key ? String(key).trim() : '';
-  if (text === '') {
-    if (!projectPath) return null;
-    text = String(projectPath);
+import { normalizeProjectKey } from './project-key.mjs';
+
+export { normalizeProjectKey };
+
+// A drill-down carries the normalized project key the table displayed, but the
+// column stores adapter-specific raw keys. Resolve the normalized reading back
+// to every raw key that maps onto it; unknown keys fall back to exact match.
+function rawProjectKeysFor(db, normalizedKey) {
+  const wanted = normalizedKey === '(未归属)' ? null : normalizedKey;
+  const rows = db.prepare('SELECT DISTINCT project_key, project_path FROM usage_event').all();
+  const keys = new Set();
+  for (const row of rows) {
+    if (normalizeProjectKey(row.project_key, row.project_path) === wanted) keys.add(row.project_key);
   }
-  // zcode prefixes rows with "proj_" (not part of any real path).
-  text = text.replace(/^proj_/i, '');
-  const normalized = text
-    .replace(/[\/:]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase();
-  if (normalized === '') return null;
-  // Workbuddy names some log folders like "2026-11-18-21-16-59"; that is a
-  // timestamp, not a project. Check AFTER separator normalization, because the
-  // raw form uses a different separator shape.
-  // Shapes seen in the wild: 2026-11-18, 2026-11-18-21, 2026-11-18-21-16-59.
-  if (/^\d{4}-\d{2}-\d{2}(-\d{2}){0,3}$/.test(normalized)) return null;
-  return normalized;
+  return [...keys];
 }
 
 export function buildReport(db, { kind = 'source', flags = {}, config }) {
-  const { clause, params, range } = buildFilters(flags, config);
+  const { clause, params, range } = buildFilters(flags, config, db);
 
   if (kind === 'reconcile') {
     const perSource = db
@@ -702,6 +712,12 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
     return buildCostReport(db, { clause, params, range, config, flags });
   }
 
+  if (kind === 'matrix') {
+    // Project x source cross table with cost attribution; same price table and
+    // peak rule as the cost report.
+    return buildMatrixReport(db, { clause, params, range, config, flags });
+  }
+
   const groupBy = {
     daily: 'ts_local_day',
     source: 'source',
@@ -773,7 +789,7 @@ export function listDimensions(db) {
 // Watermark for exports: the caliber breakdown and the snapshot instant, so a
 // file that leaves the machine still says what it is and when it was true.
 export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
-  const { clause, params, range } = buildFilters(flags, config);
+  const { clause, params, range } = buildFilters(flags, config, db);
   const qualityRows = db
     .prepare(`SELECT token_quality, COUNT(*) AS c FROM usage_event ${clause} GROUP BY token_quality`)
     .all(...params);
@@ -810,7 +826,7 @@ export function buildDigest(db, { flags = {}, config }) {
   const windowFlags = { ...flags, since: start, until: end };
   delete windowFlags.week;
   delete windowFlags.range;
-  const { clause, params, range } = buildFilters(windowFlags, config);
+  const { clause, params, range } = buildFilters(windowFlags, config, db);
   const perSource = db
     .prepare(
       `SELECT source,
