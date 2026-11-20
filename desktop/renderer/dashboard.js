@@ -11,7 +11,7 @@ const state = {
   view: 'overview',
   gran: 'daily',
   metric: 'requests',
-  filters: { range: '7d', source: '', model: '', quality: '' },
+  filters: { range: '7d', source: '', model: '', project: '', status: '', quality: '' },
   mmMetric: 'total_tokens',
   matrixData: null,
   drill: null,
@@ -31,7 +31,7 @@ const state = {
   lastStreamTop: null,
   tickToken: null,
   tickSkips: 0,
-  dimSig: { source: null, model: null },
+  dimSig: { source: null, model: null, project: null },
   rhythmSel: null,
   colExpanded: new Set(),
   colPending: new Set(),
@@ -117,6 +117,19 @@ function pct(n) {
   return `${(Number(n) * 100).toFixed(1)}%`;
 }
 
+// Period-over-period delta for KPI cards. Deliberately neutral in color: for
+// usage metrics "more" is not "better", so only direction and size are shown.
+function cardDelta(cur, prev) {
+  if (cur === null || cur === undefined || prev === null || prev === undefined) return '';
+  const c = Number(cur);
+  const p = Number(prev);
+  if (!Number.isFinite(c) || !Number.isFinite(p)) return '';
+  if (p === 0) return c === 0 ? '' : '较上期 新增';
+  if (c === p) return '较上期 持平';
+  const change = ((c - p) / p) * 100;
+  return `较上期 ${change > 0 ? '▲' : '▼'} ${Math.abs(change).toFixed(1)}%`;
+}
+
 function fmtTime(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -137,6 +150,10 @@ function timingTag(q) {
 }
 
 const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-desktop': 'Qoder Desktop', codebuddy: 'CodeBuddy', minimax: 'MiniMax Code' };
+const STATUS_LABELS = { completed: '完成', error: '失败', interrupt: '中断', cancelled: '取消', manualStop: '手动停止', unknown: '未知' };
+function statusLabel(id) {
+  return STATUS_LABELS[id] ?? id;
+}
 function srcLabel(id) {
   return SOURCE_LABELS[id] ?? id;
 }
@@ -163,6 +180,8 @@ function filterQuery(extra = {}) {
   }
   if (f.source) params.set('source', f.source);
   if (f.model) params.set('model', f.model);
+  if (f.project) params.set('project', f.project);
+  if (f.status) params.set('status', f.status);
   if (f.quality) params.set('quality', f.quality);
   for (const [k, v] of Object.entries(extra)) params.set(k, v);
   return params.toString();
@@ -476,6 +495,12 @@ function renderCards(host, cards, { tokenMode = false } = {}) {
     s.className = 's';
     s.textContent = c.s;
     el.append(k, v, s);
+    if (c.d) {
+      const d = document.createElement('div');
+      d.className = 'd';
+      d.textContent = c.d;
+      el.append(d);
+    }
     setCardValue(v, host.id + '|' + c.k, c.raw, c.fmt);
     frag.appendChild(el);
   }
@@ -576,6 +601,14 @@ async function loadDimensions() {
       modelSel.value = keepModel;
       state.dimSig.model = modelSig;
     }
+    const projSig = JSON.stringify(dims.projects ?? []);
+    const projSel = $('f-project');
+    if (projSel && projSig !== state.dimSig.project && document.activeElement !== projSel) {
+      const keepProj = state.filters.project;
+      projSel.innerHTML = '<option value="">全部</option>' + (dims.projects ?? []).map((p) => `<option value="${esc(p.key)}">${esc(p.label)}（${fmtInt(p.requests)}）</option>`).join('');
+      projSel.value = keepProj;
+      state.dimSig.project = projSig;
+    }
   } catch {
     // serve not reachable yet; keep current options
   }
@@ -617,13 +650,31 @@ async function renderOverview() {
   const avgTtft = ttftSamples
     ? latency.rows.reduce((a, r) => a + (r.ttft?.avg ?? 0) * (r.ttft?.count ?? 0), 0) / ttftSamples
     : null;
+  // The equal-length window immediately before the current one, for card
+  // deltas. "all" has no previous period, so deltas stay empty there.
+  let prevAgg = null;
+  const currentRange = source.range ?? {};
+  if (currentRange.since) {
+    const nowMs = Date.now();
+    const sinceMs = Date.parse(currentRange.since);
+    if (Number.isFinite(sinceMs) && nowMs > sinceMs) {
+      const prevSince = new Date(2 * sinceMs - nowMs).toISOString();
+      const prevUntil = new Date(sinceMs - 1).toISOString();
+      try {
+        const prevData = await api(`/api/query?${filterQuery({ rows: 0, since: prevSince, until: prevUntil })}`);
+        prevAgg = prevData.aggregate;
+      } catch {
+        prevAgg = null;
+      }
+    }
+  }
   const cards = [
-    { k: '请求数', raw: totalReq, fmt: fmtInt, s: rangeLabel() },
+    { k: '请求数', raw: totalReq, fmt: fmtInt, s: rangeLabel(), d: cardDelta(totalReq, prevAgg?.requests) },
     { k: '编辑器数', raw: source.rows.length, fmt: fmtInt, s: '有数据的来源' },
     { k: '模型数', raw: model.rows.length, fmt: fmtInt, s: '有调用的模型' },
     { k: '估算占比', raw: estRatio, fmt: pct, s: '按请求数（Qoder 为估算）' },
-    { k: '积分合计', raw: totalCredits, fmt: fmtInt, s: '真实积分，不折算金额' },
-    { k: '平均首字', raw: avgTtft, fmt: fmtMs, s: '按请求数加权' },
+    { k: '积分合计', raw: totalCredits, fmt: fmtInt, s: '真实积分，不折算金额', d: cardDelta(totalCredits, prevAgg?.credits) },
+    { k: '平均首字', raw: avgTtft, fmt: fmtMs, s: '按请求数加权', d: cardDelta(avgTtft, prevAgg?.avg_ttft_ms) },
   ];
   renderCards($('ov-cards'), cards);
 
@@ -631,11 +682,11 @@ async function renderOverview() {
   renderHero({ totalTokens, inputTokens, outputTokens, hasCache, cacheHitRate, estRatio, dailyRows });
 
   const tokenCards = [
-    { k: '输入', raw: inputTokens, fmt: fmtTokens, s: inputTokens ? pct(inputTokens / (totalTokens || 1)) + ' 占比' : '无数据' },
-    { k: '输出', raw: outputTokens, fmt: fmtTokens, s: outputTokens ? pct(outputTokens / (totalTokens || 1)) + ' 占比' : '无数据' },
+    { k: '输入', raw: inputTokens, fmt: fmtTokens, s: inputTokens ? pct(inputTokens / (totalTokens || 1)) + ' 占比' : '无数据', d: cardDelta(inputTokens, prevAgg?.input_tokens) },
+    { k: '输出', raw: outputTokens, fmt: fmtTokens, s: outputTokens ? pct(outputTokens / (totalTokens || 1)) + ' 占比' : '无数据', d: cardDelta(outputTokens, prevAgg?.output_tokens) },
   ];
   if (hasCache) {
-    tokenCards.push({ k: '缓存读', raw: cacheRead, fmt: fmtTokens, s: '命中率 ' + pct(cacheHitRate) + '（占输入）' });
+    tokenCards.push({ k: '缓存读', raw: cacheRead, fmt: fmtTokens, s: '命中率 ' + pct(cacheHitRate) + '（占输入）', d: cardDelta(cacheRead, prevAgg?.cache_read_tokens) });
     if (cacheWrite > 0) tokenCards.push({ k: '缓存写', raw: cacheWrite, fmt: fmtTokens, s: '写入缓存的 token' });
   }
   renderCards($('ov-token-cards'), tokenCards, { tokenMode: true });
@@ -1835,6 +1886,74 @@ async function exportDrill() {
   }
 }
 
+// ---------- UI state persistence ----------
+
+// View, filters, metric switches and the refresh cadence survive a restart.
+// localStorage keeps this renderer-only: no settings-file churn, no IPC, and
+// it is scoped to the app's file:// origin.
+const UI_KEY = 'lens.ui.v1';
+
+function saveUiState() {
+  if (state.view === 'drill') return;
+  try {
+    localStorage.setItem(UI_KEY, JSON.stringify({
+      view: state.view,
+      filters: state.filters,
+      gran: state.gran,
+      metric: state.metric,
+      ovMetric: state.ovMetric,
+      rMetric: state.rMetric,
+      mmMetric: state.mmMetric,
+      autoRefresh: { enabled: $('f-autorefresh').checked, interval: $('f-interval').value },
+    }));
+  } catch {
+    // storage unavailable: keep running with in-memory defaults
+  }
+}
+
+function restoreUiState() {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(UI_KEY) ?? 'null');
+  } catch {
+    saved = null;
+  }
+  if (!saved || typeof saved !== 'object') return;
+  const f = saved.filters ?? {};
+  const RANGES = ['today', '7d', '30d', 'all', 'custom'];
+  const QUALITIES = ['', 'recorded', 'estimated', 'mixed'];
+  state.filters.range = RANGES.includes(f.range) ? f.range : state.filters.range;
+  state.filters.source = typeof f.source === 'string' ? f.source : '';
+  state.filters.model = typeof f.model === 'string' ? f.model : '';
+  state.filters.project = typeof f.project === 'string' ? f.project : '';
+  state.filters.status = typeof f.status === 'string' ? f.status : '';
+  state.filters.quality = QUALITIES.includes(f.quality) ? f.quality : '';
+  state.filters.since = typeof f.since === 'string' ? f.since : null;
+  state.filters.until = typeof f.until === 'string' ? f.until : null;
+  $('f-range').value = state.filters.range;
+  $('f-quality').value = state.filters.quality;
+  if ($('f-status').querySelector('option[value="' + state.filters.status + '"]')) $('f-status').value = state.filters.status;
+  if (state.filters.since) $('f-since').value = state.filters.since;
+  if (state.filters.until) $('f-until').value = state.filters.until;
+  const setGroup = (attr, value) => {
+    const buttons = [...document.querySelectorAll('[data-' + attr + ']')];
+    if (!buttons.some((b) => b.dataset[attr] === value)) return false;
+    buttons.forEach((b) => b.classList.toggle('active', b.dataset[attr] === value));
+    return true;
+  };
+  if (setGroup('gran', saved.gran)) state.gran = saved.gran;
+  if (setGroup('metric', saved.metric)) state.metric = saved.metric;
+  if (setGroup('ovmetric', saved.ovMetric)) state.ovMetric = saved.ovMetric;
+  if (setGroup('rmetric', saved.rMetric)) state.rMetric = saved.rMetric;
+  if (setGroup('mmmetric', saved.mmMetric)) state.mmMetric = saved.mmMetric;
+  if (saved.autoRefresh && typeof saved.autoRefresh === 'object') {
+    $('f-autorefresh').checked = saved.autoRefresh.enabled !== false;
+    const interval = String(saved.autoRefresh.interval ?? '');
+    if ($('f-interval').querySelector('option[value="' + interval + '"]')) $('f-interval').value = interval;
+  }
+  if (typeof saved.view === 'string' && saved.view !== 'drill' && $('view-' + saved.view)) state.view = saved.view;
+}
+
 // ---------- plumbing ----------
 
 function setConn(ok) {
@@ -1869,6 +1988,7 @@ function syncNav() {
       state.enterTimer = null;
     }, 800);
   }
+  saveUiState();
 }
 
 const RENDERERS = {
@@ -1907,7 +2027,12 @@ async function refreshView() {
     } else if (view === 'collectors') {
       $('filter-note').textContent = state.viewSummary;
     } else {
-      const filterText = `当前筛选：${rangeLabel()}${state.filters.source ? ` · ${srcLabel(state.filters.source)}` : ''}${state.filters.model ? ` · ${state.filters.model}` : ''}`;
+      const bits = [rangeLabel()];
+      if (state.filters.source) bits.push(srcLabel(state.filters.source));
+      if (state.filters.model) bits.push(state.filters.model);
+      if (state.filters.project) bits.push('项目 ' + state.filters.project);
+      if (state.filters.status) bits.push('状态 ' + statusLabel(state.filters.status));
+      const filterText = '当前筛选：' + bits.join(' · ');
       // Renderers may contribute a one-line summary (counts for the active view).
       $('filter-note').textContent = state.viewSummary ? `${filterText} · ${state.viewSummary}` : filterText;
     }
@@ -1922,6 +2047,8 @@ function readFilters() {
   state.filters.range = $('f-range').value;
   state.filters.source = $('f-source').value;
   state.filters.model = $('f-model').value;
+  state.filters.project = $('f-project').value;
+  state.filters.status = $('f-status').value;
   state.filters.quality = $('f-quality').value;
   state.filters.since = $('f-since').value || null;
   state.filters.until = $('f-until').value || null;
@@ -2006,6 +2133,7 @@ async function main() {
     btn.addEventListener('click', () => {
       state.gran = btn.dataset.gran;
       document.querySelectorAll('.gran-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      saveUiState();
       refreshView();
     });
   });
@@ -2030,6 +2158,7 @@ async function main() {
         state.metric = btn.dataset.metric;
         document.querySelectorAll('[data-metric]').forEach((b) => b.classList.toggle('active', b === btn));
       }
+      saveUiState();
       refreshView();
     });
   });
@@ -2038,13 +2167,14 @@ async function main() {
   // burst of requests. There is no apply button by design.
   const applyFiltersSoon = () => {
     readFilters();
+    saveUiState();
     if (state.filterTimer !== null) clearTimeout(state.filterTimer);
     state.filterTimer = setTimeout(() => {
       state.filterTimer = null;
       refreshView();
     }, 220);
   };
-  for (const id of ['f-range', 'f-source', 'f-model', 'f-quality', 'f-since', 'f-until']) {
+  for (const id of ['f-range', 'f-source', 'f-model', 'f-project', 'f-status', 'f-quality', 'f-since', 'f-until']) {
     const el = $(id);
     if (!el) continue;
     el.addEventListener('change', applyFiltersSoon);
@@ -2102,6 +2232,7 @@ async function main() {
     if (ex) toggleRuns(ex);
   });
   $('serve-restart').addEventListener('click', restartServe);
+  restoreUiState();
   await loadDimensions();
   readFilters();
   syncNav();
@@ -2147,6 +2278,7 @@ function applyAutoRefresh() {
   const enabled = $('f-autorefresh').checked;
   const intervalMs = Number($('f-interval').value) || 5000;
   $('f-interval').disabled = !enabled;
+  saveUiState();
 
   if (state.refreshTimer !== null) {
     clearInterval(state.refreshTimer);

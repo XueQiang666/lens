@@ -807,7 +807,26 @@ export function listDimensions(db) {
        ORDER BY requests DESC`,
     )
     .all();
-  return { sources, models };
+  // Project options carry the normalized key (the same reading buildFilters
+  // resolves back to raw keys), so the filter shows one row per repo even when
+  // sources spell it differently. Unassigned rows have no key to filter on.
+  const projectRows = db
+    .prepare('SELECT project_key, COUNT(*) AS requests FROM usage_event WHERE project_key IS NOT NULL GROUP BY project_key')
+    .all();
+  const displayByKey = new Map();
+  for (const stored of db.prepare('SELECT key, path, display_name FROM project').all()) {
+    const key = normalizeProjectKey(stored.key, stored.path) ?? stored.key;
+    if (!displayByKey.has(key) && stored.display_name) displayByKey.set(key, stored.display_name);
+  }
+  const byKey = new Map();
+  for (const row of projectRows) {
+    const key = normalizeProjectKey(row.project_key, null) ?? String(row.project_key);
+    const acc = byKey.get(key) ?? { key, label: displayByKey.get(key) ?? key, requests: 0 };
+    acc.requests += row.requests;
+    byKey.set(key, acc);
+  }
+  const projects = [...byKey.values()].sort((a, b) => b.requests - a.requests).slice(0, 200);
+  return { sources, models, projects };
 }
 
 // Watermark for exports: the caliber breakdown and the snapshot instant, so a
