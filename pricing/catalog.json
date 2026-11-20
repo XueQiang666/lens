@@ -1,0 +1,150 @@
+{
+  "currency": "CNY",
+  "unit": "1M tokens",
+  "version": "2026.09.24",
+  "fetchedAt": "2026-09-23T10:00:00+08:00",
+  "source": "各模型官网价（2026-09-23 抓取），经本机 Qoder token-usage 0.4.0 价目表整理；国际厂商按参考汇率折算",
+  "exchangeRate": {
+    "usd_cny": 6.7,
+    "as_of": "2026-09-23",
+    "note": "美元官网价按 6.70 折算为人民币参考值；汇率波动时整表重估而不是逐条改价"
+  },
+  "models": [
+    {
+      "key": "deepseek-v4.1-flash",
+      "display": "DeepSeek-V4.1-Flash",
+      "keys": [
+        "dfmodel",
+        "deepseek-v4.1-flash",
+        "auto/deepseek-v4.1-flash",
+        "group/auto-deepseek-v4-1-flash",
+        "sn-deepseek-v4-1-flash-1017-p",
+        "raccoon/sn-deepseek-v4-1-flash-1017",
+        "workbuddy/deepseek-v4.1-flash",
+        "deepseek-v4-flash"
+      ],
+      "peak": { "input": 2, "output": 8, "cacheRead": 0.04 },
+      "offpeak": { "input": 1, "output": 4, "cacheRead": 0.02 },
+      "peakRule": {
+        "timezone": "Asia/Shanghai",
+        "weekdays": [1, 2, 3, 4, 5],
+        "windows": [["09:00", "12:00"], ["14:00", "18:00"]],
+        "note": "官网峰谷价：北京时间周一至周五 9:00-12:00、14:00-18:00（不含法定节假日），其余为空闲时段"
+      },
+      "confidence": "assumed",
+      "note": "价目表未单列 V4-Flash 档，按 DeepSeek-Flash 官网峰谷价计；若官网另有单价，用 lens price set 覆盖",
+      "source": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing"
+    },
+    {
+      "key": "deepseek-flash",
+      "display": "DeepSeek-Flash",
+      "keys": ["deepseek-flash"],
+      "peak": { "input": 2, "output": 8, "cacheRead": 0.04 },
+      "offpeak": { "input": 1, "output": 4, "cacheRead": 0.02 },
+      "peakRule": {
+        "timezone": "Asia/Shanghai",
+        "weekdays": [1, 2, 3, 4, 5],
+        "windows": [["09:00", "12:00"], ["14:00", "18:00"]]
+      },
+      "confidence": "official",
+      "note": "官网峰谷价，空闲时段按高峰半价",
+      "source": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing"
+    },
+    {
+      "key": "deepseek-v4-pro",
+      "display": "DeepSeek-V4-Pro",
+      "keys": ["deepseek-v4-pro"],
+      "peak": { "input": 9, "output": 27, "cacheRead": 0.3 },
+      "offpeak": { "input": 4.5, "output": 13.5, "cacheRead": 0.15 },
+      "peakRule": {
+        "timezone": "Asia/Shanghai",
+        "weekdays": [1, 2, 3, 4, 5],
+        "windows": [["09:00", "12:00"], ["14:00", "18:00"]]
+      },
+      "confidence": "official",
+      "source": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing"
+    },
+    {
+      "key": "glm-5.3-flash",
+      "display": "GLM-5.3-Flash",
+      "keys": ["GLM-5.3-Flash", "glm-5.3-flash", "gfmodel", "group/auto-glm-5-3-flash", "auto/glm-5.3-flash"],
+      "input": 0.8,
+      "output": 2.8,
+      "cacheRead": 0.23,
+      "confidence": "official",
+      "source": "https://open.bigmodel.cn/pricing"
+    },
+    {
+      "key": "glm-5.3",
+      "display": "GLM-5.3",
+      "keys": ["GLM-5.3", "glm-5.3", "group/auto-glm-5-3"],
+      "input": 8,
+      "output": 28,
+      "cacheRead": 2,
+      "confidence": "official",
+      "source": "https://open.bigmodel.cn/pricing"
+    },
+    {
+      "key": "kimi-k3",
+      "display": "Kimi-K3",
+      "keys": ["Kimi-K3", "kimi-k3"],
+      "input": 20,
+      "output": 100,
+      "cacheRead": 2,
+      "confidence": "official",
+      "note": "缓存写入另有 5min/1h TTL 计价，本机日志无该口径，未计入",
+      "source": "https://platform.moonshot.cn/docs/pricing/chat"
+    },
+    {
+      "key": "qwen3.8-flash",
+      "display": "Qwen3.8-Flash",
+      "keys": ["qfmodel", "Qwen3.8-Flash", "qwen3.8-flash"],
+      "input": 0.8,
+      "output": 2.7,
+      "cacheRead": 0.08,
+      "confidence": "official",
+      "source": "https://help.aliyun.com/zh/model-studio/models"
+    },
+    {
+      "key": "qwen3.8-max",
+      "display": "Qwen3.8-Max",
+      "keys": ["qmodel_38max", "Qwen3.8-Max", "qwen3.8-max"],
+      "input": 12,
+      "output": 36,
+      "cacheRead": 1.2,
+      "confidence": "official",
+      "source": "https://help.aliyun.com/zh/model-studio/models"
+    },
+    {
+      "key": "qwen3.7-plus",
+      "display": "Qwen3.7-Plus",
+      "keys": ["qwen3.7-plus"],
+      "input": 2,
+      "output": 8,
+      "cacheRead": 0.2,
+      "confidence": "official",
+      "source": "https://help.aliyun.com/zh/model-studio/models"
+    },
+    {
+      "key": "minimax-m3",
+      "display": "MiniMax-M3",
+      "keys": ["mmodel", "MiniMax-M3", "minimax-m3"],
+      "input": 2.1,
+      "output": 8.4,
+      "cacheRead": 0.42,
+      "confidence": "official",
+      "source": "https://platform.minimaxi.com/document/price"
+    },
+    {
+      "key": "minimax-m3.1-flash",
+      "display": "MiniMax-M3.1-Flash",
+      "keys": ["minimax-m3.1-flash", "auto/minimax-m3.1-flash", "MiniMax-M3.1-Flash"],
+      "input": 2.1,
+      "output": 8.4,
+      "cacheRead": 0.42,
+      "confidence": "assumed",
+      "note": "价目表未单列 M3.1-Flash，按同系列 M3 单价计",
+      "source": "https://platform.minimaxi.com/document/price"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 6;
+export const CURRENT_SCHEMA_VERSION = 7;
 
 export const migrations = [
   {
@@ -202,6 +202,21 @@ CREATE TABLE IF NOT EXISTS alert (
 );
 CREATE INDEX IF NOT EXISTS idx_alert_ts ON alert(ts_utc);
 CREATE INDEX IF NOT EXISTS idx_alert_kind_source ON alert(kind, source, ts_utc);
+`);
+    },
+  },
+  {
+    version: 7,
+    name: 'model-price-provenance',
+    // Cost view needs the reasoning-token differential and, more importantly,
+    // provenance: which price rows came straight from an official list
+    // ("official") and which were borrowed from a sibling model ("assumed").
+    up(db) {
+      db.exec(`
+ALTER TABLE model_price ADD COLUMN reasoning_price REAL;
+ALTER TABLE model_price ADD COLUMN confidence TEXT;
+ALTER TABLE model_price ADD COLUMN note TEXT;
+ALTER TABLE model_price ADD COLUMN aliases_json TEXT;
 `);
     },
   },

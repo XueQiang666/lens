@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.41 — 2026-11-20
+
+M16 定价与成本视图：价目表落库 + 逐请求成本估算 + 真实积分分列，币种 / 价格版本 / 抓取日期 / 来源 URL 随每个金额可追溯。
+
+- **价目数据**（`pricing/catalog.json` + `src/pricing/`）：内置 11 个模型价目（CNY，元/百万 token），每条带 `version` 2026.09.24、`fetched_at` 2026-09-23、官网 source URL、`confidence`（official / assumed）与别名清单。assumed 仅两处并在 note 写明：DeepSeek-V4-Flash 借 DeepSeek-Flash 峰谷价、MiniMax-M3.1-Flash 借 M3 价；未定价模型不猜。
+- **落库与生效**：迁移 v7 给 `model_price` 加 `reasoning_price` / `confidence` / `note` / `aliases_json`。`lens init` 空表时自动播种一次（`--no-price-seed` 跳过）；`lens price list|seed|set` 管理；`(model_key, version)` 幂等 upsert，新抓取按 `fetched_at` 覆盖生效、旧版本行保留。
+- **成本报表**：`lens report cost` 与 `/api/report?kind=cost` 共用引擎——按模型给 requests / input / cache_read / output / reasoning / credits / estimated_amount 与单价、价格溯源字段；峰谷价按本地时区**逐小时**判定（DeepSeek 工作日 9:00-12:00 / 14:00-18:00 为峰），跨峰谷区间不粗算；cache_read 是输入子集、reasoning 是输出子集，按各自单价拆分不重复计费（reasoning 无独立价时按 output 价）；无价目模型进 unpriced 清单且不参与金额合计；真实积分单列、不折算金额。
+- **界面**：主界面新增“成本”视图——估算金额 / 真实积分 / 已定价 token 覆盖 / 未定价模型四张卡，价格版本 + 抓取日期 + 来源 URL 溯源行，模型成本表（峰谷单价、可信度徽标、行下钻），未定价模型清单。
+- **测试 / 验收**：188 项单测全绿（新增 pricing 七组 + model_price 列断言）；新增 verify:m16 八项——独立重算逐模型金额、积分与金额分离、未定价显式排除、溯源字段、峰谷逐小时拆分、seed 幂等与 `price set` 版本生效、缺 `--version` 拒收 + md/csv 水印、读报表不写库。21 个 verify 全绿；真窗 CDP 冒烟成本视图（近 7 天 ¥2,039 估 / 48 积分 / 78.3% 已定价，零异常）。
+- **真实库**：播种 11 条价目；全区间估算 ¥36,868（official ¥14,839 / assumed ¥22,029）、真实积分 28,015、已定价 token 覆盖 96.2%、未定价 20 个模型（Top：sn-qwen4-max-p / Qwen3.7-Max / 未记录模型名）。
+
 ## 0.1.40 — 2026-11-20
 
 M20 webSecurity → IPC 桥接硬化：渲染端零网络权限，全部数据经主进程桥。

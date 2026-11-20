@@ -22,8 +22,10 @@ import { ALERT_DEFAULTS, alertThresholds } from './alerts/rules.mjs';
 import { listAlerts } from './store/alerts.mjs';
 import { loadSourceState, recentIngestRuns, recordIngestRun, saveSourceState } from './store/state.mjs';
 import { DEFAULT_KEEP, listBackups, parseRetention, runBackup } from './store/backup.mjs';
+import { DEFAULT_CATALOG_PATH, loadCatalog } from './pricing/catalog.mjs';
+import { latestPriceSummary, seedCatalog, upsertPriceRow } from './pricing/store.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'alerts', 'status', 'serve', 'backup', 'help'];
+const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'alerts', 'price', 'status', 'serve', 'backup', 'help'];
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -134,6 +136,86 @@ function commandInit(flags) {
         targetSchemaVersion: CURRENT_SCHEMA_VERSION,
         tables: listTables(db),
         indexes: listIndexes(db),
+        priceSeed: seedPricesIfEmpty(db, flags),
+      },
+      flags,
+    );
+  });
+}
+
+// A fresh database gets the bundled catalog once, so the cost view works out of
+// the box. Existing rows are never overwritten here — re-pricing is an explicit
+// `lens price seed` / `lens price set`.
+function seedPricesIfEmpty(db, flags) {
+  if (flags['no-price-seed']) return { seeded: false, reason: 'skipped by --no-price-seed' };
+  const existing = db.prepare('SELECT COUNT(*) AS c FROM model_price').get().c;
+  if (existing > 0) return { seeded: false, reason: `model_price already has ${existing} rows` };
+  try {
+    const file = flagString(flags, 'price-catalog') ?? DEFAULT_CATALOG_PATH;
+    const catalog = loadCatalog(file);
+    return { seeded: true, file: String(file), ...seedCatalog(db, catalog) };
+  } catch (error) {
+    return { seeded: false, error: String(error?.message ?? error) };
+  }
+}
+
+function commandPrice(flags, positional) {
+  const sub = positional[0] ?? 'list';
+  return withDatabase(flags, (db) => {
+    if (sub === 'seed') {
+      const file = flagString(flags, 'file') ?? DEFAULT_CATALOG_PATH;
+      const catalog = loadCatalog(file);
+      output({ ok: true, file: String(file), ...seedCatalog(db, catalog) }, flags);
+      return;
+    }
+    if (sub === 'set') {
+      const modelKey = positional[1];
+      if (!modelKey) throw new Error('price set expects a model_key: lens price set <model_key> --input 2 --output 8 --version 2026.09.24');
+      const numeric = (key) => {
+        const raw = flagString(flags, key);
+        if (raw === null) return null;
+        const value = Number(raw);
+        if (!Number.isFinite(value) || value < 0) throw new Error(`invalid --${key}: ${raw}`);
+        return value;
+      };
+      const inputPrice = numeric('input');
+      const outputPrice = numeric('output');
+      if (inputPrice === null || outputPrice === null) throw new Error('price set requires --input and --output (price per 1M tokens)');
+      const version = flagString(flags, 'version');
+      if (!version) throw new Error('price set requires --version so every amount stays traceable to a price list');
+      const confidence = flagString(flags, 'confidence') ?? 'official';
+      if (!['official', 'assumed'].includes(confidence)) throw new Error('--confidence must be official|assumed');
+      const aliases = flagString(flags, 'aliases');
+      const action = upsertPriceRow(db, {
+        modelKey,
+        currency: flagString(flags, 'currency') ?? 'CNY',
+        unit: flagString(flags, 'unit') ?? '1M tokens',
+        input: inputPrice,
+        output: outputPrice,
+        cacheRead: numeric('cache-read'),
+        cacheWrite: numeric('cache-write'),
+        reasoning: numeric('reasoning'),
+        peakRuleJson: null,
+        version,
+        sourceUrl: flagString(flags, 'source-url') ?? null,
+        fetchedAt: flagString(flags, 'fetched-at') ?? new Date().toISOString(),
+        confidence,
+        note: flagString(flags, 'note') ?? null,
+        aliasesJson: aliases ? JSON.stringify(aliases.split(',').map((alias) => alias.trim()).filter(Boolean)) : null,
+      });
+      output({ ok: true, action, modelKey, version, input: inputPrice, output: outputPrice, currency: flagString(flags, 'currency') ?? 'CNY' }, flags);
+      return;
+    }
+    const prices = latestPriceSummary(db);
+    const versions = [...new Set(prices.map((p) => p.version))];
+    output(
+      {
+        count: prices.length,
+        currency: prices[0]?.currency ?? null,
+        unit: prices[0]?.unit ?? null,
+        versions,
+        note: prices.length ? '每模型取最近一次抓取的价目版本；amount = 元/百万 token' : 'model_price 为空：先运行 lens price seed 载入内置价目表',
+        prices,
       },
       flags,
     );
@@ -273,6 +355,24 @@ function csvCell(value) {
 // become prefix_sub columns; the status matrix spreads bySource into bare
 // source columns, matching the md export.
 function csvRows(data) {
+  if (data.kind === 'cost') {
+    // Arrays (sources / credit units) are joined rather than dumped as
+    // comma-joined arrays, which would make each cell quote-escape its own
+    // delimiter; the nested price / periods objects flatten by the shared rule.
+    return (data.rows ?? []).map((row) => {
+      const flat = {};
+      for (const [key, value] of Object.entries(row)) {
+        if (Array.isArray(value)) flat[key] = value.join('|');
+        else if (value && typeof value === 'object') {
+          for (const [sub, subValue] of Object.entries(value)) {
+            if (subValue && typeof subValue === 'object') continue;
+            flat[`${key}_${sub}`] = subValue;
+          }
+        } else flat[key] = value;
+      }
+      return flat;
+    });
+  }
   if (data.kind === 'status') {
     const sources = data.sources ?? [];
     return (data.rows ?? []).map((row) => ({
@@ -321,6 +421,44 @@ function watermarkQuote(meta) {
 }
 
 function renderReportMd(data) {
+  if (data.kind === 'cost') {
+    const s = data.summary;
+    const rows = (data.rows ?? []).map((row) => ({
+      model: row.model,
+      sources: row.sources.join('|'),
+      requests: row.requests,
+      input_tokens: row.input_tokens,
+      cache_read_tokens: row.cache_read_tokens,
+      output_tokens: row.output_tokens,
+      credits: row.credits,
+      estimated_amount: row.estimated_amount ?? '',
+      currency: row.price?.currency ?? '',
+      price_version: row.price?.version ?? '',
+      confidence: row.price?.confidence ?? '未定价',
+    }));
+    const unpriced = (data.unpriced ?? []).map((row) => ({
+      model: row.model,
+      requests: row.requests,
+      total_tokens: row.total_tokens,
+      sources: row.sources.join('|'),
+    }));
+    const lines = [
+      `# report cost`,
+      '',
+      `> 估算金额合计 ${s.estimatedAmount} ${s.currency ?? ''}（official ${s.officialAmount} / assumed ${s.assumedAmount}）· 真实积分 ${s.realCredits}（不折算金额）`,
+      `> 价格版本 ${s.priceVersions.join(', ') || '—'} · 抓取 ${s.priceFetchedAt ?? '—'} · 币种 ${s.currencies.join('/') || '—'} · 未定价模型 ${s.unpricedModels}`,
+      `> 价格来源 ${s.priceSources.join(' ; ') || '—'}`,
+      `> ${s.note}`,
+      '',
+      '## 按模型',
+      '',
+      mdTable(rows, ['model', 'sources', 'requests', 'input_tokens', 'cache_read_tokens', 'output_tokens', 'credits', 'estimated_amount', 'currency', 'price_version', 'confidence']),
+    ];
+    if (unpriced.length) {
+      lines.push('## 未定价模型', '', mdTable(unpriced, ['model', 'requests', 'total_tokens', 'sources']));
+    }
+    return lines.join('\n');
+  }
   if (data.kind === 'status') {
     const columns = ['status', 'semantics', 'total', 'truncated', ...(data.sources ?? [])];
     const rows = (data.rows ?? []).map((row) => ({
@@ -558,9 +696,10 @@ Commands:
   init                         create or migrate the local database
   ingest [--source id]         run enabled adapters and write events
   query [filters]              aggregate usage events
-  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status); --out <path> exports csv/md with caliber + snapshot watermark
+  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost); --out <path> exports csv/md with caliber + snapshot watermark
   digest                       weekly digest (requests/tokens/credits/top projects); --week YYYY-MM-DD picks the ISO week (default: current); --out <path> writes md
   alerts [list|mute|set]       alert history + thresholds; mute on|off; set <key> <value> (requestTokens/ttftMs/errorRate/errorRateWindow/errorRateMinSample/cooldownMinutes/dailyTokenBudget.<source>)
+  price [list|seed|set]        price table: list effective rows; seed the bundled catalog (pricing/catalog.json); set <model_key> --input N --output N --version V [--cache-read N --cache-write N --reasoning N --currency CNY --confidence official|assumed --source-url URL --aliases a,b --note text]
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
@@ -599,6 +738,9 @@ async function main() {
       break;
     case 'alerts':
       commandAlerts(flags, positional);
+      break;
+    case 'price':
+      commandPrice(flags, positional);
       break;
     case 'status':
       commandStatus(flags);

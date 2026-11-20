@@ -135,6 +135,7 @@
   2. 成本视图：真实积分 vs 估算金额分列
   3. 币种与价格版本可追溯
 - 备注：风险在价格准确性与时效：需标注价格来源与日期，估算金额显式标“估”。
+- 实际落地（2026-11-20 提前完成，0.1.41，verify:m16 八项全绿）：价目表作为可评审数据文件 `pricing/catalog.json` 落库（迁移 v7 加 reasoning_price / confidence / note / aliases_json；`lens init` 空表自动播种，`price list|seed|set` 管理）；`report cost` / `/api/report?kind=cost` 输出逐模型估算金额与真实积分分列，峰谷价按本地时区逐小时拆分，cache_read / reasoning 按子集关系不重复计费，未定价模型显式单列且不参与合计；每行携带币种、价格版本、抓取日期、来源 URL 与 official/assumed 可信度。真实库：全区间估算 ¥36,868（official 14,839 / assumed 22,029）、积分 28,015、已定价 token 覆盖 96.2%。assumed 仅 DeepSeek-V4-Flash 与 MiniMax-M3.1-Flash 两条，均为价目表未单列时借同系列价并在 note 标注，可用 `price set` 覆盖。
 
 ### M21 打包分发与更新通道
 

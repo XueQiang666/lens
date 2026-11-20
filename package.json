@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.40",
+  "version": "0.1.41",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -35,7 +35,8 @@
     "verify:m14": "node scripts/verify-m14.mjs",
     "verify:m19": "node scripts/verify-m19.mjs",
     "verify:m18": "node scripts/verify-m18.mjs",
-    "verify:m20": "node scripts/verify-m20.mjs"
+    "verify:m20": "node scripts/verify-m20.mjs",
+    "verify:m16": "node scripts/verify-m16.mjs"
   },
   "devDependencies": {
     "electron": "^45.3.4"

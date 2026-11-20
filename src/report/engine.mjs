@@ -6,6 +6,7 @@
 import { recentIngestRuns } from '../store/state.mjs';
 import { schemaVersion } from '../db/index.mjs';
 import { summarize, ratio, weekStart, monthKey } from './stats.mjs';
+import { buildCostReport } from './cost.mjs';
 import { parseRange, localDayKey } from '../time.mjs';
 
 function flagString(flags, key) {
@@ -693,6 +694,12 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
         note: '状态语义见各行注释；截断＝stop_reason 为 max_tokens（输出触顶被截），可能发生在 completed 请求内',
       },
     };
+  }
+
+  if (kind === 'cost') {
+    // Cost joins the price table to per-hour token buckets; the module owns the
+    // peak/off-peak split and the price-provenance fields.
+    return buildCostReport(db, { clause, params, range, config, flags });
   }
 
   const groupBy = {

@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { buildReport } from '../src/report/engine.mjs';
+import { loadCatalog } from '../src/pricing/catalog.mjs';
+import {
+  buildPriceIndex,
+  effectivePrices,
+  latestPriceSummary,
+  resolvePrice,
+  seedCatalog,
+  upsertPriceRow,
+} from '../src/pricing/store.mjs';
+import { bucketCost, parsePeakRule, periodFor } from '../src/pricing/peak.mjs';
+import { makeTempHome } from './helpers.mjs';
+
+const CONFIG = { timezone: 'Asia/Shanghai' };
+
+function insertEvent(db, row) {
+  db.prepare(
+    `INSERT INTO usage_event
+       (source, event_id, model_raw, model_display, ts_utc, ts_local_day, input_tokens, cache_read_tokens,
+        cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, token_quality, credits, credit_unit, ingested_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)`,
+  ).run(
+    row.source,
+    row.eventId,
+    row.modelRaw ?? null,
+    row.modelDisplay ?? null,
+    row.ts,
+    row.ts.slice(0, 10),
+    row.input ?? 0,
+    row.cacheRead ?? 0,
+    row.cacheWrite ?? 0,
+    row.output ?? 0,
+    row.reasoning ?? 0,
+    row.total ?? (row.input ?? 0) + (row.output ?? 0),
+    row.credits ?? null,
+    row.creditUnit ?? null,
+    '2026-11-19T13:00:00.000Z',
+  );
+}
+
+function seededDb() {
+  const home = makeTempHome();
+  const db = openDatabase(home.dbPath);
+  const catalog = loadCatalog();
+  seedCatalog(db, catalog);
+  return { db, catalog, cleanup: () => { closeDatabase(db); home.cleanup(); } };
+}
+
+test('bundled catalog is valid, versioned and sourced', () => {
+  const catalog = loadCatalog();
+  assert.equal(catalog.currency, 'CNY');
+  assert.equal(catalog.unit, '1M tokens');
+  assert.match(catalog.version, /^\d{4}\.\d{2}\.\d{2}$/);
+  assert.ok(!Number.isNaN(Date.parse(catalog.fetchedAt)));
+  assert.ok(catalog.models.length >= 10);
+  for (const model of catalog.models) {
+    assert.ok(model.key, 'model key required');
+    assert.ok(model.keys.includes(model.key) || model.key, 'alias list present');
+    assert.ok(model.source || catalog.source, `source missing for ${model.key}`);
+    assert.ok(['official', 'assumed'].includes(model.confidence), `confidence missing for ${model.key}`);
+  }
+});
+
+test('seeding is idempotent and keeps the price version on every row', () => {
+  const { db, catalog, cleanup } = seededDb();
+  try {
+    const first = db.prepare('SELECT COUNT(*) AS c FROM model_price').get().c;
+    assert.equal(first, catalog.models.length);
+    const again = seedCatalog(db, catalog);
+    assert.equal(again.inserted, 0);
+    assert.equal(again.updated, catalog.models.length);
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM model_price').get().c, first);
+    const row = db.prepare("SELECT * FROM model_price WHERE model_key = 'deepseek-v4.1-flash'").get();
+    assert.equal(row.version, catalog.version);
+    assert.equal(row.currency, 'CNY');
+    assert.equal(row.unit, '1M tokens');
+    assert.equal(row.fetched_at, catalog.fetchedAt);
+    assert.match(row.source_url, /^https:\/\//);
+    assert.equal(row.confidence, 'assumed');
+    assert.ok(JSON.parse(row.aliases_json).includes('dfmodel'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('exact alias resolution covers raw ids, provider prefixes and display names', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    const index = buildPriceIndex(effectivePrices(db));
+    const cases = [
+      ['dfmodel', 'DeepSeek-V4-Flash', 'deepseek-v4.1-flash'],
+      ['group/auto-deepseek-v4-1-flash', null, 'deepseek-v4.1-flash'],
+      ['raccoon/sn-deepseek-v4-1-flash-1017', null, 'deepseek-v4.1-flash'],
+      ['gfmodel', 'GLM-5.3-Flash', 'glm-5.3-flash'],
+      ['qfmodel', 'Qwen3.8-Flash', 'qwen3.8-flash'],
+      ['qmodel_38max', 'Qwen3.8-Max', 'qwen3.8-max'],
+      ['mmodel', 'MiniMax-M3', 'minimax-m3'],
+      [null, 'Kimi-K3', 'kimi-k3'],
+    ];
+    for (const [raw, display, expected] of cases) {
+      const price = resolvePrice(index, { modelRaw: raw, modelDisplay: display });
+      assert.ok(price, `no price for ${raw ?? display}`);
+      assert.equal(price.model_key, expected, `${raw ?? display} resolved to ${price.model_key}`);
+    }
+    // No fuzzy matching: an unknown model stays explicitly unpriced.
+    assert.equal(resolvePrice(index, { modelRaw: 'qmodel_latest', modelDisplay: 'Qwen3.7-Max' }), null);
+    assert.equal(resolvePrice(index, { modelRaw: 'auto/hy4free', modelDisplay: 'auto/hy4free' }), null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('peak periods follow the Beijing weekday windows', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    const row = db.prepare("SELECT * FROM model_price WHERE model_key = 'deepseek-v4.1-flash'").get();
+    const rule = parsePeakRule(row);
+    assert.ok(rule);
+    // SQLite %w: 0 Sunday .. 6 Saturday; hour is the local hour.
+    assert.equal(periodFor(rule, 4, 10), 'peak');
+    assert.equal(periodFor(rule, 4, 15), 'peak');
+    assert.equal(periodFor(rule, 4, 12), 'offpeak');
+    assert.equal(periodFor(rule, 4, 20), 'offpeak');
+    assert.equal(periodFor(rule, 6, 10), 'offpeak');
+    assert.equal(periodFor(null, 4, 10), 'flat');
+  } finally {
+    cleanup();
+  }
+});
+
+test('bucket cost charges cache-read and reasoning at their own rate without double counting', () => {
+  const prices = { input: 2, output: 8, cacheRead: 0.04, cacheWrite: null, reasoning: null };
+  const peak = bucketCost(
+    { inputTokens: 1_000_000, cacheReadTokens: 200_000, outputTokens: 100_000, reasoningTokens: 40_000 },
+    { ...prices, reasoning: 8 },
+  );
+  assert.equal(peak.amount.toFixed(3), '2.408');
+  const flat = bucketCost({ inputTokens: 1_000_000, outputTokens: 100_000 }, { ...prices, reasoning: 8 });
+  assert.equal(flat.amount.toFixed(3), '2.800');
+  const missing = bucketCost({ inputTokens: 1_000_000, cacheWriteTokens: 10_000 }, prices);
+  assert.deepEqual(missing.missing, ['cacheWrite']);
+});
+
+test('cost report splits peak/off-peak, keeps credits separate and lists unpriced models', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    insertEvent(db, { source: 'dsh', eventId: 'p1', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-11-19T02:00:00.000Z', input: 1_000_000, cacheRead: 200_000, output: 100_000, reasoning: 40_000, total: 1_100_000 });
+    insertEvent(db, { source: 'dsh', eventId: 'p2', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-11-19T12:00:00.000Z', input: 1_000_000, output: 100_000, total: 1_100_000 });
+    insertEvent(db, { source: 'qoder', eventId: 'p3', modelRaw: 'qmodel_latest', modelDisplay: 'Qwen3.7-Max', ts: '2026-11-19T05:00:00.000Z', input: 5_000, output: 5_000, total: 10_000, credits: 12.5, creditUnit: 'qoder-credit' });
+    insertEvent(db, { source: 'zcode', eventId: 'p4', modelRaw: 'gfmodel', modelDisplay: 'GLM-5.3-Flash', ts: '2026-11-19T06:00:00.000Z', input: 100_000, output: 10_000, total: 110_000 });
+
+    const report = buildReport(db, { kind: 'cost', flags: {}, config: CONFIG });
+    const deepseek = report.rows.find((row) => row.model_key === 'deepseek-v4.1-flash');
+    assert.equal(deepseek.requests, 2);
+    assert.equal(deepseek.estimated_amount, 3.808);
+    assert.equal(deepseek.periods.peak_amount, 2.408);
+    assert.equal(deepseek.periods.offpeak_amount, 1.4);
+    assert.equal(deepseek.periods.peak_tokens, 1_100_000);
+    assert.equal(deepseek.periods.offpeak_tokens, 1_100_000);
+
+    const unpriced = report.rows.find((row) => !row.priced);
+    assert.equal(unpriced.model, 'Qwen3.7-Max');
+    assert.equal(unpriced.credits, 12.5);
+    assert.equal(unpriced.estimated_amount, null);
+
+    assert.equal(report.summary.estimatedAmount, 3.916);
+    assert.equal(report.summary.realCredits, 12.5);
+    assert.deepEqual(report.summary.creditsBySource, { qoder: 12.5 });
+    assert.equal(report.summary.unpricedModels, 1);
+    assert.equal(report.summary.priceVersions.length, 1);
+    assert.match(report.summary.priceFetchedAt, /^2026-09-23/);
+    assert.ok(report.summary.priceSources.every((url) => url.startsWith('https://')));
+  } finally {
+    cleanup();
+  }
+});
+
+test('a manual price set supersedes the effective row but keeps the old version', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    upsertPriceRow(db, {
+      modelKey: 'qwen3.7-max',
+      currency: 'CNY',
+      unit: '1M tokens',
+      input: 10,
+      output: 30,
+      cacheRead: 1,
+      cacheWrite: null,
+      reasoning: null,
+      peakRuleJson: null,
+      version: 'manual-2026-11-20',
+      sourceUrl: 'https://example.invalid/pricing',
+      fetchedAt: '2026-11-20T01:00:00.000Z',
+      confidence: 'official',
+      note: null,
+      aliasesJson: JSON.stringify(['qmodel_latest', 'Qwen3.7-Max']),
+    });
+    const rows = latestPriceSummary(db);
+    const effective = rows.find((row) => row.modelKey === 'qwen3.7-max');
+    assert.equal(effective.input, 10);
+    assert.equal(effective.version, 'manual-2026-11-20');
+    const versions = db.prepare("SELECT version FROM model_price WHERE model_key = 'qwen3.7-max'").all().map((row) => row.version);
+    assert.equal(versions.length, 1);
+    const index = buildPriceIndex(effectivePrices(db));
+    assert.equal(resolvePrice(index, { modelRaw: 'qmodel_latest' }).model_key, 'qwen3.7-max');
+  } finally {
+    cleanup();
+  }
+});

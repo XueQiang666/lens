@@ -38,7 +38,7 @@ test('migrations create the full schema', () => {
 
     for (const table of EXPECTED_TABLES) assert.ok(tables.includes(table), `missing table ${table}`);
     for (const index of EXPECTED_INDEXES) assert.ok(indexes.includes(index), `missing index ${index}`);
-    assert.equal(schemaVersion(db), 6);
+    assert.equal(schemaVersion(db), 7);
 
     const unique = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
@@ -56,8 +56,8 @@ test('migrations are idempotent across reopens', () => {
   closeDatabase(first);
   const second = openDatabase(dbPath);
   try {
-    assert.equal(schemaVersion(second), 6);
-    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 6);
+    assert.equal(schemaVersion(second), 7);
+    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 7);
   } finally {
     closeDatabase(second);
     cleanup();
@@ -70,6 +70,20 @@ test('source_state carries a coverage snapshot column', () => {
   try {
     const columns = db.prepare('PRAGMA table_info(source_state)').all().map((c) => c.name);
     assert.ok(columns.includes('coverage_json'), 'missing column coverage_json');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('model_price carries reasoning price and provenance columns', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const columns = db.prepare('PRAGMA table_info(model_price)').all().map((c) => c.name);
+    for (const col of ['reasoning_price', 'confidence', 'note', 'aliases_json']) {
+      assert.ok(columns.includes(col), `missing column ${col}`);
+    }
   } finally {
     closeDatabase(db);
     cleanup();

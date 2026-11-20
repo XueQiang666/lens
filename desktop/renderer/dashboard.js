@@ -44,6 +44,21 @@ function fmtInt(n) {
   return String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
+function fmtMoney(n, currency = 'CNY') {
+  if (n === null || n === undefined) return '—';
+  const value = Number(n);
+  if (!Number.isFinite(value)) return '—';
+  const symbol = currency === 'CNY' ? '¥' : currency === 'USD' ? '$' : '';
+  const digits = Math.abs(value) >= 100 ? 0 : 2;
+  return `${symbol}${value.toFixed(digits).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
+}
+
+function priceTag(confidence) {
+  if (confidence === 'official') return '<span class="tag rec">官方</span>';
+  if (confidence === 'assumed') return '<span class="tag est">假设</span>';
+  return '';
+}
+
 function fmtMs(n) {
   if (n === null || n === undefined) return '—';
   return n >= 1000 ? `${(n / 1000).toFixed(1)}s` : `${Math.round(n)}ms`;
@@ -701,6 +716,71 @@ async function renderModel() {
     a: (r) => r.input_tokens,
     b: (r) => r.output_tokens,
   });
+}
+
+async function renderCost() {
+  const data = await api(`/api/report?kind=cost&${filterQuery()}&limit=200`);
+  const s = data.summary;
+  const currency = s.currency ?? 'CNY';
+  renderCards($('cost-cards'), [
+    { k: '估算金额', raw: s.estimatedAmount, fmt: (n) => fmtMoney(n, currency), s: `official ${fmtMoney(s.officialAmount, currency)} · assumed ${fmtMoney(s.assumedAmount, currency)}` },
+    { k: '真实积分', raw: s.realCredits, fmt: fmtInt, s: 'Qoder 记录值，不折算金额' },
+    { k: '已定价 token', raw: s.pricedTokenRatio, fmt: pct, s: `${fmtInt(s.pricedRequests)}/${fmtInt(s.totalRequests)} 次请求` },
+    { k: '未定价模型', raw: s.unpricedModels, fmt: fmtInt, s: '不参与金额合计' },
+  ]);
+  // Plain locals first: the static audit only trusts esc()/fmt*/pct() and
+  // local variables inside template interpolations.
+  const currenciesText = s.currencies.length ? s.currencies.join(' / ') : '—';
+  const versionsText = s.priceVersions.length ? s.priceVersions.join(', ') : '无价目';
+  const fetchedText = s.priceFetchedAt ? String(s.priceFetchedAt).slice(0, 10) : '—';
+  const sourcesText = s.priceSources.length ? s.priceSources.join(' ; ') : '—';
+  $('cost-sub').textContent = `${rangeLabel()} · ${versionsText} · 抓取 ${fetchedText}`;
+  $('cost-trace').textContent = `币种 ${currenciesText} · 价格版本 ${versionsText} · 抓取 ${fetchedText} · 来源 ${sourcesText}${s.peakSplit ? ' · 峰谷价已按本地时区拆分' : ''}`;
+
+  table($('cost-table'), [
+    { title: '模型', render: (r) => `${esc(r.model)}${r.priced ? '' : '<span class="tag bad">未定价</span>'}` },
+    { title: '编辑器', render: (r) => esc(r.sources.map(srcLabel).join(' / ')) },
+    { title: '请求', render: (r) => fmtInt(r.requests) },
+    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
+    { title: '缓存读', render: (r) => fmtTokens(r.cache_read_tokens) },
+    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
+    {
+      title: '估算金额',
+      render: (r) => (r.priced
+        ? `${fmtMoney(r.estimated_amount, r.price.currency)} <span class="tag est">估</span>`
+        : '<span class="tag bad">—</span>'),
+    },
+    { title: '真实积分', render: (r) => (r.credits ? fmtInt(r.credits) : '—') },
+    {
+      title: '单价 峰/谷（元/百万）',
+      render: (r) => {
+        if (!r.price) return '—';
+        const peak = r.price.peak?.peak;
+        const offpeak = r.price.peak?.offpeak;
+        return peak
+          ? `${String(peak.input)}/${String(peak.output)} · ${String(offpeak.input)}/${String(offpeak.output)}`
+          : `${String(r.price.input)}/${String(r.price.output)}`;
+      },
+    },
+    {
+      title: '价格可信度',
+      render: (r) => (r.price
+        ? priceTag(r.price.confidence) + (r.price.version ? ' <span class="panel-sub">' + esc(r.price.version) + '</span>' : '')
+        : '—'),
+    },
+  ], data.rows, {
+    onRowClick: (r) => openDrill({ model: r.model }, '模型 ' + r.model + ' · 请求明细'),
+    emptyText: '该筛选条件下没有请求',
+  });
+
+  table($('cost-unpriced'), [
+    { title: '模型', render: (r) => esc(r.model) },
+    { title: '编辑器', render: (r) => esc(r.sources.map(srcLabel).join(' / ')) },
+    { title: '请求', render: (r) => fmtInt(r.requests) },
+    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+  ], data.unpriced, { emptyText: '所有出现的模型都有定价' });
+
+  state.viewSummary = `估算 ${fmtMoney(s.estimatedAmount, currency)} · 真实积分 ${fmtInt(s.realCredits)} · 未定价 ${fmtInt(s.unpricedModels)} 个模型`;
 }
 
 async function renderProject() {
@@ -1458,6 +1538,7 @@ const RENDERERS = {
   rhythm: renderRhythm,
   source: renderSource,
   model: renderModel,
+  cost: renderCost,
   agent: renderAgent,
   project: renderProject,
   session: renderSession,
