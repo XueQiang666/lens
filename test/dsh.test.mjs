@@ -117,6 +117,33 @@ test('normalizeDsh emits lens events with recorded tokens and approx timing', ()
   assert.ok(event.raw_ref.startsWith('x/session.v4.jsonl.zstd:'));
 });
 
+test('dsh takes the model from request/header when no selection is written', () => {
+  const t0 = 1_700_000_000_000;
+  const records = [
+    { type: 'session', version: 4, id: 'session-hdr', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'turn/start', seq: 1, time: t0, data: { turn: 1 } },
+    { type: 'step/start', seq: 2, time: t0 + 1000, data: { turn: 1, step: 1 } },
+    { type: 'request/header', seq: 3, time: t0 + 1010, data: { header: { config: { provider: 'magpie', model: 'auto/deepseek-v4.1-flash' } } } },
+    { type: 'assistant/message', seq: 4, time: t0 + 3000, data: { turn: 1, step: 1, message: { role: 'assistant', content: [] }, usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110, cacheReadTokens: 0 } } },
+    { type: 'step/end', seq: 5, time: t0 + 3100, data: { turn: 1, step: 1 } },
+  ];
+
+  const parsed = parseDshSession(records);
+  assert.equal(parsed.requests.length, 1);
+  assert.equal(parsed.requests[0].model, 'auto/deepseek-v4.1-flash', 'header supplies the dispatched model');
+  assert.equal(parsed.requests[0].provider, 'magpie');
+  assert.equal(parsed.requests[0].durationMs, 2000);
+
+  // A later header wins over an earlier selection: the dispatched model is the
+  // one the usage belongs to.
+  const mixed = [
+    ...records.slice(0, 2),
+    { type: 'model/selection', seq: 30, time: t0 + 900, data: { model: 'group/auto-x', provider: 'magpie' } },
+    ...records.slice(2),
+  ];
+  assert.equal(parseDshSession(mixed).requests[0].model, 'auto/deepseek-v4.1-flash');
+});
+
 test('parseDshSession reports steps without usage instead of dropping them', () => {
   const records = [
     ...sampleSession(),
@@ -183,6 +210,81 @@ test('dsh adapter discovers .zstd sessions and decodes them incrementally', asyn
   }
 });
 
+test('dsh carries model selection and step start across a frame boundary', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
+    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-abc');
+    mkdirSync(fileDir, { recursive: true });
+    const file = join(fileDir, 'session.v4.jsonl.zstd');
+    const records = sampleSession();
+
+    // Frame 1 ends right after model/selection: the step is still open.
+    writeFileSync(file, zstdFrames([jsonl(records.slice(0, 4))]));
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const first = await dshAdapter.readIncremental({}, config, await dshAdapter.discover(config));
+    assert.equal(first.events.length, 0);
+
+    const saved = first.cursor.files[relPath].parseState;
+    assert.equal(saved.model, 'auto/hy4free', 'model selection is kept for later frames');
+    assert.equal(saved.steps['1:1'].startedAt, 1_700_000_001_000, 'the open step keeps its start time');
+
+    // Frame 2 only holds replies; model and start time must come from the cursor.
+    writeFileSync(file, zstdFrames([jsonl(records.slice(4))]), { flag: 'a' });
+    // Round-trip through JSON: this is what SQLite persistence does to the cursor.
+    const cursor = JSON.parse(JSON.stringify(first.cursor));
+    const second = await dshAdapter.readIncremental(cursor, config, await dshAdapter.discover(config));
+
+    assert.equal(second.events.length, 2);
+    const [one, two] = second.events.map((e) => dshAdapter.normalize(e, config));
+    assert.equal(one.model_raw, 'auto/hy4free', 'model survives the frame boundary');
+    assert.equal(one.ttft_ms, 4000, 'step/start from the previous frame still anchors ttft');
+    assert.equal(one.duration_ms, 4000);
+    assert.equal(two.model_raw, 'auto/hy4free');
+    assert.equal(two.duration_ms, 3000);
+
+    assert.deepEqual(second.cursor.files[relPath].parseState.steps, {}, 'closed steps are dropped from the cursor');
+  } finally {
+    cleanup();
+  }
+});
+
+test('dsh continues step ordinals across frames instead of colliding', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
+    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-abc');
+    mkdirSync(fileDir, { recursive: true });
+    const file = join(fileDir, 'session.v4.jsonl.zstd');
+    const records = sampleSession();
+
+    // Frame 1 emits the first usage of step 1:1 and leaves the step open.
+    writeFileSync(file, zstdFrames([jsonl(records.slice(0, 5))]));
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const first = await dshAdapter.readIncremental({}, config, await dshAdapter.discover(config));
+    assert.equal(first.events.length, 1);
+    assert.equal(first.events[0].request.ordinal, 1);
+    assert.equal(first.cursor.files[relPath].parseState.steps['1:1'].emitted, 1);
+
+    // Frame 2 carries a second usage-bearing message of the same step.
+    const extra = { ...records[4], seq: 50, time: 1_700_000_006_000 };
+    const tail = [extra, { ...records[5], time: 1_700_000_006_100 }];
+    writeFileSync(file, zstdFrames([jsonl(tail)]), { flag: 'a' });
+
+    const second = await dshAdapter.readIncremental(JSON.parse(JSON.stringify(first.cursor)), config, await dshAdapter.discover(config));
+    assert.equal(second.events.length, 1);
+    assert.equal(second.events[0].request.ordinal, 2, 'the ordinal continues instead of restarting at 1');
+    const event = dshAdapter.normalize(second.events[0], config);
+    assert.ok(event.event_id.endsWith(':1:1:2'), 'the new event id cannot collide with the stored one');
+    assert.equal(event.duration_ms, 1000, 'timing continues from the previous message');
+    assert.equal(event.ttft_ms, null, 'ttft belongs to the first request of a step only');
+  } finally {
+    cleanup();
+  }
+});
+
 test('dsh cold start and stale cursors rebuild with a scoped purge list', async () => {
   const { dir, cleanup } = makeTempHome();
   try {
@@ -197,7 +299,7 @@ test('dsh cold start and stale cursors rebuild with a scoped purge list', async 
 
     const first = await dshAdapter.readIncremental({}, config, discovery);
     assert.equal(first.rebuild, true, 'cold start under a new parser version rebuilds');
-    assert.equal(first.cursor.parserVersion, 2);
+    assert.equal(first.cursor.parserVersion, 4);
     assert.equal(first.events.length, 2);
     assert.deepEqual(first.scannedFiles, [relPath], 'purge is scoped to the files just read');
 
@@ -211,7 +313,7 @@ test('dsh cold start and stale cursors rebuild with a scoped purge list', async 
     assert.equal(third.rebuild, true);
     assert.equal(third.events.length, 2, 'every request is decoded again');
     assert.deepEqual(third.scannedFiles, [relPath]);
-    assert.equal(third.cursor.parserVersion, 2);
+    assert.equal(third.cursor.parserVersion, 4);
   } finally {
     cleanup();
   }

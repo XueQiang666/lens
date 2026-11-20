@@ -29,7 +29,12 @@ const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 // a one-time full rebuild so history is re-emitted under the new caliber.
 // v1 cursors carried only `files`; v2 adds the version and the rebuild contract
 // (scannedFiles) that lets the store purge exactly what was re-read.
-const PARSER_VERSION = 2;
+// v3 stores the parse state per file (model selection + unfinished steps): the
+// incremental read may cut between `step/start` and its usage, which used to
+// erase the model and timing of every frame-crossing request.
+// v4 also reads `request/header.config` as the model source: sessions that never
+// wrote a `model/selection` used to land every request under a null model.
+const PARSER_VERSION = 4;
 
 function toInt(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -79,26 +84,71 @@ export function decodeFrames(buffer, { onBadFrame = null, starts = null } = {}) 
 }
 
 // Walk a decoded session and collect per-step facts. Pure: no file IO.
-export function parseDshSession(input) {
+const PARSE_STATE_VERSION = 1;
+
+function emptyParseState() {
+  return { version: PARSE_STATE_VERSION, model: null, provider: null, modelByTurn: {}, steps: {} };
+}
+
+// The cursor round-trips through SQLite, so the resume state must be plain
+// JSON: primitives, one object per turn, one entry per unfinished step.
+function restoreParseState(value) {
+  if (!value || typeof value !== 'object') return emptyParseState();
+  const steps = {};
+  for (const [key, step] of Object.entries(value.steps ?? {})) {
+    if (!step || typeof step !== 'object') continue;
+    steps[key] = {
+      turn: toInt(step.turn),
+      step: toInt(step.step),
+      startedAt: toInt(step.startedAt),
+      lastEnd: toInt(step.lastEnd),
+      emitted: toInt(step.emitted) ?? 0,
+    };
+  }
+  return {
+    version: PARSE_STATE_VERSION,
+    model: value.model ?? null,
+    provider: value.provider ?? null,
+    modelByTurn: value.modelByTurn && typeof value.modelByTurn === 'object' ? { ...value.modelByTurn } : {},
+    steps,
+  };
+}
+
+// `prevState` is the resume point of an incremental read. A zstd frame is the
+// only safe cut, so `model/selection` and a step's `step/start` routinely land
+// in an earlier frame than the usage that needs them; without this carry-over
+// every increment started from an empty model and produced null ttft/duration.
+export function parseDshSession(input, prevState = null) {
   const records = typeof input === 'string' ? input.split('\n').filter((line) => line.trim() !== '') : (input ?? []);
+  const resume = restoreParseState(prevState);
 
   let session = null;
-  const stepOrder = [];
-  const stepState = new Map();
-  const modelByTurn = new Map();
-  let currentModel = null;
-  let currentProvider = null;
   let badLines = 0;
+  const touched = new Map();
+  const order = [];
 
-  const stateOf = (turn, step) => {
+  const touch = (turn, step) => {
     const key = `${turn}:${step}`;
-    let state = stepState.get(key);
-    if (!state) {
-      state = { key, turn, step, startedAt: null, endedAt: null, usages: [] };
-      stepState.set(key, state);
-      stepOrder.push(key);
+    let stepState = touched.get(key);
+    if (!stepState) {
+      const saved = resume.steps[key];
+      stepState = {
+        key,
+        turn,
+        step,
+        startedAt: saved?.startedAt ?? null,
+        lastEnd: saved?.lastEnd ?? null,
+        // Ordinals continue from the previous frame, so an event id never
+        // restarts at 1 and collides with an already stored request.
+        emitted: saved?.emitted ?? 0,
+        endedAt: null,
+        closed: false,
+        usages: [],
+      };
+      touched.set(key, stepState);
+      order.push(stepState);
     }
-    return state;
+    return stepState;
   };
 
   for (const raw of records) {
@@ -125,25 +175,35 @@ export function parseDshSession(input) {
       continue;
     }
     if (record.type === 'model/selection') {
-      currentModel = data.model ?? currentModel;
-      currentProvider = data.provider ?? currentProvider;
-      if (Number.isFinite(data.turn)) modelByTurn.set(data.turn, { model: currentModel, provider: currentProvider });
+      resume.model = data.model ?? resume.model;
+      resume.provider = data.provider ?? resume.provider;
+      if (Number.isFinite(data.turn)) resume.modelByTurn[data.turn] = { model: resume.model, provider: resume.provider };
+      continue;
+    }
+    if (record.type === 'request/header') {
+      // Many sessions never write model/selection (it appears on a user switch);
+      // the header carries the model actually dispatched, so it wins when both
+      // exist. Without this every request of such a session had a null model.
+      const config = data.header?.config;
+      if (config?.model) resume.model = config.model;
+      if (config?.provider) resume.provider = config.provider;
+      if (Number.isFinite(data.turn)) resume.modelByTurn[data.turn] = { model: resume.model, provider: resume.provider };
       continue;
     }
 
     if (!Number.isFinite(data.turn) || !Number.isFinite(data.step)) continue;
-    const state = stateOf(data.turn, data.step);
-    const turnModel = modelByTurn.get(data.turn) ?? { model: currentModel, provider: currentProvider };
+    const stepState = touch(data.turn, data.step);
+    const turnModel = resume.modelByTurn[data.turn] ?? { model: resume.model, provider: resume.provider };
 
     if (record.type === 'step/start') {
-      if (time !== null) state.startedAt = time;
+      if (time !== null) stepState.startedAt = time;
       continue;
     }
     if (record.type === 'assistant/message') {
-      if (time !== null) state.endedAt = time;
+      if (time !== null) stepState.endedAt = time;
       const usage = data.usage;
       if (usage && toInt(usage.inputTokens) !== null && toInt(usage.outputTokens) !== null) {
-        state.usages.push({
+        stepState.usages.push({
           raw: {
             inputTokens: toInt(usage.inputTokens),
             outputTokens: toInt(usage.outputTokens),
@@ -159,28 +219,48 @@ export function parseDshSession(input) {
       continue;
     }
     if (record.type === 'step/end') {
-      if (state.endedAt === null && time !== null) state.endedAt = time;
+      stepState.closed = true;
+      if (stepState.endedAt === null && time !== null) stepState.endedAt = time;
     }
   }
 
   const requests = [];
   const skippedNoUsage = [];
-  for (const key of stepOrder) {
-    const state = stepState.get(key);
-    if (state.usages.length === 0) {
+  // Steps seen in an earlier frame stay in the cursor until they close, so a
+  // step's start time and emitted count survive an arbitrary number of frames.
+  const nextSteps = { ...resume.steps };
+  let withUsage = 0;
+
+  for (const stepState of order) {
+    if (stepState.usages.length === 0) {
       // A step that started but never produced usage is an interrupted step.
-      if (state.startedAt !== null) skippedNoUsage.push(key);
+      // One that already emitted requests is merely waiting for its step/end.
+      if (stepState.startedAt !== null && stepState.emitted === 0) skippedNoUsage.push(stepState.key);
+      if (stepState.closed) {
+        delete nextSteps[stepState.key];
+      } else {
+        // Still open: keep the start time so the next frame can time its reply.
+        nextSteps[stepState.key] = {
+          turn: stepState.turn,
+          step: stepState.step,
+          startedAt: stepState.startedAt,
+          lastEnd: stepState.lastEnd,
+          emitted: stepState.emitted,
+        };
+      }
       continue;
     }
-    let previousEnd = state.startedAt;
-    let ordinal = 0;
-    for (const entry of state.usages) {
+
+    withUsage += 1;
+    let previousEnd = stepState.lastEnd ?? stepState.startedAt;
+    let ordinal = stepState.emitted;
+    for (const entry of stepState.usages) {
       ordinal += 1;
-      const startFor = entry === state.usages[0] ? state.startedAt : previousEnd;
+      const startFor = previousEnd;
       const durationMs = entry.endedAt !== null && startFor !== null && entry.endedAt >= startFor ? entry.endedAt - startFor : null;
       requests.push({
-        turn: state.turn,
-        step: state.step,
+        turn: stepState.turn,
+        step: stepState.step,
         ordinal,
         model: entry.model,
         provider: entry.provider,
@@ -194,10 +274,23 @@ export function parseDshSession(input) {
         startedAt: startFor,
         endedAt: entry.endedAt,
         durationMs,
-        // First-token latency is only meaningful for the first request of a step.
-        ttftMs: entry === state.usages[0] ? durationMs : null,
+        // First-token latency is only meaningful for the first request of a step,
+        // and the ordinal continues across frames, so this stays global.
+        ttftMs: ordinal === 1 ? durationMs : null,
       });
       if (entry.endedAt !== null) previousEnd = entry.endedAt;
+    }
+
+    if (stepState.closed) {
+      delete nextSteps[stepState.key];
+    } else {
+      nextSteps[stepState.key] = {
+        turn: stepState.turn,
+        step: stepState.step,
+        startedAt: stepState.startedAt,
+        lastEnd: previousEnd,
+        emitted: ordinal,
+      };
     }
   }
 
@@ -205,11 +298,18 @@ export function parseDshSession(input) {
     session,
     requests,
     steps: {
-      total: stepOrder.length,
-      withUsage: stepOrder.length - skippedNoUsage.length,
+      total: order.length,
+      withUsage,
       skippedNoUsage,
     },
     badLines,
+    state: {
+      version: PARSE_STATE_VERSION,
+      model: resume.model,
+      provider: resume.provider,
+      modelByTurn: resume.modelByTurn,
+      steps: nextSteps,
+    },
   };
 }
 
@@ -377,7 +477,10 @@ export const dshAdapter = defineAdapter({
         continue;
       }
 
-      const parsed = parseDshSession(text);
+      // A whole-file decode starts from scratch; an incremental one resumes the
+      // model selection and unfinished steps stored by the previous read.
+      const resumeFrom = rotated || staleParser || !prev ? null : (prev.parseState ?? null);
+      const parsed = parseDshSession(text, resumeFrom);
       badLines += parsed.badLines;
       stepsTotal += parsed.steps.total;
       stepsWithUsage += parsed.steps.withUsage;
@@ -402,14 +505,16 @@ export const dshAdapter = defineAdapter({
           frames,
           sessionId: identity.id ?? null,
           cwd: identity.cwd ?? null,
+          parseState: parsed.state,
         };
       } else {
         nextFiles[file.relPath] = {
           size: file.size,
           mtimeMs: file.mtimeMs,
           frames,
-          sessionId: prev?.sessionId ?? null,
-          cwd: prev?.cwd ?? null,
+          sessionId: parsed.session?.id ?? prev?.sessionId ?? null,
+          cwd: parsed.session?.cwd ?? prev?.cwd ?? null,
+          parseState: parsed.state,
         };
       }
     }
