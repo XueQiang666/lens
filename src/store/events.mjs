@@ -148,6 +148,9 @@ export function insertEvents(db, events, { timezone = 'Asia/Shanghai', transacti
       const result = statement.run(...EVENT_COLUMNS.map((column) => normalized.row[column]));
       if (result.changes > 0) {
         inserted += 1;
+        // The rowid lets the realtime snapshot mirror the last-request pointer
+        // without re-querying (ties on ts_utc are broken by id, same as SQL).
+        normalized.row.id = Number(result.lastInsertRowid);
         insertedEvents.push(normalized.row);
       } else {
         duplicates += 1;

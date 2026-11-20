@@ -17,6 +17,8 @@ import { upsertCalibration } from './store/calibration.mjs';
 import { RingBuffer } from './realtime/ring-buffer.mjs';
 import { createCollector } from './realtime/collector.mjs';
 import { createRealtimeServer } from './realtime/server.mjs';
+import { createDataVersion, createResultCache } from './realtime/cache.mjs';
+import { createSnapshotState } from './realtime/snapshot-state.mjs';
 import { buildQuery, buildReport, buildDigest, buildExportMeta } from './report/engine.mjs';
 import { ALERT_DEFAULTS, alertThresholds } from './alerts/rules.mjs';
 import { listAlerts } from './store/alerts.mjs';
@@ -684,26 +686,56 @@ async function commandServe(flags) {
   const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
   const port = Number(flagString(flags, 'port') ?? config.realtime?.port ?? 8787);
   const ring = new RingBuffer(Number(flagString(flags, 'buffer') ?? 500));
+  // One connection serves collector and HTTP so the collector's own commits do
+  // not look like external writes; PRAGMA data_version then only moves for
+  // another process (CLI ingest, price set), which forces a snapshot reload.
+  const db = openDatabase(dbPath);
+  const snapshotState = createSnapshotState({ db, timezone: config.timezone });
+  const dataVersion = createDataVersion({ db });
+  const cache = createResultCache();
   // The collector's broadcast closure resolves `server` lazily; ticks only run
   // after collector.start(), which happens after the server is assigned.
   let server;
   const collector = createCollector({
     config,
     dbPath,
+    db,
     ring,
     onEvents: (item) => server.broadcast(item),
     onAlert: (item) => server.broadcastAlert(item),
+    onCommit: ({ events, reset }) => {
+      if (reset) snapshotState.reload();
+      else for (const event of events) snapshotState.apply(event);
+      dataVersion.bump();
+    },
     only: flagString(flags, 'source'),
     activeIntervalMs: Number(flagString(flags, 'interval') ?? 1000),
     idleIntervalMs: Number(flagString(flags, 'idle-interval') ?? 5000),
   });
-  server = createRealtimeServer({ dbPath, config, ring, port, collector, configPath: flagString(flags, 'config') });
+  server = createRealtimeServer({
+    dbPath,
+    db,
+    config,
+    ring,
+    port,
+    collector,
+    configPath: flagString(flags, 'config'),
+    snapshotState,
+    dataVersion,
+    cache,
+  });
   const actualPort = await server.listen();
   collector.start();
   output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/api/report', '/api/query', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
-  const shutdown = () => {
+  const shutdown = async () => {
     collector.stop();
-    server.close().then(() => process.exit(0));
+    // Let an in-flight tick finish before the shared connection closes.
+    const deadline = Date.now() + 3000;
+    while (collector.status.ticking && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await server.close();
+    process.exit(0);
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

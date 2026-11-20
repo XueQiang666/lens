@@ -1720,7 +1720,7 @@ function renderFloatPanel(settings) {
   document.querySelectorAll('[data-floatmode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.floatmode === mode);
   });
-  const ms = [3000, 5000, 10000].includes(Number(settings.floatRefreshMs)) ? String(settings.floatRefreshMs) : '3000';
+  const ms = [1000, 3000, 5000, 10000].includes(Number(settings.floatRefreshMs)) ? String(settings.floatRefreshMs) : '3000';
   $('float-refresh').value = ms;
   $('float-glass').checked = settings.floatGlass === true;
   const opacity = Math.min(100, Math.max(40, Math.round(Number(settings.floatOpacity) || 100)));

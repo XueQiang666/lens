@@ -444,7 +444,7 @@ ipcMain.handle('set-click-through', (_event, value) => applyClickThrough(value))
 // float only ever applies a closed set, and broadcast so an open float reacts
 // without a relaunch. The dashboard's settings view is the only writer.
 const FLOAT_MODES = new Set(['detailed', 'compact', 'dock']);
-const FLOAT_REFRESH_CHOICES = new Set([3000, 5000, 10000]);
+const FLOAT_REFRESH_CHOICES = new Set([1000, 3000, 5000, 10000]);
 ipcMain.handle('set-float-settings', (event, patch) => {
   if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
   if (!patch || typeof patch !== 'object') return { ok: false, error: 'invalid payload' };

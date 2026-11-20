@@ -12,17 +12,43 @@ import { saveSourceEnabled, saveAlertsConfig } from '../config.mjs';
 import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
 import { ALERT_DEFAULTS, alertThresholds } from '../alerts/rules.mjs';
 import { listAlerts } from '../store/alerts.mjs';
-import { buildSnapshot } from './aggregate.mjs';
-import { buildCollectors } from './collectors.mjs';
+import { buildCollectors, buildSourceStats } from './collectors.mjs';
+import { canonicalQueryKey, createDataVersion, createResultCache } from './cache.mjs';
+import { createSnapshotState } from './snapshot-state.mjs';
 
 function sseFrame(item) {
   return `id: ${item.seq}\nevent: usage\ndata: ${JSON.stringify(item.event)}\n\n`;
 }
 
-export function createRealtimeServer({ dbPath, config, ring, port = 8787, replayLimit = 50, collector = null, configPath = null }) {
-  const db = openDatabase(dbPath);
+export function createRealtimeServer({
+  dbPath,
+  db: dbOverride = null,
+  config,
+  ring,
+  port = 8787,
+  replayLimit = 50,
+  collector = null,
+  configPath = null,
+  snapshotState = null,
+  dataVersion = null,
+  cache = null,
+}) {
+  const db = dbOverride ?? openDatabase(dbPath);
+  const ownsDb = !dbOverride;
+  const live = snapshotState ?? createSnapshotState({ db, timezone: config.timezone });
+  const version = dataVersion ?? createDataVersion({ db });
+  const results = cache ?? createResultCache();
+  const sourceStats = { version: -1, value: null };
   const clients = new Set();
   let heartbeat = null;
+
+  // Other-process writes (CLI ingest, price set) show up in PRAGMA
+  // data_version; reload the in-memory snapshot when that happens.
+  function currentVersion() {
+    const probe = version.probe();
+    if (probe.changed) live.reload();
+    return probe.version;
+  }
 
   function broadcast(item) {
     const frame = sseFrame(item);
@@ -70,16 +96,36 @@ export function createRealtimeServer({ dbPath, config, ring, port = 8787, replay
     return flags;
   }
 
+  // Read-only report endpoints are cached per data version: an idle 1s refresh
+  // re-serialises the previous answer instead of re-running the aggregates.
+  function cachedJson(url, res, compute) {
+    const key = canonicalQueryKey(url.pathname, url.searchParams);
+    const current = currentVersion();
+    const hit = results.get(key, current);
+    if (hit.hit) return sendJson(res, hit.value);
+    const value = compute();
+    results.set(key, current, value);
+    return sendJson(res, value);
+  }
+
   function handleApi(url, res) {
     const flags = apiFlags(url);
     try {
-      if (url.pathname === '/api/collectors') return sendJson(res, buildCollectors(db, { config, collector }));
+      if (url.pathname === '/api/collectors') {
+        // Cursors and ingest runs stay live; the usage aggregate is cached.
+        const current = currentVersion();
+        if (sourceStats.version !== current) {
+          sourceStats.version = current;
+          sourceStats.value = buildSourceStats(db);
+        }
+        return sendJson(res, buildCollectors(db, { config, collector, stats: sourceStats.value }));
+      }
       if (url.pathname === '/api/report') {
         const kind = typeof flags.kind === 'string' ? flags.kind : 'source';
-        return sendJson(res, buildReport(db, { kind, flags, config }));
+        return cachedJson(url, res, () => buildReport(db, { kind, flags, config }));
       }
-      if (url.pathname === '/api/query') return sendJson(res, buildQuery(db, { flags, config }));
-      if (url.pathname === '/api/dimensions') return sendJson(res, listDimensions(db));
+      if (url.pathname === '/api/query') return cachedJson(url, res, () => buildQuery(db, { flags, config }));
+      if (url.pathname === '/api/dimensions') return cachedJson(url, res, () => listDimensions(db));
       if (url.pathname === '/api/alerts') {
         return sendJson(res, {
           muted: config.alerts?.muted === true,
@@ -156,8 +202,19 @@ export function createRealtimeServer({ dbPath, config, ring, port = 8787, replay
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname === '/events') return handleEvents(req, res);
-    if (url.pathname === '/snapshot') return sendJson(res, buildSnapshot(db, { timezone: config.timezone, ring }));
-    if (url.pathname === '/health') return sendJson(res, { ok: true, lastSeq: ring.lastSeq, clients: clients.size });
+    if (url.pathname === '/snapshot') {
+      currentVersion();
+      return sendJson(res, live.snapshot(ring));
+    }
+    if (url.pathname === '/health') {
+      return sendJson(res, {
+        ok: true,
+        lastSeq: ring.lastSeq,
+        clients: clients.size,
+        dataVersion: version.version,
+        cache: results.stats,
+      });
+    }
     if (url.pathname.startsWith('/api/')) {
       if (req.method === 'POST' && url.pathname === '/api/collectors') return handleCollectorToggle(req, res);
       if (req.method === 'POST' && url.pathname === '/api/alerts/mute') return handleAlertMute(req, res);
@@ -188,7 +245,7 @@ export function createRealtimeServer({ dbPath, config, ring, port = 8787, replay
         for (const res of clients) res.end();
         clients.clear();
         server.close(() => {
-          closeDatabase(db);
+          if (ownsDb) closeDatabase(db);
           resolve();
         });
       });

@@ -56,13 +56,16 @@ test('float display mode and refresh cadence persist behind closed value sets', 
   // the dashboard only offers the same choices.
   const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
   assert.match(main, /FLOAT_MODES = new Set\(\['detailed', 'compact', 'dock'\]\)/);
-  assert.match(main, /FLOAT_REFRESH_CHOICES = new Set\(\[3000, 5000, 10000\]\)/);
+  assert.match(main, /FLOAT_REFRESH_CHOICES = new Set\(\[1000, 3000, 5000, 10000\]\)/);
   assert.match(main, /'set-float-settings'/);
   assert.match(main, /float-settings-changed/);
   const preload = readFileSync(join(desktopDir, 'preload.cjs'), 'utf8');
   assert.match(preload, /setFloatSettings/);
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   for (const id of ['float-mode', 'float-refresh', 'float-glass', 'float-opacity']) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  // 1s is offered in both refresh controls; the defaults stay 3s / 5s.
+  assert.equal((html.match(/<option value="1000">1 秒<\/option>/g) ?? []).length, 2);
+  assert.match(html, /<option value="5000" selected>5 秒<\/option>/);
   assert.match(html, /data-floatmode="compact"/);
   assert.match(html, /data-floatmode="dock"/);
   assert.match(main, /function enterDock\(\)/);

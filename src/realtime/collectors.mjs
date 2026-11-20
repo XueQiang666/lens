@@ -41,9 +41,10 @@ function mapRun(run) {
   };
 }
 
-export function buildCollectors(db, { config, collector = null }) {
-  const states = new Map(db.prepare('SELECT * FROM source_state').all().map((row) => [row.source, row]));
-  const stats = new Map(
+// Full-table aggregate; the server caches it per data version so the resident
+// collectors view does not re-scan usage_event on every refresh.
+export function buildSourceStats(db) {
+  return new Map(
     db
       .prepare(
         `SELECT source, COUNT(*) AS requests, COALESCE(SUM(total_tokens), 0) AS total_tokens,
@@ -54,6 +55,11 @@ export function buildCollectors(db, { config, collector = null }) {
       .all()
       .map((row) => [row.source, row]),
   );
+}
+
+export function buildCollectors(db, { config, collector = null, stats = null }) {
+  const states = new Map(db.prepare('SELECT * FROM source_state').all().map((row) => [row.source, row]));
+  const sourceStats = stats ?? buildSourceStats(db);
 
   const collectors = listAdapters().map((id) => {
     const adapter = getAdapter(id);
@@ -61,7 +67,7 @@ export function buildCollectors(db, { config, collector = null }) {
     const enabled = cfg.enabled === true;
     const state = states.get(id) ?? null;
     const runs = recentIngestRuns(db, { limit: 5, source: id }).map(mapRun);
-    const stat = stats.get(id) ?? null;
+    const stat = sourceStats.get(id) ?? null;
     const pathKey = PATH_KEYS.find((key) => typeof cfg[key] === 'string' && cfg[key] !== '') ?? null;
     return {
       id,

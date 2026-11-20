@@ -1,6 +1,6 @@
 # 第二阶段排期：从方向评估到日历（M12 起）
 
-> 状态：基线排期（2026-11-20 用户按 05 简报建议拍板：M26 纳入基线，Codex / README.en / Trae / 多机维持不纳入）。由 docs/04-phase2-schedule.html 排期控制台生成（生成时刻 2026-11-20）；承接 docs/03-direction-assessment.html 的 2026-11-20 只读快照。调整参数后重新导出即可覆盖本基线。
+> 状态：基线排期（2026-11-20 用户按 05 简报建议拍板：M26 纳入基线，Codex / README.en / Trae / 多机维持不纳入）。初版由 docs/04-phase2-schedule.html 排期控制台生成（2026-11-20）；承接 docs/03-direction-assessment.html 的 2026-11-20 只读快照。2026-11-20 用户拍板：不同步 html，本 md 为手工维护的权威版本，html 的“导出 Markdown”视为旧快照、不再作为导出源。2026-11-20 增补 M29（1s 实时刷新与查询缓存，用户当日讨论方案落卡）；M12–M28 窗口为历史记录保持不动，M29 按当前两轨空闲重新起算。
 
 ## 一、基线参数
 
@@ -33,6 +33,7 @@
 | M17 | 项目 × 来源矩阵与成本归属 | 成本与价值 | 1 | 1.15 | 2026-12-21 | 2026-12-23 | 3 | 1 | M16 | — |
 | M27 | CodeBuddy 适配器 | 数据可信 | 1 | 1.15 | 2026-11-20 | 2026-11-20 | 1 | 2 | 无 | — |
 | M28 | MiniMax Code 适配器 | 数据可信 | 1 | 1.15 | 2026-11-20 | 2026-11-20 | 1 | 2 | 无 | — |
+| M29 | 1s 实时刷新与查询缓存 | 工程硬化 | 1.5 | 1.73 | 2026-11-23 | 2026-11-26 | 4 | 1 | 无 | — |
 
 ## 三、逐里程碑范围与验收
 
@@ -186,6 +187,19 @@
   3. 不解析正文凑项目名、不把 `cost: 0` 当免费；临时副本覆盖增量/半行/轮转/隐私
 - 备注：只有完成时间戳，`timing_quality` 记 unknown；`session_id` 由目录名 base64url 解码，失败回退 `manifest.json`。
 - 实际落地：新增 `src/adapters/minimax.mjs`（`source=minimax`），按文件 offset tail，只消费完整行；停止原因沿用共享词表并新增 `toolUse → tool_use` 别名，`aborted` 单列状态。真实入库 2,953 行、0 坏行，历史 16 天逐日对账 0 差异，抽样 400 条逐字段一致；verify:m28 十项（发现与入库、逐日对账、抽样对账、口径、模型/项目、只读 mtime、临时增量、半行重试、正文不落库、轮转）全绿。
+
+### M29 1s 实时刷新与查询缓存
+
+- 泳道：工程硬化；窗口 2026-11-23 → 2026-11-26（4 工作日，第 1 轨，计划外新增；按当前两轨空闲从 2026-11-23 起算）。
+- 快照证据：悬浮框每 3/5/10s 拉一次 `/snapshot`，每次现跑 5 条 SQL（今日按源 GROUP BY、5 分钟活跃会话、lastRequest 等，`src/realtime/aggregate.mjs`）；主界面 `idleSkip` 已用 `/health` 的 `lastSeq` 跳过重复查询，但跳过分支仍每 tick 跑 `loadDimensions()` 的 4 个全表 GROUP BY（`src/report/engine.mjs`）；`/api/report` 与 `/api/query` 每次请求全量重算，无结果缓存。刷新缩到 1s 后，主界面（现默认 5s 节奏）的查询次数放大 5 倍、悬浮框（现可选 3/5/10s）最多 10 倍。
+- 范围与理由：把刷新频次与查库解耦——1s 只刷渲染，数据由 SSE 增量与数据版本驱动。三步递进：① 全局 `dataVersion` + 版本化结果缓存（`/snapshot`、`/api/report`、`/api/query`、`/api/dimensions` 按“规范化参数 → 版本 + 结果”缓存，空闲刷新零 SQL，有新数据时多客户端共享一次重算）；② `/snapshot` 全内存化（今日汇总插入时增量累加、活跃会话 5 分钟滑动窗口、lastRequest 内存指针）；③ 可选物化桶（小时/日 × source × model 插入时 UPSERT，首屏与日报类查询从全表扫变窗口扫）。不用 TTL 缓存：版本由写路径事件驱动，避免“缓存期内看不到新数”的错觉。
+- 验收标准：
+  1. `dataVersion` 覆盖全部写路径（插入、rebuild purge、轮转删除、`price set`）；缓存命中不产生 SQL，以语句计数证明
+  2. `/snapshot` 改为内存增量后，悬浮框 1s 刷新零查询，且各字段与同刻 SQL 复算逐字段一致
+  3. CLI 旁路 ingest 与外部连接写入可被轻探发现（`PRAGMA data_version`），rebuild / 轮转 / 价目变更后报表即时反映、缓存不吐旧数
+  4. 空闲 CPU <1% 承诺不回退（沿用 verify:m15 口径）；主界面 1s 自动刷新下不出现逐 tick 全表扫描
+- 备注：缓存键须含规范化查询参数与价目版本；成本 / 矩阵这类参数可变的报表只吃版本缓存、不物化；物化桶作为可选第三步，前两步验收通过后再拍板。1s 重绘须走 CSS 动画或局部 DOM 更新，禁止整页重建，避免撞 M15 的帧率与 CPU 承诺。
+- 实际落地（2026-11-20 完成，0.1.47）：新增 `src/realtime/cache.mjs`（全局 dataVersion + 版本化结果缓存 + PRAGMA data_version 外部写探测）与 `src/realtime/snapshot-state.mjs`（今日按源合计、5 分钟窗口、最近请求指针的内存快照）；`lens serve` 只开一个 SQLite 连接供采集器与 HTTP 层共用，采集器提交即 bump 版本，重建 / 轮转 / 外部写入触发快照重载。`/snapshot` 轮询零查询，`/api/report`、`/api/query`、`/api/dimensions` 按版本缓存命中零 SQL，`/api/collectors` 的 usage 全表聚合也按版本复用（游标与 ingest_run 仍现读）。悬浮框与主界面各新增 1 秒刷新档（默认仍 3 秒 / 5 秒）。测试 249 项全绿（新增 6 组覆盖零 SQL 命中、外部写入失效、快照与 SQL 逐字段一致）；verify:m5 / m8 / m15 全绿，空闲 CPU 0.31%。物化桶未做，留作可选第三步。
 
 ## 四、可选与受阻
 

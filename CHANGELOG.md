@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.47 — 2026-11-20
+
+M29 1 秒实时刷新：刷新频次与查库解耦，1 秒轮询不再重复执行报表查询。
+
+- **数据版本**：新增 `src/realtime/cache.mjs`。serve 内全局 `dataVersion` 由采集器每次提交（插入 / 重建 / 轮转）自增；其他进程的写入（CLI `ingest`、`price set`）经 `PRAGMA data_version` 探测后自增，探测是 O(1)，PRAGMA 语句只 prepare 一次。
+- **版本化结果缓存**：`/api/report`、`/api/query`、`/api/dimensions` 按“规范化参数 + 数据版本”缓存，命中直接返回上次结果、零 SQL；`/api/collectors` 的 usage 全表聚合也按版本复用，游标与 ingest_run 仍每次现读。
+- **快照内存化**：新增 `src/realtime/snapshot-state.mjs`，维护今日按源合计、5 分钟活跃会话窗口与最近请求指针；采集器提交增量更新，重建 / 轮转 / 外部写入时从 SQLite 重载。`/snapshot` 轮询零查询；`insertEvents` 返回的新行补上 rowid，最近请求与 SQL 同键序（`ts_utc DESC, id DESC`）。
+- **共享连接**：`lens serve` 只开一个 SQLite 连接供采集器与 HTTP 层共用，自己的提交不会被误判为外部变更；关闭时先等在途 tick 结束再关库。
+- **1 秒可选**：悬浮框刷新新增 1 秒档（原 3/5/10 秒，默认仍 3 秒），主界面自动刷新新增 1 秒档（原 5 秒起，默认仍 5 秒）。
+- **测试 / 验收**：249 项单测（新增 `test/live-cache.test.mjs` 6 组：参数键归一、版本缓存淘汰、外部提交探测、快照与 SQL 逐字段一致、重建重载、服务端命中零 SQL 与外部失效）；verify:m5、m8、m15 全绿（空闲 CPU 0.31%）。1 秒档的真机视觉与 CPU 表现与 M6 视觉项同批验收。
+
 ## 0.1.46 — 2026-11-20
 
 M28 MiniMax Code（MCode）适配器：把 MCode 的会话 JSONL 纳入账本，token 是服务端真实计数，历史可回溯到 9 月。

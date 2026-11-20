@@ -116,7 +116,7 @@ test('auto-refresh control defaults to checked every 5s and offers 30s/1min', ()
   const selectStart = html.indexOf('<select id="f-interval"');
   const select = html.slice(selectStart, html.indexOf('</select>', selectStart));
   const options = [...select.matchAll(/<option value="(\d+)"([^>]*)>([^<]*)</g)];
-  assert.deepEqual(options.map((o) => Number(o[1])), [5000, 30000, 60000, 300000], 'intervals: 5s, 30s, 1min, 5min');
+  assert.deepEqual(options.map((o) => Number(o[1])), [1000, 5000, 30000, 60000, 300000], 'intervals: 1s, 5s, 30s, 1min, 5min');
   const defaultOption = options.find((o) => /selected/.test(o[2]));
   assert.equal(Number(defaultOption[1]), 5000, 'default interval must be 5s');
 

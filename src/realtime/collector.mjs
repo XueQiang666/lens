@@ -38,14 +38,19 @@ function deriveDimensions(db, events) {
 export function createCollector({
   config,
   dbPath,
+  db: dbOverride = null,
   ring,
   onEvents = null,
   onAlert = null,
+  onCommit = null,
   only = null,
   activeIntervalMs = 1000,
   idleIntervalMs = 5000,
 }) {
-  const db = openDatabase(dbPath);
+  // A shared connection (serve) keeps PRAGMA data_version quiet for our own
+  // writes, so the version counter is driven by onCommit instead of polling.
+  const db = dbOverride ?? openDatabase(dbPath);
+  const ownsDb = !dbOverride;
   let timer = null;
   let stopped = false;
   let lastNew = 0;
@@ -111,6 +116,11 @@ export function createCollector({
           run.calibrationWritten = upsertCalibration(db, result.calibration, { version: `${adapter.id}-m13` });
         }
 
+        const reset = Boolean(result?.rebuild) || (result?.rotatedFiles?.length ?? 0) > 0;
+        // Calibration writes change reconcile reports without adding events.
+        if (onCommit && (inserted.inserted > 0 || reset || run.calibrationWritten > 0)) {
+          onCommit({ events: inserted.insertedEvents, reset });
+        }
         deriveDimensions(db, inserted.insertedEvents);
         for (const row of inserted.insertedEvents) {
           const seq = ring.push(row);
@@ -142,7 +152,7 @@ export function createCollector({
     ticking = false;
     lastNew = totalNew;
     if (stopped) {
-      closeDatabase(db);
+      if (ownsDb) closeDatabase(db);
       return;
     }
     timer = setTimeout(tick, totalNew > 0 ? activeIntervalMs : idleIntervalMs);
@@ -157,7 +167,7 @@ export function createCollector({
       stopped = true;
       if (timer) clearTimeout(timer);
       timer = null;
-      if (!ticking) closeDatabase(db);
+      if (!ticking && ownsDb) closeDatabase(db);
     },
     get lastNew() {
       return lastNew;
