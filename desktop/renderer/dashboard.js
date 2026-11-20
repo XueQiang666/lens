@@ -29,6 +29,12 @@ const state = {
   filterTimer: null,
   enterTimer: null,
   lastStreamTop: null,
+  tickToken: null,
+  tickSkips: 0,
+  dimSig: { source: null, model: null },
+  rhythmSel: null,
+  colExpanded: new Set(),
+  colPending: new Set(),
 };
 
 function esc(value) {
@@ -262,8 +268,12 @@ function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '',
   if (!rows.length) return showEmpty(el);
   const chart = chartOf(el);
   if (!chart) return;
+  // Merge updates: notMerge would replay entry animations and dismiss open
+  // tooltips on every auto-refresh tick.
   chart.setOption({
     animationDuration: 420,
+    animationDurationUpdate: 320,
+    animationEasingUpdate: 'quarticOut',
     animationEasing: 'quarticOut',
     grid: baseGrid(),
     tooltip: {
@@ -307,7 +317,7 @@ function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '',
         emphasis: { itemStyle: { color: CHART_THEME.cyanBright } },
       },
     ],
-  }, true);
+  });
 }
 
 function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
@@ -316,6 +326,8 @@ function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
   if (!chart) return;
   chart.setOption({
     animationDuration: 420,
+    animationDurationUpdate: 320,
+    animationEasingUpdate: 'quarticOut',
     animationEasing: 'quarticOut',
     grid: { ...baseGrid(), bottom: 46 },
     tooltip: { ...baseTooltip(), valueFormatter: (v) => fmt(v) },
@@ -347,7 +359,7 @@ function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
       { name: '输入', type: 'bar', stack: 'tok', data: rows.map((r) => Number(a(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.input, borderRadius: [0, 0, 0, 0], shadowBlur: 7, shadowColor: 'rgba(111,214,255,0.25)' } },
       { name: '输出', type: 'bar', stack: 'tok', data: rows.map((r) => Number(b(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.output, borderRadius: [4, 4, 0, 0], shadowBlur: 7, shadowColor: 'rgba(99,211,166,0.25)' } },
     ],
-  }, true);
+  });
 }
 
 function renderHBarChart(el, rows, { label, value, fmt = fmtInt }) {
@@ -357,6 +369,8 @@ function renderHBarChart(el, rows, { label, value, fmt = fmtInt }) {
   const ordered = [...rows].slice().reverse();
   chart.setOption({
     animationDuration: 420,
+    animationDurationUpdate: 320,
+    animationEasingUpdate: 'quarticOut',
     grid: { left: 8, right: 56, top: 10, bottom: 10, containLabel: true },
     tooltip: { ...baseTooltip(), axisPointer: { type: 'shadow' }, valueFormatter: (v) => fmt(v) },
     xAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, fontFamily: CHART_THEME.dataFont, formatter: (v) => fmt(v) } },
@@ -372,14 +386,20 @@ function renderHBarChart(el, rows, { label, value, fmt = fmtInt }) {
         label: { show: true, position: 'right', color: CHART_THEME.muted, fontSize: 10, formatter: (p) => fmt(p.value) },
       },
     ],
-  }, true);
+  });
 }
 
 
 // ---------- tables ----------
 
 function table(el, columns, rows, { onRowClick = null, emptyText = '暂无数据' } = {}) {
-  if (!rows.length) { el.innerHTML = `<div class="empty">${esc(emptyText)}</div>`; return; }
+  if (!rows.length) {
+    const emptyHtml = `<div class="empty">${esc(emptyText)}</div>`;
+    if (el._html === emptyHtml) return;
+    el._html = emptyHtml;
+    el.innerHTML = emptyHtml;
+    return;
+  }
   let html = '<table><thead><tr>';
   for (const col of columns) html += `<th>${esc(col.title)}</th>`;
   html += '</tr></thead><tbody>';
@@ -389,7 +409,15 @@ function table(el, columns, rows, { onRowClick = null, emptyText = '暂无数据
     html += '</tr>';
   });
   html += '</tbody></table>';
+  // Auto-refresh repaints identical rows every tick; rebuilding then would drop
+  // hover, selection and the horizontal scroll position under the user's cursor.
+  if (el._html === html) return;
+  el._html = html;
+  const scrollLeft = el.scrollLeft;
+  const scrollTop = el.scrollTop;
   el.innerHTML = html;
+  el.scrollLeft = scrollLeft;
+  el.scrollTop = scrollTop;
   if (onRowClick) {
     el.querySelectorAll('tr.clickable').forEach((tr) => {
       tr.addEventListener('click', () => onRowClick(rows[Number(tr.dataset.idx)]));
@@ -518,17 +546,27 @@ function renderHero({ totalTokens, inputTokens, outputTokens, hasCache, cacheHit
 async function loadDimensions() {
   try {
     const dims = await api('/api/dimensions');
+    // Rebuilding a <select> closes its open popup, so only touch the DOM when
+    // the option list actually changed — and never while the user is inside it.
+    const srcSig = JSON.stringify(dims.sources);
     const srcSel = $('f-source');
-    const keepSrc = state.filters.source;
-    srcSel.innerHTML = '<option value="">全部</option>' + dims.sources.map((s) => `<option value="${esc(s)}">${esc(srcLabel(s))}</option>`).join('');
-    srcSel.value = keepSrc;
+    if (srcSig !== state.dimSig.source && document.activeElement !== srcSel) {
+      const keepSrc = state.filters.source;
+      srcSel.innerHTML = '<option value="">全部</option>' + dims.sources.map((s) => `<option value="${esc(s)}">${esc(srcLabel(s))}</option>`).join('');
+      srcSel.value = keepSrc;
+      state.dimSig.source = srcSig;
+    }
+    const modelSig = JSON.stringify(dims.models.map((m) => [m.model_display || m.model_raw || '(未知)', m.requests]));
     const modelSel = $('f-model');
-    const keepModel = state.filters.model;
-    modelSel.innerHTML = '<option value="">全部</option>' + dims.models.map((m) => {
-      const name = m.model_display || m.model_raw || '(未知)';
-      return `<option value="${esc(name)}">${esc(name)}（${fmtInt(m.requests)}）</option>`;
-    }).join('');
-    modelSel.value = keepModel;
+    if (modelSig !== state.dimSig.model && document.activeElement !== modelSel) {
+      const keepModel = state.filters.model;
+      modelSel.innerHTML = '<option value="">全部</option>' + dims.models.map((m) => {
+        const name = m.model_display || m.model_raw || '(未知)';
+        return `<option value="${esc(name)}">${esc(name)}（${fmtInt(m.requests)}）</option>`;
+      }).join('');
+      modelSel.value = keepModel;
+      state.dimSig.model = modelSig;
+    }
   } catch {
     // serve not reachable yet; keep current options
   }
@@ -866,8 +904,16 @@ function renderMatrixTable(data) {
     html += `<td>${fmtTokens(row.total_tokens)}</td><td>${fmtMoney(row.estimated_amount, currency)}</td><td>${fmtInt(row.credits)}</td><td>${fmtTokens(row.unpriced_tokens)}</td></tr>`;
   });
   html += '</tbody></table>';
-  host.innerHTML = rows.length ? html : '<div class="empty">当前筛选下没有项目</div>';
-
+  const finalHtml = rows.length ? html : '<div class="empty">当前筛选下没有项目</div>';
+  // Same guard as table(): an identical heat table must not steal hover, the
+  // pending cell click or the horizontal scroll from the user's cursor.
+  if (host._html === finalHtml) return;
+  host._html = finalHtml;
+  const scrollLeft = host.scrollLeft;
+  const scrollTop = host.scrollTop;
+  host.innerHTML = finalHtml;
+  host.scrollLeft = scrollLeft;
+  host.scrollTop = scrollTop;
   host.querySelectorAll('tr.clickable').forEach((tr) => {
     tr.addEventListener('click', (event) => {
       const row = rows[Number(tr.dataset.idx)];
@@ -946,15 +992,22 @@ async function renderStatus() {
   }
   html += '</tbody></table>';
   const host = $('status-matrix');
-  host.innerHTML = html;
-  host.querySelectorAll('td.mcell').forEach((td) => {
-    td.addEventListener('click', () => {
-      const extra = { status: td.dataset.status };
-      if (td.dataset.source) extra.source = td.dataset.source;
-      const label = td.dataset.source ? `${esc(srcLabel(td.dataset.source))} · ` : '';
-      openDrill(extra, `${label}${esc(td.dataset.status)} 请求`);
+  if (host._html !== html) {
+    host._html = html;
+    const scrollLeft = host.scrollLeft;
+    const scrollTop = host.scrollTop;
+    host.innerHTML = html;
+    host.scrollLeft = scrollLeft;
+    host.scrollTop = scrollTop;
+    host.querySelectorAll('td.mcell').forEach((td) => {
+      td.addEventListener('click', () => {
+        const extra = { status: td.dataset.status };
+        if (td.dataset.source) extra.source = td.dataset.source;
+        const label = td.dataset.source ? `${esc(srcLabel(td.dataset.source))} · ` : '';
+        openDrill(extra, `${label}${esc(td.dataset.status)} 请求`);
+      });
     });
-  });
+  }
   table($('status-semantics'), [
     { title: '状态', render: (r) => esc(r.status) },
     { title: '语义', render: (r) => esc(r.semantics) },
@@ -1063,19 +1116,25 @@ function roleLabel(role) {
   return ROLE_LABELS[role] ?? '';
 }
 
-function selectHeatCell(cell, el) {
-  document.querySelectorAll('.hcell.sel').forEach((n) => n.classList.remove('sel'));
-  el.classList.add('sel');
-  const dow = Number(el.dataset.dow);
-  const hour = Number(el.dataset.hour);
+function rhythmReadout(dow, hour, cell) {
   const req = Number(cell?.requests) || 0;
   const tok = Number(cell?.total_tokens) || 0;
   const est = Number(cell?.estimated_requests) || 0;
   const dowLabel = DOW_LABELS[dow];
   const hourLabel = String(hour).padStart(2, '0');
-  $('rhythm-cell').textContent = req
+  return req
     ? `${dowLabel} ${hourLabel}:00–${hourLabel}:59 · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)} · 估算占比 ${pct(req ? est / req : null)}`
     : `${dowLabel} ${hourLabel}:00 · 该时段无请求`;
+}
+
+function selectHeatCell(cell, el) {
+  const dow = Number(el.dataset.dow);
+  const hour = Number(el.dataset.hour);
+  // Selection lives in state: a grid rebuild must re-apply it, not drop it.
+  state.rhythmSel = { dow, hour };
+  document.querySelectorAll('.hcell.sel').forEach((n) => n.classList.remove('sel'));
+  el.classList.add('sel');
+  $('rhythm-cell').textContent = rhythmReadout(dow, hour, cell);
 }
 
 async function renderRhythm() {
@@ -1086,6 +1145,9 @@ async function renderRhythm() {
   let max = 0;
   for (const c of cells) max = Math.max(max, Number(c[metric]) || 0);
   const grid = $('rhythm-grid');
+  const sig = JSON.stringify([metric, rangeLabel(), cells.map((c) => [Number(c?.requests) || 0, Number(c?.total_tokens) || 0, Number(c?.estimated_requests) || 0])]);
+  if (grid._sig === sig) return;
+  grid._sig = sig;
   grid.replaceChildren();
   const head = document.createElement('div');
   head.className = 'heat-row heat-head';
@@ -1125,6 +1187,7 @@ async function renderRhythm() {
       el.title = `${dowLabel} ${hourLabel}:00 · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)}`;
       el.dataset.dow = String(d);
       el.dataset.hour = String(h);
+      if (state.rhythmSel && state.rhythmSel.dow === d && state.rhythmSel.hour === h) el.classList.add('sel');
       el.addEventListener('click', () => selectHeatCell(cell, el));
       row.appendChild(el);
     }
@@ -1143,7 +1206,12 @@ async function renderRhythm() {
   } else {
     $('rhythm-peak').textContent = '当前筛选下无请求';
   }
-  $('rhythm-cell').textContent = '点击任意格子，查看该时段的请求与 token 读数';
+  if (state.rhythmSel) {
+    const selCell = cells[state.rhythmSel.dow * 24 + state.rhythmSel.hour];
+    $('rhythm-cell').textContent = rhythmReadout(state.rhythmSel.dow, state.rhythmSel.hour, selCell);
+  } else {
+    $('rhythm-cell').textContent = '点击任意格子，查看该时段的请求与 token 读数';
+  }
   const dowRows = DOW_LABELS.map((label, d) => ({
     label,
     v: cells.slice(d * 24, d * 24 + 24).reduce((a, c) => a + (Number(c[metric]) || 0), 0),
@@ -1189,6 +1257,8 @@ function renderCompositionChart(el, rows) {
   if (!chart) return;
   chart.setOption({
     animationDuration: 420,
+    animationDurationUpdate: 320,
+    animationEasingUpdate: 'quarticOut',
     animationEasing: 'quarticOut',
     grid: { ...baseGrid(), bottom: 46, top: 30 },
     tooltip: { ...baseTooltip(), valueFormatter: (v) => fmtTokens(v) },
@@ -1221,7 +1291,7 @@ function renderCompositionChart(el, rows) {
       { name: '新鲜输入', type: 'bar', stack: 'comp', data: rows.map((r) => Number(r.fresh_input_tokens) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.input, shadowBlur: 7, shadowColor: 'rgba(111,214,255,0.25)' } },
       { name: '输出', type: 'bar', stack: 'comp', data: rows.map((r) => Number(r.output_tokens) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.output, borderRadius: [4, 4, 0, 0], shadowBlur: 7, shadowColor: 'rgba(99,211,166,0.25)' } },
     ],
-  }, true);
+  });
 }
 
 async function renderComposition() {
@@ -1374,6 +1444,19 @@ const COL_STATE = {
 };
 let collectorsCache = new Map();
 
+const RUNS_COLUMNS = [
+  { title: '开始', render: (r) => esc(fmtTime(r.startedAt)) },
+  { title: '文件', render: (r) => fmtInt(r.filesScanned) },
+  { title: '读取', render: (r) => fmtBytes(r.bytesRead) },
+  { title: '新增', render: (r) => fmtInt(r.rowsNew) },
+  { title: '重复', render: (r) => fmtInt(r.rowsDup) },
+  { title: '坏行', render: (r) => fmtInt(r.rowsBad) },
+  { title: '结果', render: (r) => (r.error ? `<span class="cal-err">${esc(r.error)}</span>` : '<span class="tag rec">ok</span>') },
+];
+function fillRuns(host, source) {
+  table(host, RUNS_COLUMNS, collectorsCache.get(source) ?? [], { emptyText: '还没有运行记录' });
+}
+
 function collectorRow(c, live) {
   const el = document.createElement('div');
   const status = COL_STATE[c.status] ? c.status : 'idle';
@@ -1399,6 +1482,10 @@ function collectorRow(c, live) {
     ? `${esc(lastOk)} · 新 ${fmtInt(rowsNew)} / 重 ${fmtInt(rowsDup)} / 坏 ${fmtInt(rowsBad)} · ${fmtInt(files)} 文件 · ${bytes}`
     : `${esc(lastOk)} · 尚未运行`;
   const pulse = enabled && live ? ' live' : '';
+  // Expansion and in-flight toggles live in state, so the every-tick rebuild
+  // re-renders them instead of collapsing the panel or losing the busy switch.
+  const open = state.colExpanded.has(c.id);
+  const pending = state.colPending.has(c.id);
   const switchTitle = enabled ? '停用该采集器（数据与游标保留）' : '启用该采集器（下一轮从游标继续）';
   el.className = `mgr-card ${status}${enabled ? '' : ' off'}`;
   el.innerHTML =
@@ -1407,13 +1494,14 @@ function collectorRow(c, live) {
       `<span class="mgr-name">${name}</span>` +
       `<span class="mgr-label">${label}</span>` +
       `<span class="tag ${stateCls}">${esc(stateText)}</span>` +
-      `<button class="switch${enabled ? ' on' : ''}" role="switch" aria-checked="${enabled}" data-source="${name}" title="${esc(switchTitle)}"><span class="knob"></span></button>` +
+      `<button class="switch${enabled ? ' on' : ''}" role="switch" aria-checked="${enabled}" data-source="${name}" title="${esc(switchTitle)}"${pending ? ' disabled' : ''}><span class="knob"></span></button>` +
     '</div>' +
     `<div class="mgr-path" title="${path}">${path}</div>` +
     `<div class="mgr-meta"><span>${runLine}</span><span class="mgr-num">${requests} 条 · ${tokens}${est}</span></div>` +
-    `<div class="mgr-meta sub"><span>末次事件 ${esc(lastEvent)}</span><button class="ghost-btn mgr-expand" data-source="${name}">最近运行 ▾</button></div>` +
+    `<div class="mgr-meta sub"><span>末次事件 ${esc(lastEvent)}</span><button class="ghost-btn mgr-expand" data-source="${name}">最近运行 ${open ? '▴' : '▾'}</button></div>` +
     err +
-    `<div class="mgr-runs table-wrap compact hidden" data-runs="${name}"></div>`;
+    `<div class="mgr-runs table-wrap compact${open ? '' : ' hidden'}" data-runs="${name}"></div>`;
+  if (open) fillRuns(el.querySelector('.mgr-runs'), c.id);
   return el;
 }
 
@@ -1451,13 +1539,18 @@ async function renderCollectors() {
 async function toggleCollector(sw) {
   const source = sw.dataset.source;
   const enabled = sw.getAttribute('aria-checked') !== 'true';
+  state.colPending.add(source);
   sw.disabled = true;
   try {
     await api('/api/collectors', { method: 'POST', body: { source, enabled } });
     await refreshView();
   } catch (err) {
-    sw.disabled = false;
     $('filter-note').textContent = `切换失败：${err.message}（${source}）`;
+  } finally {
+    state.colPending.delete(source);
+    // The grid may have been rebuilt mid-flight; reconcile the live switch.
+    const live = [...document.querySelectorAll('.switch')].find((s) => s.dataset.source === source);
+    if (live) live.disabled = false;
   }
 }
 
@@ -1493,19 +1586,14 @@ async function restartServe() {
 }
 
 function toggleRuns(btn) {
+  const source = btn.dataset.source;
   const host = btn.closest('.mgr-card').querySelector('.mgr-runs');
-  const open = !host.classList.toggle('hidden');
+  const open = !state.colExpanded.has(source);
+  if (open) state.colExpanded.add(source);
+  else state.colExpanded.delete(source);
+  host.classList.toggle('hidden', !open);
   btn.textContent = open ? '最近运行 ▴' : '最近运行 ▾';
-  if (!open) return;
-  table(host, [
-    { title: '开始', render: (r) => esc(fmtTime(r.startedAt)) },
-    { title: '文件', render: (r) => fmtInt(r.filesScanned) },
-    { title: '读取', render: (r) => fmtBytes(r.bytesRead) },
-    { title: '新增', render: (r) => fmtInt(r.rowsNew) },
-    { title: '重复', render: (r) => fmtInt(r.rowsDup) },
-    { title: '坏行', render: (r) => fmtInt(r.rowsBad) },
-    { title: '结果', render: (r) => (r.error ? `<span class="cal-err">${esc(r.error)}</span>` : '<span class="tag rec">ok</span>') },
-  ], collectorsCache.get(btn.dataset.source) ?? [], { emptyText: '还没有运行记录' });
+  if (open) fillRuns(host, source);
 }
 
 // ---------- live view ----------
@@ -1860,6 +1948,33 @@ async function main() {
   applyAutoRefresh();
 }
 
+// Views whose data moves without new usage events: ingest runs and cursors
+// (collectors, caliber), the sliding 5-minute session window (live), and the
+// price table behind money reports (cost, matrix). They always refresh.
+const ALWAYS_REFRESH = new Set(['live', 'collectors', 'caliber', 'cost', 'matrix']);
+
+// Idle ticks cost seven queries and a full repaint for nothing. /health lastSeq
+// only advances when serve appends usage events, so an unchanged token means
+// the reports cannot have changed. The skip streak is capped so out-of-band
+// writes (manual CLI ingest into a skipped view) surface within ~35s.
+async function idleSkip() {
+  if (ALWAYS_REFRESH.has(state.view)) return false;
+  const token = `${new Date().toDateString()}`;
+  try {
+    const health = await api('/health');
+    const next = `${health.lastSeq}|${token}`;
+    if (next === state.tickToken && state.tickSkips < 6) {
+      state.tickSkips += 1;
+      return true;
+    }
+    state.tickToken = next;
+    state.tickSkips = 0;
+  } catch {
+    // serve unreachable: fall through so refreshView surfaces the error
+  }
+  return false;
+}
+
 // Automatic refresh: one timer for the active view. Re-created whenever the
 // checkbox or the interval changes, so switching 5s -> 30s never leaves the
 // old fast timer running. When disabled the page only updates on user actions
@@ -1878,11 +1993,17 @@ function applyAutoRefresh() {
     return;
   }
   delete $('filter-note').dataset.auto;
-  state.refreshTimer = setInterval(() => {
+  state.refreshTimer = setInterval(async () => {
     // A drill-down is a frozen slice of one filter at one moment; refreshing it
     // under the user's cursor would be disorienting, so auto-refresh skips it.
     if (state.view === 'drill') return;
     if (document.hidden) return;
+    // Dimensions reconcile even on skipped ticks: a select rebuild deferred
+    // while focused must still land once the user leaves it.
+    if (await idleSkip()) {
+      loadDimensions();
+      return;
+    }
     refreshView();
     loadDimensions();
   }, intervalMs);
