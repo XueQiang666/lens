@@ -18,6 +18,15 @@ function expand(value) {
   return value;
 }
 
+// CodeBuddy IDE keeps its extension logs under LOCALAPPDATA on Windows; other
+// platforms have no such root, so the source simply stays unavailable until a
+// logsDir is configured rather than probing a wrong path.
+function codebuddyLogsDir() {
+  const base = process.env.LOCALAPPDATA;
+  if (!base) return null;
+  return join(base, 'CodeBuddyExtension', 'Logs', 'CodeBuddyIDE');
+}
+
 export function defaultConfig() {
   const home = expand(process.env.LENS_HOME || '~/.lens');
   return {
@@ -35,6 +44,7 @@ export function defaultConfig() {
       'qoder-desktop': { enabled: true, projectsDir: expand('~/.qoder/projects') },
       raccoon: { enabled: true, sessionsDir: expand('~/.office-raccoon/agent/sessions') },
       dsh: { enabled: true, sessionsDir: expand('~/.dsh/sessions') },
+      codebuddy: { enabled: true, logsDir: codebuddyLogsDir() },
       codex: {
         enabled: false,
         sessionsDir: expand('~/.codex/sessions'),

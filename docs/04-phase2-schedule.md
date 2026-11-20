@@ -31,6 +31,7 @@
 | M16 | 定价与成本视图 | 成本与价值 | 2 | 2.3 | 2026-12-14 | 2026-12-18 | 5 | 2 | 无 | — |
 | M21 | 打包分发与更新通道 | 产品化 | 2 | 2.3 | 2026-12-14 | 2026-12-18 | 5 | 1 | M20 | 是 |
 | M17 | 项目 × 来源矩阵与成本归属 | 成本与价值 | 1 | 1.15 | 2026-12-21 | 2026-12-23 | 3 | 1 | M16 | — |
+| M27 | CodeBuddy 适配器 | 数据可信 | 1 | 1.15 | 2026-11-20 | 2026-11-20 | 1 | 2 | 无 | — |
 
 ## 三、逐里程碑范围与验收
 
@@ -160,6 +161,18 @@
   3. 空项目 / 日期型假项目过滤沿用现规则
 - 备注：依赖定价视图提供成本口径；无定价时先出 token 口径矩阵。
 - 实际落地（2026-11-20 提前完成，0.1.42，verify:m17 八项全绿）：`report matrix` / `/api/report?kind=matrix` 输出项目 × 编辑器交叉表（requests / token / credits / 估算金额 / 未定价 token），项目成本列与 `report cost` 共用 `src/pricing/cost.mjs` 的同一公式（峰谷逐小时 + 子集不重复计费），同一快照下两边合计逐分一致；项目键沿用既有归一化与短名合并，日期型假项目并入“未归属”。下钻顺带修复：`buildFilters` 把展示用的归一化项目键解析回原始 adapter 键（多键 IN + NULL→IS NULL），此前 zcode `proj_` 与盘符大小写变体的项目下钻会落空。界面新增“矩阵”视图（热力单元格按列最大值着色，指标可在总 token/请求/估算金额间切换且不重取数）。真实库 27 行（26 项目 + 未归属）× 7 编辑器，估算 ¥36,881 与成本视图一致；近 7 天 16 个项目、¥2,039，单元格下钻 953 次请求零异常。
+
+### M27 CodeBuddy 适配器
+
+- 泳道：数据可信；窗口 2026-11-20 → 2026-11-20（1 工作日，第 2 轨，计划外新增）。**2026-11-20 当日完成（0.1.44，verify:m27 十一项全绿）。**
+- 快照证据：`%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE` 9 个日志文件、1,346 条 step、206.4M token、430.15 真实积分；`notifyStepEnd` 行内含 input/output/cache/thinking/credit，`cacheTokens + cachedMissTokens == inputTokens`。
+- 范围与理由：CodeBuddy 是日常主力编辑器之一，之前完全不在账本里；用量是服务端真实计数，比 Qoder 估算口径可信得多，且日志只保留 2-3 天，不常驻就会永久丢历史。
+- 验收标准：
+  1. 只读日志增量采集，`total = input + output`，cache 记输入子集、credit 单列
+  2. 关联 conversationId / requestId / agent / model / step 时长，子代理可归因
+  3. 真实日志逐条对账 + 临时副本覆盖增量/半行/轮转/隐私
+- 备注：无首字标记，`timing_quality` 记 approx，速率留空；子代理无 conversationId 时按“仍打开的父请求”推断并计数。
+- 实际落地：新增 `src/adapters/codebuddy.mjs`（`source=codebuddy`），复用 WorkBuddy 的按日日志 tail 与轮转重扫骨架；游标持久化 `requestId→conversationId`、`conversationId→model`、`agent→model`（provider init 兜底）、step 起止与 finishReason，保证跨 tick 的 step 仍能补全模型与时长。假工作区（`unknown-workspace`、纯时间戳 playground 目录）归“未归属”。真实库 1,346 行全部有模型、总 token 206,448,045、积分 430.15；verify:m27 十一项（逐条对账 400 条、口径、只读 mtime、增量、半行、隐私、轮转）全绿。
 
 ## 四、可选与受阻
 

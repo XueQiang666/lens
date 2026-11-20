@@ -20,6 +20,10 @@
       "enabled": true,
       "projectsDir": "~/.qoder-cn/projects"
     },
+    "codebuddy": {
+      "enabled": true,
+      "logsDir": "~/AppData/Local/CodeBuddyExtension/Logs/CodeBuddyIDE"
+    },
     "codex": {
       "enabled": false,
       "sessionsDir": "~/.codex/sessions",

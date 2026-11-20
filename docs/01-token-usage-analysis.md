@@ -5,7 +5,7 @@
 
 ## 一、一句话结论
 
-本机能采到用量的有四个源：WorkBuddy、ZCode、Qoder CN、Codex。其中 **WorkBuddy 的日志字段最全**，一次请求的 token、首字、总时长、分片间隔都有；ZCode 与 Codex 是精确 token；Qoder CN 量最大，但 token 只能估算、时序只能近似。Trae 在本机采不到。
+本机能采到用量的有五个源：WorkBuddy、ZCode、Qoder CN、Codex、CodeBuddy。其中 **WorkBuddy 的日志字段最全**，一次请求的 token、首字、总时长、分片间隔都有；ZCode、Codex 与 CodeBuddy 是精确 token（CodeBuddy 还带真实积分）；Qoder CN 量最大，但 token 只能估算、时序只能近似。Trae 在本机采不到。
 
 项目目标因此定为两层：**实时层**在请求结束后秒级更新，**事后层**落 SQLite 做多维度分析；再加一个桌面悬浮框看当前会话与最近请求。实时不等于逐 token 流式，后者需要网络拦截，第一阶段不做。
 
@@ -50,6 +50,7 @@
 | Qoder CN | `~/.qoder-cn/projects/**/*.jsonl` | 192 个索引文件；177 个会话；36,675 条请求；约 500 MB（11-19 重建后 39,528 条） | 2026-09-18 起；11-18 至 11-19 曾断流，已恢复（见 §3.4 订正） | 估算（真实字段恒 0） | 近似（消息时间差） | JSONL tail |
 | Qoder Desktop | `~/.qoder/projects/**/*.jsonl` | 当前编辑器；1.1.86 起无 usage | 2026-11-19 起采 | 估算（真实 token 恒 0；旧格式会话含真实 credits） | 近似（消息时间差） | JSONL tail，同 qoder 管线 |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` 与 `archived_sessions` | 23 个文件；15 个会话；547 条请求 | 2026-09-04 至 10-19 | 精确 | 近似（事件时间差） | JSONL tail，可选 |
+| CodeBuddy | `%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<日期>\<workspace>__<hash>.log` | 9 个日志文件；1,346 条 step；7 个会话（11-20 复测） | 2026-11-18 至 11-20（仅保留 2-3 天） | 精确（含 cache / thinking / credit） | 近似（step 起止时间差） | 日志 tail，需常驻 |
 | Trae | `%APPDATA%\Trae CN\ModularData\ai-agent\database.db` | 915 MB，非 SQLite 格式 | — | 不可得 | 不可得 | 不可采 |
 | Qoder CLI | `~/.qoder-cli/ai-stats/` | 8 个项目、若干快照 | 2026-09 起 | 无（代码行归因） | 无 | 本阶段不采 |
 | Claude Code | `~/.claude/` | 只有 skills / commands | 无 | 无 | 无 | 留适配器位 |
@@ -110,14 +111,26 @@
 - `sessions` 与 `archived_sessions` 可能重复，需按 `session_id` 去重。
 - 10-19 之后没有新会话，适配器保留但降为可选。
 
-### 3.6 Trae：当前版本本地采不到
+### 3.6 CodeBuddy：IDE 扩展日志带真实 token 与积分
+
+- 落盘位置在扩展侧而非产品数据根：`%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<YYYY-MM-DD>\<workspace>__<hash>.log`。目录结构与文件命名和 WorkBuddy 日志同构（一天一目录、一工作区一文件），可以直接复用同一套 offset tail + 轮转重扫。
+- 每次模型调用（step）一行 `notifyStepEnd`，带服务端真实用量：`{"inputTokens":140053,"outputTokens":469,"totalTokens":140522,"cacheTokens":7040,"cachedWriteTokens":0,"cachedMissTokens":133013,"lastTokens":140522,"credit":4.36,"thinkingTokens":266}`。实测 `cacheTokens + cachedMissTokens == inputTokens`，即 **cache 是 input 的子集**；`thinkingTokens` 是 output 的子集；`credit` 是真实积分，不是估算。
+- 上下文行补齐关联维度：`onAgentStart` 给 `requestId → conversationId / agent / mode`，`[ModelSelection]` 给 `conversationId → modelId`，`notifyStepStart` 给 step 起止（时长＝差值，与扩展自己打印的 `duration=14582ms` 逐毫秒一致），`streamText onStepFinish` 给 `finishReason`。
+- 子代理（`code-explorer`、`summary`）只打 `notifyAgentStart`，没有 `conversationId`：按“当前仍打开的父请求”推断会话并计数（实测 37 条可推断、21 条无父请求），无归属时模型用同一步前的 `ModelProvider initialized` 行兜底，绝不把会话猜成别的。
+- 实测（2026-11-20 复测）：9 个文件、1,346 条 step、206,448,045 总 token（输入 205,566,019 / 输出 882,026）、缓存读 203,132,160、推理 434,080、积分 430.15；模型全为 `deepseek-v4.1-flash`；项目分布 novel-selector 856 / lens 466 / 未归属 24。
+- **保留期只有 2-3 天**（`Logs/CodeBuddyIDE` 下更早的日期目录为空），比 WorkBuddy 的一个月更紧迫，必须常驻采集。
+- 没有首字标记：`ttft_ms`、`generation_ms` 留空，`timing_quality` 记 approx，只报 step 时长，不拿总时长冒充生成时长。
+- 同一行还带 `userInput=` 的提示词片段；适配器只取 id / 模型 / 用量 / 时序，正文不出模块（verify:m27 有泄漏断言）。
+- CLI 侧另有 `~/.codebuddy/traces/*/trace_*.jsonl`（`totalTokens`）与 `~/.codebuddy/projects/**/*.jsonl`（Claude Code 风格消息），本机 CLI 未登录、没有可用用量，暂不采。
+
+### 3.7 Trae：当前版本本地采不到
 
 - 会话库在 `%APPDATA%\Trae CN\ModularData\ai-agent\database.db`，915 MB，文件头不是 SQLite，只读打开报 `file is not a database`；是加密或私有格式。
 - `%APPDATA%\Trae CN\User\globalStorage\state.vscdb` 与各 `workspaceStorage\*/state.vscdb` 只有模型选择、UI 状态、会话元数据，没有消息体和 usage；`ChatStore` 也只是界面状态。
 - 日志里没有 token 字段。唯一线索是主日志里调用了 `https://api.trae.cn/trae/api/v2/pay/ide_user_ent_usage`，但只记录 URL 和 200，没有响应体；这个接口大概率是账号级额度或积分，不是逐请求明细，调用还需要登录态。
 - 结论：第一阶段不采。后续若要接，先做官方接口调研；不建议逆向加密库。
 
-### 3.7 其他方向
+### 3.8 其他方向
 
 - **Qoder CLI**：`~/.qoder-cli/ai-stats` 是 AI 新增/删除代码行的提交归因，不是 token；可作为后续“AI 贡献度”数据域。
 - **Claude Code**：本机只有技能和命令，没有 `projects` 会话，实际 0 用量；格式已知，后续加适配器即可。
@@ -139,20 +152,21 @@
 
 ### 4.2 逐源可行性
 
-| 指标 | WorkBuddy | ZCode | Qoder CN | Codex | Trae |
-|---|---|---|---|---|---|
-| 每请求 token | 精确 | 精确 | 估算 | 精确 | 不可得 |
-| 每会话 token | 精确（日志聚合） | 精确 | 估算 | 精确 | 不可得 |
-| 首字 TTFT | 精确（`ttft_ms`） | 精确（`time_to_first_token_ms`） | 近似 | 近似 | 不可得 |
-| 输出速率 | 精确（含分片间隔） | 可算（平均） | 近似 | 近似 | 不可得 |
-| 响应时长 | 精确（`total_cost_ms`） | 精确（`duration_ms`） | 近似 | 近似 | 不可得 |
-| 子代理拆分 | `agent_name` / `scene` | `query_source=subagent` | 暂无 | 有 agent 标记 | 不可得 |
+| 指标 | WorkBuddy | ZCode | Qoder CN | Codex | CodeBuddy | Trae |
+|---|---|---|---|---|---|---|
+| 每请求 token | 精确 | 精确 | 估算 | 精确 | 精确（step 级） | 不可得 |
+| 每会话 token | 精确（日志聚合） | 精确 | 估算 | 精确 | 精确（conversationId） | 不可得 |
+| 首字 TTFT | 精确（`ttft_ms`） | 精确（`time_to_first_token_ms`） | 近似 | 近似 | 不可得 | 不可得 |
+| 输出速率 | 精确（含分片间隔） | 可算（平均） | 近似 | 近似 | 不可得（只有总时长） | 不可得 |
+| 响应时长 | 精确（`total_cost_ms`） | 精确（`duration_ms`） | 近似 | 近似 | 精确（step 起止差） | 不可得 |
+| 子代理拆分 | `agent_name` / `scene` | `query_source=subagent` | 暂无 | 有 agent 标记 | 有（`code-explorer` / `summary`） | 不可得 |
 
 补充说明：
 
 - WorkBuddy 的 `ttft_ms` 是首包时间；`text_first_cost_ms`、`think_first_cost_ms` 分别是正文与思考的首块时间，口径与原字段一致保留，不在第一阶段强行合成一个新公式。
 - Qoder 的首字只能用“提问消息 → 首个 assistant 片段”的时间差近似，包含排队与思考，不等于 SSE 首包。
 - Codex 的首字只能用 `task_started` → 首个输出事件的时间差近似；它是批式协议，不保证有流式首字。
+- CodeBuddy 有 step 起止时间但没有首字标记：时长按起止差精确记，`generation_ms` 与速率留空，不把总时长当生成时长。
 - Trae 的 token、首字、速率、时长全部不可得；不要用日志里的零散 URL 猜测额度。
 
 ## 五、现有资产与差距

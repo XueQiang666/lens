@@ -1,0 +1,463 @@
+// CodeBuddy IDE adapter.
+//
+// Source layout:
+//   %LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<YYYY-MM-DD>\<workspace>__<hash>.log
+//
+// The extension writes one line per model step:
+//   [BaseAgent:<agent>] [<requestId>] notifyStepEnd, step: N, requestId: ...,
+//     messageId: ..., usage: {"inputTokens":..,"outputTokens":..,"totalTokens":..,
+//     "cacheTokens":..,"cachedWriteTokens":..,"cachedMissTokens":..,"lastTokens":..,
+//     "credit":..,"thinkingTokens":..}, isMaxTokenLimit: ...
+//
+// Sibling lines carry what the step line does not; they are folded into the
+// per-file cursor so a tail read that starts mid-file still resolves:
+//   requestId -> conversationId / agent / mode   `onAgentStart`
+//   conversationId -> model                      `[ModelSelection]` (and AcpAgent)
+//   step start time (duration = end - start)     `notifyStepStart`
+//   finishReason                                 `streamText onStepFinish`
+// Subagent runs (code-explorer / summary) log `notifyAgentStart` only, with no
+// conversationId; they inherit the conversation of the request that is still
+// open. The inference is counted in coverage instead of being silent.
+//
+// Caliber: measured rows satisfy cacheTokens + cachedMissTokens == inputTokens,
+// so cache read is a subset of input and must not be counted twice;
+// thinkingTokens is a subset of output. credit is a real number and stays a
+// separate column — never converted to tokens or money.
+//
+// Timing: only the step window is measured (start line -> end line). There is
+// no first-token marker, so ttft / generation_ms stay null and timing is labelled
+// approx rather than pretending to be exact.
+//
+// Privacy: the same log carries prompt text (`onAgentStart: userInput=…`). Only
+// ids, model, usage and timings are read; no text leaves this module.
+
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+
+import { defineAdapter } from './base.mjs';
+import { wallTimeToUtc } from '../time.mjs';
+
+const PREFIX_RE = /^\[(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})\]/;
+const AGENT_RE = /\[BaseAgent:([\w.\-]+)\]/;
+const STEP_END_RE = /notifyStepEnd, step: (\d+), requestId: ([\w-]+), messageId: ([\w-]+), usage: (\{[^}]*\})/;
+const STEP_START_RE = /notifyStepStart, step: (\d+), requestId: ([\w-]+), messageId: ([\w-]+)/;
+// Greedy prefix so a prompt that happens to contain "agent=" cannot win: the
+// match must still land on the trailing conversationId/requestId pair.
+const AGENT_START_RE = /onAgentStart: .*agent=([\w.\-]+) mode=([\w.\-]+) conversationId=([0-9a-f]{32}) requestId=([0-9a-f]{32})\s*$/;
+const AGENT_END_RE = /notifyAgentEnd/;
+const MODEL_SELECTION_RE = /\[ModelSelection\] conversationId=([0-9a-f]{32}), mode=([\w.\-]+), modelId=([\w.\-]+)/;
+const ACP_MODEL_RE = /\[AcpAgent:([0-9a-f]{32})\].*?modelId[:=] ?([\w.\-]+)/;
+// Subagent runs (code-explorer / summary) have no conversation link, but the
+// provider init right before each step names the model they actually used.
+const PROVIDER_MODEL_RE = /\[BaseAgent:([\w.\-]+)\]\s+.*?ModelProvider initialized, modelId: ([\w.\-]+)/;
+const FINISH_RE = /streamText onStepFinish, finishReason: ([\w-]+), msgId: ([\w-]+)/;
+
+// One day file can hold several hundred steps; the maps only need to outlive a
+// tick boundary (a line may be split between two reads), so they are capped.
+const MAP_LIMIT = 400;
+
+function toInt(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.trunc(num) : null;
+}
+
+function parsePrefix(line) {
+  const match = PREFIX_RE.exec(line);
+  if (!match) return null;
+  return {
+    year: Number(match[1]),
+    month: Number(match[2]),
+    day: Number(match[3]),
+    hour: Number(match[4]),
+    minute: Number(match[5]),
+    second: Number(match[6]),
+    millisecond: Number(match[7]),
+  };
+}
+
+// The file name is the only place the workspace appears; "<workspace>__<hash>".
+// "unknown-workspace" means the window had no folder, and a pure timestamp is
+// the playground temp dir (C:\Users\<user>\CodeBuddy\<timestamp>): neither is a
+// project, so both go to "unassigned" instead of inventing a row.
+export function projectKeyFromLogName(relPath) {
+  const base = path.posix.basename(relPath).replace(/\.log$/i, '');
+  const separator = base.indexOf('__');
+  const name = separator > 0 ? base.slice(0, separator) : base;
+  if (!name || name === 'unknown-workspace') return null;
+  if (/^\d{12,14}$/.test(name)) return null;
+  return name;
+}
+
+function keepRecent(map, limit = MAP_LIMIT) {
+  const keys = Object.keys(map);
+  if (keys.length <= limit) return map;
+  const next = {};
+  for (const key of keys.slice(keys.length - limit)) next[key] = map[key];
+  return next;
+}
+
+function cloneMap(value) {
+  return value && typeof value === 'object' ? { ...value } : {};
+}
+
+async function walkLogs(rootDir) {
+  const files = [];
+
+  async function walk(dir) {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.log')) continue;
+      let stat;
+      try {
+        stat = await fs.stat(full);
+      } catch {
+        continue;
+      }
+      const relPath = path.relative(rootDir, full).split(path.sep).join('/');
+      files.push({ path: full, relPath, size: stat.size, mtimeMs: stat.mtimeMs });
+    }
+  }
+
+  await walk(rootDir);
+  files.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  return files;
+}
+
+function pickConversation(openRequests) {
+  // Map preserves insertion order; the most recently opened request is the one
+  // a subagent is nested in.
+  const entries = Object.values(openRequests);
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    if (entries[i]?.conversationId) return entries[i].conversationId;
+  }
+  return null;
+}
+
+// Parse one complete chunk and return usage records plus the next per-file
+// state. Pure: no IO, so tests can drive it with literal lines.
+export function parseCodeBuddyLines(text, state = {}, { timezone = 'Asia/Shanghai' } = {}) {
+  const openRequests = cloneMap(state.requests);
+  const conversations = cloneMap(state.conversations);
+  const agentModels = cloneMap(state.agentModels);
+  const pendingSteps = cloneMap(state.steps);
+  const finishes = cloneMap(state.finishes);
+  const events = [];
+  let badLines = 0;
+  let stepStarts = 0;
+  let stepEnds = 0;
+  let inferredConversation = 0;
+  let unmappedConversation = 0;
+  let lineNo = Number(state.lines ?? 0);
+
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    lineNo += 1;
+    const prefix = parsePrefix(line);
+    const tsUtc = prefix ? wallTimeToUtc(prefix, timezone) : null;
+
+    const agentMatch = AGENT_RE.exec(line);
+    const agent = agentMatch ? agentMatch[1] : null;
+
+    const startMatch = AGENT_START_RE.exec(line);
+    if (startMatch) {
+      const [, startAgent, mode, conversationId, requestId] = startMatch;
+      openRequests[requestId] = { conversationId, agent: startAgent, mode };
+      continue;
+    }
+
+    const selection = MODEL_SELECTION_RE.exec(line);
+    if (selection) {
+      const [, conversationId, mode, modelId] = selection;
+      conversations[conversationId] = { model: modelId, mode };
+      continue;
+    }
+
+    const acpModel = ACP_MODEL_RE.exec(line);
+    if (acpModel) {
+      const [, conversationId, modelId] = acpModel;
+      conversations[conversationId] = { ...(conversations[conversationId] ?? {}), model: modelId };
+      continue;
+    }
+
+    const providerModel = PROVIDER_MODEL_RE.exec(line);
+    if (providerModel) {
+      agentModels[providerModel[1]] = providerModel[2];
+      continue;
+    }
+
+    const finish = FINISH_RE.exec(line);
+    if (finish) {
+      finishes[finish[2]] = finish[1];
+      continue;
+    }
+
+    const stepStart = STEP_START_RE.exec(line);
+    if (stepStart) {
+      stepStarts += 1;
+      if (tsUtc) pendingSteps[`${stepStart[2]}:${stepStart[1]}`] = Date.parse(tsUtc);
+      continue;
+    }
+
+    if (AGENT_END_RE.test(line)) {
+      // Trailing bracket holds the requestId that just finished.
+      const bracket = /\[([\w-]{20,})\]\s*notifyAgentEnd/.exec(line);
+      if (bracket) delete openRequests[bracket[1]];
+      continue;
+    }
+
+    const stepEnd = STEP_END_RE.exec(line);
+    if (!stepEnd) continue;
+    stepEnds += 1;
+
+    let usage;
+    try {
+      usage = JSON.parse(stepEnd[4]);
+    } catch {
+      badLines += 1;
+      continue;
+    }
+    if (!usage || typeof usage !== 'object') {
+      badLines += 1;
+      continue;
+    }
+
+    const [, step, requestId, messageId] = stepEnd;
+    const request = openRequests[requestId] ?? null;
+    let conversationId = request?.conversationId ?? null;
+    let inferred = false;
+    if (!conversationId) {
+      conversationId = pickConversation(openRequests);
+      if (conversationId) {
+        inferred = true;
+        inferredConversation += 1;
+      } else {
+        unmappedConversation += 1;
+      }
+    }
+    const conversation = conversationId ? conversations[conversationId] : null;
+    const startedAt = pendingSteps[`${requestId}:${step}`] ?? null;
+    delete pendingSteps[`${requestId}:${step}`];
+
+    const endedAt = tsUtc ? Date.parse(tsUtc) : null;
+    const durationMs = startedAt !== null && endedAt !== null && endedAt >= startedAt ? endedAt - startedAt : null;
+    const finishReason = finishes[messageId] ?? null;
+    if (finishReason) delete finishes[messageId];
+
+    events.push({
+      usage,
+      step: Number(step),
+      requestId,
+      messageId,
+      agent: agent ?? request?.agent ?? null,
+      conversationId,
+      conversationInferred: inferred,
+      model: conversation?.model ?? (agent ? agentModels[agent] : null) ?? null,
+      endedAt: tsUtc,
+      durationMs,
+      finishReason,
+      contentFilter: /isContentFilter: true/.test(line),
+      lineNo,
+    });
+  }
+
+  return {
+    events,
+    badLines,
+    lineNo,
+    coverage: { stepStarts, stepEnds, inferredConversation, unmappedConversation },
+    state: {
+      requests: keepRecent(openRequests),
+      conversations: keepRecent(conversations),
+      agentModels: keepRecent(agentModels, 50),
+      steps: keepRecent(pendingSteps),
+      finishes: keepRecent(finishes),
+    },
+  };
+}
+
+export function normalizeCodeBuddy(raw, { timezone = 'Asia/Shanghai', source = 'codebuddy' } = {}) {
+  const usage = raw?.usage ?? {};
+  const inputTokens = toInt(usage.inputTokens);
+  const outputTokens = toInt(usage.outputTokens);
+  const cacheRead = toInt(usage.cacheTokens);
+  const cacheWrite = toInt(usage.cachedWriteTokens);
+  const reasoning = toInt(usage.thinkingTokens);
+  const credit = Number(usage.credit);
+  // Project rule: total is always input + output; the source total is only an
+  // audit aid and is deliberately not stored.
+  const totalTokens = inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null;
+  const eventId = raw?.messageId || `${raw?.requestId ?? 'request'}:${raw?.step ?? 0}`;
+
+  return {
+    source,
+    event_id: eventId,
+    session_id: raw?.conversationId ?? null,
+    project_key: projectKeyFromLogName(raw?.relPath ?? ''),
+    project_path: null,
+    agent_role: raw?.agent ?? 'main',
+    model_raw: raw?.model ?? null,
+    model_display: raw?.model ?? null,
+    provider: 'codebuddy',
+    ts_utc: raw?.endedAt ?? null,
+    input_tokens: inputTokens,
+    cache_read_tokens: cacheRead,
+    cache_write_tokens: cacheWrite,
+    output_tokens: outputTokens,
+    reasoning_tokens: reasoning,
+    text_output_tokens: null,
+    think_output_tokens: null,
+    total_tokens: totalTokens,
+    token_quality: 'recorded',
+    ttft_ms: null,
+    text_ttft_ms: null,
+    think_ttft_ms: null,
+    sse_connect_ms: null,
+    duration_ms: raw?.durationMs ?? null,
+    generation_ms: null,
+    output_tps: null,
+    timing_quality: 'approx',
+    credits: Number.isFinite(credit) ? credit : null,
+    credit_unit: Number.isFinite(credit) ? 'codebuddy-credit' : null,
+    status: raw?.contentFilter ? 'content_filter' : 'completed',
+    stop_reason: raw?.finishReason ?? null,
+    raw_ref: `${raw?.relPath ?? 'logs'}:${raw?.lineNo ?? 0}`,
+  };
+}
+
+export const codebuddyAdapter = defineAdapter({
+  id: 'codebuddy',
+  label: 'CodeBuddy',
+
+  async discover(sourceConfig = {}) {
+    const logsDir = sourceConfig.logsDir;
+    if (!logsDir) return { available: false, reason: 'logsDir not configured', files: [] };
+    const files = await walkLogs(logsDir);
+    return { available: files.length > 0, logsDir, files };
+  },
+
+  async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
+    const timezone = sourceConfig.timezone || 'Asia/Shanghai';
+    const files = discovery.files ?? (await walkLogs(sourceConfig.logsDir));
+    const prevFiles = cursor?.files ?? {};
+    const nextFiles = {};
+    const events = [];
+    const rotatedFiles = [];
+    let bytesRead = 0;
+    let badLines = 0;
+    let stepStarts = 0;
+    let stepEnds = 0;
+    let inferredConversation = 0;
+    let unmappedConversation = 0;
+
+    for (const file of files) {
+      const prev = prevFiles[file.relPath];
+      const rotated = prev !== undefined && file.size < prev.offset;
+      const unchanged = prev && !rotated && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size;
+      if (unchanged) {
+        nextFiles[file.relPath] = { ...prev };
+        continue;
+      }
+
+      const offset = rotated ? 0 : (prev?.offset ?? 0);
+      if (rotated) rotatedFiles.push(file.relPath);
+
+      const length = file.size - offset;
+      if (length <= 0) {
+        nextFiles[file.relPath] = {
+          offset: file.size,
+          size: file.size,
+          mtimeMs: file.mtimeMs,
+          lines: prev?.lines ?? 0,
+          requests: cloneMap(prev?.requests),
+          conversations: cloneMap(prev?.conversations),
+          agentModels: cloneMap(prev?.agentModels),
+          steps: cloneMap(prev?.steps),
+          finishes: cloneMap(prev?.finishes),
+        };
+        continue;
+      }
+
+      let handle;
+      let chunkText = '';
+      try {
+        handle = await fs.open(file.path, 'r');
+        const buffer = Buffer.alloc(length);
+        const { bytesRead: read } = await handle.read(buffer, 0, length, offset);
+        bytesRead += read;
+        chunkText = buffer.subarray(0, read).toString('utf8');
+      } catch {
+        nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: 0, mtimeMs: 0, lines: 0 };
+        continue;
+      } finally {
+        await handle?.close().catch(() => {});
+      }
+
+      // Only complete lines are consumed; a trailing partial line stays at the
+      // cursor offset and is retried next tick (the app appends while we read).
+      const lastNewline = chunkText.lastIndexOf('\n');
+      const consumable = lastNewline >= 0 ? chunkText.slice(0, lastNewline + 1) : '';
+      const consumedBytes = Buffer.byteLength(consumable, 'utf8');
+      if (consumable === '') {
+        nextFiles[file.relPath] = {
+          ...(prev ?? { lines: 0 }),
+          offset,
+          size: file.size,
+          mtimeMs: file.mtimeMs,
+        };
+        continue;
+      }
+
+      const baseState = rotated ? {} : (prev ?? {});
+      const parsed = parseCodeBuddyLines(consumable, baseState, { timezone });
+      badLines += parsed.badLines;
+      stepStarts += parsed.coverage.stepStarts;
+      stepEnds += parsed.coverage.stepEnds;
+      inferredConversation += parsed.coverage.inferredConversation;
+      unmappedConversation += parsed.coverage.unmappedConversation;
+      for (const event of parsed.events) events.push({ ...event, relPath: file.relPath });
+
+      nextFiles[file.relPath] = {
+        offset: offset + consumedBytes,
+        size: file.size,
+        mtimeMs: file.mtimeMs,
+        lines: parsed.lineNo,
+        ...parsed.state,
+      };
+    }
+
+    return {
+      events,
+      cursor: { files: nextFiles, parserVersion: 1 },
+      filesScanned: files.length,
+      bytesRead,
+      badLines,
+      rotatedFiles,
+      coverage: {
+        stepStarts,
+        stepEnds,
+        requests: stepEnds,
+        inferredConversation,
+        unmappedConversation,
+        missingUsage: Math.max(0, stepStarts - stepEnds),
+      },
+    };
+  },
+
+  normalize(raw, sourceConfig = {}) {
+    return normalizeCodeBuddy(raw, {
+      timezone: sourceConfig.timezone || 'Asia/Shanghai',
+      source: 'codebuddy',
+    });
+  },
+});

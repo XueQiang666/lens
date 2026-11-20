@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.44 — 2026-11-20
+
+M27 CodeBuddy 适配器：把日常用的 CodeBuddy IDE 纳入账本，token 是服务端真实计数，还带真实积分与 step 时长。
+
+- **数据源**：`%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<YYYY-MM-DD>\<workspace>__<hash>.log`，目录与命名同构于 WorkBuddy 日志，复用同一套 offset tail + 轮转重扫骨架（`src/adapters/codebuddy.mjs`，`source=codebuddy`）。默认 `logsDir` 由 `LOCALAPPDATA` 推导，非 Windows 无该根目录时源显式不可用而不是猜路径。
+- **口径**：每次模型调用（step）一行 `notifyStepEnd`，`usage` 里 input/output/cacheWrite/cacheRead/thinking/credit 全是真实值。实测 `cacheTokens + cachedMissTokens == inputTokens`，cache 记输入子集、thinking 记输出子集；`total_tokens` 一律 `input + output` 复算（不信任源 total）；`credit` 单列 `credit_unit=codebuddy-credit`，不折算金额。没有首字标记，`ttft_ms` / `generation_ms` / `output_tps` 留空、`timing_quality=approx`，只报 step 起止差（实测与扩展自报 `duration` 逐毫秒一致）。
+- **关联维度**：游标持久化 `requestId→conversationId/agent/mode`（`onAgentStart`）、`conversationId→modelId`（`[ModelSelection]` / `[AcpAgent]`）、`agent→modelId`（`ModelProvider initialized` 兜底）、step 起止（`notifyStepStart`）与 `finishReason`（`onStepFinish`），保证跨 tick 的 step 仍能补全模型与时长。子代理（`code-explorer` / `summary`）没有 conversationId，按“仍打开的父请求”推断并计入 `coverage.inferredConversation`；实在无归属时只留 `session_id=NULL`，模型仍由 provider 行兜底。
+- **项目维度**：`unknown-workspace` 与纯时间戳 playground 目录（`C:\Users\<user>\CodeBuddy\<timestamp>`）不是项目，一并归“未归属”，不造假行。
+- **隐私**：同一行带 `userInput=` 提示词片段，适配器只取 id / 模型 / 用量 / 时序；verify:m27 有泄漏断言。
+- **保留期风险**：`Logs/CodeBuddyIDE` 只保留 2-3 天（更早的日期目录为空），必须常驻采集，否则历史永久丢失。
+- **测试 / 验收**：211 项单测（新增 codebuddy 十二组：解析、增量、半行、轮转、子代理推断、模型兜底、假项目、隐私、缺用量、入库往返、注册）；新增 verify:m27 十一项——真实日志发现与入库、抽样 400 条逐条对账、`total=input+output` 与 cache 子集、模型全覆盖、假项目过滤、源 mtime 不变、临时副本增量/半行/隐私/轮转。22 个 verify 全绿。
+- **真实库**：9 个日志文件、1,346 条 step、206,448,045 总 token（输入 205,566,019 / 输出 882,026 / 缓存读 203,132,160 / 推理 434,080）、积分 430.15；模型全 `deepseek-v4.1-flash`；项目 novel-selector 856 / lens 466 / 未归属 24；1,346 行全部有模型。
+
 ## 0.1.43 — 2026-11-20
 
 M21 打包分发与更新通道：从“npm run desktop 开发态”到可安装的 Windows 应用，版本/提交/快照可追溯，更新检查默认关、只手动。

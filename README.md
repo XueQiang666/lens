@@ -66,6 +66,7 @@ node src/cli.mjs ingest --source zcode
 node src/cli.mjs ingest --source qoder
 node src/cli.mjs ingest --source raccoon
 node src/cli.mjs ingest --source dsh
+node src/cli.mjs ingest --source codebuddy
 ```
 
 确认采到了什么：
@@ -128,7 +129,7 @@ npm run backup      # 落到 ~/.lens/backups，默认保留 7 份
 |---|---|---|
 | **中心库（唯一真相源）** | `~/.lens/lens.db`（`LENS_HOME` 可改） | 采集结果的副本；界面、报表、API 全从它算。源文件被清理也不影响已入库历史 |
 | 项目仓库 | 本目录 | **只有代码**；`*.db` / `data/` / `.lens/` 已 `.gitignore`。换机器 clone 是空库，需重新采集 |
-| 编辑器源 | WorkBuddy 日志 / ZCode 库 / Qoder JSONL / 小浣熊 JSONL | **只读**，仅在 ingest 时读增量；验收断言源 mtime 不变 |
+| 编辑器源 | WorkBuddy 日志 / ZCode 库 / Qoder JSONL / 小浣熊 JSONL / CodeBuddy 扩展日志 | **只读**，仅在 ingest 时读增量；验收断言源 mtime 不变 |
 
 因此：**源被人清掉，历史还在；库被删掉，历史全丢**。`~/.lens/` 是该备份/迁移的单位。
 
@@ -154,6 +155,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 | Qoder CN | 能，但 token 是估算 | 会话 JSONL 只有积分真实，token 靠上下文估算；首字与时长只能近似 |
 | 小浣熊（office-raccoon） | 能，token 精确、时序近似 | `~/.office-raccoon/agent/sessions/**/session.jsonl` 的 `assistant/message.usage` 是服务端真实计数；首字/时长由 step 与流式片段推导；中断步显式报差额 |
 | dsh（deepseek harness） | 能，字段最全 | `~/.dsh/sessions/**/session.v4.jsonl.zstd` 为多帧 zstd（每追加一批一帧，需逐帧解压）；请求级 `usage` 含 cacheRead/cacheWrite，自带按天聚合与成本分桶；口径需换算（dsh 的 input 不含缓存） |
+| CodeBuddy | 能，token 精确 + 真实积分 | `%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<日期>\<workspace>__<hash>.log` 的 `notifyStepEnd` 行含 input/output/cache/thinking/credit（cache 是 input 子集，credit 单列）；会话/模型/子代理由同文件上下文行补齐；无首字标记，时长按 step 起止差；**日志只保留 2-3 天，必须常驻** |
 | Codex | 能，精确但量小 | rollout 里的 `token_usage_record`；10-19 后已停更 |
 | Trae | 第一阶段不做 | 会话库是加密或私有格式，日志没有用量字段；官方用量接口需要登录态，粒度未知 |
 | Claude Code / QWork / Qoder 国际版 | 本机暂无数据 | 留适配器位 |
@@ -185,6 +187,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 - 采集 Qoder CN（只读 JSONL，估算 + 校准）：`node src/cli.mjs ingest --source qoder`
 - 采集小浣熊（只读会话 JSONL，真实 token + 近似时序）：`node src/cli.mjs ingest --source raccoon`
 - 采集 dsh（只读多帧 zstd 会话，真实 token + 缓存 + 成本）：`node src/cli.mjs ingest --source dsh`
+- 采集 CodeBuddy（只读 IDE 扩展日志，真实 token + 积分 + step 时长）：`node src/cli.mjs ingest --source codebuddy`
 - 采集 fixture（合成验收源）：`node src/cli.mjs ingest --source fixture`
 - 查询：`node src/cli.mjs query --range 7d --json`
 - 报表：`node src/cli.mjs report source --json`（kind 可选 hourly/daily/weekly/monthly/source/model/project/session/agent/reconcile/latency）
