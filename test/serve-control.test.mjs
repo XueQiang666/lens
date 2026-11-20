@@ -175,9 +175,6 @@ test('desktop wires the restart button through preload to a guarded main handler
   const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
-  const settingsHtml = readFileSync(join(desktopDir, 'renderer', 'settings.html'), 'utf8');
-  const settingsJs = readFileSync(join(desktopDir, 'renderer', 'settings.js'), 'utf8');
-
   assert.match(preload, /restartServe: \(\) => ipcRenderer\.invoke\('restart-serve'\)/);
   assert.match(main, /ipcMain\.handle\('restart-serve'/);
   assert.match(main, /if \(!trustedSender\(event\)\)/, 'handler must reject untrusted senders');
@@ -187,8 +184,8 @@ test('desktop wires the restart button through preload to a guarded main handler
   assert.match(js, /window\.lens\.restartServe\(\)/);
   assert.match(js, /\$\('serve-restart'\)\.addEventListener/);
 
-  assert.ok(settingsHtml.includes('id="restart-serve"'), 'settings window must offer the same action');
-  assert.match(settingsJs, /window\.lens\.restartServe\(\)/);
+  assert.ok(html.includes('id="restart-serve"'), 'the settings view must offer the same action');
+  assert.match(js, /window\.lens\.restartServe\(\)/);
 
   // The renderer stays network-free: the action goes over IPC, not HTTP.
   assert.match(html, /connect-src 'none'/);

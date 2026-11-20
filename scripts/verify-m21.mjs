@@ -205,14 +205,15 @@ if (dashboardTarget) {
     && info.version === pkg.version && info.version === buildInfo.version && info.commit === buildInfo.commit
     && (() => { try { execFileSync('git', ['cat-file', '-e', `${info.commit}^{commit}`], { cwd: ROOT, stdio: 'ignore' }); return true; } catch { return false; } })(), { info, buildInfo });
 
+  // Settings lives inside the dashboard window now: openSettings() asks the
+  // main process to navigate it, and the same ids drive the flow below.
   await dashboard.evaluate('window.lens.openSettings()');
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  const settingsTargets = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
-  const settingsTarget = settingsTargets.find((target) => target.url.includes('settings.html'));
-  if (settingsTarget) {
-    const settingsPage = await connect(settingsTarget);
+  const settingsShown = await waitUntil(async () => (await dashboard.evaluate(
+    `!document.getElementById('view-settings').classList.contains('hidden')`,
+  )) === true);
+  if (settingsShown) {
     await new Promise((resolve) => setTimeout(resolve, 600));
-    about = await settingsPage.evaluate(`(() => ({
+    about = await dashboard.evaluate(`(() => ({
       version: document.getElementById('app-version').textContent,
       commit: document.getElementById('app-commit').textContent,
       built: document.getElementById('app-built').textContent,
@@ -226,20 +227,20 @@ if (dashboardTarget) {
 
     // Enable + point at the stub, then click the real button.
     await dashboard.evaluate(`window.lens.setUpdateSettings({ updateCheck: true, updateCheckUrl: 'http://127.0.0.1:${FEED_PORT}/latest.json' })`);
-    await settingsPage.evaluate(`(() => { document.getElementById('update-check').checked = true; document.getElementById('update-check').dispatchEvent(new Event('change')); })()`);
+    await dashboard.evaluate(`(() => { document.getElementById('update-check').checked = true; document.getElementById('update-check').dispatchEvent(new Event('change')); })()`);
     // The switch persists asynchronously and only then enables the button; poll
     // instead of sleeping so a slow disk never turns this into a flaky click.
-    await waitUntil(async () => (await settingsPage.evaluate(`document.getElementById('check-update').disabled`)) === false);
-    await settingsPage.evaluate(`document.getElementById('check-update').click()`);
-    await waitUntil(async () => /发现新版本|已是最新|检查失败/.test(await settingsPage.evaluate(`document.getElementById('update-result').textContent`)));
-    checkResult = await settingsPage.evaluate(`document.getElementById('update-result').textContent`);
+    await waitUntil(async () => (await dashboard.evaluate(`document.getElementById('check-update').disabled`)) === false);
+    await dashboard.evaluate(`document.getElementById('check-update').click()`);
+    await waitUntil(async () => /发现新版本|已是最新|检查失败/.test(await dashboard.evaluate(`document.getElementById('update-result').textContent`)));
+    checkResult = await dashboard.evaluate(`document.getElementById('update-result').textContent`);
     const hitsAfterFirst = feedHits;
-    await waitUntil(async () => (await settingsPage.evaluate(`document.getElementById('check-update').disabled`)) === false);
-    await settingsPage.evaluate(`document.getElementById('check-update').click()`);
-    await waitUntil(async () => /发现新版本|已是最新|检查失败/.test(await settingsPage.evaluate(`document.getElementById('update-result').textContent`)) && feedHits === 2);
-    checkAgain = await settingsPage.evaluate(`document.getElementById('update-result').textContent`);
+    await waitUntil(async () => (await dashboard.evaluate(`document.getElementById('check-update').disabled`)) === false);
+    await dashboard.evaluate(`document.getElementById('check-update').click()`);
+    await waitUntil(async () => /发现新版本|已是最新|检查失败/.test(await dashboard.evaluate(`document.getElementById('update-result').textContent`)) && feedHits === 2);
+    checkAgain = await dashboard.evaluate(`document.getElementById('update-result').textContent`);
 
-    invalidUrl = await settingsPage.evaluate(`window.lens.setUpdateSettings({ updateCheckUrl: 'file:///C:/x.json' })`);
+    invalidUrl = await dashboard.evaluate(`window.lens.setUpdateSettings({ updateCheckUrl: 'file:///C:/x.json' })`);
     await dashboard.evaluate(`window.lens.setUpdateSettings({ updateCheck: false, updateCheckUrl: '' })`);
     afterDisable = await dashboard.evaluate('window.lens.checkUpdate()');
 
@@ -258,15 +259,13 @@ if (dashboardTarget) {
     check('M21-7 a second check is still manual (one more GET) and disabling blocks again', hitsAfterFirst === 1
       && /发现新版本 9\.9\.9/.test(checkAgain) && feedHits === 2
       && invalidUrl?.ok === false && afterDisable?.status === 'disabled', { checkAgain, feedHits, invalidUrl, afterDisable });
-
-    settingsPage.close();
   }
 }
 
 // M21-8: policy surface — renderer never talks to the network, main has exactly
 // one update call site, settings persisted on disk, docs state the default.
 const persisted = JSON.parse(readFileSync(join(home, 'desktop-settings.json'), 'utf8'));
-const rendererFiles = ['desktop/renderer/renderer.js', 'desktop/renderer/dashboard.js', 'desktop/renderer/settings.js'];
+const rendererFiles = ['desktop/renderer/renderer.js', 'desktop/renderer/dashboard.js'];
 const renderersClean = rendererFiles.every((file) => !/\bfetch\(|XMLHttpRequest|EventSource/.test(readFileSync(join(ROOT, file), 'utf8')));
 const mainSource = readFileSync(join(ROOT, 'desktop', 'main.mjs'), 'utf8');
 const changelog = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8');

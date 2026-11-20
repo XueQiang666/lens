@@ -30,6 +30,53 @@ test('desktop settings default autostart off and persist across reload', () => {
   }
 });
 
+test('float display mode and refresh cadence persist behind closed value sets', () => {
+  const { dir, cleanup } = makeTempHome();
+  const prev = process.env.LENS_HOME;
+  process.env.LENS_HOME = dir;
+  try {
+    const defaults = loadSettings();
+    assert.equal(defaults.floatMode, 'detailed', 'detailed layout stays the default');
+    assert.equal(defaults.floatRefreshMs, 3000, '3s cadence by default');
+    assert.equal(defaults.floatGlass, false, 'opaque panel stays the default');
+    assert.equal(defaults.floatOpacity, 100);
+    saveSettings({ ...defaults, floatMode: 'compact', floatRefreshMs: 10000, floatGlass: true, floatOpacity: 60 });
+    const reloaded = loadSettings();
+    assert.equal(reloaded.floatMode, 'compact');
+    assert.equal(reloaded.floatRefreshMs, 10000);
+    assert.equal(reloaded.floatGlass, true);
+    assert.equal(reloaded.floatOpacity, 60);
+  } finally {
+    if (prev === undefined) delete process.env.LENS_HOME;
+    else process.env.LENS_HOME = prev;
+    cleanup();
+  }
+
+  // The renderer never invents values: main validates against closed sets and
+  // the dashboard only offers the same choices.
+  const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
+  assert.match(main, /FLOAT_MODES = new Set\(\['detailed', 'compact', 'dock'\]\)/);
+  assert.match(main, /FLOAT_REFRESH_CHOICES = new Set\(\[3000, 5000, 10000\]\)/);
+  assert.match(main, /'set-float-settings'/);
+  assert.match(main, /float-settings-changed/);
+  const preload = readFileSync(join(desktopDir, 'preload.cjs'), 'utf8');
+  assert.match(preload, /setFloatSettings/);
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  for (const id of ['float-mode', 'float-refresh', 'float-glass', 'float-opacity']) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  assert.match(html, /data-floatmode="compact"/);
+  assert.match(html, /data-floatmode="dock"/);
+  assert.match(main, /function enterDock\(\)/);
+  assert.match(main, /function leaveDock\(\)/);
+  const floatJs = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  assert.match(floatJs, /function applyFloatSettings/);
+  assert.match(floatJs, /onFloatSettings/);
+  const css = readFileSync(join(desktopDir, 'renderer', 'style.css'), 'utf8');
+  assert.match(css, /body\.compact .*readout.*display: none/);
+  assert.match(css, /body\.dock #app \{ flex-direction: row/);
+  assert.match(css, /body\.glass \.float \{/);
+  assert.match(main, /可见度须在 40–100 之间/);
+});
+
 test('float exposes a collectors button and panel wired to the status API', () => {
   const html = readFileSync(join(desktopDir, 'renderer', 'index.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');

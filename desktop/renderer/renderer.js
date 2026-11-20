@@ -128,6 +128,79 @@ let heroTickTimer = 0;
 let heroDay = null;
 let heroDeltaTimer = 0;
 
+// 刷新心电图：每个槽位代表一次刷新（节奏见设置页，默认 3 秒一轮）。峰高取
+// 本次增量的对数（百万级打满），零增量画平线，负增量向下刺；跨日清空从头起跳。
+const ECG_SLOTS = 14;
+const ECG_W = 224;
+const ECG_BASE = 28;
+const ECG_SLOT = ECG_W / ECG_SLOTS;
+const ecgBeats = new Array(ECG_SLOTS).fill(0);
+
+function ecgAmp(delta) {
+  const n = Math.abs(delta);
+  if (!n) return 0;
+  const a = Math.min(1, Math.log10(1 + n) / 6);
+  return delta < 0 ? -a : a;
+}
+
+function ecgBeatPath(x0, amp) {
+  const y = ECG_BASE;
+  const xEnd = (x0 + ECG_SLOT).toFixed(1);
+  if (!amp) return ` L ${xEnd} ${y}`;
+  const dir = amp > 0 ? -1 : 1;
+  const h = 4 + 16 * Math.abs(amp);
+  const depth = dir < 0 ? h : Math.min(5, h * 0.35);
+  const over = dir < 0 ? Math.min(3, h * 0.22) : 0;
+  const x1 = (x0 + ECG_SLOT * 0.28).toFixed(1);
+  const x2 = (x0 + ECG_SLOT * 0.34).toFixed(1);
+  const x3 = (x0 + ECG_SLOT * 0.46).toFixed(1);
+  const x4 = (x0 + ECG_SLOT * 0.58).toFixed(1);
+  const x5 = (x0 + ECG_SLOT * 0.72).toFixed(1);
+  const dipY = (y - dir * 1.5).toFixed(1);
+  const peakY = (y + dir * depth).toFixed(1);
+  const overY = (y - dir * over).toFixed(1);
+  return ` L ${x1} ${y} L ${x2} ${dipY} L ${x3} ${peakY} L ${x4} ${overY} L ${x5} ${y} L ${xEnd} ${y}`;
+}
+
+function drawEcg() {
+  let d = '';
+  let pen = false;
+  for (let i = 0; i < ECG_SLOTS; i++) {
+    const amp = ecgBeats[i];
+    const x0 = i * ECG_SLOT;
+    if (amp === null) { pen = false; continue; }
+    if (!pen) {
+      const x = x0.toFixed(1);
+      d += `M ${x} ${ECG_BASE}`;
+      pen = true;
+    }
+    d += ecgBeatPath(x0, amp);
+  }
+  $('ecg-trace').setAttribute('d', d);
+  const last = ecgBeats[ECG_SLOTS - 1];
+  const head = $('ecg-head');
+  head.setAttribute('opacity', last === null ? '0' : '1');
+  if (last === null) return;
+  const amp = last;
+  const peakY = amp > 0
+    ? ECG_BASE - (4 + 16 * amp)
+    : amp < 0 ? ECG_BASE + Math.min(5, (4 + 16 * -amp) * 0.35) : ECG_BASE;
+  head.setAttribute('cx', ((ECG_SLOTS - 1) * ECG_SLOT + ECG_SLOT * 0.46).toFixed(1));
+  head.setAttribute('cy', peakY.toFixed(1));
+  if (!reduceMotion) {
+    head.classList.remove('beat');
+    void head.getBoundingClientRect();
+    head.classList.add('beat');
+  }
+}
+
+function pushEcg(delta, reset) {
+  if (reset) ecgBeats.fill(0);
+  ecgBeats.shift();
+  ecgBeats.push(ecgAmp(delta));
+  drawEcg();
+}
+
 function setHero(total, input, output, requests, day = null) {
   const valueEl = $('th-value');
   const target = Number(total) || 0;
@@ -167,6 +240,8 @@ function setHero(total, input, output, requests, day = null) {
     let delta = 0;
     if (prevDay !== null) delta = prevDay === day ? target - prevTotal : target;
     heroDay = day;
+    const ecgReset = prevDay === null || prevDay !== day;
+    pushEcg(ecgReset ? 0 : delta, ecgReset);
     const deltaEl = $('th-delta');
     const sign = delta < 0 ? '−' : '+';
     const deltaText = sign + fmtTokens(Math.abs(delta)).replace(/\.0(?=[万亿])/g, '');
@@ -258,6 +333,63 @@ async function refresh() {
   }
 }
 
+// 悬浮框偏好由设置页写入、主进程校验并广播：展示模式（详细 / 简洁）与
+// 轮询节奏。简洁模式只留今日总 token 区块，隐藏最近请求 / 今日累计 / 活跃会话。
+let floatMode = 'detailed';
+let refreshMs = 5000;
+let refreshTimer = 0;
+
+// 切换展示模式时把窗口高度收/放到刚好容纳可见内容：简洁态只剩英雄区，
+// 详细态再把三段读数放回来；宽度不动，用户之后手动调整的尺寸照旧生效。
+function fitFloatHeight() {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const header = document.getElementById('f-drag');
+    const body = $('f-body');
+    const foot = document.querySelector('.f-foot');
+    if (!header || !body || !foot) return;
+    const style = getComputedStyle(body);
+    const gap = parseFloat(style.rowGap) || 0;
+    const kids = [...body.children].filter((el) => el.offsetParent !== null);
+    const content = kids.reduce((sum, el) => sum + el.offsetHeight, 0)
+      + gap * Math.max(0, kids.length - 1)
+      + (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    // 12 = 浮窗四周 6px 透明留白（.float 的 margin）；+1 吸收亚像素舍入，
+    // 否则内容恰好高 1px 时会出现无谓滚动条。
+    const height = Math.round(12 + header.offsetHeight + content + foot.offsetHeight) + 1;
+    window.lens.setFloatBounds({ height });
+    // Patches stream over a fire-and-forget channel; persist once it landed.
+    window.setTimeout(() => window.lens.persistFloat(), 80);
+  }));
+}
+
+function applyFloatSettings(next, fit = true) {
+  if (!next || typeof next !== 'object') return;
+  if (next.floatMode === 'compact' || next.floatMode === 'detailed' || next.floatMode === 'dock') {
+    const changed = floatMode !== next.floatMode;
+    floatMode = next.floatMode;
+    document.body.classList.toggle('compact', floatMode === 'compact');
+    document.body.classList.toggle('dock', floatMode === 'dock');
+    // Startup keeps the persisted size; only a live mode switch re-fits, so a
+    // height the user dragged themselves is never trampled on launch. Docked
+    // geometry is the main process' call (fixed strip), not a content fit.
+    if (changed && fit && floatMode !== 'dock') fitFloatHeight();
+  }
+  const ms = Number(next.floatRefreshMs);
+  if (ms > 0 && (ms !== refreshMs || !refreshTimer)) {
+    refreshMs = ms;
+    if (refreshTimer) clearInterval(refreshTimer);
+    refreshTimer = setInterval(refresh, refreshMs);
+  }
+  // 背景透明只换面板填充（发丝线/角标保留），可见度按百分比淡化整个浮窗。
+  if (typeof next.floatGlass === 'boolean') {
+    document.body.classList.toggle('glass', next.floatGlass);
+  }
+  const opacity = Number(next.floatOpacity);
+  if (opacity >= 40 && opacity <= 100) {
+    document.getElementById('app').style.opacity = String(opacity / 100);
+  }
+}
+
 // 点击穿透状态：徽标 + 按钮 + 面板描边同步。穿透为可选模式，默认关闭（可交互）。
 function setThrough(on) {
   throughMode = Boolean(on);
@@ -335,6 +467,9 @@ function setupControls() {
     window.lens.persistFloat();
   }
   async function begin(e, kind, d) {
+    // Docked strip keeps its locked size but can be slid around; the main
+    // process snaps it back to the top edge when released near it.
+    if (floatMode === 'dock' && kind !== 'move') return;
     if (e.button !== 0 || e.target.closest('[data-nodrag]')) return;
     e.preventDefault();
     const [b, cur] = await Promise.all([window.lens.getFloatBounds(), window.lens.getCursor()]);
@@ -366,6 +501,8 @@ function setStreamState(connected) {
 async function main() {
   const settings = await window.lens.getSettings();
   setThrough(settings.clickThrough === true);
+  applyFloatSettings(settings, false);
+  window.lens.onFloatSettings?.((next) => applyFloatSettings(next));
   setupButtons();
   setupControls();
   await refresh();
@@ -389,7 +526,6 @@ async function main() {
   const stream = await window.lens.getStreamState();
   setStreamState(stream?.connected === true);
   $('alert-badge').addEventListener('click', () => window.lens.openDashboard());
-  setInterval(refresh, 5000);
 }
 
 main();

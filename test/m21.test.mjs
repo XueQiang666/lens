@@ -139,7 +139,9 @@ test('installer config targets Windows NSIS with a real 256px icon', () => {
 test('update settings default off and the About page exposes the provenance', () => {
   assert.equal(DEFAULT_SETTINGS.updateCheck, false);
   assert.equal(DEFAULT_SETTINGS.updateCheckUrl, '');
-  const html = read('desktop/renderer/settings.html');
+  // Settings is a view of the dashboard window since 0.1.45; the ids carried
+  // over unchanged so the acceptance flow keeps addressing the same controls.
+  const html = read('desktop/renderer/dashboard.html');
   for (const id of ['app-version', 'app-commit', 'app-built', 'app-runtime', 'app-snapshot', 'update-check', 'update-url', 'check-update']) {
     assert.match(html, new RegExp(`id="${id}"`), `missing #${id}`);
   }
@@ -151,5 +153,5 @@ test('update settings default off and the About page exposes the provenance', ()
   assert.doesNotMatch(main, /setInterval\([^)]*check|checkForUpdate\(\)/, 'no startup or timer-driven checks');
   const preload = read('desktop/preload.cjs');
   assert.match(preload, /invoke\('check-update'\)/);
-  assert.doesNotMatch(read('desktop/renderer/settings.js'), /fetch\(|XMLHttpRequest|EventSource/);
+  assert.doesNotMatch(read('desktop/renderer/dashboard.js'), /fetch\(|XMLHttpRequest|EventSource/);
 });

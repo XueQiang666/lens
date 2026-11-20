@@ -93,7 +93,6 @@ test('parseSseFrame keeps event/data and drops heartbeat comments', () => {
 test('only own file:// renderer pages are trusted bridge senders', () => {
   assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/dashboard.html'), true);
   assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/index.html'), true);
-  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/settings.html'), true);
   assert.equal(isTrustedSenderUrl('https://evil.example/app.html'), false);
   assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/main.mjs'), false);
   assert.equal(isTrustedSenderUrl(''), false);

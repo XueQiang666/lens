@@ -1,4 +1,5 @@
-export const FLOAT_MIN = { width: 260, height: 220 };
+// 160 高刚好容下简洁布局（标题栏 + 英雄读数 + 页脚），再小会挤掉读数行
+export const FLOAT_MIN = { width: 260, height: 160 };
 export const FLOAT_MAX = { width: 720, height: 680 };
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));

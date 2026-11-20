@@ -422,6 +422,129 @@
             <div id="live-stream" class="table-wrap stream"></div>
           </div>
         </section>
+        <section id="view-settings" class="view hidden">
+          <div class="panel">
+            <div class="panel-title">常规 <span class="panel-sub">窗口 · 自启 · 后台服务</span></div>
+            <div class="set-rows">
+              <div class="set-row">
+                <div class="set-info">
+                  <div class="set-name">开机自启</div>
+                  <div class="set-desc">登录系统后自动启动 lens（默认关闭）</div>
+                </div>
+                <input id="autostart" class="set-switch" type="checkbox" role="switch" aria-label="开机自启" />
+              </div>
+              <div class="set-row">
+                <div class="set-info">
+                  <div class="set-name">点击穿透</div>
+                  <div class="set-desc">悬浮框不接收鼠标事件；悬停标题栏仍可操作，托盘可关闭</div>
+                </div>
+                <input id="clickthrough" class="set-switch" type="checkbox" role="switch" aria-label="点击穿透" />
+              </div>
+              <div class="set-row">
+                <div class="set-info">
+                  <div class="set-name">后台服务</div>
+                  <div class="set-desc">采集器独立运行（lens serve），关闭悬浮框不影响入库；当前端口 <b id="port">—</b></div>
+                </div>
+                <span class="set-action">
+                  <span id="restart-note" class="panel-sub" role="status"></span>
+                  <button id="restart-serve" class="ghost-btn" type="button" title="结束后台 serve 进程并按当前端口重新拉起；采集器常驻，不随本窗口退出">重启后台服务</button>
+                </span>
+              </div>
+            </div>
+            <div class="caliber-note">日志约保留一个月，建议开启自启以免错过窗口期；停用采集器只影响后续轮询，已入库数据与游标保留。</div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-title">悬浮框 <span class="panel-sub">展示模式 · 刷新节奏</span></div>
+            <div class="set-rows">
+              <div class="set-row">
+                <div class="set-info">
+                  <div class="set-name">展示模式</div>
+                  <div class="set-desc">简洁只留今日读数与心电图；吸附贴屏幕顶部变成一条观测带，不占工作区，退出吸附自动恢复原位置与大小</div>
+                </div>
+                <span class="set-action">
+                  <span class="granularity" id="float-mode">
+                    <button class="metric-btn" data-floatmode="detailed">详细</button>
+                    <button class="metric-btn" data-floatmode="compact">简洁</button>
+                    <button class="metric-btn" data-floatmode="dock">吸附</button>
+                  </span>
+                </span>
+              </div>
+              <div class="set-row">
+                <div class="set-info">
+                  <div class="set-name">刷新频率</div>
+                  <div class="set-desc">悬浮框轮询快照的节奏；心电图每一格对应一次刷新</div>
+                </div>
+                <select id="float-refresh">
+                  <option value="3000">3 秒</option>
+                  <option value="5000">5 秒</option>
+                  <option value="10000">10 秒</option>
+                </select>
+              </div>
+              <div class="set-row">
+                <div class="set-info">
+                  <div class="set-name">背景透明</div>
+                  <div class="set-desc">面板底色退成薄雾、透出桌面；光谱顶边与角标保留，文字带淡阴影保证可读</div>
+                </div>
+                <input id="float-glass" class="set-switch" type="checkbox" role="switch" aria-label="背景透明" />
+              </div>
+              <div class="set-row">
+                <div class="set-info">
+                  <div class="set-name">可见度</div>
+                  <div class="set-desc">整个悬浮框的不透明度；40% 几乎融进桌面，100% 保持完整读数</div>
+                </div>
+                <span class="set-action">
+                  <input id="float-opacity" class="set-range" type="range" min="40" max="100" step="5" aria-label="可见度" />
+                  <span id="float-opacity-val" class="set-value">100%</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-title">更新检查 <span class="panel-sub">默认关闭 · 只在手动检查时联网</span></div>
+            <div class="set-rows">
+              <div class="set-row">
+                <div class="set-info">
+                  <div class="set-name">允许检查更新</div>
+                  <div class="set-desc">关闭时不发起任何网络请求；开启后也仅在点击「立即检查」时读取一次版本号</div>
+                </div>
+                <input id="update-check" class="set-switch" type="checkbox" role="switch" aria-label="允许检查更新" />
+              </div>
+              <div class="set-row">
+                <div class="set-info">
+                  <div class="set-name">更新源清单地址</div>
+                  <div class="set-desc">清单格式 { "version": "0.2.0", "notes": "…" }；只读版本号，不自动下载安装包、不打开外部链接</div>
+                </div>
+                <span class="set-action">
+                  <input id="update-url" type="text" placeholder="https://…/latest.json" disabled />
+                </span>
+              </div>
+              <div class="set-row">
+                <div class="set-info">
+                  <div class="set-name">手动检查</div>
+                  <div class="set-desc">一次 GET、8 秒超时；发现新版本只提示版本号</div>
+                </div>
+                <span class="set-action">
+                  <span id="update-result" class="panel-sub" role="status"></span>
+                  <button id="check-update" class="ghost-btn" type="button" disabled>立即检查</button>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-title">关于 <span class="panel-sub">本机信息 · 数据截至</span></div>
+            <dl class="kv-grid">
+              <dt>版本</dt><dd id="app-version">—</dd>
+              <dt>提交</dt><dd id="app-commit">—</dd>
+              <dt>构建时间</dt><dd id="app-built">—</dd>
+              <dt>运行环境</dt><dd id="app-runtime">—</dd>
+              <dt>数据快照</dt><dd id="app-snapshot">—</dd>
+            </dl>
+            <div class="caliber-note">lens 只在本机读写：用量库在 ~/.lens/lens.db，导出文件在 ~/.lens/exports；渲染端不持有任何网络权限。</div>
+          </div>
+        </section>
         <section id="view-drill" class="view hidden">
           <div class="panel">
             <div class="panel-title"><button id="drill-back" class="ghost-btn">← 返回</button> <span id="drill-title">请求明细</span>

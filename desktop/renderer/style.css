@@ -195,6 +195,56 @@ body.through .float { border-color: rgba(111, 214, 255, 0.4); }
 .f-body::-webkit-scrollbar-thumb:hover { background: rgba(111, 214, 255, 0.5); background-clip: padding-box; }
 
 .readout { padding-left: 9px; border-left: 2px solid rgba(111, 214, 255, 0.28); }
+/* 简洁模式：只留今日总 token 英雄读数（含心电图），隐藏最近请求/今日累计/活跃会话 */
+body.compact .f-body > .readout:not(.today-hero) { display: none; }
+
+/* 背景透明：面板填充退成薄雾（窗口本就 transparent），发丝线、角标与
+   光谱顶边保留；文字加一层淡阴影，压在亮色桌面上仍读得清。
+   可见度由设置页的 40–100% 滑杆控制（作用于整个浮窗）。 */
+body.glass .float {
+  background: linear-gradient(160deg, rgba(13, 17, 32, 0.44), rgba(7, 10, 18, 0.30));
+  border-color: rgba(111, 214, 255, 0.30);
+  backdrop-filter: none;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(157, 239, 255, 0.08);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+/* 吸附模式：贴主屏顶部的一条观测带（高度由主进程锁定 52px）。
+   一行读完：品牌 ｜ 今日读数 + 增量 ｜ 心电图 ｜ 入/出与请求数 ｜ 窗口控制；
+   控制常驻不靠悬停发现。窗口不可拖动/缩放，两端由主进程接管。 */
+body.dock #app { flex-direction: row; align-items: stretch; }
+body.dock .f-header {
+  flex: none; height: 100%; padding: 0 6px 0 12px;
+  border-bottom: 0; cursor: move;
+  background: none;
+}
+body.dock .f-brand { gap: 6px; }
+body.dock .iris { width: 8px; height: 8px; }
+body.dock .wordmark { font-size: 13px; }
+body.dock .status { display: none; }
+/* 控制按钮钉在带子右端：品牌留在左，中间整段让给读数与心电图 */
+body.dock .f-controls {
+  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+  gap: 4px; z-index: 5;
+}
+body.dock .f-btn { padding: 4px 5px; }
+body.dock #btn-collectors { display: none; }
+body.dock .through-badge { display: none; }
+body.dock .f-body {
+  flex: 1; flex-direction: row; align-items: center; gap: 14px;
+  padding: 0 118px 0 4px; overflow: hidden;
+}
+body.dock .f-body > .readout:not(.today-hero) { display: none; }
+body.dock .today-hero { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; animation: none; }
+body.dock .today-hero .r-label { display: none; }
+body.dock .th-line { flex: 1; align-items: center; gap: 9px; min-width: 0; }
+body.dock .th-value { font-size: 20px; line-height: 1; }
+body.dock .th-gauge { display: none; }
+body.dock .th-sub { margin: 0; white-space: nowrap; }
+body.dock .th-ecg { height: 28px; }
+body.dock .th-ecg .trace { stroke-width: 1.5; }
+body.dock .f-foot { display: none; }
+body.dock [data-resize] { display: none; }
 
 /* 今日总 token 英雄读数：光谱流光数字 + 棱镜 gauge 扫光 + 更新辉光脉冲 */
 .today-hero { border-left: 0; padding-left: 0; animation: th-rise 0.5s var(--ease) both; }
@@ -224,6 +274,17 @@ body.through .float { border-color: rgba(111, 214, 255, 0.4); }
 .th-delta.up { color: var(--green); background: rgba(99, 211, 166, 0.12); border-color: rgba(99, 211, 166, 0.3); text-shadow: 0 0 8px rgba(99, 211, 166, 0.45); }
 .th-delta.zero { color: var(--faint); background: rgba(98, 107, 128, 0.1); border-color: rgba(98, 107, 128, 0.22); }
 .th-delta.down { color: var(--amber); background: rgba(255, 217, 122, 0.12); border-color: rgba(255, 217, 122, 0.3); }
+/* 刷新心电图：每个心跳 = 一次刷新，峰高随本次增量的对数放大；零增量画平线，
+   跨日清空重新起跳。左侧未记录的槽位留空，轨迹从左往右由淡到亮。 */
+.th-ecg { flex: 1; min-width: 56px; height: 30px; align-self: center; overflow: visible; }
+.th-ecg .trace { fill: none; stroke: url(#ecg-fade); stroke-width: 1.3; stroke-linejoin: round; stroke-linecap: round; }
+.th-ecg .head { fill: var(--cyan-bright); filter: drop-shadow(0 0 4px rgba(111, 214, 255, 0.9)); }
+.th-ecg .head.beat { transform-box: fill-box; transform-origin: center; animation: ecg-beat 0.9s var(--ease); }
+@keyframes ecg-beat {
+  0% { opacity: 0; transform: scale(2.4); }
+  35% { opacity: 1; }
+  100% { opacity: 1; transform: scale(1); }
+}
 .th-delta.pop { animation: th-pop 0.6s var(--ease); }
 @keyframes th-pop {
   0% { transform: translateY(4px) scale(0.85); opacity: 0; }

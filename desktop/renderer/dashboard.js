@@ -1653,9 +1653,7 @@ async function toggleCollector(sw) {
 // listener is really `cli.mjs serve` before stopping it; this function only
 // renders the outcome. It stays usable while serve is down — that is precisely
 // when the button is needed — so it never goes through api().
-async function restartServe() {
-  const btn = $('serve-restart');
-  const note = $('serve-restart-note');
+async function restartServe(btn = $('serve-restart'), note = $('serve-restart-note')) {
   if (!btn || !note) return;
   if (!window.lens?.restartServe) {
     note.textContent = '当前窗口不支持重启服务';
@@ -1678,6 +1676,155 @@ async function restartServe() {
     btn.disabled = false;
     window.setTimeout(() => { note.textContent = ''; }, 12000);
   }
+}
+
+// ---------- 设置视图（原独立设置窗并入主界面，元素 id 沿用旧窗） ----------
+
+let settingsWired = false;
+let updatePanel = { updateCheck: false, updateCheckUrl: '' };
+
+function setUpdatePanel(text) {
+  $('update-result').textContent = text;
+}
+
+function renderUpdatePanel() {
+  $('update-check').checked = updatePanel.updateCheck === true;
+  $('update-url').value = updatePanel.updateCheckUrl ?? '';
+  $('update-url').disabled = updatePanel.updateCheck !== true;
+  $('check-update').disabled = updatePanel.updateCheck !== true || !updatePanel.updateCheckUrl;
+}
+
+async function loadAboutPanel() {
+  const info = await window.lens.getAppInfo();
+  $('app-version').textContent = info.version ?? '—';
+  $('app-commit').textContent = info.commit ?? '—';
+  $('app-built').textContent = info.builtAt
+    ? new Date(info.builtAt).toLocaleString()
+    : (info.source === 'dev' ? '开发态（未打包）' : '—');
+  $('app-runtime').textContent = [
+    info.packaged ? '安装版' : '开发态',
+    info.electron ? 'Electron ' + info.electron : null,
+    info.node ? 'Node ' + info.node : null,
+  ].filter(Boolean).join(' · ');
+  const snap = await window.lens.api('/snapshot');
+  const json = snap?.json ?? null;
+  const through = json?.dataThrough ? String(json.dataThrough).replace('T', ' ').slice(0, 19) : '—';
+  const schema = json?.schemaVersion ?? '—';
+  $('app-snapshot').textContent = json
+    ? '数据截至 ' + through + ' UTC · schema v' + schema
+    : 'serve 未连接，暂无快照';
+}
+
+function renderFloatPanel(settings) {
+  const mode = ['compact', 'dock'].includes(settings.floatMode) ? settings.floatMode : 'detailed';
+  document.querySelectorAll('[data-floatmode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.floatmode === mode);
+  });
+  const ms = [3000, 5000, 10000].includes(Number(settings.floatRefreshMs)) ? String(settings.floatRefreshMs) : '3000';
+  $('float-refresh').value = ms;
+  $('float-glass').checked = settings.floatGlass === true;
+  const opacity = Math.min(100, Math.max(40, Math.round(Number(settings.floatOpacity) || 100)));
+  $('float-opacity').value = String(opacity);
+  $('float-opacity-val').textContent = opacity + '%';
+}
+
+function wireSettings() {
+  if (settingsWired) return;
+  settingsWired = true;
+  document.querySelectorAll('[data-floatmode]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const applied = await window.lens.setFloatSettings({ mode: btn.dataset.floatmode });
+      if (!applied?.ok) return;
+      document.querySelectorAll('[data-floatmode]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.floatmode === applied.floatMode);
+      });
+    });
+  });
+  $('float-refresh').addEventListener('change', async (event) => {
+    const applied = await window.lens.setFloatSettings({ refreshMs: Number(event.target.value) });
+    if (applied?.ok) return;
+    // Rejected value: fall back to what the main process still has persisted.
+    const settings = await window.lens.getSettings();
+    event.target.value = String(settings.floatRefreshMs ?? 3000);
+  });
+  $('float-glass').addEventListener('change', async (event) => {
+    const applied = await window.lens.setFloatSettings({ glass: event.target.checked });
+    if (!applied?.ok) event.target.checked = !event.target.checked;
+  });
+  const opacity = $('float-opacity');
+  opacity.addEventListener('input', () => {
+    $('float-opacity-val').textContent = opacity.value + '%';
+  });
+  opacity.addEventListener('change', async () => {
+    const applied = await window.lens.setFloatSettings({ opacity: Number(opacity.value) });
+    if (!applied?.ok) {
+      const settings = await window.lens.getSettings();
+      opacity.value = String(settings.floatOpacity ?? 100);
+      $('float-opacity-val').textContent = opacity.value + '%';
+    }
+  });
+  $('autostart').addEventListener('change', async (event) => {
+    const applied = await window.lens.setAutostart(event.target.checked);
+    $('autostart').checked = applied;
+  });
+  // Pass-through lives in the main process (tray, float badge and this row all
+  // share one path); the toggle returns the authoritative new state.
+  $('clickthrough').addEventListener('change', async () => {
+    $('clickthrough').checked = await window.lens.toggleClickThrough();
+  });
+  $('restart-serve').addEventListener('click', () => restartServe($('restart-serve'), $('restart-note')));
+  $('update-check').addEventListener('change', async (event) => {
+    const result = await window.lens.setUpdateSettings({ updateCheck: event.target.checked });
+    if (!result?.ok) {
+      event.target.checked = updatePanel.updateCheck === true;
+      setUpdatePanel(result?.error ?? '保存失败');
+      return;
+    }
+    updatePanel = { updateCheck: result.updateCheck, updateCheckUrl: result.updateCheckUrl };
+    renderUpdatePanel();
+    setUpdatePanel(result.updateCheck ? '已开启：仅在点击「立即检查」时联网' : '已关闭：不发起网络请求');
+  });
+  $('update-url').addEventListener('change', async (event) => {
+    const result = await window.lens.setUpdateSettings({ updateCheckUrl: event.target.value });
+    if (!result?.ok) {
+      event.target.value = updatePanel.updateCheckUrl ?? '';
+      setUpdatePanel(result?.error ?? '地址无效');
+      return;
+    }
+    updatePanel = { updateCheck: result.updateCheck, updateCheckUrl: result.updateCheckUrl };
+    renderUpdatePanel();
+    setUpdatePanel(result.updateCheckUrl ? '更新源已保存' : '更新源为空');
+  });
+  $('check-update').addEventListener('click', async () => {
+    setUpdatePanel('检查中…');
+    $('check-update').disabled = true;
+    try {
+      const result = await window.lens.checkUpdate();
+      if (result?.status === 'update') setUpdatePanel('发现新版本 ' + result.latest + '（当前 ' + result.current + '）');
+      else if (result?.status === 'current') setUpdatePanel('已是最新（' + result.latest + '）');
+      else if (result?.status === 'disabled') setUpdatePanel('更新检查未开启');
+      else setUpdatePanel('检查失败：' + String(result?.error ?? '未知错误'));
+    } finally {
+      renderUpdatePanel();
+    }
+  });
+}
+
+async function renderSettings() {
+  const settings = await window.lens.getSettings();
+  $('autostart').checked = settings.autostart === true;
+  $('clickthrough').checked = settings.clickThrough === true;
+  $('port').textContent = String(await window.lens.getPort());
+  renderFloatPanel(settings);
+  try {
+    await loadAboutPanel();
+  } catch {
+    $('app-snapshot').textContent = 'serve 未连接，暂无快照';
+  }
+  updatePanel = await window.lens.getUpdateSettings();
+  renderUpdatePanel();
+  if (updatePanel.updateCheck !== true) setUpdatePanel('未开启：不发起网络请求');
+  wireSettings();
 }
 
 function toggleRuns(btn) {
@@ -1979,13 +2126,14 @@ function syncNav() {
     btn.classList.toggle('active', btn.dataset.view === state.view);
   });
   $('open-collectors').classList.toggle('active', state.view === 'collectors');
+  $('open-settings').classList.toggle('active', state.view === 'settings');
   let shown = null;
   document.querySelectorAll('.view').forEach((sec) => {
     const show = sec.id === `view-${state.view}`;
     sec.classList.toggle('hidden', !show);
     if (show) shown = sec;
   });
-  $('filterbar').classList.toggle('hidden', state.view === 'live' || state.view === 'collectors' || state.view === 'alerts');
+  $('filterbar').classList.toggle('hidden', state.view === 'live' || state.view === 'collectors' || state.view === 'alerts' || state.view === 'settings');
   if (state.view === 'alerts') resetAlertsNav();
   // Entrance choreography plays on view switches only (not on data refresh):
   // restart the animation even when the section was already visible, then drop
@@ -2021,6 +2169,7 @@ const RENDERERS = {
   caliber: renderCaliber,
   collectors: renderCollectors,
   live: renderLive,
+  settings: renderSettings,
 };
 
 async function refreshView() {
@@ -2034,7 +2183,7 @@ async function refreshView() {
     // its stale summary/conn state over the now-active view.
     if (state.view !== view) return;
     if (view !== 'live') setConn(true);
-    if (view === 'live') {
+    if (view === 'live' || view === 'settings') {
       $('filter-note').textContent = '';
     } else if (view === 'collectors') {
       $('filter-note').textContent = state.viewSummary;
@@ -2169,7 +2318,9 @@ async function main() {
   document.querySelectorAll('.metric-btn').forEach((btn) => {
     // Three independent switches share the .metric-btn style: the time view's
     // metric, the overview's request/token choice and the rhythm heatmap's.
+    // The settings view's float-mode pair is wired separately.
     btn.addEventListener('click', () => {
+      if (btn.dataset.floatmode) return;
       if (btn.dataset.rmetric) {
         state.rMetric = btn.dataset.rmetric;
         document.querySelectorAll('[data-rmetric]').forEach((b) => b.classList.toggle('active', b === btn));
@@ -2247,7 +2398,20 @@ async function main() {
       btn.disabled = false;
     }
   });
-  $('open-settings').addEventListener('click', () => window.lens?.openSettings?.());
+  // Settings is a view of this window now; the same handler still answers the
+  // tray and the float, which route through the main process' navigate event.
+  const openSettings = () => {
+    state.view = 'settings';
+    syncNav();
+    refreshView();
+  };
+  $('open-settings').addEventListener('click', openSettings);
+  window.lens?.onNavigate?.((view) => {
+    if (!view || !$('view-' + view)) return;
+    state.view = view;
+    syncNav();
+    refreshView();
+  });
   $('open-float').addEventListener('click', () => window.lens?.openDashboard?.('float'));
   $('open-collectors').addEventListener('click', () => {
     state.view = 'collectors';
@@ -2262,6 +2426,10 @@ async function main() {
   });
   $('serve-restart').addEventListener('click', restartServe);
   restoreUiState();
+  // A tray/float settings click may have landed before this window wired its
+  // navigate listener; claim the parked intent so the first paint shows it.
+  const pendingView = await window.lens.takeNavigate?.();
+  if (pendingView && $('view-' + pendingView)) state.view = pendingView;
   await loadDimensions();
   readFilters();
   syncNav();
@@ -2320,8 +2488,9 @@ function applyAutoRefresh() {
   delete $('filter-note').dataset.auto;
   state.refreshTimer = setInterval(async () => {
     // A drill-down is a frozen slice of one filter at one moment; refreshing it
-    // under the user's cursor would be disorienting, so auto-refresh skips it.
-    if (state.view === 'drill') return;
+    // under the user's cursor would be disorienting. Settings has no data feed,
+    // and a repaint there would clobber a half-typed update URL.
+    if (state.view === 'drill' || state.view === 'settings') return;
     if (document.hidden) return;
     // Dimensions reconcile even on skipped ticks: a select rebuild deferred
     // while focused must still land once the user leaves it.

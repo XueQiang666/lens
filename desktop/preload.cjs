@@ -7,6 +7,15 @@ contextBridge.exposeInMainWorld('lens', {
   setClickThrough: (value) => ipcRenderer.invoke('set-click-through', value),
   onClickThroughChanged: (cb) => ipcRenderer.on('click-through-changed', (_e, value) => cb(value)),
   openSettings: () => ipcRenderer.invoke('open-settings'),
+  // Main-process navigation intent (tray/float → settings view in this window).
+  onNavigate: (cb) => ipcRenderer.on('navigate', (_e, view) => cb(view)),
+  // Pull-style fallback: a navigate intent issued before this window finished
+  // wiring its listeners is parked in the main process and claimed on load.
+  takeNavigate: () => ipcRenderer.invoke('take-navigate'),
+  // Float display mode + poll cadence; main validates and broadcasts to the
+  // float window so a change lands without reopening it.
+  setFloatSettings: (patch) => ipcRenderer.invoke('set-float-settings', patch),
+  onFloatSettings: (cb) => ipcRenderer.on('float-settings-changed', (_e, value) => cb(value)),
   openDashboard: (which) => ipcRenderer.invoke('open-dashboard', which),
   getPort: () => ipcRenderer.invoke('get-port'),
   // One-shot collector restart performed by the main process. Resolves to

@@ -44,6 +44,17 @@
           <div class="th-line">
             <div class="th-value" id="th-value">0</div>
             <span class="th-delta zero" id="th-delta" title="较上次刷新的增量">+0</span>
+            <svg class="th-ecg" id="th-ecg" viewBox="0 0 224 36" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="ecg-fade" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="224" y2="0">
+                  <stop offset="0" stop-color="rgba(111,214,255,0.22)" />
+                  <stop offset="0.55" stop-color="rgba(111,214,255,0.5)" />
+                  <stop offset="1" stop-color="rgba(111,214,255,0.92)" />
+                </linearGradient>
+              </defs>
+              <path id="ecg-trace" class="trace" d="" />
+              <circle id="ecg-head" class="head" cx="0" cy="28" r="2" opacity="0" />
+            </svg>
           </div>
           <div class="th-gauge" aria-hidden="true">
             <span class="seg in" id="th-in"></span><span class="seg out" id="th-out"></span><span class="th-sweep"></span>

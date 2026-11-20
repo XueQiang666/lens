@@ -9,7 +9,20 @@ function settingsFile() {
 
 // Network access is opt-in: update checks stay off (and the feed empty) until
 // the user explicitly turns them on in the About panel.
-export const DEFAULT_SETTINGS = { autostart: false, clickThrough: false, port: 8787, updateCheck: false, updateCheckUrl: '' };
+export const DEFAULT_SETTINGS = {
+  autostart: false,
+  clickThrough: false,
+  port: 8787,
+  updateCheck: false,
+  updateCheckUrl: '',
+  // Float preferences: 3s keeps the snapshot feeling live without the 1s
+  // polling being wasteful; detailed keeps the old full layout. Glass mode
+  // drops the near-opaque panel fill; opacity fades the whole float.
+  floatMode: 'detailed',
+  floatRefreshMs: 3000,
+  floatGlass: false,
+  floatOpacity: 100,
+};
 
 export function loadSettings() {
   try {

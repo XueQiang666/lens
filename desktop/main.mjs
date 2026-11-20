@@ -25,7 +25,7 @@ const BUILD_INFO = getAppInfo({
 let win = null;
 let floatRect = null;
 let mainWin = null;
-let settingsWin = null;
+let pendingNav = null;
 let tray = null;
 let alertMuted = false;
 let alertStream = null;
@@ -34,6 +34,52 @@ let alertRetry = null;
 const ASSETS = path.join(__dirname, 'assets');
 const APP_ICON = path.join(ASSETS, 'icon.ico');
 const TRAY_ICON = nativeImage.createFromPath(path.join(ASSETS, 'tray.png'));
+
+// 吸附模式：贴主屏工作区顶部的一长条观测带，高度固定、宽度铺满、不可拖动/
+// 缩放（避免被误拽走）。切回详细/简洁时恢复进入前的矩形。
+const DOCK_HEIGHT = 52;
+// 通栏太散：720px 居中的观测带，读数与心电图都收在一只眼睛能扫到的宽度里。
+const DOCK_WIDTH = 720;
+let preDockRect = null;
+
+// 位置记忆：默认居中贴顶；用户拖过之后沿用拖到的地方（仍限制在屏幕内）。
+const DOCK_SNAP_PX = 48;
+
+function dockRect() {
+  const area = screen.getPrimaryDisplay().workArea;
+  const width = Math.min(DOCK_WIDTH, area.width);
+  const saved = settings.floatDock;
+  const x = Number.isFinite(saved?.x)
+    ? Math.min(Math.max(saved.x, area.x), area.x + area.width - width)
+    : area.x + Math.round((area.width - width) / 2);
+  const y = Number.isFinite(saved?.y)
+    ? Math.min(Math.max(saved.y, area.y), area.y + area.height - DOCK_HEIGHT)
+    : area.y;
+  return { x, y, width, height: DOCK_HEIGHT };
+}
+
+function enterDock() {
+  const target = dockRect();
+  preDockRect = { ...floatRect };
+  floatRect = target;
+  if (!win || win.isDestroyed()) return;
+  win.setResizable(false);
+  win.setMinimumSize(Math.min(target.width, 260), DOCK_HEIGHT);
+  win.setMaximumSize(target.width, DOCK_HEIGHT);
+  win.setBounds(target);
+}
+
+function leaveDock() {
+  if (!win || win.isDestroyed()) return;
+  const area = screen.getPrimaryDisplay().workArea;
+  win.setMaximumSize(FLOAT_MAX.width, FLOAT_MAX.height);
+  win.setMinimumSize(FLOAT_MIN.width, FLOAT_MIN.height);
+  win.setResizable(true);
+  const base = preDockRect ?? settings.floatBounds ?? { width: 320, height: 380, x: area.width - 340, y: 40 };
+  floatRect = applyFloatPatch({ x: base.x, y: base.y, width: base.width, height: base.height }, {});
+  preDockRect = null;
+  win.setBounds(floatRect);
+}
 
 function createWindow() {
   const area = screen.getPrimaryDisplay().workAreaSize;
@@ -70,6 +116,7 @@ function createWindow() {
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setIgnoreMouseEvents(settings.clickThrough, { forward: true });
+  if (settings.floatMode === 'dock') enterDock();
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => {
@@ -124,31 +171,18 @@ function createMainWindow() {
   return mainWin;
 }
 
-function createSettingsWindow() {
-  if (settingsWin) {
-    settingsWin.focus();
-    return;
-  }
-  settingsWin = new BrowserWindow({
-    width: 440,
-    height: 560,
-    minWidth: 400,
-    minHeight: 460,
-    frame: true,
-    transparent: false,
-    resizable: true,
-    focusable: true,
-    icon: APP_ICON,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-  settingsWin.loadFile(path.join(__dirname, 'renderer', 'settings.html'));
-  settingsWin.on('closed', () => {
-    settingsWin = null;
-  });
+// Settings is a view of the main window now. Tray and float only carry the
+// intent; the dashboard owns the page, so a single renderer keeps one visual
+// language and later settings rows need no second window.
+function navigateMainWindow(view) {
+  const w = createMainWindow();
+  pendingNav = view;
+  const send = () => {
+    if (!w.isDestroyed()) w.webContents.send('navigate', view);
+  };
+  if (w.webContents.isLoading()) w.webContents.once('did-finish-load', send);
+  else send();
+  w.focus();
 }
 
 function buildTrayMenu() {
@@ -162,7 +196,7 @@ function buildTrayMenu() {
         else win.show();
       },
     },
-    { label: '设置', click: createSettingsWindow },
+    { label: '设置', click: () => navigateMainWindow('settings') },
     {
       label: '切换点击穿透',
       click: () => applyClickThrough(!settings.clickThrough),
@@ -203,7 +237,7 @@ function handleAlertFrame({ event, data }) {
 let streamConnected = false;
 
 function broadcastToWindows(channel, payload) {
-  for (const w of [win, mainWin, settingsWin]) {
+  for (const w of [win, mainWin]) {
     if (w && !w.isDestroyed()) w.webContents.send(channel, payload);
   }
 }
@@ -406,8 +440,48 @@ ipcMain.handle('set-autostart', (_event, value) => {
 });
 ipcMain.handle('toggle-click-through', () => applyClickThrough(!settings.clickThrough));
 ipcMain.handle('set-click-through', (_event, value) => applyClickThrough(value));
+// Float preferences (display mode + poll cadence): validated here so the
+// float only ever applies a closed set, and broadcast so an open float reacts
+// without a relaunch. The dashboard's settings view is the only writer.
+const FLOAT_MODES = new Set(['detailed', 'compact', 'dock']);
+const FLOAT_REFRESH_CHOICES = new Set([3000, 5000, 10000]);
+ipcMain.handle('set-float-settings', (event, patch) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  if (!patch || typeof patch !== 'object') return { ok: false, error: 'invalid payload' };
+  if ('mode' in patch) {
+    if (!FLOAT_MODES.has(patch.mode)) return { ok: false, error: '展示模式无效' };
+    settings.floatMode = patch.mode;
+  }
+  if ('refreshMs' in patch) {
+    const ms = Number(patch.refreshMs);
+    if (!FLOAT_REFRESH_CHOICES.has(ms)) return { ok: false, error: '刷新频率无效' };
+    settings.floatRefreshMs = ms;
+  }
+  if ('glass' in patch) settings.floatGlass = patch.glass === true;
+  if ('opacity' in patch) {
+    const value = Math.round(Number(patch.opacity));
+    if (!Number.isFinite(value) || value < 40 || value > 100) return { ok: false, error: '可见度须在 40–100 之间' };
+    settings.floatOpacity = value;
+  }
+  saveSettings(settings);
+  if (settings.floatMode === 'dock' && !preDockRect) enterDock();
+  else if (settings.floatMode !== 'dock' && preDockRect) leaveDock();
+  const applied = {
+    floatMode: settings.floatMode,
+    floatRefreshMs: settings.floatRefreshMs,
+    floatGlass: settings.floatGlass === true,
+    floatOpacity: settings.floatOpacity ?? 100,
+  };
+  if (win && !win.isDestroyed()) win.webContents.send('float-settings-changed', applied);
+  return { ok: true, ...applied };
+});
+ipcMain.handle('take-navigate', () => {
+  const view = pendingNav;
+  pendingNav = null;
+  return view;
+});
 ipcMain.handle('open-settings', () => {
-  createSettingsWindow();
+  navigateMainWindow('settings');
   return true;
 });
 
@@ -428,6 +502,17 @@ ipcMain.on('float-set-bounds', (_event, b) => {
 });
 ipcMain.handle('float-persist', () => {
   if (!win || !floatRect) return null;
+  if (settings.floatMode === 'dock') {
+    // 松手时贴近顶边就吸回去；否则保留落点。吸附态尺寸锁定，只记位置。
+    const area = screen.getPrimaryDisplay().workArea;
+    if (Math.abs(floatRect.y - area.y) <= DOCK_SNAP_PX) {
+      floatRect = { ...floatRect, y: area.y };
+      win.setBounds(floatRect, false);
+    }
+    settings.floatDock = { x: floatRect.x, y: floatRect.y };
+    saveSettings(settings);
+    return { ...floatRect };
+  }
   settings.floatBounds = { ...floatRect };
   saveSettings(settings);
   return settings.floatBounds;
