@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { test } from 'node:test';
+
+import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
+import { createRealtimeServer } from '../src/realtime/server.mjs';
+import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { makeTempHome } from './helpers.mjs';
+
+const TZ = 'Asia/Shanghai';
+
+function get(port, path) {
+  return new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => (body += chunk));
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    }).on('error', reject);
+  });
+}
+
+function localDay(date) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(date);
+}
+
+test('/api/recap serves the captured window with counts, todos and skills', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const now = Date.now();
+  const firstIso = new Date(now - 3600000).toISOString();
+  const lastIso = new Date(now - 600000).toISOString();
+  const db = openDatabase(dbPath);
+  db.prepare(
+    `INSERT INTO recap_session(source, session_id, project_key, project_path, model, subagent, first_ts, last_ts, meta_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run('qoder', 's1', 'd-workspace-demo', 'D:\\workspace\\demo', 'model-a', 0, firstIso, lastIso, null);
+  db.prepare(
+    `INSERT INTO recap_day(source, session_id, day_key, project_key, messages, tools, tool_json, files_json, first_ts, last_ts)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run('qoder', 's1', localDay(new Date(now)), 'd-workspace-demo', 3, 4,
+    JSON.stringify({ Edit: 2, Bash: 2 }), JSON.stringify({ 'workspace/demo/src/a.mjs': 1 }), firstIso, lastIso);
+  db.prepare(
+    'INSERT INTO recap_todo(source, session_id, ts_utc, project_key, quote) VALUES (?, ?, ?, ?, ?)',
+  ).run('qoder', 's1', lastIso, 'd-workspace-demo', '先不做这个，下次再说');
+  db.prepare(
+    'INSERT INTO recap_skill(skill, usage_count, last_used_at, updated_at) VALUES (?, ?, ?, ?)',
+  ).run('demo-skill', 3, lastIso, lastIso);
+  closeDatabase(db);
+
+  const server = createRealtimeServer({ dbPath, config: { timezone: TZ }, ring: new RingBuffer(10), port: 0 });
+  const port = await server.listen();
+  try {
+    const res = await get(port, '/api/recap?days=7');
+    assert.equal(res.status, 200);
+    const data = JSON.parse(res.body);
+    assert.equal(data.kind, 'recap');
+    assert.equal(data.days, 7);
+    assert.equal(data.totals.sessions, 1);
+    assert.equal(data.totals.human, 3);
+    assert.equal(data.totals.tools, 4);
+    assert.equal(data.projects[0].project, 'd-workspace-demo');
+    assert.equal(data.todos.length, 1);
+    assert.equal(data.todos[0].quote, '先不做这个，下次再说');
+    assert.equal(data.skills[0].skill, 'demo-skill');
+    assert.equal(data.sessions[0].messages, 3);
+    assert.deepEqual(data.sessions[0].top_files[0], { file: 'workspace/demo/src/a.mjs', count: 1 });
+    assert.ok(data.dataThrough, 'dataThrough reflects the capture watermark');
+
+    const narrow = JSON.parse((await get(port, '/api/recap?days=1')).body);
+    assert.equal(narrow.days, 1);
+    assert.equal(narrow.window.keys.length, 1);
+  } finally {
+    await server.close();
+    cleanup();
+  }
+});

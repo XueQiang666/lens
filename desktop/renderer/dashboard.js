@@ -1045,6 +1045,68 @@ async function renderSession() {
   state.viewSummary = `${fmtInt(data.summary.sessions)} 个会话 · ${fmtInt(data.summary.totalRequests)} 次请求`;
 }
 
+function rangeToDays(range) {
+  if (range === 'today') return 1;
+  if (range === '7d') return 7;
+  if (range === '30d') return 30;
+  if (range === 'custom' && state.filters.since) {
+    const since = Date.parse(state.filters.since);
+    const until = state.filters.until ? Date.parse(state.filters.until) : Date.now();
+    if (Number.isFinite(since) && Number.isFinite(until) && until > since) {
+      return Math.max(1, Math.ceil((until - since) / 86400000));
+    }
+  }
+  return 3650;
+}
+
+async function renderRecap() {
+  const days = rangeToDays(state.filters.range);
+  const data = await api(`/api/recap?days=${days}`);
+  const t = data.totals;
+  const mainSessions = t.sessions - t.subagentSessions;
+  renderCards($('recap-cards'), [
+    { k: '会话', raw: t.sessions, fmt: fmtInt, s: `主 ${fmtInt(mainSessions)} · 子代理 ${fmtInt(t.subagentSessions)}` },
+    { k: '真人消息', raw: t.human, fmt: fmtInt, s: `近 ${days} 天` },
+    { k: '工具调用', raw: t.tools, fmt: fmtInt, s: 'Bash / Edit / Read …' },
+    { k: '活跃天', raw: t.days, fmt: fmtInt, s: '有输入或工具调用' },
+    { k: '项目', raw: data.projects.length, fmt: fmtInt, s: '窗口内有活动' },
+    { k: '数据截止', raw: data.dataThrough ? fmtTime(data.dataThrough) : '—', fmt: (v) => v, s: data.dataThrough ? '采集水位' : '先运行 lens recap' },
+  ]);
+  table($('recap-todos'), [
+    { title: '候选', render: (r) => esc(r.quote) },
+    { title: '时间', render: (r) => esc(fmtTime(r.ts)) },
+    { title: '项目', render: (r) => esc(r.project ?? '—') },
+    { title: '会话', render: (r) => esc(String(r.sessionId ?? '').slice(0, 8)) },
+  ], data.todos, { emptyText: '窗口内没有命中待办词' });
+  table($('recap-projects'), [
+    { title: '项目', render: (r) => esc(r.project) },
+    { title: '会话', render: (r) => fmtInt(r.sessions) },
+    { title: '子代理', render: (r) => fmtInt(r.subagentSessions) },
+    { title: '消息', render: (r) => fmtInt(r.human) },
+    { title: '工具', render: (r) => fmtInt(r.tools) },
+    { title: '改动', render: (r) => fmtInt(r.edits) },
+    { title: '文件', render: (r) => fmtInt(r.files) },
+    { title: 'token', render: (r) => fmtTokens(r.tokens) },
+    { title: '活跃天', render: (r) => fmtInt(r.days) },
+  ], data.projects);
+  table($('recap-sessions'), [
+    { title: '最近活动', render: (r) => esc(fmtTime(r.last_ts)) },
+    { title: '类型', render: (r) => (r.subagent ? '子代理' : '主') },
+    { title: '项目', render: (r) => esc(r.project) },
+    { title: '模型', render: (r) => esc(r.model ?? '—') },
+    { title: '消息', render: (r) => fmtInt(r.messages) },
+    { title: '工具', render: (r) => fmtInt(r.tools) },
+    { title: 'token', render: (r) => fmtTokens(r.tokens) },
+    { title: '改动 Top3', render: (r) => esc((r.top_files || []).map((f) => f.file.split('/').slice(-2).join('/') + '×' + f.count).join(', ') || '—') },
+  ], data.sessions.slice(0, 50), { emptyText: '窗口内没有会话；先运行 node src/cli.mjs recap 采集' });
+  table($('recap-skills'), [
+    { title: '技能', render: (r) => esc(r.skill) },
+    { title: '次数', render: (r) => fmtInt(r.usageCount) },
+    { title: '最近使用', render: (r) => esc(fmtTime(r.lastUsedAt)) },
+  ], data.skills, { emptyText: '没有技能计数器快照' });
+  state.viewSummary = `${fmtInt(t.human)} 条真人消息 · ${fmtInt(t.tools)} 次工具调用 · ${fmtInt(data.todos.length)} 条待办候选`;
+}
+
 async function renderLatency() {
   const data = await api(`/api/report?kind=latency&${filterQuery()}`);
   table($('latency-table'), [
@@ -2202,6 +2264,7 @@ const RENDERERS = {
   project: renderProject,
   matrix: renderMatrix,
   session: renderSession,
+  recap: renderRecap,
   composition: renderComposition,
   latency: renderLatency,
   status: renderStatus,

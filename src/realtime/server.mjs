@@ -16,6 +16,53 @@ import { buildCollectors, buildSourceStats } from './collectors.mjs';
 import { canonicalQueryKey, createDataVersion, createResultCache } from './cache.mjs';
 import { createSnapshotState } from './snapshot-state.mjs';
 import { renderReportPage } from './report-page.mjs';
+import { queryRecap } from '../recap/query.mjs';
+import { aggregateProjects, attachUsage, rankFiles, summarize } from '../recap/aggregate.mjs';
+
+function isoOrNull(ts) {
+  return Number.isFinite(ts) ? new Date(ts).toISOString() : null;
+}
+
+// Read-only recap window for the client. Bodies are not stored, so the
+// payload carries counts only; `dataThrough` tells the UI how fresh capture is.
+function buildRecapReport(db, { days, config }) {
+  const window = queryRecap(db, { days, timezone: config.timezone ?? 'Asia/Shanghai' });
+  attachUsage(db, window.sessions, { since: window.sinceMs, until: window.untilMs });
+  const totals = summarize(window.sessions);
+  totals.days = window.activeDays;
+  const projects = aggregateProjects(window.sessions);
+  const files = rankFiles(window.sessions, 12);
+  const latest = db.prepare('SELECT MAX(last_ts) AS ts FROM recap_day').get();
+  const sessions = window.sessions.slice(0, 200).map((session) => ({
+    session_id: session.sessionId,
+    project: session.project,
+    subagent: session.subagent,
+    model: session.model,
+    messages: session.human.length,
+    tools: session.tools,
+    requests: session.requests,
+    tokens: session.tokens,
+    credits: session.credits,
+    first_ts: isoOrNull(session.firstTs),
+    last_ts: isoOrNull(session.lastTs),
+    top_files: Object.entries(session.edits)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([file, count]) => ({ file, count })),
+  }));
+  return {
+    kind: 'recap',
+    days,
+    window: { since: window.sinceIso, until: window.untilIso, keys: window.dayKeys },
+    totals,
+    projects,
+    files,
+    todos: window.todos,
+    skills: window.skills,
+    sessions,
+    dataThrough: latest?.ts ?? null,
+  };
+}
 
 function sseFrame(item) {
   return `id: ${item.seq}\nevent: usage\ndata: ${JSON.stringify(item.event)}\n\n`;
@@ -124,6 +171,10 @@ export function createRealtimeServer({
       if (url.pathname === '/api/report') {
         const kind = typeof flags.kind === 'string' ? flags.kind : 'source';
         return cachedJson(url, res, () => buildReport(db, { kind, flags, config }));
+      }
+      if (url.pathname === '/api/recap') {
+        const days = Math.min(Math.max(Number(flags.days ?? 7) || 7, 1), 3650);
+        return cachedJson(url, res, () => buildRecapReport(db, { days, config }));
       }
       if (url.pathname === '/api/query') return cachedJson(url, res, () => buildQuery(db, { flags, config }));
       if (url.pathname === '/api/dimensions') return cachedJson(url, res, () => listDimensions(db));

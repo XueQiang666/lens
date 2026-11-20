@@ -29,8 +29,13 @@ export function attachUsage(db, sessions, { since, until = null }) {
   }
 
   for (const session of sessions) {
-    const raw = keys.get(session.sessionId) || session.projectSlug || session.projectPath || null;
-    session.project = normalizeProjectKey(raw, session.projectPath) || '未归属';
+    // On-the-fly sessions have no project yet; store-mode sessions already
+    // carry the normalized key and must not be recomputed (that would land
+    // them in 未归属 whenever the usage table has no matching row).
+    if (!session.project) {
+      const raw = keys.get(session.sessionId) || session.projectSlug || session.projectPath || null;
+      session.project = normalizeProjectKey(raw, session.projectPath) || '未归属';
+    }
     const row = usage.get(session.sessionId);
     session.requests = row?.requests ?? null;
     session.tokens = row?.tokens ?? null;
