@@ -147,7 +147,7 @@
   2. 关于页显示版本 / 提交 / 快照
   3. 更新检查默认关、显式开启
 - 备注：依赖 IPC 硬化先收敛安全面；更新通道若联网须明确告知并默认关。
-- 实际落地（2026-11-20 提前完成，0.1.43，verify:m21 八项全绿）：electron-builder 26 + NSIS x64 产出 `Lens Setup 0.1.43.exe`（约 122 MB，含 blockmap）与免安装目录；`scripts/build-info.mjs` 在打包前写入 version/真实短提交/builtAt，关于页（设置窗）展示版本、提交、构建时间、运行环境与 `dataThrough + schema v7` 快照。更新检查默认关（`updateCheck=false`、空地址），仅在显式开启并点“立即检查”时由主进程 GET 一次 http/https 清单（8 秒超时、只读 version、不下载不开外链），启动与定时器都不联网；关闭时 IPC 直接 disabled。验收用真安装包启动 exe，经 CDP 读关于页并用本地 stub 源计数证明 0/1/2 次请求与关回后再次 disabled。边界：安装包只含桌面壳与 CLI，采集器仍由 `lens serve` 独立运行，不内置守护进程。
+- 实际落地（2026-11-20 提前完成，0.1.43，verify:m21 八项全绿）：electron-builder 26 + NSIS x64 产出 `Lens Setup 0.1.43.exe`（约 122 MB，含 blockmap）与免安装目录；`scripts/build-info.mjs` 在打包前写入 version/真实短提交/builtAt，关于页（设置窗）展示版本、提交、构建时间、运行环境与 `dataThrough + schema v7` 快照。更新检查默认关（`updateCheck=false`、空地址），仅在显式开启并点“立即检查”时由主进程 GET 一次 http/https 清单（8 秒超时、只读 version、不下载不开外链），启动与定时器都不联网；关闭时 IPC 直接 disabled。验收用真安装包启动 exe，经 CDP 读关于页并用本地 stub 源计数证明 0/1/2 次请求与关回后再次 disabled。边界：安装包只含桌面壳与 CLI，采集器仍由 `lens serve` 独立运行，不内置守护进程。真机验证（用户，2026-11-20）：`Lens Setup 0.1.43.exe` 安装、卸载、开机自启均成功。
 
 ### M17 项目 × 来源矩阵与成本归属
 
