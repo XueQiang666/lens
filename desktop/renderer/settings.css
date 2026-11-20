@@ -32,3 +32,30 @@ h1::before { content: ''; width: 10px; height: 2px; border-radius: 1px; backgrou
 input[type="checkbox"] { accent-color: #f2b558; width: 15px; height: 15px; cursor: pointer; flex: none; }
 #port { color: #f2b558; font-variant-numeric: tabular-nums; font-weight: 600; }
 .hint { font-size: 11px; color: #8b93a7; line-height: 1.7; margin-top: 12px; }
+
+h2 {
+  font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase;
+  color: #8b93a7; margin: 18px 0 9px;
+}
+.kv {
+  display: flex; justify-content: space-between; gap: 12px;
+  padding: 7px 12px; border-bottom: 1px dashed rgba(150, 165, 200, 0.12);
+  font-size: 12px;
+}
+.kv span { color: #8b93a7; flex: none; }
+.kv b { font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; word-break: break-all; }
+.row.col { flex-direction: column; align-items: stretch; gap: 6px; }
+.row.col span { color: #8b93a7; font-size: 12px; }
+.row input[type="url"], .row input#update-url {
+  flex: 1; min-width: 0; background: #0a0c12; color: #e9edf6;
+  border: 1px solid rgba(150, 165, 200, 0.2); border-radius: 6px;
+  padding: 6px 9px; font-family: inherit; font-size: 12px;
+}
+.row input#update-url:disabled { opacity: 0.45; }
+button {
+  background: rgba(111, 214, 255, 0.1); color: #9fe3ff;
+  border: 1px solid rgba(111, 214, 255, 0.35); border-radius: 6px;
+  padding: 5px 12px; font-family: inherit; font-size: 12px; cursor: pointer;
+}
+button:disabled { opacity: 0.4; cursor: default; }
+.inline-hint { font-size: 11px; color: #8b93a7; margin-left: 4px; }

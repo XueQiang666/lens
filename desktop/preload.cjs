@@ -9,6 +9,12 @@ contextBridge.exposeInMainWorld('lens', {
   openSettings: () => ipcRenderer.invoke('open-settings'),
   openDashboard: (which) => ipcRenderer.invoke('open-dashboard', which),
   getPort: () => ipcRenderer.invoke('get-port'),
+  // About page: local metadata only; update check stays in the main process and
+  // only runs when the user explicitly enabled it and pressed the button.
+  getAppInfo: () => ipcRenderer.invoke('app-info'),
+  getUpdateSettings: () => ipcRenderer.invoke('update-settings'),
+  setUpdateSettings: (patch) => ipcRenderer.invoke('set-update-settings', patch),
+  checkUpdate: () => ipcRenderer.invoke('check-update'),
   getFloatBounds: () => ipcRenderer.invoke('float-get-bounds'),
   getCursor: () => ipcRenderer.invoke('float-get-cursor'),
   setFloatBounds: (bounds) => ipcRenderer.send('float-set-bounds', bounds),

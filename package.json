@@ -1,10 +1,11 @@
 {
   "name": "lens",
-  "version": "0.1.42",
+  "version": "0.1.43",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
   "description": "Personal agent hub: cross-agent token usage collection, realtime monitoring and multi-dimensional analysis",
+  "author": "lens",
   "engines": {
     "node": ">=22.15.0"
   },
@@ -37,9 +38,47 @@
     "verify:m18": "node scripts/verify-m18.mjs",
     "verify:m20": "node scripts/verify-m20.mjs",
     "verify:m16": "node scripts/verify-m16.mjs",
-    "verify:m17": "node scripts/verify-m17.mjs"
+    "verify:m17": "node scripts/verify-m17.mjs",
+    "build:info": "node scripts/build-info.mjs",
+    "dist": "npm run build:info && electron-builder --win nsis",
+    "dist:dir": "npm run build:info && electron-builder --win dir",
+    "verify:m21": "node scripts/verify-m21.mjs"
+  },
+  "build": {
+    "appId": "com.lens.usage",
+    "productName": "Lens",
+    "asar": true,
+    "directories": {
+      "output": "dist",
+      "buildResources": "desktop/assets"
+    },
+    "files": [
+      "desktop/**/*",
+      "src/**/*",
+      "pricing/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "desktop/assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Lens"
+    }
   },
   "devDependencies": {
-    "electron": "^45.3.4"
+    "electron": "^45.3.4",
+    "electron-builder": "^26.18.0"
   }
 }

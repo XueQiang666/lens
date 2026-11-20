@@ -51,6 +51,10 @@ export function lastRequest(db) {
 export function buildSnapshot(db, { timezone, ring }) {
   return {
     generatedAt: new Date().toISOString(),
+    // The About page shows which snapshot the numbers come from; both reads are
+    // index/pragma lookups, cheap enough for the 5s snapshot cadence.
+    dataThrough: db.prepare('SELECT MAX(ts_utc) AS ts FROM usage_event').get()?.ts ?? null,
+    schemaVersion: db.prepare('SELECT MAX(version) AS version FROM schema_version').get()?.version ?? null,
     today: todayTotals(db, timezone),
     activeSessions: activeSessions(db),
     lastRequest: lastRequest(db),

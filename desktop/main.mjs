@@ -4,11 +4,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { loadSettings, saveSettings } from './settings.mjs';
+import { getAppInfo } from './app-info.mjs';
+import { checkForUpdate, normalizeFeedUrl } from './update-check.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
 import { isTrustedSenderUrl, parseSseFrame, requestLoopback } from './ipc-bridge.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let settings = loadSettings();
+// Release identity is read once at startup: packaged builds carry build-info.json,
+// dev checkouts fall back to git; the About page never blocks on a subprocess.
+const BUILD_INFO = getAppInfo({
+  root: path.join(__dirname, '..'),
+  packaged: app.isPackaged,
+  electron: process.versions.electron,
+  node: process.versions.node,
+});
 let win = null;
 let floatRect = null;
 let mainWin = null;
@@ -117,11 +127,13 @@ function createSettingsWindow() {
     return;
   }
   settingsWin = new BrowserWindow({
-    width: 380,
-    height: 300,
+    width: 440,
+    height: 560,
+    minWidth: 400,
+    minHeight: 460,
     frame: true,
     transparent: false,
-    resizable: false,
+    resizable: true,
     focusable: true,
     icon: APP_ICON,
     webPreferences: {
@@ -279,6 +291,10 @@ app.whenReady().then(() => {
   startAlertStream();
   console.log(JSON.stringify({
     event: 'desktop-ready',
+    version: BUILD_INFO.version,
+    commit: BUILD_INFO.commit,
+    updateCheck: settings.updateCheck === true,
+    updateCheckUrl: settings.updateCheckUrl ? 'configured' : '',
     autostart: settings.autostart === true,
     clickThrough: settings.clickThrough,
     window: { alwaysOnTop: true, transparent: true, focusable: true, resizable: true, frame: false, skipTaskbar: true },
@@ -288,6 +304,44 @@ app.whenReady().then(() => {
 
 ipcMain.handle('get-settings', () => settings);
 ipcMain.handle('get-port', () => settings.port);
+
+function trustedSender(event) {
+  const senderUrl = event.senderFrame?.url ?? event.sender?.getURL?.() ?? '';
+  return isTrustedSenderUrl(senderUrl);
+}
+
+// About page: version/commit/builtAt plus runtime versions. Read-only and local.
+ipcMain.handle('app-info', () => ({ ...BUILD_INFO }));
+
+ipcMain.handle('update-settings', () => ({
+  updateCheck: settings.updateCheck === true,
+  updateCheckUrl: settings.updateCheckUrl ?? '',
+}));
+
+// Turning the switch on is the user's explicit consent; the feed URL is still
+// validated as http(s) so a typo cannot smuggle in file:// or a javascript: URL.
+ipcMain.handle('set-update-settings', (event, patch) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  if (!patch || typeof patch !== 'object') return { ok: false, error: 'invalid payload' };
+  if ('updateCheckUrl' in patch) {
+    const normalized = normalizeFeedUrl(patch.updateCheckUrl);
+    if (normalized === null) return { ok: false, error: '更新源必须是 http/https 地址' };
+    settings.updateCheckUrl = normalized;
+  }
+  if ('updateCheck' in patch) settings.updateCheck = patch.updateCheck === true;
+  saveSettings(settings);
+  return { ok: true, updateCheck: settings.updateCheck === true, updateCheckUrl: settings.updateCheckUrl ?? '' };
+});
+
+// Manual check only: refuses while disabled, never called on startup, never
+// downloads. One GET, 8s timeout, version comparison.
+ipcMain.handle('check-update', async (event) => {
+  if (!trustedSender(event)) return { ok: false, status: 'error', error: 'untrusted sender' };
+  if (settings.updateCheck !== true) return { ok: false, status: 'disabled', error: '更新检查未开启' };
+  const result = await checkForUpdate({ feedUrl: settings.updateCheckUrl, currentVersion: BUILD_INFO.version });
+  console.log(JSON.stringify({ event: 'update-check', status: result.status, latest: result.latest ?? null, error: result.error ?? null }));
+  return result;
+});
 // Renderer → main-process loopback bridge. Only our own file:// pages may call
 // it, and only whitelisted read models plus the two mutating endpoints proceed.
 ipcMain.handle('api-request', (event, payload) => {

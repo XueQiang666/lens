@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.43 — 2026-11-20
+
+M21 打包分发与更新通道：从“npm run desktop 开发态”到可安装的 Windows 应用，版本/提交/快照可追溯，更新检查默认关、只手动。
+
+- **安装包**：引入 electron-builder 26（NSIS x64），`npm run dist` 产出 `Lens Setup 0.1.43.exe`（约 122 MB）+ blockmap；`npm run dist:dir` 产出免安装目录 `dist/win-unpacked/Lens.exe`。NSIS 非 oneClick、允许改安装目录、建桌面快捷方式；图标沿用 256px 的 `desktop/assets/icon.ico`。NSIS 二进制经 npmmirror 镜像获取（本机 github releases 不可达，已在脚本/文档中说明）。
+- **版本可追溯**：新增 `scripts/build-info.mjs`，打包前把 version / 真实短提交 / builtAt 写入 `desktop/build-info.json`（`--out` 供测试写临时路径，不污染构件）。关于页显示版本、提交、构建时间、运行环境（安装版/开发态 + Electron/Node），并经 loopback 桥读 `/snapshot` 展示“数据截至 … UTC · schema v7”。
+- **更新检查（默认关）**：设置项新增 `updateCheck: false`、`updateCheckUrl: ''`；关于页提供开关 + 清单地址 + “立即检查”。仅在开关开启且点击按钮时，由主进程对 http/https 清单发一次 GET（8 秒超时），只读 `version` 做数字比较，不自动下载、不打开外链；关闭时 IPC 直接返回 `disabled`，启动与定时器均不检查。`file://`/`ftp://`/`javascript:` 一律拒收。
+- **边界**：安装包只含桌面壳与 CLI 代码，采集器仍以 `lens serve` 独立运行（不内置守护进程）；未连接时悬浮框/关于页明确显示未连接。这是 M21 的有意边界，避免把采集生命周期塞进 Electron 主进程。
+- **测试 / 验收**：199 项单测（新增 M21 八组：URL 白名单、版本比较、清单解析、单次 GET、构建身份、打包配置与 256px 图标、默认关与静态策略）；新增 verify:m21 八项——真实 NSIS 安装包与 blockmap、打包 exe 启动、关于页版本/提交/快照、默认关零请求、显式开启后点按钮恰好一次 GET、再次手动再一次、关回后 disabled、渲染端零网络。23 个 verify 全绿（M21 会自建临时输出版本，不依赖旧构件）。
+
 ## 0.1.42 — 2026-11-20
 
 M17 项目 × 来源矩阵与成本归属：回答“哪个仓库烧钱最多”，交叉热力表 + 项目成本列 + 行/单元格双向下钻。

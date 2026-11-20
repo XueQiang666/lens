@@ -3,14 +3,30 @@
   <head>
     <meta charset="utf-8" />
     <link rel="stylesheet" href="settings.css" />
-    <title>lens 设置</title>
+    <title>lens 设置与关于</title>
   </head>
   <body>
-    <h1>lens 设置</h1>
+    <h1>lens 设置与关于</h1>
+
+    <h2>常规</h2>
     <label class="row"><input type="checkbox" id="autostart" /> 开机自启（默认关闭）</label>
     <label class="row"><input type="checkbox" id="clickthrough" /> 点击穿透</label>
     <div class="row">服务端口：<span id="port">—</span></div>
     <p class="hint">采集器独立运行（lens serve）；关闭悬浮框不影响入库。日志约保留一个月，建议开启自启以免错过窗口期。</p>
+
+    <h2>关于</h2>
+    <div class="kv"><span>版本</span><b id="app-version">—</b></div>
+    <div class="kv"><span>提交</span><b id="app-commit">—</b></div>
+    <div class="kv"><span>构建时间</span><b id="app-built">—</b></div>
+    <div class="kv"><span>运行环境</span><b id="app-runtime">—</b></div>
+    <div class="kv"><span>数据快照</span><b id="app-snapshot">—</b></div>
+
+    <h2>更新检查</h2>
+    <label class="row"><input type="checkbox" id="update-check" /> 允许检查更新（默认关闭）</label>
+    <label class="row col"><span>更新源清单地址</span><input id="update-url" placeholder="https://…/latest.json" disabled /></label>
+    <div class="row"><button id="check-update" disabled>立即检查</button><span id="update-result" class="inline-hint"></span></div>
+    <p class="hint">关闭时不发起任何网络请求；开启后也仅在点击“立即检查”时 GET 该地址一次（8 秒超时），只读取版本号。不自动下载安装包、不打开外部链接。清单格式：{ "version": "0.2.0", "notes": "…" }。</p>
+
     <script src="settings.js"></script>
   </body>
 </html>
