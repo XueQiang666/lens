@@ -1,5 +1,7 @@
 import { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen } from 'electron';
 import http from 'node:http';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -372,6 +374,29 @@ ipcMain.handle('api-request', (event, payload) => {
   if (!isTrustedSenderUrl(senderUrl)) return { ok: false, status: 0, error: 'untrusted sender' };
   return requestLoopback({ port: settings.port, payload });
 });
+// CSV export from the drill view: the renderer owns the formatted rows and
+// sends the text; the main process lands it under ~/.lens/exports. A fixed
+// folder instead of a save dialog keeps the flow one-click; the UI echoes the
+// resulting path. BOM so Excel opens UTF-8 Chinese without mojibake.
+ipcMain.handle('export-csv', (event, payload) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  const name = typeof payload?.name === 'string' && /^[a-z0-9_-]{1,40}$/i.test(payload.name) ? payload.name : 'export';
+  const csv = payload?.csv;
+  if (typeof csv !== 'string' || csv.length === 0) return { ok: false, error: 'empty csv' };
+  if (Buffer.byteLength(csv) > 32 * 1024 * 1024) return { ok: false, error: 'csv too large' };
+  try {
+    const home = process.env.LENS_HOME || path.join(homedir(), '.lens');
+    const dir = path.join(home, 'exports');
+    mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const file = path.join(dir, `${name}-${stamp}.csv`);
+    writeFileSync(file, `\ufeff${csv}`, 'utf8');
+    return { ok: true, path: file, bytes: Buffer.byteLength(csv) };
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error) };
+  }
+});
+
 ipcMain.handle('stream-state', () => ({ connected: streamConnected }));
 ipcMain.handle('set-autostart', (_event, value) => {
   settings.autostart = Boolean(value);

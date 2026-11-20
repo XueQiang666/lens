@@ -124,8 +124,29 @@ export function buildFilters(flags, config, db = null) {
   return { clause: where.length ? `WHERE ${where.join(' AND ')}` : '', params, range };
 }
 
+// Drill-down ordering: only these columns may reach the ORDER BY, so a query
+// string can never smuggle SQL into it. NULLs are fine: SQLite sorts them last
+// for DESC and first for ASC, which reads naturally for "biggest first".
+const SORTABLE_COLUMNS = new Set([
+  'ts_utc', 'total_tokens', 'input_tokens', 'cache_read_tokens', 'output_tokens',
+  'reasoning_tokens', 'ttft_ms', 'duration_ms', 'output_tps', 'credits',
+]);
+const MAX_QUERY_ROWS = 10000;
+
 export function buildQuery(db, { flags = {}, config }) {
   const { clause, params, range } = buildFilters(flags, config, db);
+  // Free-text filter over the identifying columns the drill shows. The table
+  // holds identifiers only — message bodies are never stored — so a LIKE over
+  // these columns cannot leak content. %, _ and \ are escaped to stay literal.
+  let queryClause = clause;
+  let queryParams = params;
+  const search = flagString(flags, 'search');
+  if (search) {
+    const term = `%${search.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    const like = "LIKE ? ESCAPE '\\'";
+    queryClause = `${clause ? `${clause} AND` : 'WHERE'} (source ${like} OR model_display ${like} OR model_raw ${like} OR session_id ${like} OR status ${like} OR stop_reason ${like})`;
+    queryParams = [...params, term, term, term, term, term, term];
+  }
   const aggregate = db
     .prepare(
       `SELECT
@@ -140,16 +161,19 @@ export function buildQuery(db, { flags = {}, config }) {
          AVG(ttft_ms) AS avg_ttft_ms,
          AVG(duration_ms) AS avg_duration_ms,
          AVG(output_tps) AS avg_output_tps
-       FROM usage_event ${clause}`,
+       FROM usage_event ${queryClause}`,
     )
-    .get(...params);
+    .get(...queryParams);
 
   let rows = null;
   if (flags.rows) {
-    const limit = Number(flagString(flags, 'limit') ?? 20);
+    const limit = Math.min(MAX_QUERY_ROWS, Math.max(1, Number(flagString(flags, 'limit') ?? 20) || 20));
+    const sort = SORTABLE_COLUMNS.has(flagString(flags, 'sort')) ? flagString(flags, 'sort') : 'ts_utc';
+    const order = String(flagString(flags, 'order') ?? '').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    // rowid breaks ties so multi-page reads never reshuffle rows with equal keys.
     rows = db
-      .prepare(`SELECT * FROM usage_event ${clause} ORDER BY ts_utc DESC LIMIT ?`)
-      .all(...params, limit);
+      .prepare(`SELECT * FROM usage_event ${queryClause} ORDER BY ${sort} ${order}, rowid DESC LIMIT ?`)
+      .all(...queryParams, limit);
   }
 
   return { range, aggregate, rows };

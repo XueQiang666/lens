@@ -205,6 +205,12 @@ function chartOf(el) {
     // hand it an empty host.
     el.innerHTML = '';
     chart = echarts.init(el, null, { renderer: 'canvas' });
+    // One click listener per instance; each renderer assigns chart.__onItem to
+    // opt into drill-down (or null to stay inert).
+    chart.on('click', (params) => {
+      const cb = chart.__onItem;
+      if (cb) cb(params);
+    });
     chartInstances.set(el, chart);
   }
   return chart;
@@ -264,10 +270,11 @@ function spectrumColor(t) {
   return { css: `rgb(${mix[0]},${mix[1]},${mix[2]})`, glow: `rgba(${mix[0]},${mix[1]},${mix[2]},0.4)` };
 }
 
-function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '', spectrum = false }) {
+function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '', spectrum = false, onItem = null }) {
   if (!rows.length) return showEmpty(el);
   const chart = chartOf(el);
   if (!chart) return;
+  chart.__onItem = onItem ? (params) => onItem(rows[params.dataIndex], params) : null;
   // Merge updates: notMerge would replay entry animations and dismiss open
   // tooltips on every auto-refresh tick.
   chart.setOption({
@@ -362,11 +369,13 @@ function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
   });
 }
 
-function renderHBarChart(el, rows, { label, value, fmt = fmtInt }) {
+function renderHBarChart(el, rows, { label, value, fmt = fmtInt, onItem = null }) {
   if (!rows.length) return showEmpty(el);
   const chart = chartOf(el);
   if (!chart) return;
   const ordered = [...rows].slice().reverse();
+  // HBar renders bottom-up: dataIndex indexes `ordered`, not `rows`.
+  chart.__onItem = onItem ? (params) => onItem(ordered[params.dataIndex], params) : null;
   chart.setOption({
     animationDuration: 420,
     animationDurationUpdate: 320,
@@ -636,8 +645,22 @@ async function renderOverview() {
   $('ov-daily-title').textContent = `每日${metricName}`;
   $('ov-daily-sub').textContent = `${rangeLabel()} · ${dailyRows.length} 天`;
   $('ov-source-sub').textContent = `按${metricName}`;
-  renderBarChart($('ov-daily-chart'), dailyRows, { label: (r) => r.ts_local_day, value: (r) => r[metric], fmt: metricFmt, seriesName: metricName });
-  renderHBarChart($('ov-source-chart'), source.rows, { label: (r) => srcLabel(r.source), value: (r) => r[metric], fmt: metricFmt });
+  renderBarChart($('ov-daily-chart'), dailyRows, {
+    label: (r) => r.ts_local_day,
+    value: (r) => r[metric],
+    fmt: metricFmt,
+    seriesName: metricName,
+    onItem: (row) => {
+      const day = String(row.ts_local_day);
+      openDrill({ since: day, until: day }, day + ' · 请求明细');
+    },
+  });
+  renderHBarChart($('ov-source-chart'), source.rows, {
+    label: (r) => srcLabel(r.source),
+    value: (r) => r[metric],
+    fmt: metricFmt,
+    onItem: (row) => openDrill({ source: row.source }, `${esc(srcLabel(row.source))} · 请求明细`),
+  });
 
   const activeHours = hourly.rows.filter((r) => r.requests > 0).length;
   const peak = hourly.rows.reduce((a, r) => (r.requests > (a?.requests ?? -1) ? r : a), null);
@@ -691,6 +714,22 @@ async function renderLiveStrip() {
   }
 }
 
+// Drill window for one time bucket, in local days: daily keys are the day
+// itself, weekly keys are the Monday date, monthly keys are YYYY-MM.
+function drillWindow(kind, key) {
+  if (kind === 'monthly') {
+    const [y, m] = key.split('-').map(Number);
+    const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return { since: `${key}-01`, until: `${key}-${String(last).padStart(2, '0')}` };
+  }
+  if (kind === 'weekly') {
+    const [y, m, d] = key.split('-').map(Number);
+    const end = new Date(Date.UTC(y, m - 1, d + 6)).toISOString().slice(0, 10);
+    return { since: key, until: end };
+  }
+  return { since: key, until: key };
+}
+
 async function renderTime() {
   const kind = state.gran;
   const data = await api(`/api/report?kind=${kind}&${filterQuery()}&limit=1000`);
@@ -698,7 +737,12 @@ async function renderTime() {
   const rows = [...data.rows].sort((a, b) => String(keyOf(a)).localeCompare(String(keyOf(b))));
   const metric = state.metric;
   const fmt = metric === 'requests' ? fmtInt : metric === 'credits' ? fmtInt : fmtTokens;
-  renderBarChart($('time-chart'), rows, { label: keyOf, value: (r) => r[metric], fmt, seriesName: metric });
+  const onItem = (row) => {
+    const key = String(keyOf(row));
+    const span = drillWindow(kind, key);
+    openDrill(span, `${key} · 请求明细`);
+  };
+  renderBarChart($('time-chart'), rows, { label: keyOf, value: (r) => r[metric], fmt, seriesName: metric, onItem });
   table($('time-table'), [
     { title: kind === 'daily' ? '日期' : '周期', render: (r) => esc(keyOf(r)) },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
@@ -1662,30 +1706,133 @@ function renderStream() {
 
 // ---------- drill-down ----------
 
+const DRILL_PAGE = 100;
+const DRILL_COLUMNS = [
+  { title: '时间', sort: 'ts_utc', render: (r) => esc(fmtTime(r.ts_utc)) },
+  { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
+  { title: '模型', render: (r) => `${esc(r.model_display || r.model_raw || '—')}${qualityTag(r.token_quality)}${timingTag(r.timing_quality)}` },
+  { title: '会话', render: (r) => esc(r.session_id ? String(r.session_id).slice(0, 12) : '—') },
+  { title: '输入', sort: 'input_tokens', render: (r) => fmtTokens(r.input_tokens) },
+  { title: '缓存读', sort: 'cache_read_tokens', render: (r) => fmtTokens(r.cache_read_tokens) },
+  { title: '输出', sort: 'output_tokens', render: (r) => fmtTokens(r.output_tokens) },
+  { title: '总 token', sort: 'total_tokens', render: (r) => fmtTokens(r.total_tokens) },
+  { title: '首字', sort: 'ttft_ms', render: (r) => fmtMs(r.ttft_ms) },
+  { title: '时长', sort: 'duration_ms', render: (r) => fmtDuration(r.duration_ms) },
+  { title: '速率 t/s', sort: 'output_tps', render: (r) => fmtTps(r.output_tps) },
+  { title: '积分', sort: 'credits', render: (r) => (r.credits ? fmtInt(r.credits) : '—') },
+  { title: '状态', render: (r) => esc(r.status || '—') },
+  { title: '停止原因', render: (r) => `${esc(r.stop_reason || '—')}${r.stop_reason === 'max_tokens' ? '<span class="tag bad">截断</span>' : ''}` },
+];
+
+function csvCell(value) {
+  const text = String(value ?? '');
+  return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+
+// Export carries raw values (ISO time, plain numbers), not the 万/亿 display
+// strings, so the file stays machine-readable.
+function drillCsv(rows) {
+  const lines = [['时间(UTC)', '编辑器', '模型', '会话', '输入', '缓存读', '输出', '总 token', '首字 ms', '时长 ms', '速率 t/s', '积分', '状态', '停止原因'].join(',')];
+  for (const r of rows) {
+    lines.push([
+      r.ts_utc, srcLabel(r.source), r.model_display || r.model_raw || '', r.session_id || '',
+      r.input_tokens, r.cache_read_tokens, r.output_tokens, r.total_tokens,
+      r.ttft_ms, r.duration_ms, r.output_tps, r.credits, r.status, r.stop_reason,
+    ].map(csvCell).join(','));
+  }
+  return lines.join('\n');
+}
+
+function renderDrillTable() {
+  const d = state.drill;
+  let html = '<table><thead><tr>';
+  for (const col of DRILL_COLUMNS) {
+    const sorted = Boolean(col.sort) && d.sort === col.sort;
+    const attrs = col.sort ? ' class="sortable' + (sorted ? ' sorted' : '') + '" data-sort="' + String(col.sort) + '"' : '';
+    const arrow = sorted ? (d.order === 'asc' ? ' ▲' : ' ▼') : '';
+    html += `<th${attrs}>${esc(col.title)}${arrow}</th>`;
+  }
+  html += '</tr></thead><tbody>';
+  for (const row of d.rows) {
+    html += '<tr>';
+    for (const col of DRILL_COLUMNS) html += `<td>${col.render(row)}</td>`;
+    html += '</tr>';
+  }
+  html += '</tbody></table>';
+  const host = $('drill-table');
+  if (!d.rows.length) {
+    host.innerHTML = '<div class="empty">该筛选条件下没有请求</div>';
+  } else {
+    host.innerHTML = html;
+    host.scrollLeft = 0;
+    host.querySelectorAll('th.sortable').forEach((th) => {
+      th.addEventListener('click', () => {
+        const key = th.dataset.sort;
+        if (state.drill.sort === key) state.drill.order = state.drill.order === 'asc' ? 'desc' : 'asc';
+        else {
+          state.drill.sort = key;
+          state.drill.order = 'desc';
+        }
+        loadDrill();
+      });
+    });
+  }
+}
+
+async function loadDrill() {
+  const d = state.drill;
+  if (!d) return;
+  d.seq += 1;
+  const seq = d.seq;
+  const extra = { ...d.extra, rows: 1, limit: d.limit, sort: d.sort, order: d.order };
+  if (d.search) extra.search = d.search;
+  let data;
+  try {
+    data = await api(`/api/query?${filterQuery(extra)}`);
+  } catch (err) {
+    if (state.drill === d && d.seq === seq) $('drill-note').textContent = `加载失败：${err.message}`;
+    return;
+  }
+  if (state.view !== 'drill' || state.drill !== d || d.seq !== seq) return;
+  const agg = data.aggregate;
+  d.rows = data.rows ?? [];
+  d.total = agg.requests;
+  const loadedNote = '已显示 ' + fmtInt(d.rows.length) + ' / ' + fmtInt(agg.requests) + ' 条';
+  const searchNote = d.search ? ' · 筛选“' + d.search + '”' : '';
+  $('drill-summary').textContent = `${rangeLabel()} · ${fmtInt(agg.requests)} 次请求 · 输入 ${fmtTokens(agg.input_tokens)} / 输出 ${fmtTokens(agg.output_tokens)} · 总 ${fmtTokens(agg.total_tokens)} · 积分 ${fmtInt(agg.credits)} · ${loadedNote}${searchNote}`;
+  $('drill-more').hidden = d.rows.length >= d.total;
+  $('drill-note').textContent = '';
+  renderDrillTable();
+}
+
 async function openDrill(extra, title, from = null) {
-  state.drill = { extra, title, from: from ?? state.view };
+  state.drill = {
+    extra, title, from: from ?? state.view,
+    sort: 'ts_utc', order: 'desc', search: '', limit: DRILL_PAGE, rows: [], total: 0, seq: 0,
+  };
   state.view = 'drill';
   syncNav();
-  const data = await api(`/api/query?${filterQuery(extra)}&rows=1&limit=200`);
   $('drill-title').textContent = title;
-  const agg = data.aggregate;
-  $('drill-summary').textContent = `${rangeLabel()} · ${fmtInt(agg.requests)} 次请求 · 输入 ${fmtTokens(agg.input_tokens)} / 输出 ${fmtTokens(agg.output_tokens)} · 总 ${fmtTokens(agg.total_tokens)} · 积分 ${fmtInt(agg.credits)}（最多显示最近 200 条）`;
-  table($('drill-table'), [
-    { title: '时间', render: (r) => esc(fmtTime(r.ts_utc)) },
-    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
-    { title: '模型', render: (r) => `${esc(r.model_display || r.model_raw || '—')}${qualityTag(r.token_quality)}${timingTag(r.timing_quality)}` },
-    { title: '会话', render: (r) => esc(r.session_id ? String(r.session_id).slice(0, 12) : '—') },
-    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
-    { title: '缓存读', render: (r) => fmtTokens(r.cache_read_tokens) },
-    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
-    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
-    { title: '首字', render: (r) => fmtMs(r.ttft_ms) },
-    { title: '时长', render: (r) => fmtDuration(r.duration_ms) },
-    { title: '速率 t/s', render: (r) => fmtTps(r.output_tps) },
-    { title: '积分', render: (r) => r.credits ? fmtInt(r.credits) : '—' },
-    { title: '状态', render: (r) => esc(r.status || '—') },
-    { title: '停止原因', render: (r) => `${esc(r.stop_reason || '—')}${r.stop_reason === 'max_tokens' ? '<span class="tag bad">截断</span>' : ''}` },
-  ], data.rows ?? [], { emptyText: '该筛选条件下没有请求' });
+  $('drill-search').value = '';
+  $('drill-note').textContent = '';
+  await loadDrill();
+}
+
+async function exportDrill() {
+  const d = state.drill;
+  if (!d || !d.rows.length) return;
+  const btn = $('drill-export');
+  btn.disabled = true;
+  try {
+    const result = await window.lens.exportCsv({ name: 'drill', csv: drillCsv(d.rows) });
+    $('drill-note').textContent = result?.ok
+      ? '已导出 ' + fmtInt(d.rows.length) + ' 条（当前已加载范围）→ ' + result.path
+      : '导出失败：' + (result?.error ?? '未知错误');
+  } catch (err) {
+    $('drill-note').textContent = '导出失败：' + err.message;
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 // ---------- plumbing ----------
@@ -1909,6 +2056,23 @@ async function main() {
     syncNav();
     refreshView();
   });
+  let drillSearchTimer = null;
+  $('drill-search').addEventListener('input', () => {
+    if (drillSearchTimer !== null) clearTimeout(drillSearchTimer);
+    drillSearchTimer = setTimeout(() => {
+      drillSearchTimer = null;
+      if (!state.drill) return;
+      state.drill.search = $('drill-search').value.trim();
+      state.drill.limit = DRILL_PAGE;
+      loadDrill();
+    }, 250);
+  });
+  $('drill-more').addEventListener('click', () => {
+    if (!state.drill) return;
+    state.drill.limit += DRILL_PAGE;
+    loadDrill();
+  });
+  $('drill-export').addEventListener('click', exportDrill);
   $('alerts-mute').addEventListener('click', async () => {
     const btn = $('alerts-mute');
     btn.disabled = true;

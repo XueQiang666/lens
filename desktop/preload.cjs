@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld('lens', {
     body: options.body ?? null,
   }),
   getStreamState: () => ipcRenderer.invoke('stream-state'),
+  // Drill-view CSV export: text in, absolute path out (the main process writes).
+  exportCsv: (payload) => ipcRenderer.invoke('export-csv', payload),
   onServerFrame: (cb) => ipcRenderer.on('server-frame', (_e, frame) => cb(frame)),
   onStreamState: (cb) => ipcRenderer.on('stream-state', (_e, state) => cb(state)),
 });

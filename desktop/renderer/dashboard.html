@@ -400,9 +400,16 @@
         </section>
         <section id="view-drill" class="view hidden">
           <div class="panel">
-            <div class="panel-title"><button id="drill-back" class="ghost-btn">← 返回</button> <span id="drill-title">请求明细</span></div>
+            <div class="panel-title"><button id="drill-back" class="ghost-btn">← 返回</button> <span id="drill-title">请求明细</span>
+              <span class="drill-tools">
+                <input id="drill-search" type="search" placeholder="筛选模型 / 会话 / 状态 / 编辑器" />
+                <button id="drill-export" class="ghost-btn" type="button">导出 CSV</button>
+              </span>
+            </div>
             <div id="drill-summary" class="drill-summary"></div>
+            <div id="drill-note" class="filter-note"></div>
             <div id="drill-table" class="table-wrap"></div>
+            <div class="drill-more"><button id="drill-more" class="ghost-btn" type="button" hidden>加载更多</button></div>
           </div>
         </section>
       </main>
