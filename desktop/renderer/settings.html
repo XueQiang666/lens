@@ -11,7 +11,10 @@
     <h2>常规</h2>
     <label class="row"><input type="checkbox" id="autostart" /> 开机自启（默认关闭）</label>
     <label class="row"><input type="checkbox" id="clickthrough" /> 点击穿透</label>
-    <div class="row">服务端口：<span id="port">—</span></div>
+    <div class="row">服务端口：<span id="port">—</span>
+      <button id="restart-serve" type="button" title="结束后台 serve 进程并按当前端口重新拉起">重启后台服务</button>
+      <span id="restart-note" class="inline-hint" role="status"></span>
+    </div>
     <p class="hint">采集器独立运行（lens serve）；关闭悬浮框不影响入库。日志约保留一个月，建议开启自启以免错过窗口期。</p>
 
     <h2>关于</h2>

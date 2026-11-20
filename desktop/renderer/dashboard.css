@@ -362,6 +362,8 @@ select:focus-visible, input[type="date"]:focus-visible { outline: none; border-c
 /* 面板标题左侧的微型光谱刻度：节奏性重复品牌母题 */
 .panel-title::before { content: ''; width: 10px; height: 2px; border-radius: 1px; background: var(--spectrum); flex: none; box-shadow: 0 0 6px rgba(111, 214, 255, 0.4); }
 .panel-sub { font-size: 11px; font-weight: 400; color: var(--faint); }
+/* 面板标题右侧的操作区：状态文字 + 一次性动作按钮 */
+.panel-title .panel-action { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 
 .chart { width: 100%; height: 210px; position: relative; }
 .chart.tall { height: 290px; }

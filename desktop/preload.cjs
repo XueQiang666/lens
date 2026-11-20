@@ -9,6 +9,9 @@ contextBridge.exposeInMainWorld('lens', {
   openSettings: () => ipcRenderer.invoke('open-settings'),
   openDashboard: (which) => ipcRenderer.invoke('open-dashboard', which),
   getPort: () => ipcRenderer.invoke('get-port'),
+  // One-shot collector restart performed by the main process. Resolves to
+  // { ok, port, pid, previousPid, started, error }; never rejects.
+  restartServe: () => ipcRenderer.invoke('restart-serve'),
   // About page: local metadata only; update check stays in the main process and
   // only runs when the user explicitly enabled it and pressed the button.
   getAppInfo: () => ipcRenderer.invoke('app-info'),

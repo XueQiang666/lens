@@ -8,6 +8,7 @@ import { getAppInfo } from './app-info.mjs';
 import { checkForUpdate, normalizeFeedUrl } from './update-check.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
 import { isTrustedSenderUrl, parseSseFrame, requestLoopback } from './ipc-bridge.mjs';
+import { restartServe } from './serve-control.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let settings = loadSettings();
@@ -342,6 +343,28 @@ ipcMain.handle('check-update', async (event) => {
   console.log(JSON.stringify({ event: 'update-check', status: result.status, latest: result.latest ?? null, error: result.error ?? null }));
   return result;
 });
+// Collector restart is a one-shot process swap performed here, never in the
+// renderer: the listener on our port is verified to be `cli.mjs serve` before it
+// is stopped, and the replacement is spawned detached so it outlives this app.
+ipcMain.handle('restart-serve', async (event) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  const result = await restartServe({
+    port: settings.port,
+    packaged: app.isPackaged,
+    appPath: app.getAppPath(),
+    resourcesPath: process.resourcesPath,
+  });
+  console.log(JSON.stringify({
+    event: 'serve-restart',
+    ok: result.ok,
+    pid: result.pid ?? null,
+    previousPid: result.previousPid ?? null,
+    elapsedMs: result.elapsedMs ?? null,
+    error: result.error ?? null,
+  }));
+  return result;
+});
+
 // Renderer → main-process loopback bridge. Only our own file:// pages may call
 // it, and only whitelisted read models plus the two mutating endpoints proceed.
 ipcMain.handle('api-request', (event, payload) => {

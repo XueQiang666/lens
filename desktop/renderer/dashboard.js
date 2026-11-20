@@ -1461,6 +1461,37 @@ async function toggleCollector(sw) {
   }
 }
 
+// One-shot restart of the resident collector. The main process verifies the
+// listener is really `cli.mjs serve` before stopping it; this function only
+// renders the outcome. It stays usable while serve is down — that is precisely
+// when the button is needed — so it never goes through api().
+async function restartServe() {
+  const btn = $('serve-restart');
+  const note = $('serve-restart-note');
+  if (!btn || !note) return;
+  if (!window.lens?.restartServe) {
+    note.textContent = '当前窗口不支持重启服务';
+    return;
+  }
+  btn.disabled = true;
+  note.textContent = '重启中，最多 20 秒…';
+  try {
+    const result = await window.lens.restartServe();
+    if (result?.ok) {
+      note.textContent = result.started ? '服务已启动' : '服务已重启';
+      if (result.pid) note.textContent += ' · PID ' + String(result.pid);
+      await refreshView();
+    } else {
+      note.textContent = '重启失败：' + String(result?.error ?? '未知错误');
+    }
+  } catch (err) {
+    note.textContent = '重启失败：' + String(err?.message ?? err);
+  } finally {
+    btn.disabled = false;
+    window.setTimeout(() => { note.textContent = ''; }, 12000);
+  }
+}
+
 function toggleRuns(btn) {
   const host = btn.closest('.mgr-card').querySelector('.mgr-runs');
   const open = !host.classList.toggle('hidden');
@@ -1818,6 +1849,7 @@ async function main() {
     const ex = e.target.closest('.mgr-expand');
     if (ex) toggleRuns(ex);
   });
+  $('serve-restart').addEventListener('click', restartServe);
   await loadDimensions();
   readFilters();
   syncNav();

@@ -41,6 +41,31 @@ async function main() {
   $('clickthrough').checked = settings.clickThrough === true;
   $('port').textContent = await window.lens.getPort();
 
+  // Collector restart lives in the main process (it verifies the listener is
+  // `cli.mjs serve` before stopping it); this window only reports the outcome.
+  $('restart-serve').addEventListener('click', async () => {
+    const btn = $('restart-serve');
+    const note = $('restart-note');
+    if (!window.lens?.restartServe) {
+      note.textContent = '当前版本不支持重启服务';
+      return;
+    }
+    btn.disabled = true;
+    note.textContent = '重启中，最多 20 秒…';
+    try {
+      const result = await window.lens.restartServe();
+      if (result?.ok) {
+        note.textContent = result.started ? '已启动' : '已重启';
+        if (result.pid) note.textContent += ' · PID ' + String(result.pid);
+        await loadAbout();
+      } else {
+        note.textContent = '失败：' + String(result?.error ?? '未知错误');
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   $('autostart').addEventListener('change', async (event) => {
     const applied = await window.lens.setAutostart(event.target.checked);
     $('autostart').checked = applied;

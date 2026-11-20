@@ -1,0 +1,258 @@
+// Restart the background `lens serve` from the desktop shell.
+//
+// The desktop stays a *client*: it never owns the collector and never writes to
+// the database. A restart is a one-shot action — find the listener on the
+// configured port, prove it is really `cli.mjs serve` (so a foreign process on
+// 8787 is never killed), stop it, spawn a detached replacement, and wait for
+// /health before reporting success.
+//
+// All IO is injected so the policy can be unit tested without touching a real
+// process or socket. Failures are returned, never thrown: the renderer shows
+// the reason next to the button instead of an IPC rejection.
+import { execFile, spawn } from 'node:child_process';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+export const DEFAULT_PORT = 8787;
+export const START_TIMEOUT_MS = 20000;
+export const STOP_TIMEOUT_MS = 6000;
+
+// netstat -ano rows look like:
+//   TCP    127.0.0.1:8787    0.0.0.0:0    LISTENING    35932
+export function parseNetstatListeners(output, port) {
+  const pids = new Set();
+  for (const line of String(output ?? '').split(/\r?\n/)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 5) continue;
+    const [proto, local, , state, pid] = cols;
+    if (proto.toUpperCase() !== 'TCP') continue;
+    if (state.toUpperCase() !== 'LISTENING') continue;
+    if (!local.endsWith(`:${port}`)) continue;
+    if (!/^\d+$/.test(pid)) continue;
+    pids.add(Number(pid));
+  }
+  return [...pids];
+}
+
+// `lsof -nP -iTCP:8787 -sTCP:LISTEN -t` prints one pid per line.
+export function parseLsofPids(output) {
+  return String(output ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^\d+$/.test(line))
+    .map(Number);
+}
+
+// The kill guard: both the script name and the subcommand must match, so
+// `node --test`, another app on the same port, or a stray editor is refused.
+export function isLensServeCommandLine(commandLine) {
+  if (typeof commandLine !== 'string' || commandLine.length === 0) return false;
+  return /cli\.mjs/i.test(commandLine) && /(^|[\s"'=])serve([\s"']|$)/i.test(commandLine);
+}
+
+export function resolveCliEntry({ packaged = false, appPath, resourcesPath }) {
+  if (!packaged) return path.join(appPath ?? process.cwd(), 'src', 'cli.mjs');
+  return path.join(resourcesPath ?? process.resourcesPath, 'app.asar.unpacked', 'src', 'cli.mjs');
+}
+
+function execText(file, args, io) {
+  return new Promise((resolve) => {
+    io.exec(file, args, (error, stdout) => resolve(error ? '' : String(stdout ?? '')));
+  });
+}
+
+function httpJson(port, pathname, timeoutMs) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: pathname, timeout: timeoutMs }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { text += chunk; });
+      res.on('end', () => {
+        try {
+          resolve({ ok: res.statusCode === 200, json: JSON.parse(text) });
+        } catch {
+          resolve({ ok: false, json: null });
+        }
+      });
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve({ ok: false, json: null }));
+  });
+}
+
+function portOpen(port, timeoutMs = 600) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: '127.0.0.1', port });
+    const done = (open) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(open);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+const defaultIo = {
+  platform: process.platform,
+  exec: execFile,
+  kill: (pid) => process.kill(pid),
+  spawn: (bin, args, options) => spawn(bin, args, options),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  requestHealth: (port) => httpJson(port, '/health', 1200),
+  portOpen: (port) => portOpen(port),
+};
+
+async function findListenerPids(port, io) {
+  if (io.platform === 'win32') {
+    const output = await execText('netstat', ['-ano', '-p', 'tcp'], io);
+    return parseNetstatListeners(output, port);
+  }
+  const output = await execText('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], io);
+  return parseLsofPids(output);
+}
+
+async function commandLineOf(pid, io) {
+  if (io.platform === 'win32') {
+    const script = `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`;
+    return (await execText('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], io)).trim();
+  }
+  return (await execText('ps', ['-p', String(pid), '-o', 'command='], io)).trim();
+}
+
+async function waitStopped(port, io, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!(await io.portOpen(port))) return true;
+    await io.sleep(150);
+  }
+  return false;
+}
+
+async function waitHealthy(port, io, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const health = await io.requestHealth(port);
+    if (health.ok && health.json?.ok === true) return { ok: true };
+    await io.sleep(250);
+  }
+  return { ok: false, error: `新进程在 ${Math.round(timeoutMs / 1000)} 秒内没有就绪` };
+}
+
+let inFlight = null;
+
+/**
+ * Stop the current listener (if any) and start a fresh detached serve.
+ * Returns { ok, port, pid, previousPid, started, elapsedMs, error }.
+ */
+export function restartServe(options = {}) {
+  // One restart at a time: a double click would otherwise kill the instance it
+  // just spawned.
+  if (!inFlight) {
+    inFlight = doRestart(options).finally(() => { inFlight = null; });
+  }
+  return inFlight;
+}
+
+async function doRestart(options) {
+  const startedAt = Date.now();
+  const io = options.io ?? defaultIo;
+  const port = Number(options.port ?? DEFAULT_PORT);
+  const nodeBinary = options.nodeBinary ?? process.env.LENS_NODE ?? 'node';
+  const startTimeoutMs = Number(options.startTimeoutMs ?? START_TIMEOUT_MS);
+  const stopTimeoutMs = Number(options.stopTimeoutMs ?? STOP_TIMEOUT_MS);
+  const base = { port, pid: null, previousPid: null, started: false };
+
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    return { ...base, ok: false, error: `端口无效：${port}` };
+  }
+
+  let previousPids = [];
+  try {
+    previousPids = await findListenerPids(port, io);
+  } catch {
+    previousPids = [];
+  }
+
+  for (const pid of previousPids) {
+    let commandLine = '';
+    try {
+      commandLine = await commandLineOf(pid, io);
+    } catch {
+      commandLine = '';
+    }
+    if (!isLensServeCommandLine(commandLine)) {
+      return {
+        ...base,
+        ok: false,
+        previousPid: pid,
+        elapsedMs: Date.now() - startedAt,
+        error: `端口 ${port} 被其他进程占用（PID ${pid}），已拒绝结束`,
+      };
+    }
+  }
+
+  for (const pid of previousPids) {
+    try {
+      io.kill(pid);
+    } catch (error) {
+      return { ...base, ok: false, previousPid: pid, elapsedMs: Date.now() - startedAt, error: `无法结束 PID ${pid}：${String(error?.message ?? error)}` };
+    }
+  }
+
+  if (previousPids.length > 0) {
+    const stopped = await waitStopped(port, io, stopTimeoutMs);
+    if (!stopped) {
+      return { ...base, ok: false, previousPid: previousPids[0], elapsedMs: Date.now() - startedAt, error: `旧进程未在 ${Math.round(stopTimeoutMs / 1000)} 秒内释放端口 ${port}` };
+    }
+  }
+
+  const entry = resolveCliEntry(options);
+  const child = io.spawn(nodeBinary, [entry, 'serve', '--port', String(port)], {
+    cwd: os.homedir(),
+    detached: true,
+    windowsHide: true,
+    stdio: 'ignore',
+    env: process.env,
+  });
+
+  // ENOENT arrives asynchronously; surface it as a readable reason instead of
+  // letting the health wait time out with a generic message. A child without a
+  // pid never started at all, so it can never be reported as a healthy restart.
+  let spawnError = null;
+  const spawnFailure = new Promise((resolve) => {
+    child.once?.('error', (error) => {
+      spawnError = String(error?.message ?? error);
+      resolve(spawnError);
+    });
+  });
+  child.unref?.();
+
+  if (!child.pid) {
+    const reason = await Promise.race([spawnFailure, new Promise((resolve) => setTimeout(() => resolve(''), 150))]);
+    return {
+      ...base,
+      ok: false,
+      previousPid: previousPids[0] ?? null,
+      elapsedMs: Date.now() - startedAt,
+      error: reason || spawnError || '无法启动 node 进程（确认 node 在 PATH 中）',
+    };
+  }
+
+  const health = await Promise.race([waitHealthy(port, io, startTimeoutMs), spawnFailure.then((error) => ({ ok: false, error }))]);
+  if (!health.ok) {
+    return { ...base, ok: false, pid: child.pid ?? null, previousPid: previousPids[0] ?? null, elapsedMs: Date.now() - startedAt, error: health.error };
+  }
+
+  return {
+    ok: true,
+    port,
+    pid: child.pid ?? null,
+    previousPid: previousPids[0] ?? null,
+    started: previousPids.length === 0,
+    elapsedMs: Date.now() - startedAt,
+  };
+}

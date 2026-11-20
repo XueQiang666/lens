@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.45 — 2026-11-20
+
+客户端加“重启后台服务”：采集器视图与设置页各一个按钮，一次点击完成旧进程结束 + 新进程拉起，不用再回终端。
+
+- **动作在 main 进程，不在 renderer**：新增 `desktop/serve-control.mjs`，经 `ipcMain.handle('restart-serve')` 暴露（校验 `trustedSender`），renderer 仍然零网络、零子进程权限。
+- **杀进程前先验身份**：从 `netstat -ano`（非 Windows 用 `lsof`）找到端口监听者，再读命令行，必须同时含 `cli.mjs` 与 `serve` 才允许结束；端口被别的程序占用时明确拒绝并给出 PID，绝不误杀。
+- **拉起方式**：按当前设置端口 `node <cli> serve --port N`，`detached + stdio:ignore`，采集器不随客户端退出；随后轮询 `/health`（20 秒上限）才报成功。采集器没起时按钮等价于“启动”（返回 `started:true`）。
+- **失败可见**：`node` 不在 PATH（spawn ENOENT）、旧进程 6 秒内不释放端口、新进程 20 秒未就绪、端口被占、端口非法，都返回中文原因显示在按钮旁，不抛 IPC 异常。
+- **并发点击合并**：同一时刻只跑一次重启，避免第二次点击杀掉刚拉起的实例。
+- **安装版可跑**：`build.asarUnpack` 增加 `src/**` 与 `pricing/**`，从 `app.asar.unpacked/src/cli.mjs` 启动（asar 内路径系统 node 打不开）；依赖系统 PATH 中的 Node ≥ 22.15，与 `lens serve` 的前置一致。
+- **测试 / 验收**：224 项单测（新增 `test/serve-control.test.mjs` 13 组：netstat/lsof 解析、杀进程守卫、dev/安装版入口、正常重启、拒绝误杀、未运行即启动、ENOENT、健康超时、非法端口、并发合并、preload/IPC/UI 接线、asarUnpack）。真实环境实测：PID 1896 → 43240，1.9 秒完成，`/health ok:true`，采集器继续增量。
+
 ## 0.1.44 — 2026-11-20
 
 M27 CodeBuddy 适配器：把日常用的 CodeBuddy IDE 纳入账本，token 是服务端真实计数，还带真实积分与 step 时长。

@@ -372,7 +372,12 @@
         <section id="view-collectors" class="view hidden">
           <div id="col-cards" class="cards"></div>
           <div class="panel">
-            <div class="panel-title">采集器管理 <span class="panel-sub">开关立即生效并写入配置 · 展开查看最近运行</span></div>
+            <div class="panel-title">采集器管理 <span class="panel-sub">开关立即生效并写入配置 · 展开查看最近运行</span>
+              <span class="panel-action">
+                <span id="serve-restart-note" class="panel-sub" role="status"></span>
+                <button id="serve-restart" class="ghost-btn" type="button" title="结束后台 serve 进程并按当前端口重新拉起；采集器常驻，不随本窗口退出">重启后台服务</button>
+              </span>
+            </div>
             <div id="col-grid" class="col-grid"></div>
             <div class="caliber-note">停用只影响后续轮询：已入库数据与游标保留，重新启用后从断点继续。配置优先写入已有配置文件，否则写入 ~/.lens/lens.config.json。</div>
           </div>
