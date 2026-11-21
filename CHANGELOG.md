@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.54 — 2026-11-21
+
+P0 止血批（docs/06 缺陷卡 D01/D02/D04）：修复两处增量采集静默丢数据与 torn 帧计数失效，升 parserVersion 全量重建回填。
+
+- **D01 raccoon 跨 chunk 请求丢失**：增量读取的切割点落在 step/start 与 usage 之间时，旧代码因本块内 startedAt=null 直接跳过请求且不进缺漏审计，游标照常推进导致永久丢失。v3 游标新增 per-file parseState（未闭合 step 的 startedAt/firstChunkAt/model/provider/已发 ordinal/上一消息结束时间），tail 读取从游标恢复，跨块请求的模型与时长完整；消息序号跨块续增不重铸。续轮（modelRound>1）时长从上一消息结束计（修复旧增量口径从 step 起点计的偏大）。parserVersion 2→3 触发全量重建：真实库回填找回 401 条此前丢失的请求（1816→2217，独立扫源逐字段复算 2268 行 0 差异）。
+- **D02 dsh torn 帧补全后永久跳过**：旧游标把 torn 帧计入 frames 续读索引，帧补全后索引不变导致内容永不解码。v5 游标改记“最后成功解码帧的 offsets 索引”（decodeFrames 返回 nextIndex），torn 帧留在续读窗口、补全后下轮采到；中段坏帧不再使下轮重解码已消费的好帧。parserVersion 4→5 触发全量重建：9768 行与 token 总量逐值守恒。
+- **D04 torn 帧计数失效（npm test 红灯根因）**：Node ≥24.15 对 torn 帧解压返回空串/静默前缀而不抛错，旧 catch 计数失效。新增 frameLength 按 zstd 帧结构（FHD/window/dictId/FCS/block 链/checksum）判断完整性，结构不完整的帧一律计 badFrame 且不解码（杜绝半截内容混入解析）；合法空帧不误计。test/dsh.test.mjs 失败用例转绿。
+- **验收**：npm test 273 项全绿（新增 D01 跨块/续轮/整文件对照/勾稽 4 项、D02 torn 补全/中段坏帧 2 项、D04 结构判 torn/截断帧/空帧 1 项）；verify:m9 增 M9-13（跨块请求经 CLI 入库且时长来自前块）、verify:m11 增 M11-13（torn 补全经 CLI 重读）并强化 M11-11（badFrames≥1）；m0/m1/m2/m3/m5/m7/m9/m11/m13/m26/m14/m16/m17/m27/m28/m20/m6/m10/qoder-desktop 共 19 个验收脚本全绿。
+- **既有失败（非本批引入，HEAD 基线对照确认）**：verify:m8 M8-5（模型请求数超 MAX_QUERY_ROWS=10000 截断）、verify:m12 M12-2 与 verify:m19 M19-3（minimax aborted 状态/停止原因不在写死词表，M28 引入）、verify:m18 M18-2（告警 SSE 环境问题）、verify:m15 M15-2/3/5（本机 CPU 抢占致 idle 窗口失真，HEAD 同样失败）。留待后续批次处理。
+- **现场**：serve 已重启为新代码（PID 38400，端口 8787）；raccoon/dsh 游标分别为 v3/v5，全部文件带 parseState。
+
 ## 0.1.53 — 2026-11-21
 
 客户端新增“复盘”视图：把 recap 采集的会话骨架搬进主界面，只读、不含正文。

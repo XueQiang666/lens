@@ -284,6 +284,117 @@ test('multiple usage messages without modelRound keep distinct ids and tokens', 
   assert.equal(parsed.steps.requests, 2);
 });
 
+test('D01 a request whose step/start landed in an earlier chunk is still ingested', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const dirName = 'cd'.repeat(32);
+    mkdirSync(join(sessionsDir, dirName), { recursive: true });
+    const file = join(sessionsDir, dirName, 'session.jsonl');
+    const t0 = 1_700_000_000_000;
+    // Chunk 1 ends after the first chunk of step 1:1 — the step stays open and
+    // its usage lands in a later read (the serve tick boundary case).
+    const head = [
+      { type: 'session', version: 1, id: 'sess-cross', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+      { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 1 } },
+      { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 1, header: { config: { provider: 'openai', model: 'sn-qwen4-max-p' } } } },
+      { type: 'assistant/chunk', seq: 3, time: t0 + 1500, data: { turn: 1, step: 1, kind: 'text', content: 'Hi' } },
+    ];
+    writeFileSync(file, jsonl(head), 'utf8');
+    const { raccoonAdapter } = await import('../src/adapters/raccoon.mjs');
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const first = await raccoonAdapter.readIncremental({}, config, await raccoonAdapter.discover(config));
+    assert.equal(first.events.length, 0, 'the request is still open, nothing to emit yet');
+
+    // Chunk 2 carries only the reply and the step end — no step/start.
+    const tail = [
+      { type: 'assistant/message', seq: 4, time: t0 + 4000, data: { turn: 1, step: 1, modelRound: 1, message: { role: 'assistant', content: 'Hi', usage: { prompt_tokens: 1000, completion_tokens: 20, total_tokens: 1020 } } } },
+      { type: 'step/end', seq: 5, time: t0 + 4200, data: { turn: 1, step: 1 } },
+    ];
+    writeFileSync(file, jsonl(tail), { flag: 'a' });
+    const second = await raccoonAdapter.readIncremental(JSON.parse(JSON.stringify(first.cursor)), config, await raccoonAdapter.discover(config));
+    assert.equal(second.events.length, 1, 'the cross-chunk request must be ingested, not silently dropped');
+    const event = raccoonAdapter.normalize(second.events[0], config);
+    assert.equal(event.event_id, 'sess-cross:1:1:1:0');
+    assert.equal(event.model_raw, 'sn-qwen4-max-p', 'model from the earlier chunk survives');
+    assert.equal(event.input_tokens, 1000);
+    assert.equal(event.output_tokens, 20);
+    assert.equal(event.ttft_ms, 500, 'first chunk from the earlier chunk still anchors ttft');
+    assert.equal(event.duration_ms, 3000, 'step/start from the earlier chunk still anchors duration');
+    assert.equal(event.generation_ms, 2500);
+
+    // Spec D01-2: the incremental result must equal a whole-file re-read.
+    const whole = await raccoonAdapter.readIncremental({}, config, await raccoonAdapter.discover(config));
+    assert.equal(whole.events.length, second.events.length, 'chunked reads emit exactly the whole-file requests');
+    const wholeEvent = raccoonAdapter.normalize(whole.events[0], config);
+    assert.deepEqual(
+      { id: wholeEvent.event_id, input: wholeEvent.input_tokens, output: wholeEvent.output_tokens, ttft: wholeEvent.ttft_ms, duration: wholeEvent.duration_ms, generation: wholeEvent.generation_ms },
+      { id: event.event_id, input: event.input_tokens, output: event.output_tokens, ttft: event.ttft_ms, duration: event.duration_ms, generation: event.generation_ms },
+      'every field matches the whole-file read',
+    );
+
+    // The cursor must not re-emit the request on the next tick.
+    const third = await raccoonAdapter.readIncremental(JSON.parse(JSON.stringify(second.cursor)), config, await raccoonAdapter.discover(config));
+    assert.equal(third.events.length, 0);
+    // Spec D01-4: coverage requests and emitted events stay in lockstep.
+    assert.equal(second.coverage.requests, second.events.length, 'coverage.requests equals emitted events');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D01 a step left open at the chunk boundary keeps its identity for the next read', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const dirName = 'ce'.repeat(32);
+    mkdirSync(join(sessionsDir, dirName), { recursive: true });
+    const file = join(sessionsDir, dirName, 'session.jsonl');
+    const t0 = 1_700_000_000_000;
+    const head = [
+      { type: 'session', version: 1, id: 'sess-open', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+      { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 1 } },
+      { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 1, header: { config: { provider: 'openai', model: 'm1' } } } },
+    ];
+    writeFileSync(file, jsonl(head), 'utf8');
+    const { raccoonAdapter } = await import('../src/adapters/raccoon.mjs');
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const first = await raccoonAdapter.readIncremental({}, config, await raccoonAdapter.discover(config));
+    const entry = first.cursor.files[`${dirName}/session.jsonl`];
+    assert.ok(entry.parseState, 'the cursor carries per-file parse state');
+    assert.equal(entry.parseState.steps['1:1'].startedAt, t0 + 1000, 'the open step keeps its start time');
+    assert.equal(entry.parseState.steps['1:1'].model, 'm1', 'the open step keeps its model');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D01 a follow-up round resumed across chunks times from the previous message', () => {
+  const t0 = 1_700_000_000_000;
+  const chunk1 = [
+    { type: 'session', version: 1, id: 'sess-round', createdAt: t0, cwd: 'D:\\workspace\\x' },
+    { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 1 } },
+    { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 1, header: { config: { model: 'm', provider: 'p' } } } },
+    { type: 'assistant/message', seq: 3, time: t0 + 2000, data: { turn: 1, step: 1, modelRound: 1, message: { usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } } } },
+  ];
+  const first = parseRaccoonSession(chunk1);
+  assert.equal(first.requests.length, 1);
+  assert.equal(first.state.steps['1:1'].emitted, 1);
+  assert.equal(first.state.steps['1:1'].endedAt, t0 + 2000, 'the last message end is kept for the next chunk');
+
+  // Chunk 2: a second round of the SAME step, no new step/start.
+  const chunk2 = [
+    { type: 'assistant/message', seq: 4, time: t0 + 5000, data: { turn: 1, step: 1, modelRound: 2, message: { usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 220 } } } },
+    { type: 'step/end', seq: 5, time: t0 + 5100, data: { turn: 1, step: 1 } },
+  ];
+  const second = parseRaccoonSession(chunk2, first.state);
+  assert.equal(second.requests.length, 1);
+  const round2 = second.requests[0];
+  assert.equal(round2.messageIndex, 1, 'the ordinal continues across chunks');
+  assert.equal(round2.durationMs, 3000, 'round 2 times from the previous message end (5000-2000), not the step start');
+  assert.equal(round2.ttftMs, null, 'follow-up rounds have no own first-token latency');
+});
+
 test('raccoon parser version bump triggers a full rebuild rescan', async () => {
   const { dir, cleanup } = makeTempHome();
   try {
@@ -295,7 +406,7 @@ test('raccoon parser version bump triggers a full rebuild rescan', async () => {
     const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
     const discovery = await raccoonAdapter.discover(config);
     const first = await raccoonAdapter.readIncremental({}, config, discovery);
-    assert.equal(first.cursor.parserVersion, 2);
+    assert.equal(first.cursor.parserVersion, 3);
     assert.equal(first.rebuild, true, 'cold start under a new parser version rebuilds');
     const second = await raccoonAdapter.readIncremental(first.cursor, config, discovery);
     assert.equal(second.rebuild, false);
@@ -305,7 +416,7 @@ test('raccoon parser version bump triggers a full rebuild rescan', async () => {
     assert.equal(third.rebuild, true, 'pre-version cursor forces a full rescan');
     assert.ok(third.events.length >= 2);
     assert.deepEqual(third.scannedFiles, ['hash1/session.jsonl']);
-    assert.equal(third.cursor.parserVersion, 2);
+    assert.equal(third.cursor.parserVersion, 3);
   } finally {
     cleanup();
   }

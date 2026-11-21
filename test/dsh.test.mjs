@@ -60,8 +60,9 @@ test('splitFrames finds every zstd frame in a multi-frame file', () => {
 test('decodeFrames concatenates every frame instead of only the first', () => {
   const chunks = ['{"a":1}\n', '{"b":2}\n', '{"c":3}\n'];
   const buf = zstdFrames(chunks);
-  const text = decodeFrames(buf);
+  const { text, decoded } = decodeFrames(buf);
   assert.equal(text, chunks.join(''), 'all frames decoded, in order');
+  assert.equal(decoded, 3, 'every good frame is counted for the cursor');
 
   // Regression: a single whole-buffer decompress would yield only the first
   // frame; prove our path differs from that by decoding frame by frame.
@@ -299,7 +300,7 @@ test('dsh cold start and stale cursors rebuild with a scoped purge list', async 
 
     const first = await dshAdapter.readIncremental({}, config, discovery);
     assert.equal(first.rebuild, true, 'cold start under a new parser version rebuilds');
-    assert.equal(first.cursor.parserVersion, 4);
+    assert.equal(first.cursor.parserVersion, 5);
     assert.equal(first.events.length, 2);
     assert.deepEqual(first.scannedFiles, [relPath], 'purge is scoped to the files just read');
 
@@ -313,7 +314,7 @@ test('dsh cold start and stale cursors rebuild with a scoped purge list', async 
     assert.equal(third.rebuild, true);
     assert.equal(third.events.length, 2, 'every request is decoded again');
     assert.deepEqual(third.scannedFiles, [relPath]);
-    assert.equal(third.cursor.parserVersion, 4);
+    assert.equal(third.cursor.parserVersion, 5);
   } finally {
     cleanup();
   }
@@ -396,6 +397,110 @@ test('dsh keeps a file whose frames all fail outside the purge scope', async () 
     assert.ok(second.coverage.badFrames > 0, 'the torn frame is reported');
     assert.deepEqual(second.scannedFiles, [], 'nothing was re-emitted, so nothing may be purged');
     assert.ok(!(relPath in second.cursor.files), 'the file is retried next round');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D02 a torn trailing frame is re-read once the writer completes it', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const relPath = '--D-workspace-lens--/session-torn/session.v4.jsonl.zstd';
+    const file = join(sessionsDir, '--D-workspace-lens--', 'session-torn', 'session.v4.jsonl.zstd');
+    mkdirSync(join(sessionsDir, '--D-workspace-lens--', 'session-torn'), { recursive: true });
+    const records = sampleSession();
+    const frame1 = zstdFrames([jsonl(records.slice(0, 5))]);
+    writeFileSync(file, frame1);
+
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const first = await dshAdapter.readIncremental({}, config, await dshAdapter.discover(config));
+    assert.equal(first.events.length, 1);
+    assert.equal(first.cursor.files[relPath].frames, 1);
+
+    // A half-written second frame: magic plus a few bytes, nothing decodable.
+    writeFileSync(file, Buffer.concat([frame1, Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x01, 0x02])]));
+    const second = await dshAdapter.readIncremental(JSON.parse(JSON.stringify(first.cursor)), config, await dshAdapter.discover(config));
+    assert.equal(second.coverage.badFrames, 1, 'the torn frame is reported');
+    assert.equal(second.cursor.files[relPath].frames, 1, 'a torn frame must NOT advance the resume index');
+    assert.equal(second.events.length, 0);
+
+    // The writer completes the frame in place (same frame position, now valid).
+    const frame2 = zstdFrames([jsonl(records.slice(5))]);
+    writeFileSync(file, Buffer.concat([frame1, frame2]));
+    const third = await dshAdapter.readIncremental(JSON.parse(JSON.stringify(second.cursor)), config, await dshAdapter.discover(config));
+    assert.equal(third.events.length, 1, 'the completed frame content must be ingested, not skipped forever');
+    assert.equal(third.cursor.files[relPath].frames, 2);
+    const event = dshAdapter.normalize(third.events[0], config);
+    assert.equal(event.input_tokens, 2000);
+    assert.equal(event.total_tokens, 2200);
+
+    const fourth = await dshAdapter.readIncremental(JSON.parse(JSON.stringify(third.cursor)), config, await dshAdapter.discover(config));
+    assert.equal(fourth.events.length, 0, 'no re-emission after the frame is consumed');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D04 a structurally torn frame counts as bad even when decompression returns empty', () => {
+  // Node >= 24.15 returns an empty buffer instead of throwing for this input;
+  // the frame-structure check must catch it regardless of runtime behavior.
+  const torn = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x01, 0x02]);
+  let bad = 0;
+  const { text, decoded } = decodeFrames(torn, { onBadFrame: () => { bad += 1; } });
+  assert.equal(bad, 1, 'the torn frame is counted');
+  assert.equal(decoded, 0);
+  assert.equal(text, '');
+
+  // A truncated REAL frame (valid header, missing tail bytes) is also bad,
+  // even though the runtime would silently return a prefix of its content.
+  const good = zlib.zstdCompressSync(Buffer.from('{"type":"session","id":"x"}\n', 'utf8'));
+  const cut = good.subarray(0, good.length - 2);
+  let bad2 = 0;
+  const r2 = decodeFrames(cut, { onBadFrame: () => { bad2 += 1; } });
+  assert.equal(bad2, 1, 'a truncated frame is torn by structure, not by throw');
+  assert.equal(r2.decoded, 0);
+  assert.equal(r2.text, '', 'no partial content may leak into the parse');
+
+  // A legal empty append (zero-byte content frame) stays good.
+  const empty = zlib.zstdCompressSync(Buffer.alloc(0));
+  let bad3 = 0;
+  const r3 = decodeFrames(empty, { onBadFrame: () => { bad3 += 1; } });
+  assert.equal(bad3, 0, 'a legal empty frame is not torn');
+  assert.equal(r3.decoded, 1);
+});
+
+test('D02 a mid-file bad frame never makes the next read re-decode good frames', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const relPath = '--D-workspace-lens--/session-mid/session.v4.jsonl.zstd';
+    const file = join(sessionsDir, '--D-workspace-lens--', 'session-mid', 'session.v4.jsonl.zstd');
+    mkdirSync(join(sessionsDir, '--D-workspace-lens--', 'session-mid'), { recursive: true });
+    const records = sampleSession();
+    const frame1 = zstdFrames([jsonl(records.slice(0, 5))]);
+    const frame2 = zstdFrames([jsonl(records.slice(5))]);
+    // A torn frame sandwiched between two good ones: the resume index must
+    // point past frame2 (the last good frame), not count good frames.
+    const torn = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x01, 0x02]);
+    writeFileSync(file, Buffer.concat([frame1, torn, frame2]));
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const first = await dshAdapter.readIncremental({}, config, await dshAdapter.discover(config));
+    assert.equal(first.events.length, 2, 'both good frames are decoded');
+    assert.equal(first.coverage.badFrames, 1, 'the sandwiched torn frame is reported');
+    assert.equal(first.cursor.files[relPath].frames, 3, 'resume index points past the last good frame (offsets index, not good count)');
+
+    // Append a third good frame; the next read must decode ONLY it.
+    const extra = [
+      { type: 'step/start', seq: 20, time: 1_700_000_020_000, data: { turn: 2, step: 1 } },
+      { type: 'assistant/message', seq: 21, time: 1_700_000_023_000, data: { turn: 2, step: 1, message: { role: 'assistant', content: [] }, usage: { inputTokens: 500, outputTokens: 50, totalTokens: 550, cacheReadTokens: 0 } } },
+      { type: 'step/end', seq: 22, time: 1_700_000_023_100, data: { turn: 2, step: 1 } },
+    ];
+    writeFileSync(file, zstdFrames([jsonl(extra)]), { flag: 'a' });
+    const second = await dshAdapter.readIncremental(JSON.parse(JSON.stringify(first.cursor)), config, await dshAdapter.discover(config));
+    assert.equal(second.events.length, 1, 'only the new frame is decoded; old good frames are not re-emitted');
+    assert.equal(second.coverage.badFrames, 0, 'the already-skipped torn frame is not re-counted');
+    assert.equal(second.cursor.files[relPath].frames, 4);
   } finally {
     cleanup();
   }

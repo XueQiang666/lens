@@ -21,7 +21,10 @@ import { defineAdapter } from './base.mjs';
 // v2 adds a per-step message ordinal to event ids: a step can carry several
 // usage-bearing assistant/messages without explicit modelRound, and the old
 // turn:step:round key collided, silently deduping away real calls.
-const PARSER_VERSION = 2;
+// v3 carries per-file parse state (open steps: start time, first chunk, model,
+// emitted ordinal) in the cursor: an incremental read may cut between
+// step/start and its usage, which used to drop the whole request silently.
+const PARSER_VERSION = 3;
 
 function toInt(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -56,10 +59,40 @@ function usageOf(message) {
 }
 
 // Walk records of one session and collect per-step facts. Pure: no file IO, so
-// tests can drive it with literals.
-export function parseRaccoonSession(input) {
+// tests can drive it with literals. `prevState` resumes open steps from an
+// earlier chunk (the serve tick boundary): without it a step whose start landed
+// in a previous read would lose its timing anchor and be dropped entirely.
+const PARSE_STATE_VERSION = 1;
+
+function emptyParseState() {
+  return { version: PARSE_STATE_VERSION, steps: {} };
+}
+
+// The cursor round-trips through SQLite, so the resume state must be plain JSON.
+function restoreParseState(value) {
+  if (!value || typeof value !== 'object') return emptyParseState();
+  const steps = {};
+  for (const [key, step] of Object.entries(value.steps ?? {})) {
+    if (!step || typeof step !== 'object') continue;
+    steps[key] = {
+      turn: toInt(step.turn),
+      step: toInt(step.step),
+      model: step.model ?? null,
+      provider: step.provider ?? null,
+      startedAt: toInt(step.startedAt),
+      firstChunkAt: toInt(step.firstChunkAt),
+      endedAt: toInt(step.endedAt),
+      emitted: toInt(step.emitted) ?? 0,
+      messageWithoutUsage: Boolean(step.messageWithoutUsage),
+    };
+  }
+  return { version: PARSE_STATE_VERSION, steps };
+}
+
+export function parseRaccoonSession(input, prevState = null) {
   const records =
     typeof input === 'string' ? input.split('\n').filter((line) => line.trim() !== '') : (input ?? []);
+  const resume = restoreParseState(prevState);
 
   let session = null;
   const stepOrder = [];
@@ -70,7 +103,26 @@ export function parseRaccoonSession(input) {
     const key = `${turn}:${step}`;
     let state = stepState.get(key);
     if (!state) {
-      state = { key, turn, step, model: null, provider: null, startedAt: null, firstChunkAt: null, endedAt: null, messages: [], messageWithoutUsage: false };
+      const saved = resume.steps[key];
+      state = {
+        key,
+        turn,
+        step,
+        model: saved?.model ?? null,
+        provider: saved?.provider ?? null,
+        startedAt: saved?.startedAt ?? null,
+        firstChunkAt: saved?.firstChunkAt ?? null,
+        endedAt: saved?.endedAt ?? null,
+        // The cursor's last emitted end, kept separate from endedAt (which
+        // tracks the newest record seen in THIS chunk, usage-bearing or not).
+        resumeEnd: saved?.endedAt ?? null,
+        messages: [],
+        messageWithoutUsage: saved?.messageWithoutUsage ?? false,
+        // Ordinals continue from the previous chunk so a resumed step never
+        // re-mints message indexes that were already emitted.
+        emitted: saved?.emitted ?? 0,
+        closed: false,
+      };
       stepState.set(key, state);
       stepOrder.push(key);
     }
@@ -144,12 +196,16 @@ export function parseRaccoonSession(input) {
       continue;
     }
     if (record.type === 'step/end') {
+      state.closed = true;
       if (state.endedAt === null && time !== null) state.endedAt = time;
     }
   }
 
   const requests = [];
   const skippedNoUsage = [];
+  // Open steps survive in the cursor until they close, so a step's start time,
+  // model and emitted count survive an arbitrary number of chunk boundaries.
+  const nextSteps = { ...resume.steps };
   let stepsWithUsage = 0;
   let requestCount = 0;
   for (const key of stepOrder) {
@@ -160,44 +216,82 @@ export function parseRaccoonSession(input) {
     const issuedRequest = state.model !== null || state.firstChunkAt !== null || state.messageWithoutUsage;
     if (state.messages.length === 0) {
       if (issuedRequest) skippedNoUsage.push(key);
+      if (state.closed) {
+        delete nextSteps[key];
+      } else {
+        nextSteps[key] = {
+          turn: state.turn,
+          step: state.step,
+          model: state.model,
+          provider: state.provider,
+          startedAt: state.startedAt,
+          firstChunkAt: state.firstChunkAt,
+          endedAt: state.endedAt,
+          emitted: state.emitted,
+          messageWithoutUsage: state.messageWithoutUsage,
+        };
+      }
       continue;
     }
     stepsWithUsage += 1;
     requestCount += state.messages.length;
-    if (state.startedAt === null) continue;
-    const ttftMs = state.firstChunkAt !== null && state.firstChunkAt >= state.startedAt
-      ? state.firstChunkAt - state.startedAt
-      : null;
-    let lastEnded = state.startedAt;
-    state.messages.forEach((message, messageIndex) => {
-      const durationMs = message.endedAt !== null && message.endedAt >= state.startedAt
-        ? message.endedAt - state.startedAt
+    // Timing anchors: the first message of a step times from step/start; a
+    // follow-up round (modelRound > 1) times from the previous message's end.
+    // `prevEnd` starts at the cursor's last emitted end for a resumed step, or
+    // the step start for a fresh one — same discipline as dsh lastEnd.
+    let prevEnd = state.emitted > 0 ? (state.resumeEnd ?? state.startedAt) : state.startedAt;
+    let ordinal = state.emitted;
+    state.messages.forEach((message) => {
+      const messageIndex = ordinal;
+      ordinal += 1;
+      // A resumed step may legitimately lack its start time (the header chunk
+      // was lost to rotation before v3): keep the request with null timing
+      // rather than dropping real tokens.
+      const isFollowUp = Boolean(message.modelRound && message.modelRound > 1);
+      const anchor = isFollowUp ? prevEnd : state.startedAt;
+      const messageDuration = anchor !== null && message.endedAt !== null && message.endedAt >= anchor
+        ? message.endedAt - anchor
         : null;
-      const generationMs = durationMs !== null && ttftMs !== null && durationMs >= ttftMs ? durationMs - ttftMs : null;
-      const startForMessage = message.modelRound && message.modelRound > 1 ? lastEnded : state.startedAt;
-      const messageDuration = message.endedAt !== null && message.endedAt >= startForMessage
-        ? message.endedAt - startForMessage
-        : durationMs;
+      const ttftMs = !isFollowUp && state.startedAt !== null && state.firstChunkAt !== null && state.firstChunkAt >= state.startedAt
+        ? state.firstChunkAt - state.startedAt
+        : null;
+      const generationMs = messageDuration !== null && ttftMs !== null && messageDuration >= ttftMs ? messageDuration - ttftMs : null;
       requests.push({
         turn: state.turn,
         step: state.step,
         modelRound: message.modelRound,
         // One step can carry several usage-bearing messages without explicit
         // modelRound (real calls, not retries); the ordinal keeps their ids
-        // distinct so the store's dedup never swallows a real request.
+        // distinct so the store's dedup never swallows a real request. It
+        // continues across chunks so a resumed step never re-mints indexes.
         messageIndex,
         model: state.model,
         provider: state.provider,
         usage: message.usage,
         startedAt: state.startedAt,
         endedAt: message.endedAt,
-        ttftMs: message.modelRound && message.modelRound > 1 ? null : ttftMs,
+        ttftMs,
         durationMs: messageDuration,
         generationMs,
         finishReason: message.finishReason,
       });
-      if (message.endedAt !== null) lastEnded = message.endedAt;
+      if (message.endedAt !== null) prevEnd = message.endedAt;
     });
+    if (state.closed) {
+      delete nextSteps[key];
+    } else {
+      nextSteps[key] = {
+        turn: state.turn,
+        step: state.step,
+        model: state.model,
+        provider: state.provider,
+        startedAt: state.startedAt,
+        firstChunkAt: state.firstChunkAt,
+        endedAt: prevEnd,
+        emitted: ordinal,
+        messageWithoutUsage: state.messageWithoutUsage,
+      };
+    }
   }
 
   return {
@@ -210,6 +304,7 @@ export function parseRaccoonSession(input) {
       skippedNoUsage,
     },
     badLines,
+    state: { version: PARSE_STATE_VERSION, steps: nextSteps },
   };
 }
 
@@ -393,6 +488,7 @@ export const raccoonAdapter = defineAdapter({
           cwd: prev?.cwd ?? null,
           origin: prev?.origin ?? 'main',
           parentSession: prev?.parentSession ?? null,
+          parseState: prev?.parseState ?? emptyParseState(),
         };
         continue;
       }
@@ -419,11 +515,14 @@ export const raccoonAdapter = defineAdapter({
           cwd: identity.cwd ?? null,
           origin: identity.origin ?? 'main',
           parentSession: identity.parentSession ?? null,
+          parseState: parsed.state,
         };
       } else {
         // Incremental tail: the session header is not in this chunk, so the
-        // identity comes from the previous cursor entry.
-        const parsed = parseRaccoonSession(consumable);
+        // identity comes from the previous cursor entry; open steps resume from
+        // the stored parse state so a request cut by the tick boundary keeps
+        // its start time, model and message ordinals.
+        const parsed = parseRaccoonSession(consumable, prev?.parseState ?? null);
         badLines += parsed.badLines;
         stepsTotal += parsed.steps.total;
         stepsWithUsage += parsed.steps.withUsage;
@@ -446,6 +545,7 @@ export const raccoonAdapter = defineAdapter({
           cwd: identity.cwd ?? null,
           origin: identity.origin ?? 'main',
           parentSession: identity.parentSession ?? null,
+          parseState: parsed.state,
         };
       }
     }

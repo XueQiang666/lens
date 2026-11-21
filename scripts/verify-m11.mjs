@@ -213,10 +213,26 @@ try {
   const idem = cli(['ingest', '--source', 'dsh', '--json', '--config', configFile, '--db', playDb], playEnv);
   check('M11-10 rerun is idempotent', idem.totals.rowsNew === 0 && idem.totals.rowsDup === 0, { rowsNew: idem.totals.rowsNew, dup: idem.totals.rowsDup });
 
-  // Torn tail: a half-written frame must not corrupt the batch.
+  // Torn tail: a half-written frame must not corrupt the batch, and must be
+  // reported even when the runtime returns an empty buffer instead of throwing.
+  const beforeTorn = readFileSync(file);
   writeFileSync(file, Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x01, 0x02]), { flag: 'a' });
   const torn = cli(['ingest', '--source', 'dsh', '--json', '--config', configFile, '--db', playDb], playEnv);
-  check('M11-11 a torn trailing frame is reported, batch keeps going', torn.ok === true && torn.totals.rowsBad === 0, { ok: torn.ok, rowsBad: torn.totals.rowsBad, badFrames: torn.runs[0].coverage.badFrames });
+  check('M11-11 a torn trailing frame is reported, batch keeps going', torn.ok === true && torn.totals.rowsBad === 0 && torn.runs[0].coverage.badFrames >= 1, { ok: torn.ok, rowsBad: torn.totals.rowsBad, badFrames: torn.runs[0].coverage.badFrames });
+
+  // D02: the writer completes the torn frame in place; its content must be
+  // ingested on a later tick, never skipped forever by the resume index.
+  const healFrame = [
+    { type: 'step/start', seq: 8, time: t0 + 15000, data: { turn: 1, step: 3 } },
+    { type: 'assistant/message', seq: 9, time: t0 + 18000, data: { turn: 1, step: 3, message: { role: 'assistant', content: [] }, usage: { inputTokens: 3000, outputTokens: 300, totalTokens: 3300, cacheReadTokens: 0 } } },
+    { type: 'step/end', seq: 10, time: t0 + 18100, data: { turn: 1, step: 3 } },
+  ];
+  writeFileSync(file, Buffer.concat([beforeTorn, frameOf(healFrame)]));
+  const healed = cli(['ingest', '--source', 'dsh', '--json', '--config', configFile, '--db', playDb], playEnv);
+  const dbHeal = new DatabaseSync(playDb, { readOnly: true });
+  const cHeal = dbHeal.prepare("SELECT COUNT(*) c FROM usage_event WHERE source='dsh'").get().c;
+  dbHeal.close();
+  check('M11-13 a completed torn frame is re-read instead of skipped (D02)', healed.totals.rowsNew === 1 && cHeal === 3, { rowsNew: healed.totals.rowsNew, count: cHeal });
 
   // Rotation: shrinking the file drops its events.
   writeFileSync(file, frameOf([head[0]]), 'utf8');

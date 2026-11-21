@@ -34,7 +34,11 @@ const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 // erase the model and timing of every frame-crossing request.
 // v4 also reads `request/header.config` as the model source: sessions that never
 // wrote a `model/selection` used to land every request under a null model.
-const PARSER_VERSION = 4;
+// v5 counts only successfully decoded frames in the cursor (a torn tail frame
+// used to advance the resume index, so its completed content was skipped
+// forever) and judges torn frames by structure, not by whether the runtime
+// throws (Node >= 24.15 returns an empty buffer / silent prefix for torn input).
+const PARSER_VERSION = 5;
 
 function toInt(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -67,20 +71,78 @@ export function assertZstdAvailable() {
   }
 }
 
+// A zstd frame's on-wire size, parsed from its headers; null when the buffer
+// holds fewer bytes than the frame claims (a torn tail). The magic scan alone
+// cannot tell a complete frame from a half-written one: Node's decompressor
+// silently returns a prefix (or an empty buffer) for truncated input instead
+// of throwing, so completeness must be judged from the frame structure.
+// Layout: magic(4) + FHD(1) + [window(1)] + [dictId(0-4)] + [contentSize(0-8)]
+// + blocks(3-byte header each) + [checksum(4)].
+export function frameLength(buffer, from) {
+  const b = buffer;
+  if (from + 5 > b.length) return null;
+  const fhd = b[from + 4];
+  const singleSegment = Boolean(fhd & 0x20);
+  const checksumFlag = Boolean(fhd & 0x04);
+  const dictIdFlag = fhd & 0x03;
+  const fcsFlag = (fhd >> 6) & 0x03;
+  let pos = from + 5;
+  if (!singleSegment) pos += 1; // window descriptor
+  pos += [0, 1, 2, 4][dictIdFlag];
+  let contentSizeBytes = [0, 2, 4, 8][fcsFlag];
+  if (fcsFlag === 0 && singleSegment) contentSizeBytes = 1;
+  pos += contentSizeBytes;
+  if (pos > b.length) return null;
+  // Walk the block chain: each 3-byte little-endian header carries last/type/size.
+  for (;;) {
+    if (pos + 3 > b.length) return null;
+    const header = b[pos] | (b[pos + 1] << 8) | (b[pos + 2] << 16);
+    pos += 3;
+    const last = Boolean(header & 0x01);
+    const type = (header >> 1) & 0x03;
+    const size = header >> 3;
+    if (type === 3) return null; // reserved block type: not a valid frame
+    const blockBytes = type === 0 ? size : type === 1 ? 1 : size; // raw / RLE / compressed
+    pos += blockBytes;
+    if (pos > b.length) return null;
+    if (last) break;
+  }
+  if (checksumFlag) pos += 4;
+  return pos > b.length ? null : pos - from;
+}
+
+// Decode every frame and concatenate. Frames that fail (a half-written tail)
+// are skipped and counted so the caller can report them. Returns the decoded
+// text plus the index just past the last GOOD frame (`nextIndex`, an index into
+// the offsets array, not a count): the cursor must resume after the last good
+// frame even when a bad frame sits in the middle, never re-decoding good frames
+// nor skipping a torn one whose completed content arrives in a later read.
 export function decodeFrames(buffer, { onBadFrame = null, starts = null } = {}) {
   assertZstdAvailable();
   const offsets = starts ?? splitFrames(buffer);
   let text = '';
+  let decoded = 0;
+  let nextIndex = 0;
   for (let n = 0; n < offsets.length; n += 1) {
     const from = offsets[n];
     const to = n + 1 < offsets.length ? offsets[n + 1] : buffer.length;
+    // A structurally incomplete frame is torn even when the runtime would
+    // return a silent prefix for it; never decode it or count it as good.
+    const size = frameLength(buffer, from);
+    if (size === null || from + size > to) {
+      onBadFrame?.();
+      continue;
+    }
     try {
-      text += zlib.zstdDecompressSync(buffer.subarray(from, to)).toString('utf8');
+      const out = zlib.zstdDecompressSync(buffer.subarray(from, from + size));
+      text += out.toString('utf8');
+      decoded += 1;
+      nextIndex = n + 1;
     } catch {
       onBadFrame?.();
     }
   }
-  return text;
+  return { text, decoded, nextIndex };
 }
 
 // Walk a decoded session and collect per-step facts. Pure: no file IO.
@@ -454,19 +516,25 @@ export const dshAdapter = defineAdapter({
         continue;
       }
 
-      const frames = splitFrames(buffer).length;
+      const offsets = splitFrames(buffer);
       let text = '';
+      let resumeIndex = 0;
       if (rotated || staleParser || !prev) {
-        text = decodeFrames(buffer, { onBadFrame: () => { badFrames += 1; } });
+        const result = decodeFrames(buffer, { onBadFrame: () => { badFrames += 1; } });
+        text = result.text;
+        resumeIndex = result.nextIndex;
       } else {
-        // Only decode frames that appeared after the last read. Frames are
-        // contiguous, so decoding the tail is enough to pick up new records.
-        const offsets = splitFrames(buffer);
+        // Only decode frames that appeared after the last GOOD frame. The
+        // cursor stores an offsets index (not a good-frame count), so a torn
+        // tail stays in the resume window and a mid-file bad frame never makes
+        // the next read re-decode already-consumed good frames.
         const startIndex = Math.min(prev.frames ?? 0, offsets.length);
-        text = decodeFrames(buffer, {
+        const result = decodeFrames(buffer, {
           starts: offsets.slice(startIndex),
           onBadFrame: () => { badFrames += 1; },
         });
+        text = result.text;
+        resumeIndex = startIndex + result.nextIndex;
       }
 
       // A whole-file decode that yields nothing from a non-empty file means
@@ -502,19 +570,23 @@ export const dshAdapter = defineAdapter({
         nextFiles[file.relPath] = {
           size: file.size,
           mtimeMs: file.mtimeMs,
-          frames,
+          frames: resumeIndex,
           sessionId: identity.id ?? null,
           cwd: identity.cwd ?? null,
           parseState: parsed.state,
         };
       } else {
+        // No new content this tick: keep the previous resume index and parse
+        // state untouched. Re-parsing empty text would prune open steps that
+        // this read never touched, and resetting the index to 0 would re-decode
+        // consumed frames on the next tick.
         nextFiles[file.relPath] = {
           size: file.size,
           mtimeMs: file.mtimeMs,
-          frames,
-          sessionId: parsed.session?.id ?? prev?.sessionId ?? null,
-          cwd: parsed.session?.cwd ?? prev?.cwd ?? null,
-          parseState: parsed.state,
+          frames: prev?.frames ?? resumeIndex,
+          sessionId: prev?.sessionId ?? null,
+          cwd: prev?.cwd ?? null,
+          parseState: prev?.parseState ?? parsed.state,
         };
       }
     }

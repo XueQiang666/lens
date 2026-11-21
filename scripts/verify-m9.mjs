@@ -227,6 +227,31 @@ try {
   const tornRow = tdb.prepare("SELECT input_tokens, output_tokens FROM usage_event WHERE source='raccoon' AND event_id='sess-torn:1:1:1:0'").get();
   tdb.close();
   check('M9-11 torn trailing line is retried and completed after the writer finishes', completed.totals.rowsNew === 1 && tornRow?.input_tokens === 1000 && tornRow?.output_tokens === 20, { partialRowsNew: partial.totals.rowsNew, completedRowsNew: completed.totals.rowsNew, tornRow });
+
+  // M9-13 (D01): a request whose step/start landed in an earlier chunk must be
+  // ingested when its usage arrives later — the serve tick boundary case that
+  // used to drop the request silently while the cursor advanced past it.
+  const crossDir = join(sessionsDir, 'df'.repeat(32));
+  mkdirSync(crossDir, { recursive: true });
+  const crossFile = join(crossDir, 'session.jsonl');
+  const t2x = 1_700_000_000_000;
+  writeFileSync(crossFile, jsonl([
+    { type: 'session', version: 1, id: 'sess-cross', createdAt: t2x, cwd: 'D:\\workspace\\lens' },
+    { type: 'step/start', seq: 1, time: t2x + 1000, data: { turn: 1, step: 1 } },
+    { type: 'request/header', seq: 2, time: t2x + 1010, data: { turn: 1, step: 1, header: { config: { provider: 'openai', model: 'sn-qwen4-max-p' } } } },
+    { type: 'assistant/chunk', seq: 3, time: t2x + 1500, data: { turn: 1, step: 1, kind: 'text', content: 'hi' } },
+  ]), 'utf8');
+  const crossFirst = cli(['ingest', '--source', 'raccoon', '--json', '--config', configFile, '--db', playDb], playEnv);
+  writeFileSync(crossFile, jsonl([
+    { type: 'assistant/message', seq: 4, time: t2x + 4000, data: { turn: 1, step: 1, modelRound: 1, message: { role: 'assistant', content: 'hi', usage: { prompt_tokens: 700, completion_tokens: 30, total_tokens: 730 } } } },
+    { type: 'step/end', seq: 5, time: t2x + 4200, data: { turn: 1, step: 1 } },
+  ]), { flag: 'a' });
+  const crossSecond = cli(['ingest', '--source', 'raccoon', '--json', '--config', configFile, '--db', playDb], playEnv);
+  const cdb = openDatabase(playDb);
+  const crossRow = cdb.prepare("SELECT input_tokens, output_tokens, ttft_ms, duration_ms FROM usage_event WHERE source='raccoon' AND event_id='sess-cross:1:1:1:0'").get();
+  cdb.close();
+  check('M9-13 cross-chunk request ingested with timing from the earlier chunk (D01)', crossFirst.totals.rowsNew === 0 && crossSecond.totals.rowsNew === 1
+    && crossRow?.input_tokens === 700 && crossRow?.output_tokens === 30 && crossRow?.ttft_ms === 500 && crossRow?.duration_ms === 3000, { firstRowsNew: crossFirst.totals.rowsNew, secondRowsNew: crossSecond.totals.rowsNew, crossRow });
 } finally {
   // Leftover temp dir is harmless (see above).
 }
