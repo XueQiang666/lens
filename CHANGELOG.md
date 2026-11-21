@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.60 — 2026-11-21
+
+M30 记忆内核（docs/07 记忆中心卡第一批）：独立记忆库、生命周期 store、FTS5 trigram 中文检索（两字词 LIKE 兜底）、注入扫描与 CLI 全套。
+
+- **独立库**：`~/.lens/memory.db` 与用量库物理分开，schema 版本从 1 起独立迁移（可重入，事务内执行）；`memory_item / memory_tag / memory_audit / memory_mcp_call / memory_feedback` 五表 + `memory_fts`（FTS5 external-content，trigram 分词，触发器同步）。活跃行 `content_hash` 唯一（NFC + LF + trim 后 SHA-256）部分索引守护；`embedding_status/embedding_model/embedding_dim/embedding` 列随 v1 建好，M31 只补 worker 不动 schema。配置经 `src/memory/config.mjs`，并入 `lens.config.json` 的 `memory` 块（embedding 本地/远程、检索参数默认值已定）。
+- **store 生命周期**：写入去重（重复内容返回已有 id，`created=false`）；冲突判定（同 scope + project + title 且内容不同 → 双向写 `conflicted_with` 并审计）；更新/软删/归档/恢复/置顶逐项留痕；`memory_audit` 只记动作、来源、哈希与威胁类型，不落正文。信任级默认：CLI 手写 trusted、MCP 写入 reported（M32 起）。
+- **中文检索**：≥3 字词走 trigram FTS（词中断、标识符子串、多词 AND 组合全命中）；两字词 trigram 实测 0 命中，自动落 LIKE 兜底（`via='like'`）；FTS 空结果再退 LIKE。结果过滤 scope/project/session/kind/trust/status，归档默认不可见可显式包含；命中即累计 `access_count`（只计检索，get 不计）；置顶恒排最前。
+- **注入扫描**：`src/memory/scan.mjs` 三族启发式（指令覆盖 / 角色劫持 / 记忆操纵），命中拒绝并记审计；`--force` 仅显式确认后放行，强制写入与被绕过的威胁类型一并审计；导入同样受扫。
+- **CLI**：`lens memory add|search|list|get|update|delete|export|import` 八个子命令（JSON 输出、blocked 退出码 1）；export/import 为 JSON 全量文件，导入复用写入去重。archive/restore 走 store API（M33 页面接口直接调用，CLI 面维持卡列 8 个）。
+- **审查修复（独立 review 后一轮）**：save/update/归档/恢复/删除全部包 `BEGIN IMMEDIATE` 事务——标签、冲突回链、审计与行同生共死，并发同内容写入串行化后收敛为去重返回而非唯一约束裸抛；迁移版本复查挪进写锁内（并发首开不再重复建表）；FTS update 触发器加 `AFTER UPDATE OF title, body, tags` + 内容变更 WHEN 守卫，search 的 access 计数与状态翻转不再触发全正文重索引（万级 p95 门槛前置保护）；注入扫描正则收窄——记忆操纵族锚定"记忆/记忆库"名词、去掉"新的指令/system prompt/你现在是"宽模式，六类正常工程笔记（表单忘记内容、清空按钮删条目、提示词模板等）不再误拦，三类攻击样本仍全拒；只读连接补 busy_timeout；并发首开新库的 `journal_mode=WAL` 竞态容忍（兄弟进程已切好即放行）+ 有界重试，四进程并发写入在整套件负载下连跑四轮全绿。
+- **验收**：npm test 全绿（新增 test/memory.test.mjs 34 项：schema/去重/冲突/生命周期/审计不留正文/三类注入 + 六类正常笔记误报守卫/LIKE 兜底/CLI 往返/导入强制/四进程并发同内容单行收敛）；`verify:m30` 23/23（A 库与迁移可重入 + 去重 + 冲突、B 四类中文检索全命中、C 审计不留正文、D 三族注入拒绝 + force 审计 + 审计全覆盖、E 导出导入往返 + 敌意条目拒导入）。
+
 ## 0.1.59 — 2026-11-21
 
 导航重构：侧栏 18 项压到 8 项，把“同一问题的不同切法”收进页内切换；功能、筛选与下钻路径不变。

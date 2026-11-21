@@ -1,0 +1,444 @@
+import { createHash } from 'node:crypto';
+
+import { scanMemoryInjection } from './scan.mjs';
+
+const MAX_BODY_BYTES = 64 * 1024;
+
+export function normalizeBody(body) {
+  return String(body ?? '').normalize('NFC').replace(/\r\n/g, '\n').trim();
+}
+
+export function contentHashOf(normalizedBody) {
+  return createHash('sha256').update(normalizedBody, 'utf8').digest('hex');
+}
+
+function normalizeTags(tags) {
+  const list = (Array.isArray(tags) ? tags : String(tags ?? '').split(','))
+    .map((tag) => String(tag).trim().normalize('NFC'))
+    .filter(Boolean);
+  return [...new Set(list)];
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+// Multi-statement writes (insert + tags + conflict links + audit) must land
+// atomically: a crash mid-way would otherwise leave tags/conflicts/audit out
+// of sync with the row. BEGIN IMMEDIATE also serializes the dedup check
+// against the active-hash unique index, so a racing identical write waits
+// its turn and settles as a dedup instead of crashing on the constraint.
+function runInTransaction(db, fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function isUniqueViolation(error) {
+  return /UNIQUE constraint failed/.test(String(error?.message ?? ''));
+}
+
+function recordAudit(db, { action, itemId = null, source = null, hash = null, threatType = null, detail = {}, now }) {
+  db.prepare(
+    'INSERT INTO memory_audit(action, item_id, source, content_hash, threat_type, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(action, itemId, source, hash, threatType, JSON.stringify(detail), now ?? nowIso());
+}
+
+function fetchTags(db, itemId) {
+  return db.prepare('SELECT tag FROM memory_tag WHERE item_id = ? ORDER BY tag').all(itemId).map((row) => row.tag);
+}
+
+function tagsForRows(db, rows) {
+  if (rows.length === 0) return rows;
+  const placeholders = rows.map(() => '?').join(', ');
+  const grouped = new Map(rows.map((row) => [row.id, []]));
+  for (const row of db.prepare(`SELECT item_id, tag FROM memory_tag WHERE item_id IN (${placeholders}) ORDER BY tag`).all(...rows.map((r) => r.id))) {
+    grouped.get(row.item_id)?.push(row.tag);
+  }
+  return rows.map((row) => ({ ...row, tags: grouped.get(row.id) ?? [] }));
+}
+
+function touchAccess(db, ids, now) {
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => '?').join(', ');
+  db.prepare(`UPDATE memory_item SET access_count = access_count + 1, last_access_at = ? WHERE id IN (${placeholders})`).run(now, ...ids);
+}
+
+function isDuplicateOfActive(db, hash, excludeId = null) {
+  const row = excludeId === null
+    ? db.prepare("SELECT id FROM memory_item WHERE content_hash = ? AND status = 'active'").get(hash)
+    : db.prepare("SELECT id FROM memory_item WHERE content_hash = ? AND status = 'active' AND id != ?").get(hash, excludeId);
+  return row ? Number(row.id) : null;
+}
+
+function findConflicts(db, { scope, projectKey, title, hash, excludeId = null }) {
+  if (!title) return [];
+  const rows = excludeId === null
+    ? db.prepare(
+        "SELECT id FROM memory_item WHERE status = 'active' AND scope = ? AND project_key IS ? AND title = ? AND content_hash != ?",
+      ).all(scope, projectKey, title, hash)
+    : db.prepare(
+        "SELECT id FROM memory_item WHERE status = 'active' AND scope = ? AND project_key IS ? AND title = ? AND content_hash != ? AND id != ?",
+      ).all(scope, projectKey, title, hash, excludeId);
+  return rows.map((row) => Number(row.id));
+}
+
+function linkConflicts(db, itemId, conflictIds, { source, hash, now }) {
+  if (conflictIds.length === 0) return;
+  const placeholders = conflictIds.map(() => '?').join(', ');
+  for (const row of db.prepare(`SELECT id, conflicted_with FROM memory_item WHERE id IN (${placeholders})`).all(...conflictIds)) {
+    const existing = row.conflicted_with ? JSON.parse(row.conflicted_with) : [];
+    if (!existing.includes(itemId)) {
+      db.prepare('UPDATE memory_item SET conflicted_with = ? WHERE id = ?').run(JSON.stringify([...existing, itemId]), row.id);
+    }
+  }
+  db.prepare('UPDATE memory_item SET conflicted_with = ? WHERE id = ?').run(JSON.stringify(conflictIds), itemId);
+  recordAudit(db, { action: 'conflict', itemId, source, hash, detail: { with: conflictIds }, now });
+}
+
+function syncTags(db, itemId, tags) {
+  db.prepare('DELETE FROM memory_tag WHERE item_id = ?').run(itemId);
+  const insert = db.prepare('INSERT OR IGNORE INTO memory_tag(item_id, tag) VALUES (?, ?)');
+  for (const tag of tags) insert.run(itemId, tag);
+}
+
+function dedupedOutcome(db, { hash, source, threats, force, now, raced = false }) {
+  const winnerId = isDuplicateOfActive(db, hash);
+  if (winnerId !== null) {
+    recordAudit(db, {
+      action: 'save',
+      itemId: winnerId,
+      source,
+      hash,
+      detail: { created: false, deduped: true, ...(raced ? { raced: true } : {}), ...(force ? { forced: true, threats } : {}) },
+      now,
+    });
+  }
+  return winnerId;
+}
+
+export function saveMemory(db, input = {}, { force = false, now = nowIso() } = {}) {
+  const kind = input.kind ?? 'note';
+  const scope = input.scope ?? 'global';
+  const projectKey = input.projectKey ?? null;
+  const sessionId = input.sessionId ?? null;
+  const title = String(input.title ?? '').normalize('NFC').trim();
+  const body = String(input.body ?? '');
+  const source = input.source ?? 'manual';
+  const trust = input.trust ?? (source === 'mcp' ? 'reported' : 'trusted');
+  const tags = normalizeTags(input.tags);
+  const pinned = input.pinned ? 1 : 0;
+
+  if (Buffer.byteLength(normalizeBody(body), 'utf8') > MAX_BODY_BYTES) {
+    return { ok: false, error: 'body exceeds the 64KB limit' };
+  }
+
+  const verdict = scanMemoryInjection({ title, body, tags });
+  const threats = verdict.blocked ? verdict.threats : [];
+  if (verdict.blocked && !force) {
+    recordAudit(db, { action: 'reject', source, threatType: threats[0].type, detail: { threats }, now });
+    return { ok: false, blocked: true, threats };
+  }
+
+  const normalized = normalizeBody(body);
+  const hash = contentHashOf(normalized);
+
+  try {
+    return runInTransaction(db, () => {
+      const duplicateId = isDuplicateOfActive(db, hash);
+      if (duplicateId !== null) {
+        recordAudit(db, {
+          action: 'save',
+          itemId: duplicateId,
+          source,
+          hash,
+          detail: { created: false, deduped: true, ...(force ? { forced: true, threats } : {}) },
+          now,
+        });
+        return { ok: true, id: duplicateId, created: false, deduped: true, conflicts: [] };
+      }
+
+      const conflictIds = findConflicts(db, { scope, projectKey, title, hash });
+      const info = db.prepare(
+        'INSERT INTO memory_item(kind, scope, project_key, session_id, title, body, source, trust, content_hash, status, conflicted_with, pinned, created_at, updated_at, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ).run(
+        kind, scope, projectKey, sessionId, title, normalized, source, trust, hash,
+        'active', conflictIds.length ? JSON.stringify(conflictIds) : null, pinned, now, now, tags.join(' '),
+      );
+      const id = Number(info.lastInsertRowid);
+      syncTags(db, id, tags);
+      linkConflicts(db, id, conflictIds, { source, hash, now });
+      recordAudit(db, {
+        action: 'save',
+        itemId: id,
+        source,
+        hash,
+        detail: { created: true, ...(force ? { forced: true, threats } : {}), ...(conflictIds.length ? { conflicts: conflictIds } : {}) },
+        now,
+      });
+      return { ok: true, id, created: true, deduped: false, conflicts: conflictIds };
+    });
+  } catch (error) {
+    // Only reachable if a writer bypassed the store and committed the same
+    // hash between our BEGIN IMMEDIATE and the insert; the unique index
+    // already picked a winner, so settle as a dedup instead of a stack trace.
+    if (!isUniqueViolation(error)) throw error;
+    const winnerId = dedupedOutcome(db, { hash, source, threats, force, now, raced: true });
+    if (winnerId === null) throw error;
+    return { ok: true, id: winnerId, created: false, deduped: true, conflicts: [] };
+  }
+}
+
+export function getMemory(db, id) {
+  const row = db.prepare('SELECT * FROM memory_item WHERE id = ?').get(id);
+  if (!row) return null;
+  return { ...row, tags: fetchTags(db, row.id) };
+}
+
+export function listMemory(db, { status = 'active', scope, projectKey, sessionId, source, kind, tag, limit = 50, offset = 0 } = {}) {
+  const conditions = [];
+  const params = [];
+  if (status !== 'all') {
+    conditions.push('status = ?');
+    params.push(status);
+  }
+  if (scope) { conditions.push('scope = ?'); params.push(scope); }
+  if (projectKey) { conditions.push('project_key = ?'); params.push(projectKey); }
+  if (sessionId) { conditions.push('session_id = ?'); params.push(sessionId); }
+  if (source) { conditions.push('source = ?'); params.push(source); }
+  if (kind) { conditions.push('kind = ?'); params.push(kind); }
+  if (tag) {
+    conditions.push('EXISTS (SELECT 1 FROM memory_tag t WHERE t.item_id = memory_item.id AND t.tag = ?)');
+    params.push(tag);
+  }
+  const sql = `SELECT * FROM memory_item ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''} ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ? OFFSET ?`;
+  const rows = db.prepare(sql).all(...params, limit, offset);
+  return tagsForRows(db, rows);
+}
+
+export function updateMemory(db, id, patch = {}, { force = false, now = nowIso() } = {}) {
+  const row = db.prepare('SELECT * FROM memory_item WHERE id = ?').get(id);
+  if (!row) return { ok: false, error: 'not found' };
+
+  const currentTags = fetchTags(db, row.id);
+  const next = {
+    title: patch.title !== undefined ? String(patch.title).normalize('NFC').trim() : row.title,
+    body: patch.body !== undefined ? String(patch.body) : row.body,
+    kind: patch.kind ?? row.kind,
+    scope: patch.scope ?? row.scope,
+    projectKey: patch.projectKey !== undefined ? patch.projectKey : row.project_key,
+    sessionId: patch.sessionId !== undefined ? patch.sessionId : row.session_id,
+    trust: patch.trust ?? row.trust,
+    tags: patch.tags !== undefined ? normalizeTags(patch.tags) : currentTags,
+    pinned: patch.pin ? 1 : patch.unpin ? 0 : row.pinned,
+  };
+
+  if (Buffer.byteLength(normalizeBody(next.body), 'utf8') > MAX_BODY_BYTES) {
+    return { ok: false, error: 'body exceeds the 64KB limit' };
+  }
+
+  const contentChanged = next.title !== row.title || next.body !== row.body || next.tags.join(' ') !== row.tags;
+  const verdict = scanMemoryInjection({ title: next.title, body: next.body, tags: next.tags });
+  const threats = verdict.blocked ? verdict.threats : [];
+  if (verdict.blocked && !force) {
+    recordAudit(db, { action: 'reject', itemId: row.id, source: row.source, threatType: threats[0].type, detail: { threats }, now });
+    return { ok: false, blocked: true, threats };
+  }
+
+  const normalized = normalizeBody(next.body);
+  const hash = contentHashOf(normalized);
+
+  return runInTransaction(db, () => {
+    if (patch.body !== undefined) {
+      const duplicateId = isDuplicateOfActive(db, hash, row.id);
+      if (duplicateId !== null) {
+        return { ok: false, error: 'update would duplicate an existing item', duplicateOf: duplicateId };
+      }
+    }
+
+    const conflictIds = findConflicts(db, {
+      scope: next.scope,
+      projectKey: next.projectKey,
+      title: next.title,
+      hash,
+      excludeId: row.id,
+    });
+
+    db.prepare(
+      'UPDATE memory_item SET kind = ?, scope = ?, project_key = ?, session_id = ?, title = ?, body = ?, trust = ?, content_hash = ?, pinned = ?, updated_at = ?, tags = ? WHERE id = ?',
+    ).run(next.kind, next.scope, next.projectKey, next.sessionId, next.title, normalized, next.trust, hash, next.pinned, now, next.tags.join(' '), row.id);
+    syncTags(db, row.id, next.tags);
+    linkConflicts(db, row.id, conflictIds, { source: row.source, hash, now });
+
+    recordAudit(db, {
+      action: 'update',
+      itemId: row.id,
+      source: row.source,
+      hash,
+      detail: {
+        patched: Object.keys(patch).filter((key) => patch[key] !== undefined && key !== 'pin' && key !== 'unpin'),
+        ...(contentChanged ? { contentChanged: true } : {}),
+        ...(force && threats.length ? { forced: true, threats } : {}),
+      },
+      now,
+    });
+    if (patch.pin) recordAudit(db, { action: 'pin', itemId: row.id, source: row.source, now });
+    if (patch.unpin) recordAudit(db, { action: 'unpin', itemId: row.id, source: row.source, now });
+    return { ok: true, id: row.id, conflicts: conflictIds };
+  });
+}
+
+export function archiveMemory(db, id, { now = nowIso() } = {}) {
+  const row = db.prepare('SELECT * FROM memory_item WHERE id = ?').get(id);
+  if (!row) return { ok: false, error: 'not found' };
+  return runInTransaction(db, () => {
+    db.prepare("UPDATE memory_item SET status = 'archived', updated_at = ? WHERE id = ?").run(now, id);
+    recordAudit(db, { action: 'archive', itemId: id, source: row.source, hash: row.content_hash, now });
+    return { ok: true, id, status: 'archived' };
+  });
+}
+
+export function restoreMemory(db, id, { now = nowIso() } = {}) {
+  const row = db.prepare('SELECT * FROM memory_item WHERE id = ?').get(id);
+  if (!row) return { ok: false, error: 'not found' };
+  return runInTransaction(db, () => {
+    const duplicateId = isDuplicateOfActive(db, row.content_hash, id);
+    if (duplicateId !== null) {
+      return { ok: false, error: 'an active item with the same content exists', duplicateOf: duplicateId };
+    }
+    db.prepare("UPDATE memory_item SET status = 'active', updated_at = ? WHERE id = ?").run(now, id);
+    recordAudit(db, { action: 'restore', itemId: id, source: row.source, hash: row.content_hash, now });
+    return { ok: true, id, status: 'active' };
+  });
+}
+
+export function deleteMemory(db, id, { now = nowIso() } = {}) {
+  const row = db.prepare('SELECT * FROM memory_item WHERE id = ?').get(id);
+  if (!row) return { ok: false, error: 'not found' };
+  return runInTransaction(db, () => {
+    db.prepare("UPDATE memory_item SET status = 'deleted', updated_at = ? WHERE id = ?").run(now, id);
+    recordAudit(db, { action: 'delete', itemId: id, source: row.source, hash: row.content_hash, now });
+    return { ok: true, id, status: 'deleted' };
+  });
+}
+
+function escapeLike(term) {
+  return term.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+export function searchMemory(db, query, {
+  scope, projectKey, sessionId, kind, trust, limit = 20,
+  includeArchived = false,
+} = {}) {
+  const raw = String(query ?? '').trim();
+  if (!raw) return [];
+  const now = nowIso();
+  const terms = raw.split(/\s+/).filter(Boolean);
+  const longTerms = terms.filter((term) => [...term].length >= 3);
+  const shortTerms = terms.filter((term) => [...term].length < 3);
+
+  const conditions = [includeArchived ? "status IN ('active', 'archived')" : "status = 'active'"];
+  const params = [];
+  if (scope) { conditions.push('scope = ?'); params.push(scope); }
+  if (projectKey) { conditions.push('project_key IS ?'); params.push(projectKey); }
+  if (sessionId) { conditions.push('session_id = ?'); params.push(sessionId); }
+  if (kind) { conditions.push('kind = ?'); params.push(kind); }
+  if (trust) { conditions.push('trust = ?'); params.push(trust); }
+  const filterSql = conditions.join(' AND ');
+
+  const runFts = () => {
+    if (longTerms.length === 0) return [];
+    const match = longTerms.map((term) => `"${term.replace(/"/g, '""')}"`).join(' ');
+    return db.prepare(
+      `SELECT memory_item.* FROM memory_fts
+       JOIN memory_item ON memory_item.id = memory_fts.rowid
+       WHERE memory_fts MATCH ? AND ${filterSql}
+       ORDER BY memory_item.pinned DESC, rank
+       LIMIT ?`,
+    ).all(match, ...params, limit);
+  };
+
+  const runLike = (termsForLike) => {
+    const clauses = termsForLike.map(() => "(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')").join(' AND ');
+    const likeParams = termsForLike.flatMap((term) => [`%${escapeLike(term)}%`, `%${escapeLike(term)}%`, `%${escapeLike(term)}%`]);
+    return db.prepare(
+      `SELECT * FROM memory_item WHERE ${filterSql} AND ${clauses}
+       ORDER BY pinned DESC, CASE WHEN title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, updated_at DESC, id DESC
+       LIMIT ?`,
+    ).all(...params, ...likeParams, `%${escapeLike(termsForLike[0] ?? '')}%`, limit);
+  };
+
+  let rows;
+  let via;
+  if (longTerms.length === 0) {
+    rows = runLike(terms);
+    via = 'like';
+  } else {
+    rows = runFts().filter((row) => shortTerms.every((term) => `${row.title}\n${row.body}\n${row.tags}`.includes(term)));
+    via = 'fts';
+    if (rows.length === 0 && shortTerms.length === 0) {
+      rows = runLike(terms);
+      via = 'like';
+    }
+  }
+
+  touchAccess(db, rows.map((row) => row.id), now);
+  return rows.map((row) => ({ ...row, via }));
+}
+
+export function listMemoryAudit(db, { limit = 100 } = {}) {
+  return db.prepare('SELECT * FROM memory_audit ORDER BY id DESC LIMIT ?').all(limit);
+}
+
+export function exportMemory(db, { now = nowIso() } = {}) {
+  const rows = db.prepare("SELECT * FROM memory_item WHERE status IN ('active', 'archived') ORDER BY id").all();
+  return {
+    exportedAt: now,
+    items: tagsForRows(db, rows).map((row) => ({
+      kind: row.kind,
+      scope: row.scope,
+      projectKey: row.project_key,
+      sessionId: row.session_id,
+      title: row.title,
+      body: row.body,
+      source: row.source,
+      trust: row.trust,
+      pinned: Boolean(row.pinned),
+      status: row.status,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      tags: row.tags,
+    })),
+  };
+}
+
+export function importMemory(db, payload, { force = false, now = nowIso() } = {}) {
+  const items = Array.isArray(payload?.items) ? payload.items : [];
+  const counts = { total: items.length, created: 0, deduped: 0, blocked: 0, failed: 0 };
+  for (const item of items) {
+    const result = saveMemory(db, {
+      kind: item.kind ?? 'note',
+      scope: item.scope ?? 'global',
+      projectKey: item.projectKey ?? null,
+      sessionId: item.sessionId ?? null,
+      title: item.title ?? '',
+      body: item.body ?? '',
+      source: item.source ?? 'manual',
+      trust: item.trust ?? undefined,
+      tags: item.tags ?? [],
+      pinned: item.pinned ?? false,
+    }, { force, now });
+    if (result.ok) {
+      if (result.created) counts.created += 1;
+      else counts.deduped += 1;
+    } else if (result.blocked) counts.blocked += 1;
+    else counts.failed += 1;
+  }
+  return { ok: true, ...counts };
+}

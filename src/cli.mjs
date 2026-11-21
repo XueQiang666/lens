@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 import { databasePath, ensureDatabaseFile, loadConfig, saveAlertsConfig } from './config.mjs';
@@ -31,8 +31,20 @@ import { renderRecapMd } from './recap/render.mjs';
 import { DEFAULT_OLLAMA_URL, DEFAULT_RECAP_MODEL, buildPolishMessages, buildPolishPrompt, polish } from './recap/llm.mjs';
 import { collectRecap } from './recap/store.mjs';
 import { queryRecap, assertRecapDays } from './recap/query.mjs';
+import { memoryConfig } from './memory/config.mjs';
+import { openMemoryDatabase } from './memory/db.mjs';
+import {
+  deleteMemory,
+  exportMemory,
+  getMemory,
+  importMemory,
+  listMemory,
+  saveMemory,
+  searchMemory,
+  updateMemory,
+} from './memory/store.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'status', 'serve', 'backup', 'help'];
+const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'status', 'serve', 'backup', 'memory', 'help'];
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -790,6 +802,151 @@ function commandBackup(flags) {
   }
 }
 
+const MEMORY_SUBCOMMANDS = ['add', 'search', 'list', 'get', 'update', 'delete', 'export', 'import'];
+
+function withMemoryDb(flags, fn) {
+  const config = loadConfig(flagString(flags, 'config'));
+  const memory = memoryConfig(config);
+  const override = flagString(flags, 'db');
+  const dbPath = override ? resolve(override) : memory.dbPath;
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const db = openMemoryDatabase(dbPath);
+  try {
+    return fn(db);
+  } finally {
+    closeDatabase(db);
+  }
+}
+
+function memorySaveInput(flags) {
+  const trust = flagString(flags, 'trust');
+  return {
+    kind: flagString(flags, 'kind') ?? 'note',
+    scope: flagString(flags, 'scope') ?? 'global',
+    projectKey: flagString(flags, 'project'),
+    sessionId: flagString(flags, 'session'),
+    title: flagString(flags, 'title') ?? '',
+    body: flagString(flags, 'body') ?? '',
+    source: flagString(flags, 'source') ?? 'manual',
+    trust: trust ?? undefined,
+    tags: flagString(flags, 'tags') ?? [],
+    pinned: flags.pin === true,
+  };
+}
+
+function commandMemory(flags, positional) {
+  const [sub, second] = positional;
+  if (!MEMORY_SUBCOMMANDS.includes(sub)) {
+    console.error('usage: lens memory <add|search|list|get|update|delete|export|import> [args]');
+    process.exitCode = 1;
+    return;
+  }
+  return withMemoryDb(flags, (db) => {
+    if (sub === 'add') {
+      const input = memorySaveInput(flags);
+      if (!input.body) {
+        output({ ok: false, error: 'body is required (--body)' }, flags);
+        process.exitCode = 1;
+        return;
+      }
+      const result = saveMemory(db, input, { force: flags.force === true });
+      output(result, flags);
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
+    if (sub === 'search') {
+      const query = second ?? flagString(flags, 'q') ?? '';
+      const rows = searchMemory(db, query, {
+        scope: flagString(flags, 'scope'),
+        projectKey: flagString(flags, 'project'),
+        sessionId: flagString(flags, 'session'),
+        kind: flagString(flags, 'kind'),
+        trust: flagString(flags, 'trust'),
+        limit: Number(flagString(flags, 'limit') ?? 20),
+        includeArchived: flags['include-archived'] === true,
+      });
+      output(rows, flags);
+      return;
+    }
+    if (sub === 'list') {
+      const rows = listMemory(db, {
+        status: flagString(flags, 'status') ?? 'active',
+        scope: flagString(flags, 'scope'),
+        projectKey: flagString(flags, 'project'),
+        sessionId: flagString(flags, 'session'),
+        source: flagString(flags, 'source'),
+        kind: flagString(flags, 'kind'),
+        tag: flagString(flags, 'tag'),
+        limit: Number(flagString(flags, 'limit') ?? 50),
+      });
+      output(rows, flags);
+      return;
+    }
+    if (sub === 'get') {
+      const row = second === undefined ? null : getMemory(db, Number(second));
+      if (!row) {
+        output({ ok: false, error: 'not found' }, flags);
+        process.exitCode = 1;
+        return;
+      }
+      output(row, flags);
+      return;
+    }
+    if (sub === 'update') {
+      if (second === undefined) {
+        output({ ok: false, error: 'item id required' }, flags);
+        process.exitCode = 1;
+        return;
+      }
+      const patch = {};
+      if (flagString(flags, 'title') !== null) patch.title = flagString(flags, 'title');
+      if (flagString(flags, 'body') !== null) patch.body = flagString(flags, 'body');
+      if (flagString(flags, 'tags') !== null) patch.tags = flagString(flags, 'tags');
+      if (flagString(flags, 'trust') !== null) patch.trust = flagString(flags, 'trust');
+      if (flags.pin === true) patch.pin = true;
+      if (flags.unpin === true) patch.unpin = true;
+      const result = updateMemory(db, Number(second), patch, { force: flags.force === true });
+      output(result, flags);
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
+    if (sub === 'delete') {
+      if (second === undefined) {
+        output({ ok: false, error: 'item id required' }, flags);
+        process.exitCode = 1;
+        return;
+      }
+      const result = deleteMemory(db, Number(second));
+      output(result, flags);
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
+    if (sub === 'export') {
+      const payload = exportMemory(db);
+      const out = flagString(flags, 'out');
+      if (out) {
+        mkdirSync(dirname(resolve(out)), { recursive: true });
+        writeFileSync(resolve(out), `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+        output({ ok: true, out: resolve(out), items: payload.items.length }, flags);
+        return;
+      }
+      output(payload, flags);
+      return;
+    }
+    // import
+    const file = flagString(flags, 'file');
+    if (!file) {
+      output({ ok: false, error: '--file PATH is required' }, flags);
+      process.exitCode = 1;
+      return;
+    }
+    const payload = JSON.parse(readFileSync(resolve(file), 'utf8'));
+    const result = importMemory(db, payload, { force: flags.force === true });
+    output(result, flags);
+    if (result.blocked > 0 || result.failed > 0) process.exitCode = 1;
+  });
+}
+
 function commandHelp() {
   console.log(`lens — cross-agent usage collector
 
@@ -805,6 +962,11 @@ Commands:
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
+  memory <sub>                  local memory library: add|search|list|get|update|delete|export|import
+                                add --title T --body B [--kind note --scope global|project|session --project K --session ID --source manual --trust trusted|reported|untrusted --tags a,b --pin --force]
+                                search <query> [--scope|--project|--session|--kind|--trust|--limit N --include-archived] (trigram FTS, 2-char terms fall back to LIKE)
+                                list [--status active|archived|all --tag T --limit N]; get <id>; update <id> [--title|--body|--tags|--trust --pin --unpin --force]; delete <id>
+                                export [--out PATH]; import --file PATH [--force]
 
 Common flags:
   --json                       machine-readable output
@@ -855,6 +1017,9 @@ async function main() {
       break;
     case 'backup':
       commandBackup(flags);
+      break;
+    case 'memory':
+      commandMemory(flags, positional);
       break;
     case 'help':
     case '--help':
