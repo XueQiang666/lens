@@ -1,6 +1,6 @@
 # 缺陷清单与修复排期：全库审计落地（D01 起）
 
-> 状态：P0 止血批已完成（0.1.54，dbba76b，2026-11-21）；P1–P3 待拍板。承接 2026-11-21 全库代码与架构审计（证据与复现见 `docs/audit-2026-11-21/research/`，研究验证器 full 通过、14 条已验证证据）。本文按 04 排期卡格式整理为项目缺陷文档：编号 D01–D17，泳道沿用 04 六泳道，验收标准可独立复算。基线数字为 2026-11-21 只读快照（真实库 `~/.lens/lens.db`），会随使用漂移，验收时以同一时刻复算值为准，不硬编码本文数字。修复未开工；批次采纳与开工顺序待用户拍板，版本纪律 patch-only、push 须明确指令。
+> 状态：P0 止血批（0.1.54，dbba76b）与 P1 口径批（0.1.55，2026-11-21）已完成；P2–P3 待拍板。承接 2026-11-21 全库代码与架构审计（证据与复现见 `docs/audit-2026-11-21/research/`，研究验证器 full 通过、14 条已验证证据）。本文按 04 排期卡格式整理为项目缺陷文档：编号 D01–D17，泳道沿用 04 六泳道，验收标准可独立复算。基线数字为 2026-11-21 只读快照（真实库 `~/.lens/lens.db`），会随使用漂移，验收时以同一时刻复算值为准，不硬编码本文数字。修复未开工；批次采纳与开工顺序待用户拍板，版本纪律 patch-only、push 须明确指令。
 
 ## 一、总原则
 
@@ -67,7 +67,7 @@
 
 ### D03 项目短名合并后下钻漏行
 
-- 泳道：成本与价值；严重度：高；批次 P1；0.5 人日。
+- 泳道：成本与价值；严重度：高；批次 P1；0.5 人日。**2026-11-21 完成（0.1.55）：shortNameMerges 下沉 project-key.mjs 三处同源，真实库三对键下钻差额归零（5767/5512/32908），verify:m17 增 M17-9 逐项目含单元格断言。**
 - 快照证据（E2 + 真实库 2026-11-21 只读复算）：合成库合并行 requests=2、下钻 totalRequests=1。真实库三对键：d-workspace-keep-one-memory 合并 5519 / 下钻 4386（漏 1133）；d-workspace-lens 5233 / 4218（漏 1015）；d-workspace-novel-selector 32908 / 32052（漏 856）；合计漏 3004 条。
 - 位置与机制：`src/report/engine.mjs:520-546` 与 `src/report/matrix.mjs:158-178` 在展示层做短名合并（`lens`→`d-workspace-lens`），但 `engine.mjs:223-231` rawProjectKeysFor 下钻反查不做合并，短名原始键的行丢失。matrix 单元格下钻（project+source）同样漏。
 - 范围与理由：下钻是 M17 验收过的核心交互（0.1.42 修过 proj_/盘符变体落空），短名合并是 0.1.15 引入的展示规则——两层规则不一致属回归缺口，真实库已受影响。
@@ -91,7 +91,7 @@
 
 ### D05 total_tokens 透传 / 负数不拦截
 
-- 泳道：数据可信；严重度：中；批次 P1；0.25 人日。
+- 泳道：数据可信；严重度：中；批次 P1；0.25 人日。**2026-11-21 完成（0.1.55）：normalizeEvent 强制 total=input+output（两列非 null）、负数 token/时长/积分/速率计坏行拒收；真实库 0 行不一致 0 负数；npm test 与 m0/m1 不回退。**
 - 快照证据（E4/E15）：源给 total=999（input=100, output=10）原样入库；input=-5 也入库。真实库当前 0 行 total≠input+output（各适配器自觉复算），属"约定靠自觉、入库层无守门"。
 - 位置与机制：`src/store/events.mjs:116-118` 仅 total 为 null 时复算；59-63 toInteger 只查 finite 不查负。conventions.md:39 明文"total_tokens 一律按 input+output 复算"。
 - 范围与理由：未来新适配器（如待拍板的 Codex）或源格式漂移时口径失守无告警。把约定变成入库层强制不变量。
@@ -104,7 +104,7 @@
 
 ### D06 cacheWrite 计价双计潜伏
 
-- 泳道：成本与价值；严重度：中；批次 P1；0.5 人日。
+- 泳道：成本与价值；严重度：中；批次 P1；0.5 人日。**2026-11-21 完成（0.1.55）：freshInput 减 cacheWrite、无独立价回落 input 价不报缺价；真实库 cost 合计 37617.3666 修复前后逐分守恒（HEAD 基线对照）；verify:m16 增 M16-9、m16/m17 复算公式同步；conventions 补记、04 受阻解除。**
 - 快照证据（E3/E3b）：minimax 入库 input=26151 已含 cacheWrite=26151；无 cacheWrite 价时金额 0.0554（恰好正确，但 missingPriceFields 误报 cacheWrite 缺价）；设 cacheWrite 价 2.6 后金额 0.1234，虚高 123%。真实库 minimax 17 行 cacheWrite>0 合计 72404 token；当前 catalog 无 cacheWrite 价故金额未错。
 - 位置与机制：`src/pricing/peak.mjs:102-121` bucketCost 的 freshInput=input−cacheRead（不减 cacheWrite），cacheWrite 另桶独立计费；而 minimax.mjs:159 / dsh.mjs:269 入库 input 已折入 cacheWrite。两层口径组合即双计。
 - 范围与理由：`price set --cache-write` 是 CLI 帮助的合法操作，用户一设价即触发；04 排期"受阻：缓存写成本口径"的前提（所有源 cache_write 均 0/null）已被 M28 打破（minimax 有真实 cacheWrite），该项应解除受阻并先修口径。
@@ -117,7 +117,7 @@
 
 ### D07 recap --days N 成本窗口错位
 
-- 泳道：产品化；严重度：中；批次 P1；0.25 人日。
+- 泳道：产品化；严重度：中；批次 P1；0.25 人日。**2026-11-21 完成（0.1.55）：parseRange 支持任意正整数 Nd、非法 range 抛错（API 返 400）；recap --days 14 成本窗口正确（请求 1 不含 40 天前）；CLI 帮助更新、recap --days 限正整数。**
 - 快照证据（E10）：40 天前 + 今天各 1 条，`recap --days 14` 的 cost totalRequests=2（期望 1）；parseRange('14d') 返回 label=all、since=null。默认 7/30 恰好命中枚举故平时正常。
 - 位置与机制：`src/cli.mjs:637` 用 `range:${days}d` 传给 buildReport，而 `src/time.mjs:28-31` parseRange 只认 today/7d/30d/all，其余静默落 all。
 - 范围与理由：recap 骨架的"全源成本"行与标题窗口不符，属静默口径错误（比报错更危险）。

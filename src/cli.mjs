@@ -614,7 +614,7 @@ function commandDigest(flags) {
 
 async function commandRecap(flags) {
   const days = Number(flagString(flags, 'days') ?? RECAP_DEFAULT_DAYS);
-  if (!Number.isFinite(days) || days <= 0) throw new Error('--days expects a positive number');
+  if (!Number.isInteger(days) || days <= 0) throw new Error('--days expects a positive integer');
   const config = loadConfig(flagString(flags, 'config'));
   const timezone = config.timezone ?? 'Asia/Shanghai';
   const now = Date.now();
@@ -908,7 +908,7 @@ Common flags:
   --json                       machine-readable output
   --db PATH                    override database path
   --config PATH                override config file
-  --range today|7d|30d|all     time range (local timezone)
+  --range today|7d|30d|all     time range (local timezone); any Nd (e.g. 14d) = last N local days
   --since DATE --until DATE    custom range
   --source|--model|--project|--session|--agent|--status   filters
   --quality|--timing-quality   filter by token/timing caliber

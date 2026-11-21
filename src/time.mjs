@@ -26,9 +26,18 @@ export function parseRange({ range = 'all', since = null, until = null, timezone
     };
   }
   if (range === 'today') return { label: 'today', since: startOfLocalDay(now, timezone), until: null };
-  if (range === '7d') return { label: '7d', since: startOfLocalDay(shiftDays(now, -6), timezone), until: null };
-  if (range === '30d') return { label: '30d', since: startOfLocalDay(shiftDays(now, -29), timezone), until: null };
-  return { label: 'all', since: null, until: null };
+  if (range === 'all') return { label: 'all', since: null, until: null };
+  // Any positive integer Nd: the last N local days (today included), same
+  // semantics as the historical 7d/30d enums. recap --days and CLI report
+  // both rely on this; an unknown value is an error, never a silent "all".
+  const nd = /^(\d+)d$/.exec(range);
+  if (nd) {
+    const days = Number(nd[1]);
+    if (days >= 1) {
+      return { label: `${days}d`, since: startOfLocalDay(shiftDays(now, -(days - 1)), timezone), until: null };
+    }
+  }
+  throw new Error(`invalid range: ${range} (expected today|all|Nd with N a positive integer, or since/until)`);
 }
 
 // Date-only bounds are wall-clock days in the reporting timezone: a bare

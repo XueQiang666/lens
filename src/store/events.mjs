@@ -56,6 +56,10 @@ const INTEGER_COLUMNS = new Set([
   'generation_ms',
 ]);
 
+// Counts and spans are physical quantities: a negative value is a source bug,
+// not a measurement. Reject the row loudly instead of storing a fake number.
+const NON_NEGATIVE_COLUMNS = INTEGER_COLUMNS;
+
 function toInteger(value) {
   if (value === null || value === undefined || value === '') return null;
   const num = Number(value);
@@ -104,16 +108,27 @@ export function normalizeEvent(raw, { timezone = 'Asia/Shanghai', ingestedAt = n
 
   for (const column of INTEGER_COLUMNS) row[column] = toInteger(raw[column]);
 
+  for (const column of NON_NEGATIVE_COLUMNS) {
+    if (row[column] !== null && row[column] < 0) {
+      return { ok: false, reason: `negative ${column}: ${row[column]}` };
+    }
+  }
+
   const credits = toReal(raw.credits);
+  if (credits !== null && credits < 0) return { ok: false, reason: `negative credits: ${credits}` };
   if (credits !== null) row.credits = credits;
 
   const outputTps = toReal(raw.output_tps);
+  if (outputTps !== null && outputTps < 0) return { ok: false, reason: `negative output_tps: ${outputTps}` };
   if (outputTps !== null) row.output_tps = outputTps;
   else if (row.output_tokens !== null && row.generation_ms !== null && row.generation_ms > 0) {
     row.output_tps = (row.output_tokens * 1000) / row.generation_ms;
   }
 
-  if (row.total_tokens === null && row.input_tokens !== null && row.output_tokens !== null) {
+  // Project caliber (conventions): total is ALWAYS input + output when both
+  // sides are present — the source's own total is an audit aid, not a truth.
+  // With either side null the source value (or null) is kept as before.
+  if (row.input_tokens !== null && row.output_tokens !== null) {
     row.total_tokens = row.input_tokens + row.output_tokens;
   }
 

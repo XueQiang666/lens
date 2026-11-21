@@ -68,6 +68,65 @@ test('invalid events are counted as bad and do not abort the batch', () => {
   }
 });
 
+test('D05 total_tokens is always recomputed as input+output when both are present', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = openDatabase(dbPath);
+    // A source that disagrees with its own total: the store must not trust it.
+    const result = insertEvents(db, [
+      sampleEvent({ event_id: 'liar', input_tokens: 100, output_tokens: 10, total_tokens: 999 }),
+    ]);
+    assert.equal(result.inserted, 1);
+    const row = db.prepare("SELECT total_tokens FROM usage_event WHERE event_id='liar'").get();
+    assert.equal(row.total_tokens, 110, 'total is recomputed, the source value is not trusted');
+    closeDatabase(db);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D05 negative token or duration counts are rejected as bad rows', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = openDatabase(dbPath);
+    const result = insertEvents(db, [
+      sampleEvent({ event_id: 'neg-input', input_tokens: -5 }),
+      sampleEvent({ event_id: 'neg-output', output_tokens: -1 }),
+      sampleEvent({ event_id: 'neg-ttft', ttft_ms: -100 }),
+      sampleEvent({ event_id: 'neg-duration', duration_ms: -1 }),
+      sampleEvent({ event_id: 'neg-cache', cache_read_tokens: -3 }),
+      sampleEvent({ event_id: 'ok-after' }),
+    ]);
+    assert.equal(result.inserted, 1, 'only the clean row lands');
+    assert.equal(result.bad.length, 5, 'every negative count is reported, not silently stored');
+    assert.ok(result.bad.every((b) => /negative/.test(b.reason)), 'the reason names the problem');
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM usage_event').get().c, 1);
+    closeDatabase(db);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D05 a null input or output keeps the source total untouched', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = openDatabase(dbPath);
+    // qoder-style estimate-only rows may carry one side null; the old behavior
+    // (keep whatever the source gave, or null) must survive.
+    insertEvents(db, [
+      sampleEvent({ event_id: 'half', input_tokens: null, output_tokens: 50, total_tokens: 50 }),
+      sampleEvent({ event_id: 'none', input_tokens: null, output_tokens: null, total_tokens: null }),
+    ]);
+    const half = db.prepare("SELECT total_tokens FROM usage_event WHERE event_id='half'").get();
+    const none = db.prepare("SELECT total_tokens FROM usage_event WHERE event_id='none'").get();
+    assert.equal(half.total_tokens, 50);
+    assert.equal(none.total_tokens, null);
+    closeDatabase(db);
+  } finally {
+    cleanup();
+  }
+});
+
 test('normalizeEvent canonicalizes stop_reason aliases across sources', () => {
   const cases = [
     ['tool-calls', 'tool_use'],

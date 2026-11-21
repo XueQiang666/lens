@@ -3,7 +3,7 @@
 // are editors, cells carry tokens / requests / credits, and the cost column is
 // computed from the same price table and peak rule as the model cost view — the
 // matrix never re-derives money from tokens by itself.
-import { normalizeProjectKey } from './project-key.mjs';
+import { normalizeProjectKey, shortNameMerges } from './project-key.mjs';
 import { effectivePrices, buildPriceIndex, resolvePrice } from '../pricing/store.mjs';
 import { timezoneOffsetModifier } from '../pricing/peak.mjs';
 import { costForBucket } from '../pricing/cost.mjs';
@@ -152,15 +152,9 @@ export function buildMatrixReport(db, { clause, params, range, config, flags = {
     projects.set(key, acc);
   }
 
-  // Same short-name merge rule as the project report: workbuddy derives
-  // "keep-one-memory" while other adapters keep the full path; merge only when
-  // exactly one longer key ends with the short name.
-  const shortToFull = new Map();
-  for (const key of projects.keys()) {
-    const holders = [...projects.keys()].filter((other) => other !== key && other.endsWith(`-${key}`));
-    const looksLikeShortName = !/^[a-z]:-/.test(key) && holders.length <= 1;
-    if (looksLikeShortName && holders.length === 1) shortToFull.set(key, holders[0]);
-  }
+  // Same shared short-name merge rule as the project view and the drill-down
+  // resolver (project-key.mjs, D03): one rule, three call sites, no drift.
+  const shortToFull = shortNameMerges(projects.keys());
   for (const [shortName, fullKey] of shortToFull) {
     const from = projects.get(shortName);
     const to = projects.get(fullKey);

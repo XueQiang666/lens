@@ -64,10 +64,14 @@ function isPeak(iso) {
 function amountOf(event, entry) {
   if (!entry) return 0;
   const band = entry.flat ?? (isPeak(event.ts_utc) ? entry.peak : entry.offpeak);
-  const freshInput = Math.max(0, event.input - event.cache);
+  // cacheWrite is a subset of input (D06): subtract from fresh input, charge
+  // at its own rate or fall back to the input rate.
+  const cacheWrite = event.cacheWrite ?? 0;
+  const freshInput = Math.max(0, event.input - event.cache - cacheWrite);
   const freshOutput = Math.max(0, event.output - event.reasoning);
   const reasoningPrice = band.reasoning ?? band.output;
-  return (freshInput * band.input + event.cache * band.cacheRead + freshOutput * band.output + event.reasoning * reasoningPrice) / 1e6;
+  const cacheWritePrice = band.cacheWrite ?? band.input;
+  return (freshInput * band.input + event.cache * band.cacheRead + cacheWrite * cacheWritePrice + freshOutput * band.output + event.reasoning * reasoningPrice) / 1e6;
 }
 
 const EVENTS = [
@@ -177,6 +181,38 @@ check('M16-7 reseed is idempotent and a manual price is versioned + effective', 
   && qwen.price.version === 'manual-test' && versions.includes('manual-test')
   && afterSet.summary.unpricedModels === 0 && afterSet.summary.priceVersions.length === 2, {
   reseed, priceRows, versions, qwen: { amount: qwen?.estimated_amount, expected: expectedQwen, version: qwen?.price.version }, summary: afterSet.summary,
+});
+
+// M16-9 (D06): cacheWrite folded into input is never double counted. Insert a
+// minimax-caliber event (input includes cacheWrite), price it with and without
+// an own cacheWrite rate, and recompute independently: the write tokens price
+// at the input rate (no own rate) or at the own rate INSTEAD of it (differential).
+const db3 = new DatabaseSync(dbPath);
+db3.prepare(
+  `INSERT INTO usage_event (source, event_id, model_raw, model_display, ts_utc, ts_local_day, input_tokens, cache_read_tokens,
+     cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, token_quality, ingested_at)
+   VALUES ('minimax', 'cw1', 'minimax-m3.1-flash', 'MiniMax-M3.1-Flash', '2026-11-19T03:00:00.000Z', '2026-11-19',
+     26151, 0, 26151, 63, 0, 26214, 'recorded', '2026-11-19T13:00:00.000Z')`,
+).run();
+db3.close();
+const cwNoRate = cliJson(['report', 'cost']);
+const cwRowNo = cwNoRate.rows.find((row) => row.model === 'MiniMax-M3.1-Flash');
+// Independent recompute: whole input at 2.1 (write falls back to input rate), output at 8.4.
+const cwExpectedNo = (26151 * 2.1 + 63 * 8.4) / 1e6;
+const cwMissingNo = cwNoRate.summary.missingPriceFields ?? [];
+cliJson(['price', 'set', 'minimax-m3.1-flash', '--input', '2.1', '--output', '8.4', '--cache-read', '0.42', '--cache-write', '2.6', '--version', 'cw-test', '--aliases', 'minimax-m3.1-flash,MiniMax-M3.1-Flash', '--source-url', 'https://example.invalid/pricing']);
+const cwWithRate = cliJson(['report', 'cost']);
+const cwRowWith = cwWithRate.rows.find((row) => row.model === 'MiniMax-M3.1-Flash');
+// Independent recompute: write tokens at 2.6 INSTEAD of 2.1, output at 8.4.
+const cwExpectedWith = (26151 * 2.6 + 63 * 8.4) / 1e6;
+check('M16-9 cacheWrite inside input is charged once, own rate replaces not doubles (D06)', cwRowNo?.priced === true
+  && Math.abs(cwRowNo.estimated_amount - cwExpectedNo) < 0.0005
+  && !cwMissingNo.includes('cacheWrite')
+  && cwRowWith?.priced === true
+  && Math.abs(cwRowWith.estimated_amount - cwExpectedWith) < 0.0005
+  && cwRowWith.estimated_amount < cwRowNo.estimated_amount * 1.5, {
+  noRate: { amount: cwRowNo?.estimated_amount, expected: cwExpectedNo, missing: cwMissingNo },
+  withRate: { amount: cwRowWith?.estimated_amount, expected: cwExpectedWith },
 });
 
 // M16-8: validation + exports + read-only discipline.

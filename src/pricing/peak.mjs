@@ -96,12 +96,20 @@ export function unitPricesFor(row, period) {
   };
 }
 
-// Cost of one token bucket. cache_read is a subset of input and reasoning is a
-// subset of output (same rule the composition view uses), so the fresh-output
-// remainder is billed at output price and never double counted.
+// Cost of one token bucket. cache_read and cache_write are SUBSETS of input
+// (minimax/dsh fold cacheWrite into input at ingest) and reasoning is a subset
+// of output, so the fresh remainders are billed at the base rates and never
+// double counted. A subset with no own rate falls back to its parent's rate
+// (cacheWrite -> input, reasoning -> output) instead of reporting a missing
+// price: the tokens ARE priced, just not differentially.
 export function bucketCost({ inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, outputTokens = 0, reasoningTokens = 0 }, prices) {
-  const freshInput = Math.max(0, Number(inputTokens) - Number(cacheReadTokens));
-  const freshOutput = Math.max(0, Number(outputTokens) - Number(reasoningTokens));
+  const input = Number(inputTokens) || 0;
+  const cacheRead = Number(cacheReadTokens) || 0;
+  const cacheWrite = Number(cacheWriteTokens) || 0;
+  const output = Number(outputTokens) || 0;
+  const reasoning = Number(reasoningTokens) || 0;
+  const freshInput = Math.max(0, input - cacheRead - cacheWrite);
+  const freshOutput = Math.max(0, output - reasoning);
   const perMillion = 1e6;
   const missing = [];
   const charge = (tokens, price, label) => {
@@ -110,13 +118,15 @@ export function bucketCost({ inputTokens = 0, cacheReadTokens = 0, cacheWriteTok
       missing.push(label);
       return 0;
     }
-    return (Number(tokens) / perMillion) * Number(price);
+    return (tokens / perMillion) * Number(price);
   };
+  const cacheWriteRate = Number.isFinite(prices.cacheWrite) ? prices.cacheWrite : prices.input;
+  const reasoningRate = Number.isFinite(prices.reasoning) ? prices.reasoning : prices.output;
   const amount =
     charge(freshInput, prices.input, 'input') +
-    charge(cacheReadTokens, prices.cacheRead, 'cacheRead') +
-    charge(cacheWriteTokens, prices.cacheWrite, 'cacheWrite') +
+    charge(cacheRead, prices.cacheRead, 'cacheRead') +
+    charge(cacheWrite, cacheWriteRate, 'cacheWrite') +
     charge(freshOutput, prices.output, 'output') +
-    charge(reasoningTokens, prices.reasoning, 'reasoning');
+    charge(reasoning, reasoningRate, 'reasoning');
   return { amount, missing };
 }

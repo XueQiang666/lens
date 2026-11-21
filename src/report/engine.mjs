@@ -213,19 +213,31 @@ function localDowOf(iso, timezone) {
 }
 
 
-import { normalizeProjectKey } from './project-key.mjs';
+import { normalizeProjectKey, shortNameMerges, canonicalProjectKey } from './project-key.mjs';
 
 export { normalizeProjectKey };
 
 // A drill-down carries the normalized project key the table displayed, but the
 // column stores adapter-specific raw keys. Resolve the normalized reading back
-// to every raw key that maps onto it; unknown keys fall back to exact match.
+// to every raw key that maps onto it — INCLUDING short names that the display
+// layer merged into a longer key (D03): a merged row must drill down to all of
+// its requests, not just the full-path spelling. Unknown keys fall back to an
+// exact match.
 function rawProjectKeysFor(db, normalizedKey) {
   const wanted = normalizedKey === '(未归属)' ? null : normalizedKey;
   const rows = db.prepare('SELECT DISTINCT project_key, project_path FROM usage_event').all();
+  // Normalized reading per raw key, then the same short-name merge the project
+  // view and matrix apply, so the resolver and the display never disagree.
+  const normalizedOf = new Map();
+  for (const row of rows) {
+    normalizedOf.set(row.project_key, normalizeProjectKey(row.project_key, row.project_path));
+  }
+  const merges = shortNameMerges([...normalizedOf.values()].filter(Boolean));
   const keys = new Set();
   for (const row of rows) {
-    if (normalizeProjectKey(row.project_key, row.project_path) === wanted) keys.add(row.project_key);
+    const normalized = normalizedOf.get(row.project_key);
+    const display = normalized === null ? null : canonicalProjectKey(normalized, merges);
+    if (display === wanted) keys.add(row.project_key);
   }
   return [...keys];
 }
@@ -513,18 +525,9 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       merged.set(key, acc);
     }
 
-    // Workbuddy derives a bare folder name ("keep-one-memory") while other
-    // sources keep the full path ("d-workspace-keep-one-memory"). When the short
-    // name matches the tail of exactly one longer key, merge them: the same
-    // repo should not appear twice. Ambiguous tails are left alone.
-    const shortToFull = new Map();
-    for (const key of merged.keys()) {
-      // A "short name" is one that has no path separator left (a single segment
-      // like "keep-one-memory" vs the full "d-workspace-keep-one-memory").
-      const holders = [...merged.keys()].filter((k) => k !== key && k.endsWith(`-${key}`));
-      const looksLikeShortName = !/^[a-z]:-/.test(key) && holders.length <= 1;
-      if (looksLikeShortName && holders.length === 1) shortToFull.set(key, holders[0]);
-    }
+    // Short-name merge uses the shared rule (project-key.mjs) so the display
+    // and the drill-down resolver can never disagree (D03).
+    const shortToFull = shortNameMerges(merged.keys());
     for (const [shortName, fullKey] of shortToFull) {
       if (!merged.has(shortName)) continue;
       const from = merged.get(shortName);

@@ -139,6 +139,34 @@ test('drill-down by normalized project key reaches every raw spelling', () => {
   }
 });
 
+test('D03 drill-down by a merged display key reaches the short-name rows too', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    seedEvents(db);
+    // gamma (workbuddy short name) merges into d-workspace-gamma in the matrix;
+    // the drill-down must resolve BOTH raw keys, not just the full-path one.
+    const matrix = buildReport(db, { kind: 'matrix', flags: {}, config: CONFIG });
+    const gamma = matrix.rows.find((row) => row.project_key === 'd-workspace-gamma');
+    assert.equal(gamma.requests, 2, 'the merged row shows both requests');
+
+    const drill = buildQuery(db, { flags: { project: 'd-workspace-gamma' }, config: CONFIG });
+    assert.equal(drill.aggregate.requests, gamma.requests, 'drill-down must equal the merged row, not drop the short-name rows');
+
+    // Cell drill (project + source) must also see the short-name source rows.
+    const cell = buildQuery(db, { flags: { project: 'd-workspace-gamma', source: 'workbuddy' }, config: CONFIG });
+    assert.equal(cell.aggregate.requests, 1, 'the workbuddy short-name row is reachable through the merged key');
+    const cellDsh = buildQuery(db, { flags: { project: 'd-workspace-gamma', source: 'dsh' }, config: CONFIG });
+    assert.equal(cellDsh.aggregate.requests, 1);
+
+    // The project view merges the same way; its row and the drill must agree.
+    const project = buildReport(db, { kind: 'project', flags: {}, config: CONFIG });
+    const gammaProject = project.rows.find((row) => row.project_key === 'd-workspace-gamma');
+    assert.equal(gammaProject.requests, drill.aggregate.requests, 'project view and drill-down agree on the merged key');
+  } finally {
+    cleanup();
+  }
+});
+
 test('matrix limit keeps the unassigned row and rerun is deterministic', () => {
   const { db, cleanup } = seededDb();
   try {

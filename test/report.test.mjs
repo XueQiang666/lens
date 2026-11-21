@@ -38,6 +38,30 @@ test('custom date-only bounds are wall-clock days in the reporting timezone', ()
   assert.equal(wall.until, '2026-11-18T15:59:59.000Z');
 });
 
+test('D07 parseRange accepts any positive integer Nd with local-day semantics', () => {
+  const r14 = parseRange({ range: '14d', timezone: 'Asia/Shanghai' });
+  assert.equal(r14.label, '14d');
+  assert.ok(r14.since, '14d has a real window start, not the all fallback');
+  assert.equal(r14.until, null);
+  // 14d spans 14 local days: since is local midnight 13 days before today.
+  const r7 = parseRange({ range: '7d', timezone: 'Asia/Shanghai' });
+  const spanMs = Date.parse(r7.since) - Date.parse(r14.since);
+  assert.equal(spanMs, 7 * 86400000, '14d starts exactly 7 local days before 7d');
+  // 1d is today; 30d unchanged.
+  assert.equal(parseRange({ range: '1d', timezone: 'Asia/Shanghai' }).since, parseRange({ range: 'today', timezone: 'Asia/Shanghai' }).since);
+  assert.equal(parseRange({ range: '30d', timezone: 'Asia/Shanghai' }).label, '30d');
+});
+
+test('D07 an unrecognized range is rejected instead of silently falling back to all', () => {
+  assert.throws(() => parseRange({ range: 'banana', timezone: 'Asia/Shanghai' }), /range/i);
+  assert.throws(() => parseRange({ range: '0d', timezone: 'Asia/Shanghai' }), /range/i);
+  assert.throws(() => parseRange({ range: '-3d', timezone: 'Asia/Shanghai' }), /range/i);
+  assert.throws(() => parseRange({ range: '1.5d', timezone: 'Asia/Shanghai' }), /range/i);
+  // Empty/absent range still means all (the documented default).
+  assert.equal(parseRange({ timezone: 'Asia/Shanghai' }).label, 'all');
+  assert.equal(parseRange({ range: 'all', timezone: 'Asia/Shanghai' }).label, 'all');
+});
+
 test('cross-midnight UTC event lands on the correct local day', () => {
   const { dbPath, cleanup } = makeTempHome();
   try {

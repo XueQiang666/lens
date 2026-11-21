@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.55 — 2026-11-21
+
+P1 口径批（docs/06 缺陷卡 D03/D05/D06/D07）：修复下钻漏行、入库口径守门、cacheWrite 双计潜伏与 recap 窗口错位。
+
+- **D03 项目短名合并后下钻漏行**：短名合并规则下沉为 `project-key.mjs` 的 `shortNameMerges`/`canonicalProjectKey` 单一来源，project 视图、matrix、下钻反查（rawProjectKeysFor）三处同源；合并显示键下钻必达全部原始键（含短名源行）。真实库三对键下钻差额归零（keep-one-memory 5767 / lens 5512 / novel-selector 32908，此前合计漏 3004 条）。verify:m17 增 M17-9（逐项目含 matrix 单元格"合并行==下钻"断言）。
+- **D05 total_tokens 透传 / 负数不拦截**：normalizeEvent 在 input/output 均非 null 时强制 total=input+output（源 total 仅审计对照，不再透传）；任一为 null 保留现行为。负数 token/时长/积分/速率计坏行拒收并显式报告原因。真实库断言全库 total=input+output（0 行不一致）、0 负数。
+- **D06 cacheWrite 计价双计潜伏**：bucketCost 的 freshInput=input−cacheRead−cacheWrite（与入库 cacheWrite⊂input 口径对齐）；cacheWrite 有独立价按独立价、无独立价回落 input 价（属"未差异定价"非"未定价"，不报缺价、不双计）。真实库 cost 合计 37617.3666 修复前后逐分守恒（HEAD 基线对照），missingPriceFields 不再误报 cacheWrite。verify:m16 增 M16-9（设价前后独立复算不双计）、m16/m17 复算公式同步；conventions 补记 cacheWrite⊂input 计价规则，docs/04"缓存写受阻"条目解除（M28 后 minimax 有真实 cacheWrite）。
+- **D07 recap --days N 成本窗口错位**：parseRange 支持任意正整数 Nd（本地日起点，与 7d/30d 同语义），非法 range 抛错不再静默落 all（API 返 400）；recap --days 14 成本窗口正确（40 天前事件不计入），CLI 帮助更新 Nd、recap --days 限正整数。
+- **验收**：npm test 280 项全绿（新增 D03 合并键下钻、D05 透传纠正/负数拒收/单侧 null、D06 子集不双计、D07 Nd/非法 range 共 7 项）；verify:m16 增 M16-9、m17 增 M17-9；m0/m1/m2/m3/m5/m7/m9/m11/m13/m26/m14/m16/m17/m27/m28/m20/m6/m10/qoder-desktop 共 19 个验收脚本全绿。
+- **既有失败（非本批引入）**：verify:m19 M19-3（minimax aborted 不在写死词表，M28 引入）、m8/m12/m18/m15 同 0.1.54 记录。留待后续批次。
+- **现场**：serve 已重启为新代码（PID 41344，端口 8787）；非法 range API 返 400、range=14d 正常。
+
 ## 0.1.54 — 2026-11-21
 
 P0 止血批（docs/06 缺陷卡 D01/D02/D04）：修复两处增量采集静默丢数据与 torn 帧计数失效，升 parserVersion 全量重建回填。

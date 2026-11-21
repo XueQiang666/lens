@@ -202,7 +202,7 @@ export function createRealtimeServer({
       }
     } catch (error) {
       const message = String(error?.message ?? error);
-      const badInput = message.startsWith('unknown report kind') || message.includes('Invalid time value') || message.includes('Invalid Date');
+      const badInput = message.startsWith('unknown report kind') || message.startsWith('invalid range') || message.includes('Invalid time value') || message.includes('Invalid Date');
       return sendJson(res, { error: message }, badInput ? 400 : 500);
     }
     return sendJson(res, { error: 'not found' }, 404);

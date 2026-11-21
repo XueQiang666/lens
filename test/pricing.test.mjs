@@ -141,8 +141,38 @@ test('bucket cost charges cache-read and reasoning at their own rate without dou
   assert.equal(peak.amount.toFixed(3), '2.408');
   const flat = bucketCost({ inputTokens: 1_000_000, outputTokens: 100_000 }, { ...prices, reasoning: 8 });
   assert.equal(flat.amount.toFixed(3), '2.800');
+  // cacheWrite is a SUBSET of input (minimax/dsh fold it in): with no own rate
+  // it falls back to the input rate, never reported as a missing price.
   const missing = bucketCost({ inputTokens: 1_000_000, cacheWriteTokens: 10_000 }, prices);
-  assert.deepEqual(missing.missing, ['cacheWrite']);
+  assert.deepEqual(missing.missing, []);
+  assert.equal(missing.amount.toFixed(3), '2.000', 'the whole input is charged once at the input rate');
+});
+
+test('D06 cacheWrite inside input is never double counted, with or without its own rate', () => {
+  // minimax caliber: input = uncached + cacheRead + cacheWrite (all folded in).
+  // 26151 input contains 26151 cacheWrite; output 63.
+  const bucket = { inputTokens: 26151, cacheReadTokens: 0, cacheWriteTokens: 26151, outputTokens: 63, reasoningTokens: 0 };
+  const noWriteRate = { input: 2.1, output: 8.4, cacheRead: 0.42, cacheWrite: null, reasoning: null };
+  const withWriteRate = { ...noWriteRate, cacheWrite: 2.6 };
+
+  const a = bucketCost(bucket, noWriteRate);
+  const b = bucketCost(bucket, withWriteRate);
+  // Without an own rate the write tokens price at the input rate: one charge.
+  const expectedA = (26151 * 2.1 + 63 * 8.4) / 1e6;
+  assert.equal(Number(a.amount.toFixed(6)), Number(expectedA.toFixed(6)));
+  assert.deepEqual(a.missing, [], 'no phantom missing cacheWrite price');
+  // With an own rate the write tokens price at that rate INSTEAD of the input
+  // rate (differential), never on top of it.
+  const expectedB = (26151 * 2.6 + 63 * 8.4) / 1e6;
+  assert.equal(Number(b.amount.toFixed(6)), Number(expectedB.toFixed(6)));
+  assert.ok(b.amount < expectedA * 1.5, 'the own rate replaces, not doubles');
+
+  // Mixed bucket: fresh + cacheRead + cacheWrite all inside input.
+  const mixed = { inputTokens: 1_000_000, cacheReadTokens: 200_000, cacheWriteTokens: 100_000, outputTokens: 100_000, reasoningTokens: 0 };
+  const m = bucketCost(mixed, { input: 2, output: 8, cacheRead: 0.04, cacheWrite: 2.5, reasoning: null });
+  // fresh = 1M - 200k - 100k = 700k at 2; read 200k at 0.04; write 100k at 2.5; out 100k at 8.
+  const expectedM = (700_000 * 2 + 200_000 * 0.04 + 100_000 * 2.5 + 100_000 * 8) / 1e6;
+  assert.equal(Number(m.amount.toFixed(6)), Number(expectedM.toFixed(6)));
 });
 
 test('cost report splits peak/off-peak, keeps credits separate and lists unpriced models', () => {

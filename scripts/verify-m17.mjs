@@ -84,11 +84,15 @@ function amountOf(event) {
   const entry = priceFor(event.model, event.display);
   if (!entry) return { amount: 0, priced: false };
   const band = entry.flat ?? (isPeak(event.ts) ? entry.peak : entry.offpeak);
-  const freshInput = Math.max(0, event.input - event.cache);
+  // cacheWrite is a subset of input (D06): subtract it from fresh input and
+  // charge it at its own rate, falling back to the input rate when absent.
+  const cacheWrite = event.cacheWrite ?? 0;
+  const freshInput = Math.max(0, event.input - event.cache - cacheWrite);
   const freshOutput = Math.max(0, event.output - event.reasoning);
   const reasoningPrice = band.reasoning ?? band.output;
+  const cacheWritePrice = band.cacheWrite ?? band.input;
   return {
-    amount: (freshInput * band.input + event.cache * band.cacheRead + freshOutput * band.output + event.reasoning * reasoningPrice) / 1e6,
+    amount: (freshInput * band.input + event.cache * band.cacheRead + cacheWrite * cacheWritePrice + freshOutput * band.output + event.reasoning * reasoningPrice) / 1e6,
     priced: true,
   };
 }
@@ -208,6 +212,23 @@ const alphaDsh = JSON.parse(cliOk(['query', '--project', 'd-workspace-alpha', '-
 const unassignedCount = JSON.parse(cliOk(['query', '--project', '(未归属)', '--json'])).aggregate.requests;
 check('M17-6 drill-down resolves normalized project keys back to raw adapter keys', alphaCount === 2 && alphaDsh === 1
   && unassignedCount === 2, { alphaCount, alphaDsh, unassignedCount });
+
+// M17-9 (D03): a merged display key drills down to ALL its requests, including
+// the short-name rows; every matrix row and cell must agree with its drill.
+const gammaRow = matrix.rows.find((row) => row.project_key === 'd-workspace-gamma');
+const gammaDrill = JSON.parse(cliOk(['query', '--project', 'd-workspace-gamma', '--json'])).aggregate.requests;
+const gammaWb = JSON.parse(cliOk(['query', '--project', 'd-workspace-gamma', '--source', 'workbuddy', '--json'])).aggregate.requests;
+const drillDiffs = [];
+for (const row of matrix.rows) {
+  const total = JSON.parse(cliOk(['query', '--project', row.project_key, '--json'])).aggregate.requests;
+  if (total !== row.requests) drillDiffs.push({ project: row.project_key, row: row.requests, drill: total });
+  for (const [source, cell] of Object.entries(row.by_source)) {
+    const cellDrill = JSON.parse(cliOk(['query', '--project', row.project_key, '--source', source, '--json'])).aggregate.requests;
+    if (cellDrill !== cell.requests) drillDiffs.push({ project: row.project_key, source, cell: cell.requests, drill: cellDrill });
+  }
+}
+check('M17-9 merged-key drill-down equals the matrix row and every cell (D03)', gammaRow?.requests === 2 && gammaDrill === 2
+  && gammaWb === 1 && drillDiffs.length === 0, { gammaRow: gammaRow?.requests, gammaDrill, gammaWb, drillDiffs });
 
 // M17-7: exports flatten the matrix and keep the watermark.
 const md = cliOk(['report', 'matrix', '--format', 'md']);
