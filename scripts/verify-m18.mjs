@@ -282,7 +282,8 @@ async function probeUi(servePort) {
       return out;
     };
     report.dashboard = await probe(dash, async (evaluate) => {
-      await evaluate(`document.querySelector('[data-view="alerts"]').click()`);
+      await evaluate(`document.querySelector('[data-view="quality"]').click()`);
+      await evaluate(`document.querySelector('[data-qtab="alerts"]').click()`);
       await wait(1500);
       const before = await evaluate(`(() => ({
         rows: document.getElementById('alerts-history').querySelectorAll('tbody tr').length,

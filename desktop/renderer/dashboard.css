@@ -451,6 +451,27 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
   box-shadow: 0 0 10px rgba(111, 214, 255, 0.12);
 }
 .metric-switch { display: flex; gap: 6px; margin-bottom: 11px; flex-wrap: wrap; }
+#dist-dims { margin-bottom: 0; }
+
+/* ---------- 合并视图的页内页签 ---------- */
+
+.view-tabs {
+  display: flex; flex-wrap: wrap; gap: 2px;
+  border-bottom: 1px solid var(--line); margin-bottom: 2px;
+}
+.view-tab {
+  position: relative; border: 0; background: transparent; color: var(--muted);
+  font-family: inherit; font-size: 12px; letter-spacing: 0.04em; cursor: pointer;
+  padding: 7px 14px 10px; transition: color 160ms var(--ease);
+}
+.view-tab:hover { color: var(--text-dim); }
+.view-tab.active { color: var(--text); }
+.view-tab.active::after {
+  content: ''; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 1.5px;
+  background: linear-gradient(90deg, #b18cff, #6fd6ff 45%, #63d3a6 80%);
+  border-radius: 2px;
+}
+.view-tab:focus-visible { outline: 1px solid rgba(111, 214, 255, 0.5); outline-offset: 2px; }
 
 /* ---------- 项目 × 来源热力矩阵 ---------- */
 

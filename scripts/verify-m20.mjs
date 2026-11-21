@@ -243,21 +243,36 @@ try {
     check('M20-6 live SSE frames arrive over the IPC bridge (renderer opens none)', gotFrame
       && streamState?.connected === true, { gotFrame, frames: frames ?? [], streamState });
 
-    // Regression sweep: every nav view renders without a renderer exception.
+    // Regression sweep: every sidebar view and every merged-page face renders
+    // without a renderer exception.
     const navViews = await evaluate(`[...document.querySelectorAll('.nav-item')].map((b) => b.dataset.view)`);
+    const faceChips = await evaluate(`({
+      time: [...document.querySelectorAll('[data-ttab]')].map((b) => b.dataset.ttab),
+      dist: [...document.querySelectorAll('[data-distdim]')].map((b) => b.dataset.distdim),
+      quality: [...document.querySelectorAll('[data-qtab]')].map((b) => b.dataset.qtab),
+    })`);
+    const chipAttr = { time: 'ttab', dist: 'distdim', quality: 'qtab' };
     const viewReport = {};
     const exceptionsBefore = probe.exceptions.length;
     for (const view of navViews ?? []) {
       await evaluate(`document.querySelector('.nav-item[data-view="${view}"]').click()`);
       await wait(700);
-      viewReport[view] = await evaluate(`(() => {
-        const section = document.getElementById('view-${view}');
-        return section ? { text: section.innerText.trim().length, height: Math.round(section.getBoundingClientRect().height) } : null;
-      })()`);
+      const faces = faceChips?.[view] ?? [null];
+      for (const face of faces) {
+        if (face) {
+          await evaluate(`document.querySelector('[data-${chipAttr[view]}="${face}"]').click()`);
+          await wait(700);
+        }
+        const key = face ? `${view}:${face}` : view;
+        viewReport[key] = await evaluate(`(() => {
+          const section = document.getElementById('view-${view}');
+          return section ? { text: section.innerText.trim().length, height: Math.round(section.getBoundingClientRect().height) } : null;
+        })()`);
+      }
     }
     const renderedViews = Object.values(viewReport).filter((v) => v && v.text > 0 && v.height > 0).length;
-    check('M20-7 all nav views render through the bridge (13-view sweep)', (navViews?.length ?? 0) >= 13
-      && renderedViews === navViews.length && probe.exceptions.length === exceptionsBefore, {
+    check('M20-7 all nav views and merged faces render through the bridge (8 views + faces)', (navViews?.length ?? 0) === 8
+      && renderedViews === Object.keys(viewReport).length && probe.exceptions.length === exceptionsBefore, {
       navViews: navViews?.length, renderedViews, report: viewReport, exceptions: probe.exceptions.slice(-3),
     });
   } finally {

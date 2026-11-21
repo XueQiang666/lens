@@ -9,6 +9,10 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   view: 'overview',
+  // Merged views keep their sub-face here so a restart lands on the same tab.
+  timeTab: 'trend',
+  distDim: 'source',
+  qualityTab: 'status',
   gran: 'daily',
   metric: 'requests',
   filters: { range: '7d', source: '', model: '', project: '', status: '', quality: '' },
@@ -781,7 +785,12 @@ function drillWindow(kind, key) {
   return { since: key, until: key };
 }
 
-async function renderTime() {
+// Time holds two faces: the trend line and the week×hour heatmap.
+function renderTime() {
+  return state.timeTab === 'rhythm' ? renderRhythm() : renderTimeTrend();
+}
+
+async function renderTimeTrend() {
   const kind = state.gran;
   const data = await api(`/api/report?kind=${kind}&${filterQuery()}&limit=1000`);
   const keyOf = kind === 'daily' ? (r) => r.ts_local_day : (r) => r.period;
@@ -805,11 +814,7 @@ async function renderTime() {
 }
 
 async function renderSource() {
-  const q = filterQuery();
-  const [source, latency] = await Promise.all([
-    api(`/api/report?kind=source&${q}&limit=100`),
-    api(`/api/report?kind=latency&${q}`),
-  ]);
+  const source = await api(`/api/report?kind=source&${filterQuery()}&limit=100`);
   table($('source-table'), [
     { title: '编辑器', render: (r) => `${esc(srcLabel(r.source))}${sourceTag(r)}` },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
@@ -821,16 +826,6 @@ async function renderSource() {
     { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
   ], source.rows, { onRowClick: (r) => openDrill({ source: r.source }, '编辑器 ' + srcLabel(r.source) + ' · 请求明细') });
   renderHBarChart($('source-chart'), source.rows, { label: (r) => srcLabel(r.source), value: (r) => r.requests });
-  table($('source-latency'), [
-    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
-    { title: '首字均值', render: (r) => fmtMs(r.ttft?.avg) },
-    { title: '首字 P50', render: (r) => fmtMs(r.ttft?.p50) },
-    { title: '首字 P90', render: (r) => fmtMs(r.ttft?.p90) },
-    { title: '速率均值 t/s', render: (r) => fmtTps(r.output_tps?.avg) },
-    { title: '时长 P90', render: (r) => fmtDuration(r.duration?.p90) },
-    { title: '缓存命中率', render: (r) => pct(r.cache_hit_rate) },
-    { title: '错误率', render: (r) => pct(r.error_rate) },
-  ], latency.rows);
 }
 
 async function renderModel() {
@@ -2142,11 +2137,47 @@ async function exportDrill() {
 // it is scoped to the app's file:// origin.
 const UI_KEY = 'lens.ui.v1';
 
+// Older builds had one sidebar entry per report kind. A saved view (or a tray
+// navigate intent) from those builds lands on the merged page with the face
+// that used to be its own entry selected.
+const VIEW_ALIASES = {
+  source: ['dist', 'source'],
+  model: ['dist', 'model'],
+  agent: ['dist', 'agent'],
+  project: ['dist', 'project'],
+  session: ['dist', 'session'],
+  matrix: ['dist', 'matrix'],
+  composition: ['dist', 'source'],
+  rhythm: ['time', 'rhythm'],
+  latency: ['quality', 'latency'],
+  status: ['quality', 'status'],
+  alerts: ['quality', 'alerts'],
+  caliber: ['quality', 'caliber'],
+};
+
+function applySubview(view, face) {
+  if (view === 'time') state.timeTab = face;
+  else if (view === 'dist') state.distDim = face;
+  else if (view === 'quality') state.qualityTab = face;
+}
+
+function adoptView(name) {
+  const alias = VIEW_ALIASES[name];
+  const view = alias ? alias[0] : name;
+  if (!$('view-' + view)) return false;
+  state.view = view;
+  if (alias) applySubview(view, alias[1]);
+  return true;
+}
+
 function saveUiState() {
   if (state.view === 'drill') return;
   try {
     localStorage.setItem(UI_KEY, JSON.stringify({
       view: state.view,
+      timeTab: state.timeTab,
+      distDim: state.distDim,
+      qualityTab: state.qualityTab,
       filters: state.filters,
       gran: state.gran,
       metric: state.metric,
@@ -2200,7 +2231,10 @@ function restoreUiState() {
     const interval = String(saved.autoRefresh.interval ?? '');
     if ($('f-interval').querySelector('option[value="' + interval + '"]')) $('f-interval').value = interval;
   }
-  if (typeof saved.view === 'string' && saved.view !== 'drill' && $('view-' + saved.view)) state.view = saved.view;
+  if (['trend', 'rhythm'].includes(saved.timeTab)) state.timeTab = saved.timeTab;
+  if (Object.keys(DIST_AXES).includes(saved.distDim)) state.distDim = saved.distDim;
+  if (Object.keys(QUALITY_FACES).includes(saved.qualityTab)) state.qualityTab = saved.qualityTab;
+  if (typeof saved.view === 'string' && saved.view !== 'drill') adoptView(saved.view);
 }
 
 // ---------- plumbing ----------
@@ -2223,20 +2257,49 @@ async function retryConnection() {
   await refreshView();
 }
 
+function syncTabs() {
+  document.querySelectorAll('[data-ttab]').forEach((btn) => {
+    const on = btn.dataset.ttab === state.timeTab;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', String(on));
+  });
+  $('tab-time-trend').classList.toggle('hidden', state.timeTab !== 'trend');
+  $('tab-time-rhythm').classList.toggle('hidden', state.timeTab !== 'rhythm');
+  document.querySelectorAll('[data-distdim]').forEach((btn) => {
+    const on = btn.dataset.distdim === state.distDim;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', String(on));
+  });
+  document.querySelectorAll('.dist-pane').forEach((pane) => {
+    pane.classList.toggle('hidden', pane.id !== 'dist-pane-' + state.distDim);
+  });
+  document.querySelectorAll('[data-qtab]').forEach((btn) => {
+    const on = btn.dataset.qtab === state.qualityTab;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', String(on));
+  });
+  for (const face of ['status', 'latency', 'alerts', 'caliber']) {
+    $('tab-quality-' + face).classList.toggle('hidden', state.qualityTab !== face);
+  }
+}
+
 function syncNav() {
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === state.view);
   });
   $('open-collectors').classList.toggle('active', state.view === 'collectors');
   $('open-settings').classList.toggle('active', state.view === 'settings');
+  syncTabs();
   let shown = null;
   document.querySelectorAll('.view').forEach((sec) => {
     const show = sec.id === `view-${state.view}`;
     sec.classList.toggle('hidden', !show);
     if (show) shown = sec;
   });
-  $('filterbar').classList.toggle('hidden', state.view === 'live' || state.view === 'collectors' || state.view === 'alerts' || state.view === 'settings');
-  if (state.view === 'alerts') resetAlertsNav();
+  // The alerts face keeps its own full-width layout: no filter bar there.
+  const alertsFace = state.view === 'quality' && state.qualityTab === 'alerts';
+  $('filterbar').classList.toggle('hidden', state.view === 'live' || state.view === 'collectors' || state.view === 'settings' || alertsFace);
+  if (alertsFace) resetAlertsNav();
   // Entrance choreography plays on view switches only (not on data refresh):
   // restart the animation even when the section was already visible, then drop
   // the class so cards rebuilt by auto-refresh don't replay the stagger.
@@ -2253,23 +2316,42 @@ function syncNav() {
   saveUiState();
 }
 
+// Merged faces: one sidebar entry, several reports behind a chip row. The
+// chips only swap panes; data still comes from the same per-kind endpoints.
+const DIST_AXES = {
+  source: renderSource,
+  model: renderModel,
+  agent: renderAgent,
+  project: renderProject,
+  session: renderSession,
+  matrix: renderMatrix,
+};
+
+async function renderDist() {
+  const face = DIST_AXES[state.distDim] ?? renderSource;
+  await face();
+  // Composition blocks live inside the source and model faces.
+  if (state.distDim === 'source' || state.distDim === 'model') await renderComposition();
+}
+
+const QUALITY_FACES = {
+  status: renderStatus,
+  latency: renderLatency,
+  alerts: renderAlerts,
+  caliber: renderCaliber,
+};
+
+function renderQuality() {
+  return (QUALITY_FACES[state.qualityTab] ?? renderStatus)();
+}
+
 const RENDERERS = {
   overview: renderOverview,
   time: renderTime,
-  rhythm: renderRhythm,
-  source: renderSource,
-  model: renderModel,
-  cost: renderCost,
-  agent: renderAgent,
-  project: renderProject,
-  matrix: renderMatrix,
-  session: renderSession,
   recap: renderRecap,
-  composition: renderComposition,
-  latency: renderLatency,
-  status: renderStatus,
-  alerts: renderAlerts,
-  caliber: renderCaliber,
+  dist: renderDist,
+  cost: renderCost,
+  quality: renderQuality,
   collectors: renderCollectors,
   live: renderLive,
   settings: renderSettings,
@@ -2343,7 +2425,7 @@ function connectStream() {
       try {
         const alert = JSON.parse(data);
         if (!alert.muted) bumpAlertsNav();
-        if (state.view === 'alerts') renderAlerts();
+        if (state.view === 'quality' && state.qualityTab === 'alerts') renderAlerts();
       } catch {
         // ignore malformed frames
       }
@@ -2396,6 +2478,30 @@ async function main() {
     }
     btn.addEventListener('click', () => {
       state.view = btn.dataset.view;
+      // An unread alert badge steers the quality landing face to the alerts tab.
+      if (state.view === 'quality' && state.alertsNav > 0) state.qualityTab = 'alerts';
+      syncNav();
+      refreshView();
+    });
+  });
+  // Merged-page faces. Switching a chip swaps panes and refetches the one face.
+  document.querySelectorAll('[data-ttab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.timeTab = btn.dataset.ttab;
+      syncNav();
+      refreshView();
+    });
+  });
+  document.querySelectorAll('[data-distdim]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.distDim = btn.dataset.distdim;
+      syncNav();
+      refreshView();
+    });
+  });
+  document.querySelectorAll('[data-qtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.qualityTab = btn.dataset.qtab;
       syncNav();
       refreshView();
     });
@@ -2424,6 +2530,9 @@ async function main() {
     // The settings view's float-mode pair is wired separately.
     btn.addEventListener('click', () => {
       if (btn.dataset.floatmode) return;
+      // The distribution chips carry .metric-btn for the shared look but are
+      // wired above; the generic switch must not clobber state.metric.
+      if (btn.dataset.distdim) return;
       if (btn.dataset.rmetric) {
         state.rMetric = btn.dataset.rmetric;
         document.querySelectorAll('[data-rmetric]').forEach((b) => b.classList.toggle('active', b === btn));
@@ -2464,7 +2573,7 @@ async function main() {
     if (el.tagName === 'INPUT') el.addEventListener('input', applyFiltersSoon);
   }
   $('drill-back').addEventListener('click', () => {
-    state.view = state.drill?.from ?? 'source';
+    state.view = state.drill?.from ?? 'dist';
     state.drill = null;
     syncNav();
     refreshView();
@@ -2510,8 +2619,7 @@ async function main() {
   };
   $('open-settings').addEventListener('click', openSettings);
   window.lens?.onNavigate?.((view) => {
-    if (!view || !$('view-' + view)) return;
-    state.view = view;
+    if (!view || !adoptView(view)) return;
     syncNav();
     refreshView();
   });
@@ -2532,7 +2640,7 @@ async function main() {
   // A tray/float settings click may have landed before this window wired its
   // navigate listener; claim the parked intent so the first paint shows it.
   const pendingView = await window.lens.takeNavigate?.();
-  if (pendingView && $('view-' + pendingView)) state.view = pendingView;
+  if (pendingView) adoptView(pendingView);
   await loadDimensions();
   readFilters();
   syncNav();

@@ -38,7 +38,11 @@ test('missing duration renders as 未记录 instead of a fake zero or dash', () 
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   assert.match(js, /function fmtDuration\(n\)\s*{\s*if \(n === null \|\| n === undefined\) return '未记录';/, 'dashboard must define fmtDuration with explicit 未记录');
   const cols = [...js.matchAll(/title: '(时长[^']*)', render: \(r\) => (\w+)\(/g)];
-  assert.ok(cols.length >= 6, 'duration columns must exist');
+  // Live strip, recent requests and the three latency percentiles. The old
+  // per-source latency table folded into the quality · latency tab, so the
+  // count dropped from six to five; every remaining duration column must still
+  // route through fmtDuration.
+  assert.ok(cols.length >= 5, 'duration columns must exist');
   for (const [, title, helper] of cols) {
     assert.equal(helper, 'fmtDuration', `${title} must render through fmtDuration`);
   }
@@ -177,16 +181,19 @@ test('hourly report kind is documented and reachable from the CLI', () => {
   assert.match(engine, /hourCount: 24/, 'hourly always returns 24 buckets');
 });
 
-test('project and session views exist and reuse the shared engine', () => {
+test('project and session faces live inside the distribution page', () => {
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  assert.ok(html.includes('data-view="dist"'), 'sidebar offers the distribution page');
+  assert.ok(html.includes('id="view-dist"'));
   for (const view of ['project', 'session']) {
-    assert.ok(html.includes(`data-view="${view}"`), `nav must offer the ${view} view`);
-    assert.ok(html.includes(`id="view-${view}"`), `${view} view section missing`);
+    assert.ok(html.includes(`data-distdim="${view}"`), `distribution chip for ${view}`);
+    assert.ok(html.includes(`id="dist-pane-${view}"`), `${view} pane missing`);
+    assert.ok(js.includes(`${view}: render`), `DIST_AXES must map ${view}`);
   }
-  assert.ok(js.includes("kind=project"), 'project view uses the project report');
-  assert.ok(js.includes("kind=session"), 'session view uses the session report');
-  // Drill-down from these views must offer the matching filters.
+  assert.ok(js.includes("kind=project"), 'project face uses the project report');
+  assert.ok(js.includes("kind=session"), 'session face uses the session report');
+  // Drill-down from these faces must offer the matching filters.
   assert.match(js, /openDrill\(\{ project: r\.project_key \}/, 'project rows drill by project key');
   assert.match(js, /openDrill\(\{ session: r\.session_id, source: r\.source \}/, 'session rows drill by session + source');
   // Back navigation must return to the view that opened the drill.
@@ -226,18 +233,27 @@ test('filter changes trigger a query without pressing the apply button', () => {
   assert.match(js, /setTimeout\(/, 'filter changes should be debounced');
 });
 
-test('rhythm/agent/composition/caliber views exist and reuse the shared engine', () => {
+test('rhythm, agent, composition and caliber sit behind merged page faces', () => {
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
-  for (const view of ['rhythm', 'agent', 'composition', 'caliber']) {
-    assert.ok(html.includes(`data-view="${view}"`), `nav must offer the ${view} view`);
-    assert.ok(html.includes(`id="view-${view}"`), `${view} view section missing`);
-    assert.ok(js.includes(`${view}: render`), `RENDERERS must map ${view}`);
-  }
-  assert.ok(js.includes('kind=heatmap'), 'rhythm view uses the heatmap report');
-  assert.ok(js.includes('kind=agent'), 'agent view uses the agent report');
-  assert.ok(js.includes('kind=composition'), 'composition view uses the composition report');
-  assert.ok(js.includes('kind=reconcile'), 'caliber view uses the reconcile report');
+  // Rhythm is the second face of the time page.
+  assert.ok(html.includes('data-ttab="rhythm"'), 'time page offers the rhythm tab');
+  assert.ok(html.includes('id="tab-time-rhythm"'), 'rhythm pane missing');
+  assert.ok(js.includes('time: renderTime'), 'RENDERERS must map time');
+  assert.ok(js.includes('renderRhythm'), 'time dispatcher must reach renderRhythm');
+  assert.ok(js.includes('kind=heatmap'), 'rhythm face uses the heatmap report');
+  // Agent is a distribution dimension; composition rides with source/model.
+  assert.ok(html.includes('data-distdim="agent"'), 'distribution chip for agent');
+  assert.ok(html.includes('id="dist-pane-agent"'));
+  assert.ok(js.includes('agent: renderAgent'), 'DIST_AXES must map agent');
+  assert.ok(js.includes('kind=agent'), 'agent face uses the agent report');
+  assert.ok(js.includes('kind=composition'), 'source/model faces embed the composition report');
+  assert.ok(js.includes('renderComposition'), 'renderDist must reach renderComposition');
+  // Caliber is the last face of the quality page.
+  assert.ok(html.includes('data-qtab="caliber"'), 'quality page offers the caliber tab');
+  assert.ok(html.includes('id="tab-quality-caliber"'));
+  assert.ok(js.includes('caliber: renderCaliber'), 'QUALITY_FACES must map caliber');
+  assert.ok(js.includes('kind=reconcile'), 'caliber face uses the reconcile report');
   // The heatmap is a real 7x24 grid with a metric switch and cell readout.
   for (const id of ['rhythm-grid', 'rhythm-cell', 'rhythm-dow-chart', 'rhythm-hour-chart']) {
     assert.ok(html.includes(`id="${id}"`), `rhythm must contain ${id}`);
@@ -247,7 +263,7 @@ test('rhythm/agent/composition/caliber views exist and reuse the shared engine',
   assert.match(js, /state\.rMetric/, 'rhythm keeps the selected metric in state');
   assert.match(js, /Math\.sqrt\(v \/ max\)/, 'heat intensity uses a sqrt scale');
   assert.ok(js.includes('selectHeatCell'), 'heat cells are clickable with a readout');
-  // Drill-downs from the new views use existing engine filters.
+  // Drill-downs from the merged faces use existing engine filters.
   assert.match(js, /openDrill\(\{ agent: r\.agent_role \}/, 'agent rows drill by role');
   assert.match(js, /openDrill\(\{ source: r\.source, quality: r\.token_quality \}/, 'caliber rows drill by source + quality');
   // Composition must not double count: cache-read + fresh input + output.
@@ -266,15 +282,16 @@ test('source labels cover both qoder builds and mark them estimated', () => {
   assert.ok(floating.includes("['qoder', 'qoder-desktop'].includes(r.source)"), 'floating est tag covers both');
 });
 
-test('status view exposes the matrix, Chinese semantics, truncation panel and request drill-down', () => {
+test('status face exposes the matrix, Chinese semantics, truncation panel and request drill-down', () => {
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
-  assert.ok(html.includes('data-view="status"'), 'nav entry for the status view');
-  assert.ok(html.includes('id="view-status"'));
+  assert.ok(html.includes('data-qtab="status"'), 'quality page offers the status tab');
+  assert.ok(html.includes('id="tab-quality-status"'));
+  assert.ok(js.includes('quality: renderQuality'), 'RENDERERS must map quality');
+  assert.ok(js.includes('status: renderStatus'), 'QUALITY_FACES must map status');
   assert.ok(html.includes('id="status-matrix"'));
   assert.ok(html.includes('id="status-semantics"'));
   assert.ok(html.includes('id="status-truncated"'));
-  assert.ok(js.includes('status: renderStatus'));
   assert.ok(js.includes('async function renderStatus'));
   assert.ok(/openDrill\(\{ status/.test(js) || /openDrill\(extra/.test(js), 'matrix cells drill down by status');
   assert.ok(js.includes("'stop-reason'"), 'truncation drill uses the stop-reason filter');
@@ -282,20 +299,25 @@ test('status view exposes the matrix, Chinese semantics, truncation panel and re
   assert.ok(js.includes("title: '停止原因'"), 'drill table shows stop_reason');
 });
 
-test('alerts view exposes history, thresholds, mute switch and nav badge', () => {
+test('alerts face exposes history, thresholds, mute switch and nav badge', () => {
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
-  assert.ok(html.includes('data-view="alerts"'), 'nav entry for the alerts view');
-  assert.ok(html.includes('id="view-alerts"'));
+  assert.ok(html.includes('data-qtab="alerts"'), 'quality page offers the alerts tab');
+  assert.ok(html.includes('id="tab-quality-alerts"'));
+  // The unread badge moved onto the quality nav entry; it still steers the
+  // landing face to the alerts tab while unread (see the nav click handler).
+  assert.ok(html.includes('id="alerts-nav-badge"'));
+  assert.match(html, /data-view="quality"[\s\S]{0,400}id="alerts-nav-badge"/, 'badge sits on the quality nav entry');
   assert.ok(html.includes('id="alerts-history"'));
   assert.ok(html.includes('id="alerts-thresholds"'));
   assert.ok(html.includes('id="alerts-mute"'));
-  assert.ok(html.includes('id="alerts-nav-badge"'));
-  assert.ok(js.includes('alerts: renderAlerts'));
+  assert.ok(js.includes('alerts: renderAlerts'), 'QUALITY_FACES must map alerts');
   assert.ok(js.includes('async function renderAlerts'));
   assert.ok(js.includes("event === 'alert'"), 'alert frames refresh the view');
   assert.ok(js.includes("event === 'mute'"), 'mute frames sync the switch');
   assert.ok(js.includes('/api/alerts/mute'), 'mute switch posts to the API');
+  // The alerts face keeps the full-width layout: no filter bar while it is up.
+  assert.ok(js.includes('alertsFace'), 'syncNav must hide the filter bar on the alerts face');
 });
 
 test('D17-2 idle skip token includes the serve bootId, not lastSeq alone', () => {
@@ -306,4 +328,38 @@ test('D17-2 idle skip token includes the serve bootId, not lastSeq alone', () =>
   assert.match(js, /const next = `\$\{health\.bootId \?\? ''\}\|\$\{health\.lastSeq\}\|\$\{token\}`/, 'tickToken joins bootId|lastSeq|day');
   // The skip streak cap stays: out-of-band writes still surface within ~35s.
   assert.match(js, /state\.tickSkips < 6/, 'skip streak stays capped');
+});
+
+test('sidebar collapses to eight views and every merged face has a chip and a pane', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+
+  const views = [...html.matchAll(/class="nav-item[^"]*"\s+data-view="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(views, ['overview', 'time', 'recap', 'dist', 'cost', 'quality', 'collectors', 'live'],
+    'the sidebar keeps one entry per question, not per report kind');
+  for (const old of ['source', 'model', 'agent', 'project', 'session', 'matrix', 'composition', 'latency', 'status', 'alerts', 'caliber', 'rhythm']) {
+    assert.ok(!html.includes(`data-view="${old}"`), `old view ${old} must not return to the sidebar`);
+    assert.ok(!html.includes(`id="view-${old}"`), `old section view-${old} must not return`);
+  }
+
+  for (const dim of ['source', 'model', 'agent', 'project', 'session', 'matrix']) {
+    assert.ok(html.includes(`data-distdim="${dim}"`), `distribution chip ${dim}`);
+    assert.ok(html.includes(`id="dist-pane-${dim}"`), `distribution pane ${dim}`);
+  }
+  for (const face of ['trend', 'rhythm']) {
+    assert.ok(html.includes(`data-ttab="${face}"`), `time chip ${face}`);
+    assert.ok(html.includes(`id="tab-time-${face}"`), `time pane ${face}`);
+  }
+  for (const face of ['status', 'latency', 'alerts', 'caliber']) {
+    assert.ok(html.includes(`data-qtab="${face}"`), `quality chip ${face}`);
+    assert.ok(html.includes(`id="tab-quality-${face}"`), `quality pane ${face}`);
+  }
+
+  // Old saved views (localStorage, tray intents) land on the merged pages.
+  const legacy = ['source', 'model', 'agent', 'project', 'session', 'matrix', 'composition', 'rhythm', 'latency', 'status', 'alerts', 'caliber'];
+  for (const old of legacy) {
+    assert.match(js, new RegExp(`${old}: \\['(time|dist|quality)'`), `alias for ${old}`);
+  }
+  assert.ok(js.includes('function adoptView'), 'restore path resolves merged views');
+  assert.ok(js.includes('function syncTabs'), 'chip state syncs on every nav change');
 });
