@@ -31,10 +31,12 @@ import { renderRecapMd } from './recap/render.mjs';
 import { DEFAULT_OLLAMA_URL, DEFAULT_RECAP_MODEL, buildPolishMessages, buildPolishPrompt, polish } from './recap/llm.mjs';
 import { collectRecap } from './recap/store.mjs';
 import { queryRecap, assertRecapDays } from './recap/query.mjs';
+import { resolveConfigPath } from './config.mjs';
 import { memoryConfig } from './memory/config.mjs';
 import { openMemoryDatabase, closeDatabase as closeMemoryDatabase } from './memory/db.mjs';
 import { createEmbeddingWorker } from './memory/embed.mjs';
 import { createMemoryMcpHandler } from './memory/mcp.mjs';
+import { createMemoryApiHandler } from './memory/api.mjs';
 import { memoryHealthSummary } from './memory/report.mjs';
 import {
   deleteMemory,
@@ -765,6 +767,14 @@ async function commandServe(flags) {
       onWrite: (payload) => server.broadcastMemory(payload),
     }),
     memoryHealth: () => memoryHealthSummary(memoryDb),
+    memoryApi: createMemoryApiHandler({
+      db: memoryDb,
+      config: memory,
+      configPath: resolveConfigPath(flagString(flags, 'config')),
+      dataDir: config.dataDir,
+      memoryDbPath: memoryDbPath,
+      onWrite: (payload) => server.broadcastMemory(payload),
+    }),
   });
   const actualPort = await server.listen();
   collector.start();

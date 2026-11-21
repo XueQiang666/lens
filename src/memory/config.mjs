@@ -1,4 +1,5 @@
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 // The memory center keeps its own library under the lens data dir, separate
 // from the usage db (schema, backup and migration cycles are independent).
@@ -29,4 +30,25 @@ export function memoryConfig(config) {
       contextBudget: retrieval.contextBudget ?? 1500,
     },
   };
+}
+
+// Settings-page persistence (M33): merge the memory block into the resolved
+// lens.config.json. Key material never passes through here — the remote
+// provider reads its secret from the environment by name at call time.
+export function saveMemoryConfig(configPath, memoryPatch) {
+  const path = resolve(configPath);
+  const user = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  const current = user.memory ?? {};
+  const merged = {
+    ...current,
+    ...memoryPatch,
+    embedding: { ...(current.embedding ?? {}), ...(memoryPatch.embedding ?? {}) },
+    retrieval: { ...(current.retrieval ?? {}), ...(memoryPatch.retrieval ?? {}) },
+  };
+  user.memory = merged;
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = join(dirname(path), `.lens.config.tmp-${process.pid}`);
+  writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, 'utf8');
+  renameSync(tmp, path);
+  return path;
 }

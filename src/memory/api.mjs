@@ -1,0 +1,321 @@
+// /api/memory/* — the page-facing read + maintenance surface for the memory
+// center. Mounted by the realtime server before the usage /api/ branch; the
+// Electron bridge's /api/ prefix rule already lets renderer pages reach it,
+// keeping the renderers at zero direct connections. Rows are trimmed before
+// they leave the process: no embedding blobs, no audit bodies, no secrets.
+import { mkdirSync, readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { dirname, join, resolve } from 'node:path';
+
+import { buildMemoryFilter, deleteMemory, getMemory, listMemory, restoreMemory, tagsForRows, updateMemory, archiveMemory, importMemory, exportMemory } from './store.mjs';
+import { searchHybrid } from './search.mjs';
+import { memoryStats } from './report.mjs';
+import { memoryConfig, saveMemoryConfig } from './config.mjs';
+import { embedTexts, resolveEmbeddingConfig } from './embed.mjs';
+
+function metaGet(db, key) {
+  return db.prepare('SELECT value FROM memory_meta WHERE key = ?').get(key)?.value ?? null;
+}
+
+function trimRow(row) {
+  const { embedding, ...rest } = row;
+  void embedding;
+  return rest;
+}
+
+function trimRows(db, rows) {
+  return tagsForRows(db, rows).map(trimRow);
+}
+
+function sendJson(res, data, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
+  res.end(JSON.stringify(data));
+}
+
+async function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let data = '';
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 1024 * 1024) {
+        resolve(null);
+        req.destroy();
+        return;
+      }
+      data += chunk;
+    });
+    req.on('end', () => {
+      try {
+        resolve(data ? JSON.parse(data) : {});
+      } catch {
+        resolve(null);
+      }
+    });
+    req.on('error', () => resolve(null));
+  });
+}
+
+// Temperature layers are never stored (schedule card 3.2): derived here from
+// recency of updated_at on every overview render.
+function temperatureDistribution(db) {
+  const now = Date.now();
+  const layers = { hot: 0, warm: 0, cold: 0, archived: 0 };
+  for (const row of db.prepare("SELECT status, updated_at FROM memory_item").all()) {
+    if (row.status === 'archived') { layers.archived += 1; continue; }
+    if (row.status === 'deleted') continue;
+    const ageDays = Math.max(0, (now - Date.parse(row.updated_at)) / 86400000);
+    if (ageDays <= 7) layers.hot += 1;
+    else if (ageDays <= 30) layers.warm += 1;
+    else layers.cold += 1;
+  }
+  return layers;
+}
+
+function conflictEntries(db) {
+  const rows = db.prepare("SELECT * FROM memory_item WHERE status = 'active' AND conflicted_with IS NOT NULL ORDER BY updated_at DESC").all();
+  const titles = new Map(db.prepare('SELECT id, title FROM memory_item').all().map((row) => [row.id, row.title]));
+  return rows.map((row) => ({
+    id: row.id,
+    title: row.title,
+    conflicted_with: JSON.parse(row.conflicted_with ?? '[]'),
+    conflictedTitles: JSON.parse(row.conflicted_with ?? '[]').map((id) => titles.get(id) ?? `#${id}`),
+    updated_at: row.updated_at,
+  }));
+}
+
+function resolveConflict(db, id, action, { now }) {
+  const row = getMemory(db, id);
+  if (!row) return { ok: false, error: 'not found' };
+  const others = JSON.parse(row.conflicted_with ?? '[]');
+  const clearBoth = () => {
+    db.prepare('UPDATE memory_item SET conflicted_with = NULL, updated_at = ? WHERE id = ?').run(now, id);
+    for (const other of others) {
+      const otherRow = db.prepare('SELECT conflicted_with FROM memory_item WHERE id = ?').get(other);
+      if (!otherRow) continue;
+      const rest = (otherRow.conflicted_with ? JSON.parse(otherRow.conflicted_with) : []).filter((entry) => entry !== id);
+      db.prepare('UPDATE memory_item SET conflicted_with = ?, updated_at = ? WHERE id = ?')
+        .run(rest.length ? JSON.stringify(rest) : null, now, other);
+    }
+  };
+  if (action === 'keep') {
+    clearBoth();
+    db.prepare('INSERT INTO memory_audit(action, item_id, source, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run('conflict_keep', id, 'page', JSON.stringify({ cleared: others }), now);
+    return { ok: true, id, action };
+  }
+  if (action === 'supersede') {
+    // the resolved item wins; every conflicting older entry points at it and
+    // is archived
+    for (const other of others) {
+      db.prepare('UPDATE memory_item SET superseded_by = ?, status = ?, conflicted_with = NULL, updated_at = ? WHERE id = ?')
+        .run(id, 'archived', now, other);
+      db.prepare('INSERT INTO memory_audit(action, item_id, source, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('conflict_supersede', other, 'page', JSON.stringify({ supersededBy: id }), now);
+    }
+    clearBoth();
+    return { ok: true, id, action, superseded: others };
+  }
+  return { ok: false, error: 'unknown action' };
+}
+
+// Memory-library snapshot: same discipline as the usage backup (VACUUM INTO +
+// independent integrity check) but without the usage_event row count.
+function backupMemory({ dbPath, backupsDir, now = new Date() }) {
+  if (!dbPath || !existsSync(dbPath)) throw new Error(`memory database not found: ${dbPath ?? '(unset)'}`);
+  mkdirSync(backupsDir, { recursive: true });
+  const pad = (value) => String(value).padStart(2, '0');
+  let target = join(backupsDir, `memory-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.db`);
+  let attempt = 1;
+  while (existsSync(target)) {
+    attempt += 1;
+    target = target.replace('.db', `-${attempt}.db`);
+  }
+  const db = new DatabaseSync(dbPath);
+  let integrity = null;
+  try {
+    db.exec(`VACUUM INTO '${target.replaceAll('\\', '/').replaceAll("'", "''")}'`);
+    const snap = new DatabaseSync(target, { readOnly: true });
+    try {
+      integrity = Object.values(snap.prepare('PRAGMA integrity_check').get() ?? {})[0] ?? null;
+    } finally {
+      snap.close();
+    }
+  } finally {
+    db.close();
+  }
+  if (integrity !== 'ok') throw new Error(`backup integrity check failed: ${integrity}`);
+  return { ok: true, path: target, bytes: statSync(target).size, integrity };
+}
+
+export function createMemoryApiHandler({ db, config, configPath = null, dataDir = null, memoryDbPath = null, onWrite = null } = {}) {
+  const retrieval = config?.retrieval ?? {};
+
+  async function handleApiMemory(req, res, url) {
+    const parsedUrl = url ?? new URL(req.url, 'http://127.0.0.1');
+    const pathname = parsedUrl.pathname;
+    const query = parsedUrl.searchParams;
+
+    if (req.method === 'GET' && pathname === '/api/memory/search') {
+      const rows = await searchHybrid(db, query.get('q') ?? '', retrieval, {
+        scope: query.get('scope') || undefined,
+        projectKey: query.get('project') || undefined,
+        kind: query.get('kind') || undefined,
+        trust: query.get('trust') || undefined,
+        limit: Number(query.get('limit')) || (retrieval.topK ?? 8),
+        includeArchived: query.get('include_archived') === '1',
+      }, { embeddingConfig: config?.embedding ?? null });
+      return sendJson(res, { rows: rows.rows.map((row) => ({ ...trimRow(row) })) });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/memory/list') {
+      const rows = listMemory(db, {
+        status: query.get('status') ?? 'active',
+        scope: query.get('scope') || undefined,
+        projectKey: query.get('project') || undefined,
+        kind: query.get('kind') || undefined,
+        source: query.get('source') || undefined,
+        tag: query.get('tag') || undefined,
+        limit: Number(query.get('limit')) || 50,
+      });
+      return sendJson(res, { rows: trimRows(db, rows) });
+    }
+
+    const itemMatch = pathname.match(/^\/api\/memory\/item\/(\d+)$/);
+    if (req.method === 'GET' && itemMatch) {
+      const row = getMemory(db, Number(itemMatch[1]));
+      if (!row) return sendJson(res, { ok: false, error: 'not found' }, 404);
+      const audit = db.prepare('SELECT id, action, source, threat_type, detail, created_at FROM memory_audit WHERE item_id = ? ORDER BY id DESC LIMIT 50').all(row.id);
+      const conflictIds = JSON.parse(row.conflicted_with ?? '[]');
+      const conflictTitles = conflictIds.map((id) => db.prepare('SELECT title, status FROM memory_item WHERE id = ?').get(id)).filter(Boolean);
+      return sendJson(res, { ...trimRow(row), audit, conflictDetails: conflictTitles });
+    }
+
+    if (req.method === 'POST') {
+      const updateMatch = pathname.match(/^\/api\/memory\/item\/(\d+)\/update$/);
+      if (updateMatch) {
+        const patch = await readJsonBody(req);
+        if (!patch) return sendJson(res, { ok: false, error: 'bad json' }, 400);
+        const result = updateMemory(db, Number(updateMatch[1]), patch);
+        if (result.ok) onWrite?.({ action: 'update', id: Number(updateMatch[1]) });
+        return sendJson(res, result, result.ok ? 200 : (result.blocked ? 422 : 400));
+      }
+      const actionMatch = pathname.match(/^\/api\/memory\/item\/(\d+)\/(archive|restore|delete)$/);
+      if (actionMatch) {
+        const id = Number(actionMatch[1]);
+        const verb = actionMatch[2];
+        const result = verb === 'archive' ? archiveMemory(db, id) : verb === 'restore' ? restoreMemory(db, id) : deleteMemory(db, id);
+        if (result.ok) onWrite?.({ action: verb, id });
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      if (pathname === '/api/memory/conflict/resolve') {
+        const body = await readJsonBody(req);
+        if (!body) return sendJson(res, { ok: false, error: 'bad json' }, 400);
+        const result = resolveConflict(db, Number(body.id), body.action, { now: new Date().toISOString() });
+        if (result.ok) onWrite?.({ action: `conflict_${body.action}`, id: Number(body.id) });
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      if (pathname === '/api/memory/settings') {
+        const body = await readJsonBody(req);
+        if (!body?.memory) return sendJson(res, { ok: false, error: 'memory block required' }, 400);
+        if (!configPath) return sendJson(res, { ok: false, error: 'config path unknown' }, 400);
+        try {
+          saveMemoryConfig(configPath, body.memory);
+          return sendJson(res, { ok: true, path: resolve(configPath), note: 'restart serve (or restart from the tray) for provider/model changes to take effect' });
+        } catch (error) {
+          return sendJson(res, { ok: false, error: String(error?.message ?? error) }, 500);
+        }
+      }
+      if (pathname === '/api/memory/embedding-check') {
+        const startedAt = Date.now();
+        try {
+          const target = config?.embedding ? resolveEmbeddingConfig(config.embedding) : null;
+          if (!target) return sendJson(res, { ok: false, error: 'embedding not configured' });
+          const result = await embedTexts(config.embedding, ['lens embedding 健康检查'], { retries: 0, timeoutMs: 8000 });
+          return sendJson(res, { ok: true, dim: result.dim, model: result.model, latencyMs: Date.now() - startedAt });
+        } catch (error) {
+          return sendJson(res, { ok: false, error: String(error?.message ?? error), latencyMs: Date.now() - startedAt });
+        }
+      }
+      if (pathname === '/api/memory/export') {
+        const payload = exportMemory(db);
+        const out = resolve(join(dataDir ?? '.', `memory-export-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`));
+        mkdirSync(dirname(out), { recursive: true });
+        writeFileSync(out, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+        return sendJson(res, { ok: true, out, items: payload.items.length });
+      }
+      if (pathname === '/api/memory/import') {
+        const body = await readJsonBody(req);
+        if (!body?.file) return sendJson(res, { ok: false, error: 'file path required' }, 400);
+        try {
+          const payload = JSON.parse(readFileSync(resolve(body.file), 'utf8'));
+          const result = importMemory(db, payload);
+          onWrite?.({ action: 'import', id: null });
+          return sendJson(res, result);
+        } catch (error) {
+          return sendJson(res, { ok: false, error: String(error?.message ?? error) }, 400);
+        }
+      }
+      if (pathname === '/api/memory/backup') {
+        try {
+          const result = backupMemory({ dbPath: memoryDbPath, backupsDir: join(dataDir ?? '.', 'backups') });
+          return sendJson(res, result);
+        } catch (error) {
+          return sendJson(res, { ok: false, error: String(error?.message ?? error) }, 500);
+        }
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/memory/overview') {
+      const stats = memoryStats(db);
+      const embeddingMeta = { model: metaGet(db, 'embedding_model'), dim: metaGet(db, 'embedding_dim') ? Number(metaGet(db, 'embedding_dim')) : null };
+      const recent = trimRows(db, db.prepare("SELECT * FROM memory_item WHERE status != 'deleted' ORDER BY updated_at DESC LIMIT 10").all());
+      return sendJson(res, { ...stats, temperature: temperatureDistribution(db), embeddingMeta, recent });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/memory/maintenance') {
+      const audit = db.prepare('SELECT id, action, item_id, source, threat_type, detail, created_at FROM memory_audit ORDER BY id DESC LIMIT 100').all();
+      const rejected = db.prepare("SELECT id, action, item_id, source, threat_type, created_at FROM memory_audit WHERE action = 'reject' ORDER BY id DESC LIMIT 50").all();
+      const archived = trimRows(db, listMemory(db, { status: 'archived', limit: 100 }));
+      return sendJson(res, { conflicts: conflictEntries(db), archived, audit, rejected });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/memory/calls') {
+      const total = db.prepare('SELECT COUNT(*) AS n FROM memory_mcp_call').get().n;
+      const byClientTool = db.prepare(
+        `SELECT client, tool, COUNT(*) AS calls,
+                SUM(CASE WHEN result_count = 0 THEN 1 ELSE 0 END) AS empty,
+                AVG(latency_ms) AS avg_latency
+         FROM memory_mcp_call GROUP BY client, tool ORDER BY calls DESC`,
+      ).all();
+      const recent = db.prepare('SELECT id, client, tool, result_count, latency_ms, ok, created_at FROM memory_mcp_call ORDER BY id DESC LIMIT 50').all();
+      return sendJson(res, { total, byClientTool, recent, note: 'full analytics land in M34 (percentiles, unmatched hashes, feedback)' });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/memory/settings') {
+      // read from disk so a save is immediately visible without a serve
+      // restart (the restart only matters for provider/model switches)
+      let savedBlock = {};
+      if (configPath && existsSync(configPath)) {
+        try {
+          savedBlock = JSON.parse(readFileSync(configPath, 'utf8')).memory ?? {};
+        } catch {
+          savedBlock = {};
+        }
+      }
+      const merged = memoryConfig({ dataDir: '.', memory: savedBlock });
+      return sendJson(res, {
+        embedding: merged.embedding,
+        retrieval: merged.retrieval,
+        runtime: { model: metaGet(db, 'embedding_model'), dim: metaGet(db, 'embedding_dim') ? Number(metaGet(db, 'embedding_dim')) : null },
+      });
+    }
+
+    return sendJson(res, { error: 'not found' }, 404);
+  }
+
+  return handleApiMemory;
+}
+
+// Re-exported so the search filter stays single-sourced.
+export { buildMemoryFilter };

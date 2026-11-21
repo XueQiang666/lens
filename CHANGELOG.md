@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.63 — 2026-11-22
+
+M33 记忆中心页面（docs/07 记忆中心卡第四批）：`/api/memory/*` 只读为主的路由 + 五视图独立域页面 + 域切换 + 设置持久化 + 备份导出导入；渲染端保持零直连。
+
+- **API 路由**（`src/memory/api.mjs`，serve 挂 `/api/memory/`，先于用量 `/api/` 分支）：GET `search/list/item/:id/overview/maintenance/calls/settings`；POST `item/:id/update|archive|restore|delete`（update 命中注入扫描返 422 blocked）、`conflict/resolve`（keep 双清标记、supersede 归档其余并写 `superseded_by`）、`settings`（embedding provider/model/维度/contextBudget，原子并入 lens.config.json）、`embedding-check`、`export/import`（导入受扫）、`backup`（自有 `VACUUM INTO` + integrity 校验，不混用量库备份）。所有响应 `trimRow` 剥 embedding BLOB，正文与检索词不出库（沿用 M30/M32 边界）。
+- **五视图页面**（`desktop/renderer/memory.html|css|js`）：检索首页（hero 输入 + scope/status/kind/trust 过滤，左列结果卡带 score-pill，右列详情含分数分解与审计轨迹）、总览（4 状态卡 + 温度分布条 hot≤7d/warm≤30d/cold + 最近写入）、维护（冲突卡双向展示 + keep/supersede 处置、归档恢复、审计与拒绝记录）、调用分析（M34 补全统计）、设置（embedding 表单 + 备份/导出/导入）。确认弹窗守删除/导入/冲突处置等破坏性操作。
+- **域切换**：dashboard 与 memory 页头部互链（用量分析 ⇄ 记忆中心），用量域侧栏保持恰 8 项不回退；memory.css 自持变量、零 @import、零图表依赖。
+- **IPC 桥零直连**：`/api/` 前缀规则天然覆盖 `/api/memory/*`，ipc-bridge.mjs 零改动；渲染端只用 `window.lens.api` + `onServerFrame`，无 fetch、无硬编码端点。页面编辑等写操作经 `memory-changed` SSE 帧广播刷新。
+- **设置读取口径**：GET settings 读磁盘合并后的配置（`memoryConfig({dataDir:'.', memory: savedBlock})`），保存后重开页面所见即所存。
+- **验收**：npm test 387 项全绿（新增 test/memory-api.test.mjs 9 项：路由面、blocked 422、冲突处置双向、settings 落盘回读、备份完整性；test/memory-page.test.mjs 4 项：五视图 + 恰 5 导航项 + CSP、bridge-only + confirm 守卫、css 独立、dashboard 8 项不回退）；`verify:m33` 15/15 三连跑全绿（A 真路由器七端点、B MCP 写入→页面 API→store 三方对账、C 页面编辑触发 SSE、D 渲染端守卫、E 用量域 8 视图回归 + 守护套件、F 真 serve 启动 + SIGTERM 干净退出）。
+
 ## 0.1.62 — 2026-11-22
 
 M32 MCP over HTTP 服务（docs/07 记忆中心卡第三批）：官方 SDK Streamable HTTP 挂 `/mcp`、首版七工具、调用审计、Origin/Host 校验、三件套之二三与 README 注册片段。

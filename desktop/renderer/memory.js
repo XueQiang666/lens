@@ -1,0 +1,395 @@
+// 记忆中心页：索引卡与藏书目录。数据一律走 window.lens.api（IPC 桥，
+// 渲染端零直连）；SSE 用主进程扇出的 server-frame（event: memory-changed）。
+// 破坏性操作（删除/导入/归档）一律 confirm() 二次确认。
+const $ = (id) => document.getElementById(id);
+const api = window.lens?.api;
+const onServerFrame = window.lens?.onServerFrame;
+
+const state = {
+  view: 'search',
+  lastSearch: [],
+  selectedId: null,
+};
+
+function conn(on, text) {
+  $('mem-conn').classList.toggle('on', on);
+  $('mem-conn-text').textContent = text;
+}
+
+async function call(path, options = {}) {
+  try {
+    const result = await api(path, options);
+    conn(result.ok, result.ok ? 'serve 已连接' : 'serve 异常');
+    return result;
+  } catch (error) {
+    conn(false, '桥不可用');
+    return { ok: false, status: 0, json: null, error: String(error) };
+  }
+}
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+function fmtTime(ts) {
+  if (!ts) return '—';
+  return String(ts).replace('T', ' ').slice(0, 19);
+}
+
+function scoreText(row) {
+  if (!row.score) return '';
+  return `总分 ${row.score.total?.toFixed?.(4) ?? row.score.total}（向量 ${row.score.vector ?? '—'} · 关键词 ${row.score.fts ?? '—'}）`;
+}
+
+// ---------- 检索 ----------
+
+async function runSearch() {
+  const q = $('search-input').value.trim();
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  if ($('f-kind').value) params.set('kind', $('f-kind').value);
+  if ($('f-scope').value) params.set('scope', $('f-scope').value);
+  if ($('f-project').value.trim()) params.set('project', $('f-project').value.trim());
+  if ($('f-trust').value) params.set('trust', $('f-trust').value);
+  if ($('f-status').value === '1') params.set('include_archived', '1');
+  const list = $('search-list');
+  list.innerHTML = '<div class="empty-hint">检索中…</div>';
+  const result = await call(`/api/memory/search?${params}`);
+  const rows = result.json?.rows ?? [];
+  state.lastSearch = rows;
+  state.selectedId = null;
+  if (rows.length === 0) {
+    list.innerHTML = '<div class="empty-hint">没有命中的记忆。试试更短的查询，或放宽过滤。</div>';
+    $('search-detail').innerHTML = '<div class="empty-hint">左侧选中条目后，这里展开正文、来源、分数与操作。</div>';
+    return;
+  }
+  list.innerHTML = rows.map((row) => `
+    <div class="result-card" data-id="${row.id}">
+      <div class="r-title">${esc(row.title || '(无标题)')}</div>
+      <div class="r-meta">
+        <span class="score-pill">${esc(scoreText(row))}</span>
+        <span>${esc(row.via === 'like' ? '关键词' : row.via === 'fts' ? '关键词' : '混合')}</span>
+        <span>${esc(row.scope)}${row.project_key ? ` · ${esc(row.project_key)}` : ''}</span>
+        <span>${esc(fmtTime(row.updated_at))}</span>
+        ${row.pinned ? '<span>置顶</span>' : ''}
+        ${Number(row.conflicted_with ?? 0) || row.conflicted_with?.length ? '<span style="color:var(--accent)">冲突</span>' : ''}
+      </div>
+    </div>`).join('');
+  list.querySelectorAll('.result-card').forEach((card) => {
+    card.addEventListener('click', () => showDetail(Number(card.dataset.id)));
+  });
+}
+
+async function showDetail(id) {
+  const result = await call(`/api/memory/item/${id}`);
+  const row = result.json;
+  if (!row || row.ok === false) return;
+  state.selectedId = id;
+  document.querySelectorAll('.result-card').forEach((card) => card.classList.toggle('selected', Number(card.dataset.id) === id));
+  const s = row.score ?? {};
+  const detail = $('search-detail');
+  detail.innerHTML = `
+    <div class="detail-head">
+      <span class="detail-title">${esc(row.title || '(无标题)')}</span>
+      <span class="score-pill">#${row.id}</span>
+    </div>
+    <div class="detail-meta">
+      <span>${esc(row.kind)}</span><span>${esc(row.scope)}${row.project_key ? ` · ${esc(row.project_key)}` : ''}</span>
+      <span>来源 ${esc(row.source)}</span><span>信任 ${esc(row.trust)}</span>
+      <span>访问 ${row.access_count ?? 0} 次</span><span>写入 ${esc(fmtTime(row.updated_at))}</span>
+      ${row.conflictDetails?.length ? `<span style="color:var(--accent)">与 ${esc(row.conflictDetails.map((c) => `#${c.id} ${c.title}`).join('、'))} 冲突</span>` : ''}
+      ${row.superseded_by ? `<span style="color:var(--muted)">已被 #${row.superseded_by} 取代</span>` : ''}
+    </div>
+    <div class="detail-body">${esc(row.body)}</div>
+    ${row.tags?.length ? `<div class="detail-meta">${row.tags.map((tag) => `<span>#${esc(tag)}</span>`).join('')}</div>` : ''}
+    ${s.total !== undefined ? `<div class="score-breakdown">
+      <span>总分 <b>${esc(String(s.total?.toFixed?.(4) ?? s.total))}</b></span>
+      <span>向量 <b>${esc(String(s.vector ?? '—'))}</b></span>
+      <span>关键词 <b>${esc(String(s.fts ?? '—'))}</b></span>
+      <span>RRF <b>${esc(String(s.rrf?.toFixed?.(4) ?? '—'))}</b></span>
+      <span>项目 <b>×${esc(String(s.project))}</b></span>
+      <span>衰减 <b>×${esc(String(s.decay?.toFixed?.(3)))}</b></span>
+      <span>热度 <b>×${esc(String(s.access?.toFixed?.(3)))}</b></span>
+    </div>` : ''}
+    ${row.audit?.length ? `<div class="score-breakdown">动作留痕：${row.audit.slice(0, 6).map((entry) => `<span>${esc(entry.action)} <b>${esc(fmtTime(entry.created_at))}</b></span>`).join('')}</div>` : ''}
+    <div class="btn-row">
+      <button class="btn" data-act="pin">${row.pinned ? '取消置顶' : '置顶'}</button>
+      <button class="btn" data-act="archive">归档</button>
+      <button class="btn" data-act="edit">编辑</button>
+      <button class="btn danger" data-act="delete">删除</button>
+    </div>
+    <div id="edit-area"></div>`;
+  detail.querySelectorAll('[data-act]').forEach((btn) => btn.addEventListener('click', () => itemAction(id, btn.dataset.act)));
+}
+
+async function itemAction(id, action) {
+  if (action === 'delete') {
+    if (!confirm(`删除记忆 #${id}？（软删，可在维护页恢复）`)) return;
+    const result = await call(`/api/memory/item/${id}/delete`, { method: 'POST', body: {} });
+    if (result.json?.ok) { runSearch(); $('search-detail').innerHTML = '<div class="empty-hint">已删除。</div>'; }
+    return;
+  }
+  if (action === 'archive') {
+    if (!confirm(`归档记忆 #${id}？（默认检索不再返回）`)) return;
+    const result = await call(`/api/memory/item/${id}/archive`, { method: 'POST', body: {} });
+    if (result.json?.ok) runSearch();
+    return;
+  }
+  if (action === 'pin') {
+    const row = state.lastSearch.find((entry) => entry.id === id);
+    const pinned = Boolean(row?.pinned);
+    await call(`/api/memory/item/${id}/update`, { method: 'POST', body: pinned ? { unpin: true } : { pin: true } });
+    runSearch();
+    return;
+  }
+  if (action === 'edit') {
+    const row = state.lastSearch.find((entry) => entry.id === id);
+    const area = $('edit-area');
+    area.innerHTML = `
+      <div class="form-row"><label>标题 <input id="edit-title" type="text" value="${esc(row?.title ?? '')}"></label></div>
+      <div class="form-row"><textarea id="edit-body" rows="4" style="flex:1;background:var(--panel-2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit">${esc(row?.body ?? '')}</textarea></div>
+      <div class="btn-row">
+        <button class="btn primary" id="edit-save">保存修改</button>
+        <button class="btn" id="edit-cancel">取消</button>
+      </div>`;
+    $('edit-save').addEventListener('click', async () => {
+      const result = await call(`/api/memory/item/${id}/update`, {
+        method: 'POST',
+        body: { title: $('edit-title').value, body: $('edit-body').value },
+      });
+      const verdict = $('edit-area');
+      if (result.json?.ok) { verdict.innerHTML = '<span class="check-result ok">已保存。</span>'; showDetail(id); }
+      else if (result.json?.blocked) verdict.innerHTML = `<span class="check-result bad">注入扫描拒绝：${esc(result.json.threats?.map((t) => t.type).join('、'))}</span>`;
+      else verdict.innerHTML = `<span class="check-result bad">保存失败：${esc(result.json?.error ?? result.error ?? '')}</span>`;
+    });
+    $('edit-cancel').addEventListener('click', () => { area.innerHTML = ''; });
+  }
+}
+
+// ---------- 总览 ----------
+
+async function loadOverview() {
+  const result = await call('/api/memory/overview');
+  const data = result.json;
+  if (!data) return;
+  const conflictCount = data.conflicts ?? 0;
+  const failed = data.embedding?.failed ?? 0;
+  $('overview-cards').innerHTML = `
+    <div class="stat-card"><div class="s-value">${data.items.total}</div><div class="s-label">条目总数</div></div>
+    <div class="stat-card"><div class="s-value">${data.items.weeklyNew}</div><div class="s-label">本周新增</div></div>
+    <div class="stat-card ${conflictCount ? 'warn' : ''}"><div class="s-value">${conflictCount}</div><div class="s-label">待处理冲突</div></div>
+    <div class="stat-card ${failed ? 'bad' : ''}"><div class="s-value">${failed}</div><div class="s-label">嵌入失败</div></div>`;
+  const temp = data.temperature ?? {};
+  const total = Math.max(1, temp.hot + temp.warm + temp.cold + temp.archived);
+  const colors = { hot: '#f2b558', warm: '#6fd6ff', cold: '#8b93a7', archived: '#4a5170' };
+  $('temp-bar').innerHTML = ['hot', 'warm', 'cold', 'archived']
+    .map((key) => `<span style="width:${((temp[key] ?? 0) / total) * 100}%;background:${colors[key]}"></span>`).join('');
+  $('temp-legend').innerHTML = ['hot', 'warm', 'cold', 'archived']
+    .map((key) => `<span><i style="background:${colors[key]}"></i>${{ hot: '热 ≤7天', warm: '温 ≤30天', cold: '冷 >30天', archived: '归档' }[key]} ${temp[key] ?? 0}</span>`).join('');
+  const scopeProject = Object.entries(data.byScope ?? {});
+  $('scope-project-dist').innerHTML = scopeProject.length
+    ? `<table class="dist-table">${scopeProject.map(([scope, count]) => `<tr><td>${esc(scope)}</td><td>${count}</td></tr>`).join('')}</table>`
+    : '<div class="empty-hint">暂无数据</div>';
+  $('trust-dist').innerHTML = Object.entries(data.byTrust ?? {}).length
+    ? `<table class="dist-table">${Object.entries(data.byTrust).map(([trust, count]) => `<tr><td>${esc(trust)}</td><td>${count}</td></tr>`).join('')}</table>`
+    : '<div class="empty-hint">暂无数据</div>';
+  const meta = data.embeddingMeta ?? {};
+  $('embed-health').innerHTML = `
+    <table class="dist-table">
+      <tr><td>模型</td><td>${esc(meta.model ?? '未运行 worker')}</td></tr>
+      <tr><td>维度</td><td>${meta.dim ?? '—'}</td></tr>
+      <tr><td>待补向量</td><td>${data.embedding?.pending ?? 0}</td></tr>
+      <tr><td>失败</td><td>${data.embedding?.failed ?? 0}</td></tr>
+    </table>`;
+  $('recent-writes').innerHTML = (data.recent ?? []).length
+    ? data.recent.map((row) => `<div class="recent-row"><span>${esc(row.title || '(无标题)')}</span><span class="t">${esc(fmtTime(row.updated_at))}</span></div>`).join('')
+    : '<div class="empty-hint">还没有写入。</div>';
+}
+
+// ---------- 维护 ----------
+
+async function loadMaintenance() {
+  const result = await call('/api/memory/maintenance');
+  const data = result.json;
+  if (!data) return;
+  $('conflict-list').innerHTML = (data.conflicts ?? []).length
+    ? data.conflicts.map((conflict) => `
+      <div class="conflict-card">
+        <div class="c-title">#${conflict.id} ${esc(conflict.title)}</div>
+        <div class="c-with">与 ${esc(conflict.conflictedTitles.join('、'))} 冲突</div>
+        <div class="btn-row">
+          <button class="btn primary" data-cid="${conflict.id}" data-cact="keep">保留本条（清标记）</button>
+          <button class="btn" data-cid="${conflict.id}" data-cact="supersede">本条取代对方（归档对方）</button>
+        </div>
+      </div>`).join('')
+    : '<div class="empty-hint">没有待处置冲突。</div>';
+  $('conflict-list').querySelectorAll('[data-cact]').forEach((btn) => btn.addEventListener('click', async () => {
+    const id = Number(btn.dataset.cid);
+    if (!confirm(`对记忆 #${id} 执行「${btn.dataset.cact === 'keep' ? '保留（清冲突标记）' : '取代（对方归档）'}」？`)) return;
+    await call('/api/memory/conflict/resolve', { method: 'POST', body: { id, action: btn.dataset.cact } });
+    loadMaintenance();
+  }));
+  $('archived-list').innerHTML = (data.archived ?? []).length
+    ? data.archived.map((row) => `
+      <div class="arch-row">
+        <span>#${row.id} ${esc(row.title || '(无标题)')} <span class="t">${esc(fmtTime(row.updated_at))}</span></span>
+        <span class="btn-row">
+          <button class="btn" data-rid="${row.id}">恢复</button>
+          <button class="btn danger" data-did="${row.id}">彻底删除</button>
+        </span>
+      </div>`).join('')
+    : '<div class="empty-hint">归档区为空。</div>';
+  $('archived-list').querySelectorAll('[data-rid]').forEach((btn) => btn.addEventListener('click', async () => {
+    await call(`/api/memory/item/${btn.dataset.rid}/restore`, { method: 'POST', body: {} });
+    loadMaintenance();
+  }));
+  $('archived-list').querySelectorAll('[data-did]').forEach((btn) => btn.addEventListener('click', async () => {
+    if (!confirm(`彻底删除 #${btn.dataset.did}？（软删，数据保留在库中）`)) return;
+    await call(`/api/memory/item/${btn.dataset.did}/delete`, { method: 'POST', body: {} });
+    loadMaintenance();
+  }));
+  const logRows = (data.audit ?? []).map((entry) => `<div class="log-row"><span class="act">${esc(entry.action)}</span> #${entry.item_id ?? '—'} ${esc(entry.source ?? '')} ${esc(fmtTime(entry.created_at))} ${entry.threat_type ? `<span class="reject">${esc(entry.threat_type)}</span>` : ''}</div>`).join('');
+  $('audit-log').innerHTML = logRows || '<div class="empty-hint">暂无审计记录。</div>';
+  $('reject-log').innerHTML = (data.rejected ?? []).length
+    ? data.rejected.map((entry) => `<div class="log-row"><span class="reject">${esc(entry.threat_type ?? 'reject')}</span> ${esc(entry.source ?? '')} ${esc(fmtTime(entry.created_at))}</div>`).join('')
+    : '<div class="empty-hint">没有拦截记录。</div>';
+}
+
+// ---------- 调用分析（骨架） ----------
+
+async function loadCalls() {
+  const result = await call('/api/memory/calls');
+  const data = result.json;
+  if (!data) return;
+  $('calls-table').innerHTML = (data.byClientTool ?? []).length
+    ? `<table class="dist-table"><tr><td><b>客户端</b></td><td><b>工具</b></td><td><b>次数</b></td><td><b>空结果</b></td><td><b>平均延迟</b></td></tr>${data.byClientTool.map((row) => `<tr><td>${esc(row.client)}</td><td>${esc(row.tool)}</td><td>${row.calls}</td><td>${row.empty}</td><td>${Number(row.avg_latency).toFixed(1)}ms</td></tr>`).join('')}</table>`
+    : '<div class="empty-hint">还没有 MCP 调用。在各编辑器接入 lens-memory 后这里会出现数据。</div>';
+  $('calls-recent').innerHTML = (data.recent ?? []).length
+    ? data.recent.map((row) => `<div class="recent-row"><span>${esc(row.client)} · ${esc(row.tool)}${row.ok ? '' : ' <span style="color:var(--coral)">失败</span>'}</span><span class="t">${row.result_count ?? '—'} 条 · ${row.latency_ms ?? '—'}ms</span></div>`).join('')
+    : '<div class="empty-hint">暂无调用。</div>';
+}
+
+// ---------- 设置 ----------
+
+async function loadSettings() {
+  const result = await call('/api/memory/settings');
+  const data = result.json;
+  if (!data) return;
+  const embedding = data.embedding ?? {};
+  $('set-provider').value = embedding.provider ?? 'local';
+  $('set-model').value = embedding.localModel ?? '';
+  $('set-local-url').value = embedding.localBaseUrl ?? '';
+  $('set-remote-url').value = embedding.remoteBaseUrl ?? '';
+  $('set-remote-key-env').value = embedding.remoteKeyEnv ?? '';
+  $('set-dim').value = embedding.localDim ?? '';
+  toggleProviderFields();
+  $('retrieval-params').textContent = JSON.stringify(data.retrieval ?? {}, null, 2);
+  const runtime = data.runtime ?? {};
+  $('retrieval-params').textContent += `\n运行时模型：${runtime.model ?? '—'}（维度 ${runtime.dim ?? '—'}）`;
+}
+
+function toggleProviderFields() {
+  const remote = $('set-provider').value === 'remote';
+  $('remote-fields').style.display = remote ? 'flex' : 'none';
+  $('remote-warn').style.display = remote ? 'block' : 'none';
+  $('local-fields').style.display = remote ? 'none' : 'flex';
+}
+
+async function saveSettings() {
+  const provider = $('set-provider').value;
+  const patch = {
+    embedding: {
+      provider,
+      localModel: $('set-model').value.trim() || undefined,
+      localBaseUrl: $('set-local-url').value.trim() || undefined,
+      localDim: $('set-dim').value ? Number($('set-dim').value) : undefined,
+      remoteBaseUrl: $('set-remote-url').value.trim() || undefined,
+      remoteKeyEnv: $('set-remote-key-env').value.trim() || undefined,
+    },
+  };
+  const result = await call('/api/memory/settings', { method: 'POST', body: patch });
+  const verdict = $('embed-check-result');
+  verdict.className = 'check-result';
+  verdict.textContent = result.json?.ok ? `已写入 ${result.json.path}。${result.json.note ?? ''}` : `保存失败：${result.json?.error ?? result.error ?? ''}`;
+  loadSettings();
+}
+
+async function checkEmbedding() {
+  const verdict = $('embed-check-result');
+  verdict.className = 'check-result';
+  verdict.textContent = '测试中…';
+  const result = await call('/api/memory/embedding-check', { method: 'POST', body: {} });
+  if (result.json?.ok) {
+    verdict.className = 'check-result ok';
+    verdict.textContent = `连通：模型 ${result.json.model}，维度 ${result.json.dim}，延迟 ${result.json.latencyMs}ms`;
+  } else {
+    verdict.className = 'check-result bad';
+    verdict.textContent = `失败：${result.json?.error ?? result.error ?? ''}`;
+  }
+}
+
+async function doBackup() {
+  const verdict = $('data-result');
+  verdict.className = 'check-result';
+  verdict.textContent = '备份中…';
+  const result = await call('/api/memory/backup', { method: 'POST', body: {} });
+  verdict.className = result.json?.ok ? 'check-result ok' : 'check-result bad';
+  verdict.textContent = result.json?.ok ? `已备份到 ${result.json.path}（${result.json.bytes} 字节，integrity ${result.json.integrity}）` : `失败：${result.json?.error ?? result.error}`;
+}
+
+async function doExport() {
+  const verdict = $('data-result');
+  const result = await call('/api/memory/export', { method: 'POST', body: {} });
+  verdict.className = result.json?.ok ? 'check-result ok' : 'check-result bad';
+  verdict.textContent = result.json?.ok ? `已导出 ${result.json.items} 条到 ${result.json.out}` : `失败：${result.json?.error ?? result.error}`;
+}
+
+async function doImport(file) {
+  if (!confirm(`确认导入 ${file.name}？（按内容哈希去重，重复条目会跳过）`)) return;
+  const verdict = $('data-result');
+  const result = await call('/api/memory/import', { method: 'POST', body: { file: file.name } });
+  verdict.className = 'check-result';
+  verdict.textContent = result.json?.ok
+    ? `导入完成：新建 ${result.json.created}，去重 ${result.json.deduped}，拦截 ${result.json.blocked}，失败 ${result.json.failed}`
+    : `失败：${result.json?.error ?? result.error}`;
+  verdict.className += result.json?.ok ? ' ok' : ' bad';
+}
+
+// ---------- 视图切换与 SSE ----------
+
+function switchView(view) {
+  state.view = view;
+  document.querySelectorAll('.nav-item').forEach((item) => item.classList.toggle('active', item.dataset.view === view));
+  document.querySelectorAll('.mview').forEach((section) => section.classList.toggle('hidden', section.id !== `mview-${view}`));
+  if (view === 'overview') loadOverview();
+  if (view === 'maintenance') loadMaintenance();
+  if (view === 'calls') loadCalls();
+  if (view === 'settings') loadSettings();
+}
+
+$('search-btn').addEventListener('click', runSearch);
+$('search-input').addEventListener('keydown', (event) => { if (event.key === 'Enter') runSearch(); });
+$('set-provider').addEventListener('change', toggleProviderFields);
+$('embed-check').addEventListener('click', checkEmbedding);
+$('settings-save').addEventListener('click', saveSettings);
+$('backup-btn').addEventListener('click', doBackup);
+$('export-btn').addEventListener('click', doExport);
+$('import-file').addEventListener('change', (event) => {
+  const file = event.target.files?.[0];
+  if (file) doImport(file);
+});
+document.querySelectorAll('#memory-nav .nav-item').forEach((item) => item.addEventListener('click', () => switchView(item.dataset.view)));
+
+if (onServerFrame) {
+  onServerFrame((frame) => {
+    if (frame?.event !== 'memory-changed') return;
+    conn(true, 'serve 已连接');
+    if (state.view === 'search') runSearch();
+    else if (state.view === 'overview') loadOverview();
+    else if (state.view === 'maintenance') loadMaintenance();
+    else if (state.view === 'calls') loadCalls();
+  });
+}
+
+// 开场：检索优先（先搜后看，首屏不是九宫格）
+runSearch();

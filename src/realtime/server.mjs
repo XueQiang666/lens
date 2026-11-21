@@ -84,6 +84,8 @@ export function createRealtimeServer({
   // library and a /health summary closure; both absent → usage-only server
   memoryMcp = null,
   memoryHealth = null,
+  // M33: the /api/memory/* page router (mounted before the usage /api/ branch)
+  memoryApi = null,
 }) {
   const db = dbOverride ?? openDatabase(dbPath);
   const ownsDb = !dbOverride;
@@ -303,6 +305,7 @@ export function createRealtimeServer({
     }
     if (url.pathname === '/events') return handleEvents(req, res);
     if (url.pathname === '/mcp' && memoryMcp) return memoryMcp(req, res);
+    if (url.pathname.startsWith('/api/memory/') && memoryApi) return memoryApi(req, res, url);
     if (url.pathname === '/snapshot') {
       currentVersion();
       return sendJson(res, live.snapshot(ring));

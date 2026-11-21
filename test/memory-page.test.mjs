@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+const renderer = join(import.meta.dirname, '..', 'desktop', 'renderer');
+
+test('memory page: five views, five nav items, domain switcher, no usage filter semantics', () => {
+  const html = readFileSync(join(renderer, 'memory.html'), 'utf8');
+  for (const view of ['search', 'overview', 'maintenance', 'calls', 'settings']) {
+    assert.ok(html.includes(`id="mview-${view}"`), `view ${view} present`);
+  }
+  assert.equal(html.match(/class="nav-item/g)?.length, 5, 'exactly five nav items');
+  assert.ok(html.includes('href="dashboard.html"') && html.includes('href="memory.html"'), 'domain switcher links both domains');
+  assert.ok(html.includes('http-equiv="Content-Security-Policy"'), 'CSP meta present');
+  assert.ok(!html.includes('echarts'), 'no chart vendor in the memory domain');
+  // 记忆域不出现用量过滤语义（模型/口径/自动刷新间隔）
+  assert.ok(!/id="f-model"/.test(html), 'no model filter');
+  assert.ok(!/自动刷新/.test(html), 'no auto-refresh interval control');
+});
+
+test('memory page: js is bridge-only (zero direct connections) with confirm guards', () => {
+  const js = readFileSync(join(renderer, 'memory.js'), 'utf8');
+  assert.ok(js.includes('window.lens?.api'), 'uses the IPC bridge api');
+  assert.ok(!/fetch\(/.test(js), 'no direct fetch in the renderer');
+  assert.ok(!/http:\/\//.test(js), 'no hardcoded http endpoints in the renderer');
+  assert.ok(!/echarts/.test(js), 'no chart dependency');
+  // 破坏性操作二次确认
+  const deleteGuard = js.match(/async function itemAction[\s\S]*?confirm\(`删除记忆/);
+  assert.ok(deleteGuard, 'delete asks for confirmation');
+  assert.ok(js.includes('confirm(`确认导入'), 'import asks for confirmation');
+  assert.ok(js.includes('runSearch();'), 'search-first: the page opens on the search view');
+});
+
+test('memory page: css is self-contained with its own design variables', () => {
+  const css = readFileSync(join(renderer, 'memory.css'), 'utf8');
+  assert.ok(css.includes(':root'), 'defines its own variables');
+  assert.ok(!/@import/.test(css), 'no cross-file imports (independent css)');
+  assert.ok(css.includes('--spectrum'), 'shares the design system palette');
+});
+
+test('dashboard: domain switcher added, eight usage views untouched', () => {
+  const html = readFileSync(join(renderer, 'dashboard.html'), 'utf8');
+  assert.ok(html.includes('href="memory.html"'), 'dashboard links to the memory domain');
+  assert.ok(html.includes('href="dashboard.html"'), 'dashboard self-link present');
+  const navItems = html.match(/class="nav-item[" ]/g)?.length ?? 0;
+  assert.equal(navItems, 8, 'usage sidebar still has exactly eight views (0.1.59 contract)');
+});
