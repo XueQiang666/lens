@@ -127,6 +127,18 @@ body::after {
 .brand-sub { display: block; font-size: 10px; font-weight: 400; color: var(--muted); letter-spacing: 0.22em; margin-top: 4px; }
 
 nav { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; }
+/* 域切换（M33）：id 选择器压过上面的裸 nav 规则——否则 column + flex:1 会把
+   两个链接竖着拉开占满侧栏剩余高度（0.1.64 现场修的布局 bug）。 */
+#domain-switch {
+  display: flex; flex-direction: row; flex: none; overflow: visible;
+  gap: 6px; padding: 6px; margin-bottom: 12px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2);
+}
+.domain-link {
+  flex: 1; text-align: center; padding: 4px 0; border-radius: 6px;
+  color: var(--muted); text-decoration: none; font-size: 12px;
+}
+.domain-link.active { background: var(--cyan-dim); color: var(--cyan); }
 .nav-group { display: flex; flex-direction: column; gap: 2px; }
 .nav-group + .nav-group { margin-top: 10px; }
 .nav-group-title {

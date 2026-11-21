@@ -48,4 +48,9 @@ test('dashboard: domain switcher added, eight usage views untouched', () => {
   assert.ok(html.includes('href="dashboard.html"'), 'dashboard self-link present');
   const navItems = html.match(/class="nav-item[" ]/g)?.length ?? 0;
   assert.equal(navItems, 8, 'usage sidebar still has exactly eight views (0.1.59 contract)');
+  // 0.1.64 修复：裸 nav 规则是 column + flex:1，内联样式压不过它会把切换器
+  // 拉满侧栏高度——样式必须落在 #domain-switch 规则里，行内样式禁用
+  const css = readFileSync(join(renderer, 'dashboard.css'), 'utf8');
+  assert.ok(/#domain-switch\s*\{[^}]*flex-direction:\s*row/.test(css), 'dashboard.css pins the switcher to a row');
+  assert.ok(!html.includes('id="domain-switch" style='), 'switcher carries no inline styles');
 });
