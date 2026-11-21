@@ -2,6 +2,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
+const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
 import { databasePath, ensureDatabaseFile, loadConfig, saveAlertsConfig } from './config.mjs';
 import {
   CURRENT_SCHEMA_VERSION,
@@ -728,6 +730,19 @@ async function commandServe(flags) {
   mkdirSync(dirname(memoryDbPath), { recursive: true });
   const memoryDb = openMemoryDatabase(memoryDbPath);
   const memoryWorker = createEmbeddingWorker(memoryDb, memory.embedding, { intervalMs: 5000 });
+  // 服务状态视图：进程块 + 活跃 MCP 会话数（best-effort，transports 关闭自清）
+  const memoryMcpHandler = createMemoryMcpHandler({
+    db: memoryDb,
+    config: memory,
+    onWrite: (payload) => server.broadcastMemory(payload),
+  });
+  const bootStartedAtMs = Date.now();
+  const serviceInfo = () => ({
+    pid: process.pid,
+    startedAt: new Date(bootStartedAtMs).toISOString(),
+    uptimeSeconds: Math.round((Date.now() - bootStartedAtMs) / 1000),
+    version: PACKAGE_VERSION,
+  });
   const snapshotState = createSnapshotState({ db, timezone: config.timezone });
   const dataVersion = createDataVersion({ db });
   const cache = createResultCache();
@@ -761,12 +776,9 @@ async function commandServe(flags) {
     snapshotState,
     dataVersion,
     cache,
-    memoryMcp: createMemoryMcpHandler({
-      db: memoryDb,
-      config: memory,
-      onWrite: (payload) => server.broadcastMemory(payload),
-    }),
-    memoryHealth: () => memoryHealthSummary(memoryDb),
+    memoryMcp: memoryMcpHandler,
+    memoryHealth: () => ({ ...memoryHealthSummary(memoryDb), mcpSessions: memoryMcpHandler.sessionCount?.() ?? null }),
+    serviceInfo,
     memoryApi: createMemoryApiHandler({
       db: memoryDb,
       config: memory,

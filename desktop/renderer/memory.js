@@ -377,6 +377,56 @@ async function doImport(file) {
   verdict.className += result.json?.ok ? ' ok' : ' bad';
 }
 
+// ---------- 服务状态（记忆插件服务 = lens serve + /mcp） ----------
+
+function fmtDuration(seconds) {
+  const total = Math.max(0, Math.floor(seconds ?? 0));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (days > 0) return `${days}天 ${hours}小时`;
+  if (hours > 0) return `${hours}小时 ${minutes}分`;
+  if (minutes > 0) return `${minutes}分 ${total % 60}秒`;
+  return `${total}秒`;
+}
+
+async function loadService() {
+  const result = await call('/health');
+  const data = result.json;
+  const service = data?.service ?? null;
+  const memory = data?.memory ?? null;
+  const online = Boolean(data?.ok);
+  const stateCard = $('svc-state');
+  stateCard.textContent = online ? '运行中' : '未响应';
+  stateCard.parentElement.classList.toggle('warn', !online);
+  $('svc-state-label').textContent = online ? `插件服务（lens serve）· boot ${data.bootId ?? '—'}` : '插件服务（lens serve）· 无响应';
+  $('svc-uptime').textContent = online && service ? fmtDuration(service.uptimeSeconds) : '—';
+  $('svc-uptime-label').textContent = online && service ? `已运行 · PID ${service.pid ?? '—'} · v${service.version ?? '—'}` : '已运行 · PID / 版本';
+  $('svc-conn').textContent = online ? `${data.clients ?? 0} / ${memory?.mcpSessions ?? 0}` : '—';
+  $('svc-embed').textContent = online ? `${memory?.pendingEmbeddings ?? 0} / ${memory?.failedEmbeddings ?? 0}` : '—';
+  $('svc-library').textContent = online && memory
+    ? `条目 ${memory.items ?? 0} · 待嵌入 ${memory.pendingEmbeddings ?? 0} · 失败 ${memory.failedEmbeddings ?? 0} · 最近写入 ${memory.lastWrite ? fmtTime(memory.lastWrite) : '—'} · 数据版本 ${data.dataVersion ?? '—'} · 事件序列 ${data.lastSeq ?? '—'}`
+    : '服务无响应：以下状态不可用；可用下方按钮拉起新进程。';
+}
+
+async function restartService() {
+  const note = $('svc-restart-note');
+  if (!window.lens?.restartServe) {
+    note.className = 'check-result';
+    note.textContent = '仅桌面端支持一键重启（需要主进程 serve-control）。';
+    return;
+  }
+  if (!confirm(`确认重启记忆插件服务（lens serve）？重启期间各编辑器的 /mcp 连接会短暂中断。`)) return;
+  note.className = 'check-result';
+  note.textContent = '重启中…（停止旧进程 → 重建 → 等待健康检查）';
+  const result = await window.lens.restartServe();
+  note.className = `check-result ${result?.ok ? 'ok' : 'bad'}`;
+  note.textContent = result?.ok
+    ? `重启完成：新 PID ${result.pid ?? '—'}（${result.elapsedMs ?? '—'}ms，端口 ${result.port ?? '—'}）`
+    : `重启失败：${result?.error ?? '未知错误'}`;
+  await loadService();
+}
+
 // ---------- 视图切换与 SSE ----------
 
 function switchView(view) {
@@ -387,6 +437,7 @@ function switchView(view) {
   if (view === 'maintenance') loadMaintenance();
   if (view === 'calls') loadCalls();
   if (view === 'settings') loadSettings();
+  if (view === 'service') loadService();
 }
 
 $('search-btn').addEventListener('click', runSearch);
@@ -396,6 +447,8 @@ $('embed-check').addEventListener('click', checkEmbedding);
 $('settings-save').addEventListener('click', saveSettings);
 $('backup-btn').addEventListener('click', doBackup);
 $('export-btn').addEventListener('click', doExport);
+$('svc-restart').addEventListener('click', restartService);
+$('svc-refresh').addEventListener('click', loadService);
 $('import-file').addEventListener('change', (event) => {
   const file = event.target.files?.[0];
   if (file) doImport(file);
@@ -410,6 +463,7 @@ if (onServerFrame) {
     else if (state.view === 'overview') loadOverview();
     else if (state.view === 'maintenance') loadMaintenance();
     else if (state.view === 'calls') loadCalls();
+    else if (state.view === 'service') loadService();
   });
 }
 

@@ -80,3 +80,30 @@ test('D17-5 a malformed JSON body is a 500, not a crash', async () => {
     assert.equal(health.ok, true);
   });
 });
+test('M34.5 /health exposes the service block for the memory status view', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  const server = createRealtimeServer({
+    dbPath,
+    db,
+    config: { timezone: 'Asia/Shanghai', sources: {}, alerts: {} },
+    ring: new RingBuffer(10),
+    port: 0,
+    serviceInfo: () => ({ pid: 4242, startedAt: '2026-11-22T00:00:00.000Z', uptimeSeconds: 42, version: '0.1.65' }),
+    memoryHealth: () => ({ items: 3, pendingEmbeddings: 1, failedEmbeddings: 0, lastWrite: null, mcpSessions: 2 }),
+  });
+  const port = await server.listen();
+  try {
+    const health = JSON.parse((await get(port, '/health')).body);
+    assert.equal(health.service.pid, 4242);
+    assert.equal(health.service.startedAt, '2026-11-22T00:00:00.000Z');
+    assert.equal(health.service.uptimeSeconds, 42);
+    assert.equal(health.service.version, '0.1.65');
+    assert.equal(health.memory.items, 3);
+    assert.equal(health.memory.mcpSessions, 2, 'mcp session count rides the memory health block');
+  } finally {
+    await server.close();
+    closeDatabase(db);
+    cleanup();
+  }
+});

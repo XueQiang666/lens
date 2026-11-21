@@ -26,7 +26,7 @@ async function startMcpServer({ onWrite = null } = {}) {
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${httpServer.address().port}/mcp`;
   return {
-    home, db, httpServer, url,
+    home, db, httpServer, url, handler,
     close: async () => {
       httpServer.closeAllConnections?.();
       await new Promise((resolve) => httpServer.close(resolve));
@@ -307,6 +307,25 @@ test('mcp: session delete terminates the session; onWrite fires for maintenance 
       req.end(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' }));
     });
     assert.equal(deadSessionResponse.status, 404);
+  } finally {
+    await server.close();
+  }
+});
+
+test('mcp: sessionCount tracks live sessions for the service status view', async () => {
+  const server = await startMcpServer();
+  try {
+    assert.equal(server.handler.sessionCount(), 0, 'no sessions before any client connects');
+    const a = await connectClient(server.url, 'session-probe-a');
+    assert.ok(server.handler.sessionCount() >= 1, 'connected session is counted');
+    // JSON response mode has no persistent stream: client.close() does not
+    // notify the server, only the spec DELETE (terminateSession) reaps —
+    // vanished clients age out via the idle prune instead (best-effort).
+    await a.transport.terminateSession();
+    for (let i = 0; i < 20 && server.handler.sessionCount() > 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(server.handler.sessionCount(), 0, 'explicitly terminated sessions are reaped');
   } finally {
     await server.close();
   }

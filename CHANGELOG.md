@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.65 — 2026-11-22
+
+现场修复 + 记忆中心"服务状态"菜单：域切换布局修复、记忆页 serve 异常根因排除（旧进程重启）、插件服务状态监控与一键重启。
+
+- **域切换布局修复**（aacc5cf）：dashboard.css 裸 `nav { flex-direction: column; flex: 1 }` 规则压过 M33 的行内样式，把"用量分析"锚点拉成占满侧栏的大块——样式移入 `#domain-switch` id 规则（row + flex:none），行内样式全部移除，页面守护断言禁止回潮。
+- **记忆页 serve 异常排除**：根因是常驻 serve 进程停在 M33 之前（无 `/api/memory/*` 路由，落用量分支回 404）；重启即愈。 `/api/memory/search` 空查询安全返回空集（`searchHybrid` 显式 short-circuit），首屏无 500 风险。
+- **服务状态视图**（记忆中心第六个导航项）：状态卡 × 4——运行状态（运行中/未响应 + bootId）、已运行时长（PID / 版本）、SSE 客户端 / MCP 会话、待嵌入 / 失败；记忆库健康面板（条目 / 嵌入积压 / 最近写入 / 数据版本 / 事件序列）。
+- **/health 扩展**：`service` 块（pid / startedAt / uptimeSeconds / version，CLI 接线注入 `serviceInfo`，server.mjs 不摸 package.json）；`memory` 块增 `mcpSessions`——MCP handler 暴露 `sessionCount()`（JSON 响应模式无持久流，客户端消失不触发 onclose，会话带 lastSeenAt，`sessionCount()` 惰性剪枝 10 分钟空闲项，best-effort 口径）。
+- **一键重启**：复用桌面主进程既有 `restart-serve` IPC（serve-control.mjs hardened 流程：端口占用者命令行必须匹配 `cli.mjs serve` 否则拒绝结束 → 停止 → detached 重建 → 健康等待，单飞防连点）；页面 `window.lens.restartServe()` + confirm 二次确认，结果显示新 PID/耗时/端口，**服务未运行时同样可拉起**（不走 HTTP 自杀式重启，零新增可变端点）。
+- **验收**：npm test 398 项全绿（新增 4：/health service 块、mcp sessionCount 连接计数与显式 DELETE 回收、页面六导航 + 服务容器与重启守卫）；真机 serve 重启后 `/health` 实测 `service.pid/version/uptime` 与 `memory.mcpSessions` 全部就位。
+
 ## 0.1.64 — 2026-11-22
 
 M34 调用分析与反馈闭环（docs/07 记忆中心卡第五批，本卡收尾）：工具面 7→9（memory_context + memory_feedback）、schema v3 调用明细列、完整调用统计、precision@k / MRR 只读评估、`lens memory stats` 与 `lens memory eval`。

@@ -86,6 +86,9 @@ export function createRealtimeServer({
   memoryHealth = null,
   // M33: the /api/memory/* page router (mounted before the usage /api/ branch)
   memoryApi = null,
+  // 服务状态视图：pid / startedAt / uptime / version，由 CLI 接线注入
+  //（server.mjs 不直接摸 package.json，测试可注入桩）
+  serviceInfo = null,
 }) {
   const db = dbOverride ?? openDatabase(dbPath);
   const ownsDb = !dbOverride;
@@ -319,6 +322,7 @@ export function createRealtimeServer({
         dataVersion: version.version,
         cache: results.stats,
         memory: memoryHealth ? memoryHealth() : null,
+        service: serviceInfo ? serviceInfo() : null,
       });
     }
     if (url.pathname.startsWith('/api/')) {

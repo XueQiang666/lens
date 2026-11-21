@@ -313,7 +313,7 @@ export function createMemoryMcpHandler({ db, config, onWrite = null } = {}) {
       onsessioninitialized: (sessionId) => sessions.set(sessionId, session),
       onsessionclosed: (sessionId) => sessions.delete(sessionId),
     });
-    const session = { server, transport, state };
+    const session = { server, transport, state, lastSeenAt: Date.now() };
     transport.onclose = () => {
       const id = transport.sessionId;
       if (id) sessions.delete(id);
@@ -323,7 +323,12 @@ export function createMemoryMcpHandler({ db, config, onWrite = null } = {}) {
     return session;
   }
 
-  return async function handleMcp(req, res) {
+  // Live session count for the service status view. JSON response mode has no
+  // persistent stream, so a client that vanishes without the spec DELETE never
+  // fires onclose — sessions carry lastSeenAt and idle entries age out here
+  // instead of inflating the number forever (best-effort by design).
+  const STALE_SESSION_MS = 10 * 60 * 1000;
+  const handler = async function handleMcp(req, res) {
     if (!validateMcpOrigin(req)) {
       res.writeHead(403, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32600, message: 'forbidden origin/host' }, id: null }));
@@ -365,6 +370,7 @@ export function createMemoryMcpHandler({ db, config, onWrite = null } = {}) {
 
       const sessionId = req.headers['mcp-session-id'];
       let session = sessionId ? sessions.get(sessionId) : null;
+      if (session) session.lastSeenAt = Date.now();
       if (!session && isInitializeRequest(body)) {
         session = buildSession();
         await session.connected;
@@ -388,6 +394,14 @@ export function createMemoryMcpHandler({ db, config, onWrite = null } = {}) {
       res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: String(error?.message ?? error) }, id: null }));
     }
   };
+  handler.sessionCount = () => {
+    const now = Date.now();
+    for (const [id, session] of sessions) {
+      if (now - (session.lastSeenAt ?? 0) > STALE_SESSION_MS) sessions.delete(id);
+    }
+    return sessions.size;
+  };
+  return handler;
 }
 
 export function closeAllMcpSessions(handler) {
