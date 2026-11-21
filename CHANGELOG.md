@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.66 — 2026-11-22
+
+服务状态页新增"已连接编辑器（MCP 会话）"清单：谁连着、何时连的、最近活动、活跃/空闲状态。
+
+- **mcp handler `sessionList()`**：按连接时间排序返回每个会话的 clientInfo 名称、connectedAt / lastSeenAt（ISO）、连接时长与空闲秒数；与 sessionCount 共用 10 分钟空闲惰性剪枝（JSON 响应模式客户端消失不触发通知，best-effort 口径）。
+- **/health 接线**：`memory.mcpClients` 随 memoryHealth 块透出（cli.mjs 注入，server.mjs 零改动）。
+- **页面**：服务状态视图新增编辑器清单表——状态"活跃"（空闲 <60s，绿色）/ "空闲 ×分"；空态提示历史接入过的编辑器看调用分析页（client × 工具历史计数本就按编辑器分组）。
+- **验收**：npm test 398 项全绿（sessionList 名单/回收断言、/health mcpClients 透传、页面容器守护）。
+
 ## 0.1.65 — 2026-11-22
 
 现场修复 + 记忆中心"服务状态"菜单：域切换布局修复、记忆页 serve 异常根因排除（旧进程重启）、插件服务状态监控与一键重启。

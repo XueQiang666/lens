@@ -313,7 +313,7 @@ export function createMemoryMcpHandler({ db, config, onWrite = null } = {}) {
       onsessioninitialized: (sessionId) => sessions.set(sessionId, session),
       onsessionclosed: (sessionId) => sessions.delete(sessionId),
     });
-    const session = { server, transport, state, lastSeenAt: Date.now() };
+    const session = { server, transport, state, connectedAt: Date.now(), lastSeenAt: Date.now() };
     transport.onclose = () => {
       const id = transport.sessionId;
       if (id) sessions.delete(id);
@@ -323,11 +323,17 @@ export function createMemoryMcpHandler({ db, config, onWrite = null } = {}) {
     return session;
   }
 
-  // Live session count for the service status view. JSON response mode has no
-  // persistent stream, so a client that vanishes without the spec DELETE never
-  // fires onclose — sessions carry lastSeenAt and idle entries age out here
-  // instead of inflating the number forever (best-effort by design).
+  // Live session bookkeeping for the service status view. JSON response mode
+  // has no persistent stream, so a client that vanishes without the spec
+  // DELETE never fires onclose — sessions carry lastSeenAt and idle entries
+  // age out here instead of inflating the numbers forever (best-effort).
   const STALE_SESSION_MS = 10 * 60 * 1000;
+  function pruneStaleSessions() {
+    const now = Date.now();
+    for (const [id, session] of sessions) {
+      if (now - (session.lastSeenAt ?? 0) > STALE_SESSION_MS) sessions.delete(id);
+    }
+  }
   const handler = async function handleMcp(req, res) {
     if (!validateMcpOrigin(req)) {
       res.writeHead(403, { 'Content-Type': 'application/json' });
@@ -395,11 +401,24 @@ export function createMemoryMcpHandler({ db, config, onWrite = null } = {}) {
     }
   };
   handler.sessionCount = () => {
-    const now = Date.now();
-    for (const [id, session] of sessions) {
-      if (now - (session.lastSeenAt ?? 0) > STALE_SESSION_MS) sessions.delete(id);
-    }
+    pruneStaleSessions();
     return sessions.size;
+  };
+  // Per-editor connection roster for the service status view: identity from
+  // initialize clientInfo, connection age and last activity. Best-effort —
+  // vanished clients age out via the same 10-minute idle prune.
+  handler.sessionList = () => {
+    pruneStaleSessions();
+    const now = Date.now();
+    return [...sessions.values()]
+      .sort((a, b) => (a.connectedAt ?? 0) - (b.connectedAt ?? 0))
+      .map((session) => ({
+        client: session.state?.client ?? 'unknown',
+        connectedAt: new Date(session.connectedAt ?? now).toISOString(),
+        lastSeenAt: new Date(session.lastSeenAt ?? now).toISOString(),
+        ageSeconds: Math.round((now - (session.connectedAt ?? now)) / 1000),
+        idleSeconds: Math.round((now - (session.lastSeenAt ?? now)) / 1000),
+      }));
   };
   return handler;
 }

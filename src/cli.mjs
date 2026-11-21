@@ -777,7 +777,11 @@ async function commandServe(flags) {
     dataVersion,
     cache,
     memoryMcp: memoryMcpHandler,
-    memoryHealth: () => ({ ...memoryHealthSummary(memoryDb), mcpSessions: memoryMcpHandler.sessionCount?.() ?? null }),
+    memoryHealth: () => ({
+      ...memoryHealthSummary(memoryDb),
+      mcpSessions: memoryMcpHandler.sessionCount?.() ?? null,
+      mcpClients: memoryMcpHandler.sessionList?.() ?? null,
+    }),
     serviceInfo,
     memoryApi: createMemoryApiHandler({
       db: memoryDb,

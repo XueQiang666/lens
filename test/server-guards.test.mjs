@@ -90,7 +90,7 @@ test('M34.5 /health exposes the service block for the memory status view', async
     ring: new RingBuffer(10),
     port: 0,
     serviceInfo: () => ({ pid: 4242, startedAt: '2026-11-22T00:00:00.000Z', uptimeSeconds: 42, version: '0.1.65' }),
-    memoryHealth: () => ({ items: 3, pendingEmbeddings: 1, failedEmbeddings: 0, lastWrite: null, mcpSessions: 2 }),
+    memoryHealth: () => ({ items: 3, pendingEmbeddings: 1, failedEmbeddings: 0, lastWrite: null, mcpSessions: 2, mcpClients: [{ client: 'qoder', connectedAt: '2026-11-22T00:00:00.000Z', lastSeenAt: '2026-11-22T00:01:00.000Z', idleSeconds: 12 }] }),
   });
   const port = await server.listen();
   try {
@@ -101,6 +101,8 @@ test('M34.5 /health exposes the service block for the memory status view', async
     assert.equal(health.service.version, '0.1.65');
     assert.equal(health.memory.items, 3);
     assert.equal(health.memory.mcpSessions, 2, 'mcp session count rides the memory health block');
+    assert.equal(health.memory.mcpClients[0].client, 'qoder', 'per-editor roster rides through to /health');
+    assert.equal(health.memory.mcpClients[0].idleSeconds, 12);
   } finally {
     await server.close();
     closeDatabase(db);

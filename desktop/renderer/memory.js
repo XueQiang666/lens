@@ -407,6 +407,18 @@ async function loadService() {
   $('svc-library').textContent = online && memory
     ? `条目 ${memory.items ?? 0} · 待嵌入 ${memory.pendingEmbeddings ?? 0} · 失败 ${memory.failedEmbeddings ?? 0} · 最近写入 ${memory.lastWrite ? fmtTime(memory.lastWrite) : '—'} · 数据版本 ${data.dataVersion ?? '—'} · 事件序列 ${data.lastSeq ?? '—'}`
     : '服务无响应：以下状态不可用；可用下方按钮拉起新进程。';
+
+  // 已连接编辑器：MCP 会话清单（JSON 响应模式无持久流，客户端消失走
+  // 10 分钟空闲剪枝——状态标注"空闲"，历史接入过的编辑器见调用分析页）
+  const clients = online ? (memory?.mcpClients ?? []) : [];
+  $('svc-clients').innerHTML = clients.length
+    ? `<table class="dist-table"><tr><td><b>编辑器</b></td><td><b>连接于</b></td><td><b>最近活动</b></td><td><b>状态</b></td></tr>${clients.map((row) => {
+        const status = row.idleSeconds < 60
+          ? '<span style="color:var(--green)">活跃</span>'
+          : `<span style="color:var(--muted)">空闲 ${fmtDuration(row.idleSeconds)}</span>`;
+        return `<tr><td>${esc(row.client)}</td><td>${esc(fmtTime(row.connectedAt))}</td><td>${esc(fmtTime(row.lastSeenAt))}</td><td>${status}</td></tr>`;
+      }).join('')}</table>`
+    : '<div class="empty-hint">当前没有活跃的 MCP 会话。编辑器接入后这里按 initialize 的 clientInfo 显示名单；历史接入过的编辑器在调用分析页。</div>';
 }
 
 async function restartService() {

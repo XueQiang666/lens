@@ -318,6 +318,13 @@ test('mcp: sessionCount tracks live sessions for the service status view', async
     assert.equal(server.handler.sessionCount(), 0, 'no sessions before any client connects');
     const a = await connectClient(server.url, 'session-probe-a');
     assert.ok(server.handler.sessionCount() >= 1, 'connected session is counted');
+    // sessionList is the per-editor roster: identity from initialize
+    // clientInfo plus connection age / last activity
+    const roster = server.handler.sessionList();
+    assert.equal(roster.length, 1);
+    assert.equal(roster[0].client, 'session-probe-a');
+    assert.ok(!Number.isNaN(Date.parse(roster[0].connectedAt)), 'connectedAt is an ISO timestamp');
+    assert.ok(roster[0].idleSeconds <= 5, 'just-connected session is not idle');
     // JSON response mode has no persistent stream: client.close() does not
     // notify the server, only the spec DELETE (terminateSession) reaps —
     // vanished clients age out via the idle prune instead (best-effort).
@@ -326,6 +333,7 @@ test('mcp: sessionCount tracks live sessions for the service status view', async
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.equal(server.handler.sessionCount(), 0, 'explicitly terminated sessions are reaped');
+    assert.equal(server.handler.sessionList().length, 0, 'roster reaps with the session');
   } finally {
     await server.close();
   }

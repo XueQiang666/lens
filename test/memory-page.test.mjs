@@ -20,8 +20,9 @@ test('memory page: six views, six nav items, domain switcher, no usage filter se
   // M34：调用分析完整统计容器（分位、未命中哈希、只读反馈评估）
   assert.ok(html.includes('id="calls-unmatched"') && html.includes('id="calls-feedback"') && html.includes('id="calls-days"'), 'M34 calls analytics containers present');
   assert.ok(!/随 M34 交付/.test(html), 'no milestone placeholder left on the page');
-  // 服务状态视图：状态卡 + 重启按钮
+  // 服务状态视图：状态卡 + 重启按钮 + 已连接编辑器清单
   assert.ok(html.includes('id="svc-state"') && html.includes('id="svc-restart"') && html.includes('id="svc-restart-note"'), 'service view has status + restart containers');
+  assert.ok(html.includes('id="svc-clients"'), 'service view lists the connected editors');
 });
 
 test('memory page: js is bridge-only (zero direct connections) with confirm guards', () => {
