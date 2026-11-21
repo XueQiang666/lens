@@ -38,3 +38,36 @@ test('fractional values round and non-finite values are ignored', () => {
     x: 11, y: -4, width: 320, height: 380,
   });
 });
+
+// A position saved while a second monitor was attached (x beyond the primary
+// width) must not leave the float invisible once that monitor is gone: with a
+// screen work area the merged rect is clamped fully on-screen.
+test('a persisted off-screen position is clamped back onto the work area', () => {
+  const screen = { x: 0, y: 0, width: 1463, height: 823 };
+  const saved = { x: 1674, y: -2, width: 374, height: 382 };
+  const rect = applyFloatPatch({ width: 320, height: 380, x: 0, y: 0 }, saved, screen);
+  assert.equal(rect.width, 374);
+  assert.equal(rect.height, 382);
+  assert.ok(rect.x + rect.width <= screen.x + screen.width, 'right edge on-screen');
+  assert.ok(rect.x >= screen.x, 'left edge on-screen');
+  assert.ok(rect.y >= screen.y, 'top edge on-screen');
+  assert.ok(rect.y + rect.height <= screen.y + screen.height, 'bottom edge on-screen');
+});
+
+test('without a screen the legacy free-position behavior is unchanged', () => {
+  const saved = { x: 1674, y: -2, width: 374, height: 382 };
+  const rect = applyFloatPatch({ width: 320, height: 380, x: 0, y: 0 }, saved);
+  assert.equal(rect.x, 1674);
+  assert.equal(rect.y, -2);
+});
+
+test('drag patches with a screen stay within the work area', () => {
+  const screen = { x: 0, y: 0, width: 1463, height: 823 };
+  let rect = { x: 100, y: 40, width: 320, height: 380 };
+  rect = applyFloatPatch(rect, { x: 5000, y: 5000 }, screen);
+  assert.equal(rect.x, 1463 - 320);
+  assert.equal(rect.y, 823 - 380);
+  rect = applyFloatPatch(rect, { x: -500, y: -500 }, screen);
+  assert.equal(rect.x, 0);
+  assert.equal(rect.y, 0);
+});

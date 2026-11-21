@@ -76,7 +76,7 @@ function leaveDock() {
   win.setMinimumSize(FLOAT_MIN.width, FLOAT_MIN.height);
   win.setResizable(true);
   const base = preDockRect ?? settings.floatBounds ?? { width: 320, height: 380, x: area.width - 340, y: 40 };
-  floatRect = applyFloatPatch({ x: base.x, y: base.y, width: base.width, height: base.height }, {});
+  floatRect = applyFloatPatch({ x: base.x, y: base.y, width: base.width, height: base.height }, {}, area);
   preDockRect = null;
   win.setBounds(floatRect);
 }
@@ -86,8 +86,17 @@ function createWindow() {
   const bounds = applyFloatPatch(
     { width: 320, height: 380, x: area.width - 340, y: 40 },
     settings.floatBounds ?? {},
+    screen.getPrimaryDisplay().workArea,
   );
   floatRect = { ...bounds };
+  // Persist a position that was clamped back on-screen (e.g. saved on a second
+  // monitor that is now gone), so the next launch starts visible without
+  // relying on the clamp again. Only write when something actually moved.
+  const savedBounds = settings.floatBounds;
+  if (savedBounds && (savedBounds.x !== bounds.x || savedBounds.y !== bounds.y || savedBounds.width !== bounds.width || savedBounds.height !== bounds.height)) {
+    settings.floatBounds = { ...bounds };
+    saveSettings(settings);
+  }
   win = new BrowserWindow({
     width: bounds.width,
     height: bounds.height,
