@@ -80,6 +80,10 @@ export function createRealtimeServer({
   snapshotState = null,
   dataVersion = null,
   cache = null,
+  // memory center surface (M32): the /mcp handler over the separate memory
+  // library and a /health summary closure; both absent → usage-only server
+  memoryMcp = null,
+  memoryHealth = null,
 }) {
   const db = dbOverride ?? openDatabase(dbPath);
   const ownsDb = !dbOverride;
@@ -113,6 +117,11 @@ export function createRealtimeServer({
 
   function broadcastMute(muted) {
     const frame = `event: mute\ndata: ${JSON.stringify({ muted })}\n\n`;
+    for (const res of clients) res.write(frame);
+  }
+
+  function broadcastMemory(payload) {
+    const frame = `event: memory-changed\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const res of clients) res.write(frame);
   }
 
@@ -293,6 +302,7 @@ export function createRealtimeServer({
       return;
     }
     if (url.pathname === '/events') return handleEvents(req, res);
+    if (url.pathname === '/mcp' && memoryMcp) return memoryMcp(req, res);
     if (url.pathname === '/snapshot') {
       currentVersion();
       return sendJson(res, live.snapshot(ring));
@@ -305,6 +315,7 @@ export function createRealtimeServer({
         clients: clients.size,
         dataVersion: version.version,
         cache: results.stats,
+        memory: memoryHealth ? memoryHealth() : null,
       });
     }
     if (url.pathname.startsWith('/api/')) {
@@ -322,6 +333,7 @@ export function createRealtimeServer({
     broadcast,
     broadcastAlert,
     broadcastMute,
+    broadcastMemory,
     listen() {
       return new Promise((resolve) => {
         server.listen(port, '127.0.0.1', () => {

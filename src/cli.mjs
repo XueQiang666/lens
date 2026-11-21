@@ -32,7 +32,10 @@ import { DEFAULT_OLLAMA_URL, DEFAULT_RECAP_MODEL, buildPolishMessages, buildPoli
 import { collectRecap } from './recap/store.mjs';
 import { queryRecap, assertRecapDays } from './recap/query.mjs';
 import { memoryConfig } from './memory/config.mjs';
-import { openMemoryDatabase } from './memory/db.mjs';
+import { openMemoryDatabase, closeDatabase as closeMemoryDatabase } from './memory/db.mjs';
+import { createEmbeddingWorker } from './memory/embed.mjs';
+import { createMemoryMcpHandler } from './memory/mcp.mjs';
+import { memoryHealthSummary } from './memory/report.mjs';
 import {
   deleteMemory,
   exportMemory,
@@ -716,6 +719,13 @@ async function commandServe(flags) {
   // not look like external writes; PRAGMA data_version then only moves for
   // another process (CLI ingest, price set), which forces a snapshot reload.
   const db = openDatabase(dbPath);
+  // The memory library is a second, independent connection: /mcp, the embed
+  // worker and /health all read it; its schema/migrations are separate.
+  const memory = memoryConfig(config);
+  const memoryDbPath = flagString(flags, 'memory-db') ? resolve(flagString(flags, 'memory-db')) : memory.dbPath;
+  mkdirSync(dirname(memoryDbPath), { recursive: true });
+  const memoryDb = openMemoryDatabase(memoryDbPath);
+  const memoryWorker = createEmbeddingWorker(memoryDb, memory.embedding, { intervalMs: 5000 });
   const snapshotState = createSnapshotState({ db, timezone: config.timezone });
   const dataVersion = createDataVersion({ db });
   const cache = createResultCache();
@@ -749,11 +759,19 @@ async function commandServe(flags) {
     snapshotState,
     dataVersion,
     cache,
+    memoryMcp: createMemoryMcpHandler({
+      db: memoryDb,
+      config: memory,
+      onWrite: (payload) => server.broadcastMemory(payload),
+    }),
+    memoryHealth: () => memoryHealthSummary(memoryDb),
   });
   const actualPort = await server.listen();
   collector.start();
-  output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/api/report', '/api/query', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
+  memoryWorker.start();
+  output({ ok: true, port: actualPort, dbPath, memoryDb: memoryDbPath, endpoints: ['/events', '/snapshot', '/health', '/mcp', '/api/report', '/api/query', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
   const shutdown = async () => {
+    memoryWorker.stop();
     collector.stop();
     // Let an in-flight tick finish before the shared connection closes.
     const deadline = Date.now() + 3000;
@@ -761,6 +779,7 @@ async function commandServe(flags) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     await server.close();
+    closeMemoryDatabase(memoryDb);
     process.exit(0);
   };
   process.on('SIGINT', shutdown);

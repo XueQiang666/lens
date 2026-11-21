@@ -1,0 +1,348 @@
+// MCP Streamable-HTTP surface for the memory library, mounted on the local
+// serve at /mcp (loopback only). The official SDK owns the protocol; this
+// module owns session bookkeeping, tool schemas, per-call audit rows
+// (client, tool, hashed args, latency — never the query text) and the
+// Origin/Host checks the MCP spec recommends for local servers (DNS
+// rebinding / malicious-page cross-origin POST).
+import { createHash, randomUUID } from 'node:crypto';
+
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+
+import { buildMemoryFilter, deleteMemory, getMemory, listMemory, saveMemory, searchFtsTop, searchLikeTop, tagsForRows, updateMemory } from './store.mjs';
+import { searchHybrid } from './search.mjs';
+import { memoryStats } from './report.mjs';
+
+const INSTRUCTIONS = [
+  'lens memory center: the shared local memory for every editor on this machine.',
+  'Search BEFORE answering questions about project history, past decisions, why something was decided, or what was done before — call memory_search first.',
+  'Save durable knowledge the user states as a decision, preference, convention or fact worth remembering (memory_save): one fact per call, a short imperative title, the full context in body, tags for topics.',
+  'Do not save transient chatter, secrets, tokens or credentials. Writes are injection-scanned; malicious or instruction-override content is rejected and reported back.',
+  'When a memory turns out wrong or superseded, memory_update it; memory_delete only when truly obsolete.',
+].join(' ');
+
+const TRIM_FIELDS = ['id', 'title', 'body', 'kind', 'scope', 'project_key', 'session_id', 'tags', 'trust', 'status', 'pinned', 'access_count', 'via', 'score', 'updated_at', 'conflicted_with'];
+
+function trimRow(row) {
+  const out = {};
+  for (const field of TRIM_FIELDS) {
+    if (row[field] !== undefined) out[field] = row[field];
+  }
+  return out;
+}
+
+function jsonResult(payload) {
+  return { content: [{ type: 'text', text: JSON.stringify(payload) }] };
+}
+
+export function validateMcpOrigin(req) {
+  const origin = req.headers.origin;
+  if (origin && origin !== 'null') {
+    try {
+      const parsed = new URL(origin);
+      if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return false;
+    } catch {
+      return false;
+    }
+  }
+  const host = req.headers.host;
+  if (!host) return false;
+  const hostname = host.split(':')[0];
+  return hostname === '127.0.0.1' || hostname === 'localhost';
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 1024 * 1024) {
+        reject(new Error('request body too large'));
+        req.destroy();
+        return;
+      }
+      data += chunk;
+    });
+    req.on('end', () => {
+      if (!data) return resolve(null);
+      try {
+        resolve(JSON.parse(data));
+      } catch {
+        resolve(null);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function clientNameOf(state) {
+  return state?.client ?? 'unknown';
+}
+
+function auditCall(db, { client, tool, args, resultCount, ok, startedAt }) {
+  try {
+    db.prepare(
+      'INSERT INTO memory_mcp_call(client, tool, query_hash, result_count, latency_ms, ok, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      client,
+      tool,
+      createHash('sha256').update(JSON.stringify(args ?? {})).digest('hex'),
+      resultCount ?? null,
+      Date.now() - startedAt,
+      ok ? 1 : 0,
+      new Date().toISOString(),
+    );
+  } catch {
+    // auditing must never break the tool call
+  }
+}
+
+// Wraps a tool handler with the audit row. state.client is captured from the
+// initialize request's clientInfo (the SDK exposes no getter on this version).
+function audited(db, toolName, state, handler, resultCountOf) {
+  return async (args) => {
+    const startedAt = Date.now();
+    try {
+      const result = await handler(args);
+      let payload = null;
+      try {
+        payload = JSON.parse(result.content?.[0]?.text ?? 'null');
+      } catch {
+        payload = null;
+      }
+      auditCall(db, {
+        client: clientNameOf(state),
+        tool: toolName,
+        args,
+        resultCount: resultCountOf(payload),
+        ok: true,
+        startedAt,
+      });
+      return result;
+    } catch (error) {
+      auditCall(db, { client: clientNameOf(state), tool: toolName, args, resultCount: null, ok: false, startedAt });
+      throw error;
+    }
+  };
+}
+
+const RESULT_COUNT = {
+  memory_save: (payload) => (payload?.ok ? 1 : 0),
+  memory_search: (payload) => payload?.rows?.length ?? 0,
+  memory_get: (payload) => (payload?.id !== undefined ? 1 : 0),
+  memory_update: (payload) => (payload?.ok ? 1 : 0),
+  memory_delete: (payload) => (payload?.ok ? 1 : 0),
+  memory_list: (payload) => payload?.rows?.length ?? 0,
+  memory_stats: () => null,
+};
+
+function registerTools(server, { db, config, onWrite, state }) {
+  const retrieval = config?.retrieval ?? {};
+  const tool = (name, spec, handler) => server.registerTool(name, spec, audited(db, name, state, handler, RESULT_COUNT[name]));
+
+  tool('memory_save', {
+    title: 'Save a memory',
+    description: 'Store one durable fact (decision, preference, convention, project fact). One fact per call.',
+    inputSchema: {
+      title: z.string().max(200).optional().describe('Short imperative title, e.g. "deploy: docker compose"'),
+      body: z.string().min(1).max(60000).describe('The fact with enough context to stand alone'),
+      kind: z.string().max(50).optional(),
+      scope: z.enum(['global', 'project', 'session']).optional(),
+      project_key: z.string().max(200).optional(),
+      session_id: z.string().max(200).optional(),
+      tags: z.array(z.string().max(50)).max(10).optional(),
+      pin: z.boolean().optional(),
+    },
+  }, async (args) => {
+    const result = saveMemory(db, { ...args, source: 'mcp' });
+    if (result.ok) onWrite?.({ action: 'save', id: result.id });
+    return jsonResult(result);
+  });
+
+  tool('memory_search', {
+    title: 'Search memories',
+    description: 'Hybrid (vector + keyword) search over the shared local memory. Use BEFORE answering anything about project history, past decisions or prior work.',
+    inputSchema: {
+      query: z.string().min(1).max(2000).describe('Natural language query'),
+      scope: z.enum(['global', 'project', 'session']).optional(),
+      project_key: z.string().max(200).optional(),
+      limit: z.number().int().min(1).max(20).optional(),
+    },
+  }, async (args) => {
+    const { query, scope, project_key: projectKey, limit } = args;
+    const queryId = randomUUID();
+    if (config?.embedding) {
+      const hybrid = await searchHybrid(db, query, retrieval, { scope, projectKey, limit: limit ?? retrieval.topK ?? 8 }, { embeddingConfig: config.embedding });
+      return jsonResult({ queryId, rows: hybrid.rows.map(trimRow), embedding: hybrid.embedding });
+    }
+    const filter = buildMemoryFilter({ scope, projectKey });
+    const terms = query.split(/\s+/).filter(Boolean);
+    const longTerms = terms.filter((term) => [...term].length >= 3);
+    const shortTerms = terms.filter((term) => [...term].length < 3);
+    let rows = longTerms.length > 0
+      ? searchFtsTop(db, longTerms, filter, limit ?? retrieval.topK ?? 8)
+        .filter((row) => shortTerms.every((term) => `${row.title}\n${row.body}\n${row.tags}`.includes(term)))
+      : searchLikeTop(db, terms, filter, limit ?? retrieval.topK ?? 8);
+    if (rows.length === 0 && longTerms.length > 0 && shortTerms.length === 0) {
+      rows = searchLikeTop(db, terms, filter, limit ?? retrieval.topK ?? 8);
+    }
+    return jsonResult({ queryId, rows: tagsForRows(db, rows).map(trimRow), embedding: { used: false, reason: 'embedding_not_configured' } });
+  });
+
+  tool('memory_get', {
+    title: 'Get one memory',
+    description: 'Fetch a single memory by id: full body, tags, conflict links, access record.',
+    inputSchema: { id: z.number().int() },
+  }, async ({ id }) => {
+    const row = getMemory(db, id);
+    return jsonResult(row ? trimRow(row) : { ok: false, error: 'not found' });
+  });
+
+  tool('memory_update', {
+    title: 'Update a memory',
+    description: 'Edit title/body/tags/trust or pin/unpin. Injection scan applies to new body text.',
+    inputSchema: {
+      id: z.number().int(),
+      title: z.string().max(200).optional(),
+      body: z.string().max(60000).optional(),
+      tags: z.array(z.string().max(50)).max(10).optional(),
+      trust: z.enum(['trusted', 'reported', 'untrusted']).optional(),
+      pin: z.boolean().optional(),
+      unpin: z.boolean().optional(),
+    },
+  }, async (args) => {
+    const result = updateMemory(db, args.id, args);
+    if (result.ok) onWrite?.({ action: 'update', id: args.id });
+    return jsonResult(result);
+  });
+
+  tool('memory_delete', {
+    title: 'Delete a memory',
+    description: 'Soft-delete one memory by id (restorable from the maintenance page).',
+    inputSchema: { id: z.number().int() },
+  }, async ({ id }) => {
+    const result = deleteMemory(db, id);
+    if (result.ok) onWrite?.({ action: 'delete', id });
+    return jsonResult(result);
+  });
+
+  tool('memory_list', {
+    title: 'List memories',
+    description: 'Browse memories by status/scope/project/tag (pinned first, newest first).',
+    inputSchema: {
+      status: z.enum(['active', 'archived', 'all']).optional(),
+      scope: z.enum(['global', 'project', 'session']).optional(),
+      project_key: z.string().max(200).optional(),
+      tag: z.string().max(50).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    },
+  }, async (args) => {
+    const rows = listMemory(db, args);
+    return jsonResult({ rows: rows.map(trimRow) });
+  });
+
+  tool('memory_stats', {
+    title: 'Memory stats',
+    description: 'Library size, trust/source distribution, embedding health, conflict count, call volume.',
+    inputSchema: {},
+  }, async () => jsonResult(memoryStats(db)));
+}
+
+export function createMemoryMcpHandler({ db, config, onWrite = null } = {}) {
+  const sessions = new Map();
+
+  function buildSession() {
+    const state = { client: 'unknown' };
+    const server = new McpServer({ name: 'lens-memory', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+    registerTools(server, { db, config, onWrite, state });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => randomUUID(),
+      enableJsonResponse: true,
+      onsessioninitialized: (sessionId) => sessions.set(sessionId, session),
+      onsessionclosed: (sessionId) => sessions.delete(sessionId),
+    });
+    const session = { server, transport, state };
+    transport.onclose = () => {
+      const id = transport.sessionId;
+      if (id) sessions.delete(id);
+    };
+    server.onerror = () => {};
+    session.connected = server.connect(transport);
+    return session;
+  }
+
+  return async function handleMcp(req, res) {
+    if (!validateMcpOrigin(req)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32600, message: 'forbidden origin/host' }, id: null }));
+      return;
+    }
+
+    try {
+      if (req.method === 'DELETE') {
+        const sessionId = req.headers['mcp-session-id'];
+        const session = sessionId ? sessions.get(sessionId) : null;
+        if (!session) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32601, message: 'session not found' }, id: null }));
+          return;
+        }
+        await session.transport.handleRequest(req, res);
+        return;
+      }
+
+      if (req.method === 'GET') {
+        // JSON response mode: no server-initiated SSE streams on this surface.
+        res.writeHead(405, { 'Content-Type': 'application/json', Allow: 'POST, DELETE' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'GET not supported (json mode)' }, id: null }));
+        return;
+      }
+
+      if (req.method !== 'POST') {
+        res.writeHead(405, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'method not allowed' }, id: null }));
+        return;
+      }
+
+      const body = await readBody(req);
+      if (!body) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'parse error' }, id: null }));
+        return;
+      }
+
+      const sessionId = req.headers['mcp-session-id'];
+      let session = sessionId ? sessions.get(sessionId) : null;
+      if (!session && isInitializeRequest(body)) {
+        session = buildSession();
+        await session.connected;
+        // capture the client identity for the audit rows before any tool runs
+        session.state.client = body.params?.clientInfo?.name ?? 'unknown';
+        await session.transport.handleRequest(req, res, body);
+        return;
+      }
+      if (!session) {
+        // an explicit but unknown session id is a 404; a bare call is a 400
+        const status = sessionId ? 404 : 400;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: sessionId ? 'session not found' : 'bad request: no valid session' }, id: null }));
+        return;
+      }
+      await session.transport.handleRequest(req, res, body);
+    } catch (error) {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+      }
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: String(error?.message ?? error) }, id: null }));
+    }
+  };
+}
+
+export function closeAllMcpSessions(handler) {
+  void handler;
+  // sessions self-close when the http server drops their connections; the
+  // transports clean up via onclose.
+}

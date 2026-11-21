@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.62 — 2026-11-22
+
+M32 MCP over HTTP 服务（docs/07 记忆中心卡第三批）：官方 SDK Streamable HTTP 挂 `/mcp`、首版七工具、调用审计、Origin/Host 校验、三件套之二三与 README 注册片段。
+
+- **MCP 服务**（`src/memory/mcp.mjs`）：`@modelcontextprotocol/sdk`（新运行时依赖）实现 Streamable HTTP，挂现有 serve 的 `/mcp`（仅绑 127.0.0.1，JSON 响应模式不开独立 SSE 流）；每会话独立 transport，DELETE 终止会话；initialize 下发常驻使用说明（何时检索/写入字段要求/不存密钥）。
+- **首版七工具**：`memory_save / memory_search / memory_get / memory_update / memory_delete / memory_list / memory_stats`——zod schema 带 MCP 触发式描述；save 走注入扫描（MCP 写入默认 trust=reported），无 `--force` 通道（被拒内容模型只能回报用户走 CLI）；search 返回 `queryId`（M34 feedback 挂钩）+ 可解释分数。
+- **Origin/Host 校验**（MCP 规范建议项）：Origin 非本机来源拒 403；Host 非 127.0.0.1/localhost（DNS rebinding）拒 403——伪造来源零写入实证。
+- **调用审计**：每次调用落 `memory_mcp_call`（client 来自 initialize clientInfo、tool、args SHA-256 哈希、result_count、latency_ms、ok），不记检索词原文（测试断言固化）；审计失败不影响工具调用。
+- **serve 接线**：commandServe 开独立记忆库连接 + embedding worker（启动即扫 `pending` 补向量，interval 5s）；`/health` 增 `memory` 块（items/pending/failed/lastWrite）；写入经 `memory-changed` SSE 帧广播；SIGTERM 停 worker + 关库。
+- **三件套之二三 + README**：README 新增"记忆中心"章节——通用 mcpServers JSON 片段（URL 固定 `http://127.0.0.1:8787/mcp`）、Claude Code `claude mcp add` 命令、项目规则片段（回答历史/决策前先 memory_search + 保存字段要求）、SessionStart hook 配置（开局调 `lens memory recall` 注入，不依赖模型主动调用）。
+- **验收**：npm test 全绿（新增 test/memory-mcp.test.mjs 8 项：七工具清单、save trust 默认/去重/get/list、注入拒无 force、审计覆盖与不留原文、并发同内容单行（顺序无关断言）、伪造 Origin/Host 403 零写入、会话 DELETE 终止 404、onWrite 通知）；`verify:m32` 18/18 三连跑全绿（A SDK 标准客户端七工具逐次、B 绑定与伪造头、C 审计、D 并发、E serve 路由/SSE/health 集成、F 真 serve 进程无网络启动+SIGTERM 干净退出）。
+- **踩坑记录**：SDK 客户端并发 connect 存在 sessionId 落位竞态（connect 已 resolve 但后续请求可能丢会话头）——测试客户端 connect 后显式等 sessionId 再发请求；`payload(promise)` 漏 await 的假信号排查耗时最长（服务端与客户端线缆捕获证明两侧都正确后才发现）。
+
 ## 0.1.61 — 2026-11-22
 
 M31 向量嵌入与混合检索（docs/07 记忆中心卡第二批）：sqlite-vec 主路径 + 纯 JS 余弦备选、后台补向量 worker、RRF 混检与可解释分数、recall 上下文拼装。
