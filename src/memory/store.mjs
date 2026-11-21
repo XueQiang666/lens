@@ -54,7 +54,8 @@ function fetchTags(db, itemId) {
   return db.prepare('SELECT tag FROM memory_tag WHERE item_id = ? ORDER BY tag').all(itemId).map((row) => row.tag);
 }
 
-function tagsForRows(db, rows) {
+// Exported for the hybrid pipeline (search.mjs) which assembles its own rows.
+export function tagsForRows(db, rows) {
   if (rows.length === 0) return rows;
   const placeholders = rows.map(() => '?').join(', ');
   const grouped = new Map(rows.map((row) => [row.id, []]));
@@ -332,6 +333,45 @@ function escapeLike(term) {
   return term.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 
+// Shared filter builder for search paths (status + scope/project/session/
+// kind/trust). Exported for the hybrid pipeline in search.mjs.
+export function buildMemoryFilter(filters = {}) {
+  const conditions = [filters.includeArchived ? "status IN ('active', 'archived')" : "status = 'active'"];
+  const params = [];
+  if (filters.scope) { conditions.push('scope = ?'); params.push(filters.scope); }
+  if (filters.projectKey) { conditions.push('project_key IS ?'); params.push(filters.projectKey); }
+  if (filters.sessionId) { conditions.push('session_id = ?'); params.push(filters.sessionId); }
+  if (filters.kind) { conditions.push('kind = ?'); params.push(filters.kind); }
+  if (filters.trust) { conditions.push('trust = ?'); params.push(filters.trust); }
+  return { conditions, params };
+}
+
+// FTS-ranked rows for ≥3-character terms (no LIKE fallback, no access touch —
+// both callers layer their own policies on top).
+export function searchFtsTop(db, longTerms, filter, limit) {
+  if (!longTerms || longTerms.length === 0) return [];
+  const match = longTerms.map((term) => `"${term.replace(/"/g, '""')}"`).join(' ');
+  const filterSql = filter.conditions.join(' AND ');
+  return db.prepare(
+    `SELECT memory_item.* FROM memory_fts
+     JOIN memory_item ON memory_item.id = memory_fts.rowid
+     WHERE memory_fts MATCH ? AND ${filterSql}
+     ORDER BY memory_item.pinned DESC, rank
+     LIMIT ?`,
+  ).all(match, ...filter.params, limit);
+}
+
+export function searchLikeTop(db, terms, filter, limit) {
+  const clauses = terms.map(() => "(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')").join(' AND ');
+  const likeParams = terms.flatMap((term) => [`%${escapeLike(term)}%`, `%${escapeLike(term)}%`, `%${escapeLike(term)}%`]);
+  const filterSql = filter.conditions.join(' AND ');
+  return db.prepare(
+    `SELECT * FROM memory_item WHERE ${filterSql} AND ${clauses}
+     ORDER BY pinned DESC, CASE WHEN title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, updated_at DESC, id DESC
+     LIMIT ?`,
+  ).all(...filter.params, ...likeParams, `%${escapeLike(terms[0] ?? '')}%`, limit);
+}
+
 export function searchMemory(db, query, {
   scope, projectKey, sessionId, kind, trust, limit = 20,
   includeArchived = false,
@@ -342,48 +382,19 @@ export function searchMemory(db, query, {
   const terms = raw.split(/\s+/).filter(Boolean);
   const longTerms = terms.filter((term) => [...term].length >= 3);
   const shortTerms = terms.filter((term) => [...term].length < 3);
-
-  const conditions = [includeArchived ? "status IN ('active', 'archived')" : "status = 'active'"];
-  const params = [];
-  if (scope) { conditions.push('scope = ?'); params.push(scope); }
-  if (projectKey) { conditions.push('project_key IS ?'); params.push(projectKey); }
-  if (sessionId) { conditions.push('session_id = ?'); params.push(sessionId); }
-  if (kind) { conditions.push('kind = ?'); params.push(kind); }
-  if (trust) { conditions.push('trust = ?'); params.push(trust); }
-  const filterSql = conditions.join(' AND ');
-
-  const runFts = () => {
-    if (longTerms.length === 0) return [];
-    const match = longTerms.map((term) => `"${term.replace(/"/g, '""')}"`).join(' ');
-    return db.prepare(
-      `SELECT memory_item.* FROM memory_fts
-       JOIN memory_item ON memory_item.id = memory_fts.rowid
-       WHERE memory_fts MATCH ? AND ${filterSql}
-       ORDER BY memory_item.pinned DESC, rank
-       LIMIT ?`,
-    ).all(match, ...params, limit);
-  };
-
-  const runLike = (termsForLike) => {
-    const clauses = termsForLike.map(() => "(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')").join(' AND ');
-    const likeParams = termsForLike.flatMap((term) => [`%${escapeLike(term)}%`, `%${escapeLike(term)}%`, `%${escapeLike(term)}%`]);
-    return db.prepare(
-      `SELECT * FROM memory_item WHERE ${filterSql} AND ${clauses}
-       ORDER BY pinned DESC, CASE WHEN title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, updated_at DESC, id DESC
-       LIMIT ?`,
-    ).all(...params, ...likeParams, `%${escapeLike(termsForLike[0] ?? '')}%`, limit);
-  };
+  const filter = buildMemoryFilter({ scope, projectKey, sessionId, kind, trust, includeArchived });
 
   let rows;
   let via;
   if (longTerms.length === 0) {
-    rows = runLike(terms);
+    rows = searchLikeTop(db, terms, filter, limit);
     via = 'like';
   } else {
-    rows = runFts().filter((row) => shortTerms.every((term) => `${row.title}\n${row.body}\n${row.tags}`.includes(term)));
+    rows = searchFtsTop(db, longTerms, filter, limit)
+      .filter((row) => shortTerms.every((term) => `${row.title}\n${row.body}\n${row.tags}`.includes(term)));
     via = 'fts';
     if (rows.length === 0 && shortTerms.length === 0) {
-      rows = runLike(terms);
+      rows = searchLikeTop(db, terms, filter, limit);
       via = 'like';
     }
   }

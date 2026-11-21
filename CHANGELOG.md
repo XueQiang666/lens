@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.61 — 2026-11-22
+
+M31 向量嵌入与混合检索（docs/07 记忆中心卡第二批）：sqlite-vec 主路径 + 纯 JS 余弦备选、后台补向量 worker、RRF 混检与可解释分数、recall 上下文拼装。
+
+- **首任务定案**：sqlite-vec v0.1.9 在系统 Node 24.21 经 `loadExtension` 加载成功（`allowExtension` 通道实测可用）；BigInt 显式 rowid 与 `memory_item.id` 天然对齐（number/integer-pk 形态在 node:sqlite 绑定下有兼容问题，弃用）；`distance_metric=cosine` 与备选路径同度量。分发路径：依赖入 `dependencies`，electron-builder `asarUnpack` 追加 `node_modules/sqlite-vec*/**`（dll 不能从 asar 加载）；serve 以系统 Node 子进程跑 CLI，require 从包内 node_modules 解析。
+- **embedding 客户端与 worker**（`src/memory/embed.mjs`）：OpenAI 兼容 `/embeddings`，本地（默认 Ollama）/远程双 provider；远程密钥只从 `remoteKeyEnv` 环境变量读，不落库不写日志；超时（AbortController）+ 重试退避 + 维度校验，四类错误显式 typed code（unreachable/timeout/http_error/dimension_mismatch，missing_api_key）。写入不等向量：先落库 `pending`，worker 批量补向量；失败累计 `embedding_attempts`（v2 迁移新增列），连续 3 次标 `failed`；维度不符/缺密钥不重试直接 failed；模型或维度变更触发全量重嵌（复用 embedding_model/embedding_dim 做版本判断，`memory_meta` 表 v2 迁移新增）。
+- **向量索引双路**（`src/memory/vec.mjs`）：主路 vec0 虚表（懒建 + meta 版本对比重建，含 ready 数漂移自愈）；扩展加载失败自动落纯 JS 余弦扫描（BLOB 零拷贝 Float32Array 视图）。两条路径同度量、同排序语义。KNN 过采样 3×后按状态过滤（避免归档/删除条目挤占名额）。
+- **混合检索**（`src/memory/search.mjs`）：向量 Top-K + FTS Top-K → RRF 融合（rrfK=60）→ 可解释重排（项目加成 × 时间衰减 × 访问热度，置顶恒最前）→ 近重复剔除（相似度 ≥0.97）→ 每条结果返回分数分解（vector/fts/project/decay/access/rrf/total）。任何 embedding 故障显式降级 FTS 并带 reason，不静默。**校准实证**：访问热度系数从 0.1 降到 0.005/log——RRF 相邻名次差距仅 1.6%，两次访问曾把热而无关节目顶到第一（verify 基线抓到），现热度需数十次访问才能挪一位。
+- **recall 上下文拼装**（`src/memory/recall.mjs`）+ CLI `memory recall <query> [--budget N]`：混检 topK 内按 token 预算（默认 1500，估算 0.6/字符）打包"标题 [标签] + 正文"块，超预算丢弃计数；`--json` 输出含 items/used/dropped/embedding。检索参数 `contextBudget` 入 `memory` 配置块。
+- **性能门槛（主备一致，实测）**：万级条目 × 256 维，sqlite-vec 路径 p95 9.5ms、纯 JS 余弦备选 p95 40.8ms（门槛 p95 < 100ms）。
+- **验收**：npm test 全绿（新增 test/memory-embed.test.mjs 18 项：客户端四故障 + 远程密钥仅环境变量、worker 生命周期四态、vec 双路一致、混检分数分解/降级/基线对比（30 条含两字词语料 + 6 条改述查询，混检 5/6 vs 纯 FTS 0/6）、recall 预算、CLI 降级）；`verify:m31` 18/18（A 加载复确认、B 本地 provider 闭环、B5 真 Ollama 探测——本机未运行，记录 skip 证据，闭环由同协议 mock 证明、C 远程 provider 闭环含 Bearer 校验与全量重嵌、D 三故障降级、E 基线对比、F 万级双路 p95）。已知环境限制：沙箱拦截跨进程回环，CLI 子进程→测试进程 mock 不可达，故 CLI 面测降级接线、混检闭环由进程内测试覆盖。
+
 ## 0.1.60 — 2026-11-21
 
 M30 记忆内核（docs/07 记忆中心卡第一批）：独立记忆库、生命周期 store、FTS5 trigram 中文检索（两字词 LIKE 兜底）、注入扫描与 CLI 全套。

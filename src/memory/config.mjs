@@ -19,12 +19,14 @@ export function memoryConfig(config) {
       remoteKeyEnv: embedding.remoteKeyEnv ?? '',
       remoteModel: embedding.remoteModel ?? '',
       remoteDim: embedding.remoteDim ?? null,
+      timeoutMs: embedding.timeoutMs ?? 30000,
     },
     retrieval: {
       topK: retrieval.topK ?? 8,
       rrfK: retrieval.rrfK ?? 60,
       decayHalfLifeDays: retrieval.decayHalfLifeDays ?? 30,
       projectBoost: retrieval.projectBoost ?? 1.5,
+      contextBudget: retrieval.contextBudget ?? 1500,
     },
   };
 }

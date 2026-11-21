@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.60",
+  "version": "0.1.61",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -45,7 +45,8 @@
     "verify:m21": "node scripts/verify-m21.mjs",
     "verify:m27": "node scripts/verify-m27.mjs",
     "verify:m28": "node scripts/verify-m28.mjs",
-    "verify:m30": "node scripts/verify-m30.mjs"
+    "verify:m30": "node scripts/verify-m30.mjs",
+    "verify:m31": "node scripts/verify-m31.mjs"
   },
   "build": {
     "appId": "com.lens.usage",
@@ -63,7 +64,8 @@
     ],
     "asarUnpack": [
       "src/**",
-      "pricing/**"
+      "pricing/**",
+      "node_modules/sqlite-vec*/**"
     ],
     "win": {
       "target": [
@@ -87,5 +89,8 @@
   "devDependencies": {
     "electron": "^45.3.4",
     "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "sqlite-vec": "^0.1.9"
   }
 }

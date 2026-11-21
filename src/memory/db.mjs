@@ -6,9 +6,23 @@ import { closeDatabase } from '../db/index.mjs';
 // (starting at version 1), so usage-db migrations and memory migrations never
 // interfere. FTS5 trigram powers Chinese substring recall; two-character
 // queries (which trigram cannot index) fall back to LIKE in the store layer.
-export const MEMORY_SCHEMA_VERSION = 1;
+export const MEMORY_SCHEMA_VERSION = 2;
 
 export const memoryMigrations = [
+  {
+    version: 2,
+    name: 'embedding-worker',
+    up(db) {
+      db.exec(`
+ALTER TABLE memory_item ADD COLUMN embedding_attempts INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE memory_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`);
+    },
+  },
   {
     version: 1,
     name: 'init',
@@ -136,7 +150,9 @@ function setWalMode(db) {
 }
 
 export function openMemoryDatabase(dbPath, { readOnly = false } = {}) {
-  const db = new DatabaseSync(dbPath, { readOnly });
+  // allowExtension permits the sqlite-vec loader (M31); the flag only grants
+  // the capability and loads nothing by itself.
+  const db = new DatabaseSync(dbPath, { readOnly, allowExtension: true });
   // Wait out short competing writers even for read-only sessions (audit
   // reads run concurrently with CLI writes).
   db.exec('PRAGMA busy_timeout = 5000');

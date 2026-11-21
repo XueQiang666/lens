@@ -43,6 +43,7 @@ import {
   searchMemory,
   updateMemory,
 } from './memory/store.mjs';
+import { buildRecallContext } from './memory/recall.mjs';
 
 const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'status', 'serve', 'backup', 'memory', 'help'];
 
@@ -802,9 +803,9 @@ function commandBackup(flags) {
   }
 }
 
-const MEMORY_SUBCOMMANDS = ['add', 'search', 'list', 'get', 'update', 'delete', 'export', 'import'];
+const MEMORY_SUBCOMMANDS = ['add', 'search', 'list', 'get', 'update', 'delete', 'recall', 'export', 'import'];
 
-function withMemoryDb(flags, fn) {
+async function withMemoryDb(flags, fn) {
   const config = loadConfig(flagString(flags, 'config'));
   const memory = memoryConfig(config);
   const override = flagString(flags, 'db');
@@ -812,7 +813,9 @@ function withMemoryDb(flags, fn) {
   mkdirSync(dirname(dbPath), { recursive: true });
   const db = openMemoryDatabase(dbPath);
   try {
-    return fn(db);
+    // await inside the try: an async callback keeps the db open until it is
+    // done, instead of the finally closing it under the pending promise.
+    return await fn(db, memory);
   } finally {
     closeDatabase(db);
   }
@@ -834,14 +837,14 @@ function memorySaveInput(flags) {
   };
 }
 
-function commandMemory(flags, positional) {
+async function commandMemory(flags, positional) {
   const [sub, second] = positional;
   if (!MEMORY_SUBCOMMANDS.includes(sub)) {
-    console.error('usage: lens memory <add|search|list|get|update|delete|export|import> [args]');
+    console.error('usage: lens memory <add|search|list|get|update|delete|recall|export|import> [args]');
     process.exitCode = 1;
     return;
   }
-  return withMemoryDb(flags, (db) => {
+  return withMemoryDb(flags, async (db, memory) => {
     if (sub === 'add') {
       const input = memorySaveInput(flags);
       if (!input.body) {
@@ -921,6 +924,27 @@ function commandMemory(flags, positional) {
       if (!result.ok) process.exitCode = 1;
       return;
     }
+    if (sub === 'recall') {
+      const query = second ?? flagString(flags, 'q') ?? '';
+      const result = await buildRecallContext(db, query, memory, {
+        budget: flagString(flags, 'budget') ? Number(flagString(flags, 'budget')) : undefined,
+        filters: {
+          scope: flagString(flags, 'scope'),
+          projectKey: flagString(flags, 'project'),
+          sessionId: flagString(flags, 'session'),
+          kind: flagString(flags, 'kind'),
+          trust: flagString(flags, 'trust'),
+          includeArchived: flags['include-archived'] === true,
+        },
+      }, { fetchImpl: globalThis.fetch, embeddingConfig: memory.embedding });
+      if (flags.json) {
+        output(result, flags);
+        return;
+      }
+      console.log(result.context || '(no relevant memories)');
+      console.log(`\n[${result.items.length} items, ${result.used}/${result.budget} tokens${result.dropped ? `, ${result.dropped} dropped` : ''}${result.embedding.used ? '' : `, keyword-only (${result.embedding.reason})`}]`);
+      return;
+    }
     if (sub === 'export') {
       const payload = exportMemory(db);
       const out = flagString(flags, 'out');
@@ -962,10 +986,11 @@ Commands:
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
-  memory <sub>                  local memory library: add|search|list|get|update|delete|export|import
+  memory <sub>                  local memory library: add|search|list|get|update|delete|recall|export|import
                                 add --title T --body B [--kind note --scope global|project|session --project K --session ID --source manual --trust trusted|reported|untrusted --tags a,b --pin --force]
                                 search <query> [--scope|--project|--session|--kind|--trust|--limit N --include-archived] (trigram FTS, 2-char terms fall back to LIKE)
                                 list [--status active|archived|all --tag T --limit N]; get <id>; update <id> [--title|--body|--tags|--trust --pin --unpin --force]; delete <id>
+                                recall <query> [--budget N] — hybrid (vector+FTS, RRF) context block under a token budget; needs the embedding service configured
                                 export [--out PATH]; import --file PATH [--force]
 
 Common flags:
@@ -1019,7 +1044,7 @@ async function main() {
       commandBackup(flags);
       break;
     case 'memory':
-      commandMemory(flags, positional);
+      await commandMemory(flags, positional);
       break;
     case 'help':
     case '--help':
