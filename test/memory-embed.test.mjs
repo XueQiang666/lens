@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { openMemoryDatabase, closeDatabase, memorySchemaVersion } from '../src/memory/db.mjs';
+import { MEMORY_SCHEMA_VERSION, openMemoryDatabase, closeDatabase, memorySchemaVersion } from '../src/memory/db.mjs';
 import { EmbeddingError, createEmbeddingWorker, embedTexts, resolveEmbeddingConfig } from '../src/memory/embed.mjs';
 import { buildRecallContext, estimateTokens } from '../src/memory/recall.mjs';
 import { searchHybrid } from '../src/memory/search.mjs';
@@ -80,17 +80,17 @@ function metaGet(db, key) {
 
 // ---- schema v2 ----
 
-test('memory db: schema v2 adds embedding attempts and meta table, reopens idempotently', () => {
+test('memory db: v2 artifacts (embedding attempts, meta table) survive at the current schema head, reopens idempotently', () => {
   const home = makeMemoryHome();
   try {
     const db = openMemoryDatabase(home.dbPath);
-    assert.equal(memorySchemaVersion(db), 2);
+    assert.equal(memorySchemaVersion(db), MEMORY_SCHEMA_VERSION);
     assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'memory_meta'").get());
     const columns = db.prepare('PRAGMA table_info(memory_item)').all().map((row) => row.name);
     assert.ok(columns.includes('embedding_attempts'));
     closeDatabase(db);
     const db2 = openMemoryDatabase(home.dbPath);
-    assert.equal(memorySchemaVersion(db2), 2);
+    assert.equal(memorySchemaVersion(db2), MEMORY_SCHEMA_VERSION);
     closeDatabase(db2);
   } finally {
     home.cleanup();

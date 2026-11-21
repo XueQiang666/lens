@@ -37,7 +37,7 @@ import { openMemoryDatabase, closeDatabase as closeMemoryDatabase } from './memo
 import { createEmbeddingWorker } from './memory/embed.mjs';
 import { createMemoryMcpHandler } from './memory/mcp.mjs';
 import { createMemoryApiHandler } from './memory/api.mjs';
-import { memoryHealthSummary } from './memory/report.mjs';
+import { memoryHealthSummary, callAnalytics, evalCandidates, feedbackReport, memoryStats } from './memory/report.mjs';
 import {
   deleteMemory,
   exportMemory,
@@ -832,7 +832,7 @@ function commandBackup(flags) {
   }
 }
 
-const MEMORY_SUBCOMMANDS = ['add', 'search', 'list', 'get', 'update', 'delete', 'recall', 'export', 'import'];
+const MEMORY_SUBCOMMANDS = ['add', 'search', 'list', 'get', 'update', 'delete', 'recall', 'export', 'import', 'stats', 'eval'];
 
 async function withMemoryDb(flags, fn) {
   const config = loadConfig(flagString(flags, 'config'));
@@ -869,7 +869,7 @@ function memorySaveInput(flags) {
 async function commandMemory(flags, positional) {
   const [sub, second] = positional;
   if (!MEMORY_SUBCOMMANDS.includes(sub)) {
-    console.error('usage: lens memory <add|search|list|get|update|delete|recall|export|import> [args]');
+    console.error('usage: lens memory <add|search|list|get|update|delete|recall|export|import|stats|eval> [args]');
     process.exitCode = 1;
     return;
   }
@@ -986,6 +986,18 @@ async function commandMemory(flags, positional) {
       output(payload, flags);
       return;
     }
+    if (sub === 'stats') {
+      // M34: library stats + call analytics + feedback totals in one payload;
+      // page / CLI / SQL stay reconcilable because all three read callAnalytics.
+      output({ ...memoryStats(db), calls: callAnalytics(db), feedback: feedbackReport(db) }, flags);
+      return;
+    }
+    if (sub === 'eval') {
+      // Read-only quality report: precision@k / MRR over item-level feedback,
+      // plus the candidate retrieval thresholds (reported, never tuned).
+      output({ ...feedbackReport(db), candidates: evalCandidates(memory.retrieval) }, flags);
+      return;
+    }
     // import
     const file = flagString(flags, 'file');
     if (!file) {
@@ -1015,12 +1027,14 @@ Commands:
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
-  memory <sub>                  local memory library: add|search|list|get|update|delete|recall|export|import
+  memory <sub>                  local memory library: add|search|list|get|update|delete|recall|export|import|stats|eval
                                 add --title T --body B [--kind note --scope global|project|session --project K --session ID --source manual --trust trusted|reported|untrusted --tags a,b --pin --force]
                                 search <query> [--scope|--project|--session|--kind|--trust|--limit N --include-archived] (trigram FTS, 2-char terms fall back to LIKE)
                                 list [--status active|archived|all --tag T --limit N]; get <id>; update <id> [--title|--body|--tags|--trust --pin --unpin --force]; delete <id>
                                 recall <query> [--budget N] — hybrid (vector+FTS, RRF) context block under a token budget; needs the embedding service configured
                                 export [--out PATH]; import --file PATH [--force]
+                                stats [--json] — library stats + M34 call analytics (client×tool×day, empty rate, latency percentiles, unmatched hashes)
+                                eval [--json] — read-only feedback report: precision@k, MRR, candidate thresholds (never auto-tuned)
 
 Common flags:
   --json                       machine-readable output

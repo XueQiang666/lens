@@ -182,7 +182,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 
 ## 记忆中心（M30 起，各编辑器共享的本地记忆库）
 
-`lens serve` 在 `http://127.0.0.1:8787/mcp` 挂 MCP Streamable HTTP 服务（仅绑回环，校验 Origin/Host）。工具面 7 个：`memory_save / memory_search / memory_get / memory_update / memory_delete / memory_list / memory_stats`；写入带注入扫描，调用逐条审计（不记检索词原文）。记忆库独立于用量库：`~/.lens/memory.db`。
+`lens serve` 在 `http://127.0.0.1:8787/mcp` 挂 MCP Streamable HTTP 服务（仅绑回环，校验 Origin/Host）。工具面 9 个：`memory_save / memory_search / memory_context / memory_get / memory_update / memory_delete / memory_list / memory_stats / memory_feedback`；写入带注入扫描，调用逐条审计（不记检索词原文），检索结果可按 queryId 回评（只读质量报告：`lens memory eval`）。记忆库独立于用量库：`~/.lens/memory.db`。
 
 **编辑器接入（mcpServers 片段，URL 固定）**：
 

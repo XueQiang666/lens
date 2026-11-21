@@ -81,9 +81,17 @@
 
     <!-- 调用分析（M33 骨架，M34 完整统计） -->
     <section id="mview-calls" class="mview hidden">
-      <div class="panel"><h3>MCP 调用量（客户端 × 工具）</h3><div id="calls-table"></div></div>
+      <div class="card-grid">
+        <div class="stat-card"><div class="s-value" id="calls-total">—</div><div class="s-label">MCP 调用（近 30 天）</div></div>
+        <div class="stat-card"><div class="s-value" id="calls-empty-rate">—</div><div class="s-label">空结果率（检索类）</div></div>
+        <div class="stat-card"><div class="s-value" id="calls-p50">—</div><div class="s-label">延迟 p50</div></div>
+        <div class="stat-card warn"><div class="s-value" id="calls-p95">—</div><div class="s-label">延迟 p95</div></div>
+      </div>
+      <div class="panel"><h3>客户端 × 工具</h3><div id="calls-table"></div></div>
+      <div class="panel"><h3>按日调用量</h3><div id="calls-days"></div></div>
+      <div class="panel"><h3>未命中查询（只记哈希，不含查询原文）</h3><div id="calls-unmatched"></div></div>
+      <div class="panel"><h3>反馈质量（只读评估，不自动调参）</h3><div id="calls-feedback"></div></div>
       <div class="panel"><h3>最近调用</h3><div id="calls-recent"></div></div>
-      <div class="panel note">完整统计（空结果率、延迟分位、未命中哈希清单、feedback 命中率）随 M34 交付。</div>
     </section>
 
     <!-- 设置与健康 -->

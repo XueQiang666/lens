@@ -11,8 +11,9 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
-import { buildMemoryFilter, deleteMemory, getMemory, listMemory, saveMemory, searchFtsTop, searchLikeTop, tagsForRows, updateMemory } from './store.mjs';
+import { buildMemoryFilter, deleteMemory, getMemory, listMemory, saveFeedback, saveMemory, searchFtsTop, searchLikeTop, tagsForRows, updateMemory } from './store.mjs';
 import { searchHybrid } from './search.mjs';
+import { buildRecallContext } from './recall.mjs';
 import { memoryStats } from './report.mjs';
 
 const INSTRUCTIONS = [
@@ -21,6 +22,7 @@ const INSTRUCTIONS = [
   'Save durable knowledge the user states as a decision, preference, convention or fact worth remembering (memory_save): one fact per call, a short imperative title, the full context in body, tags for topics.',
   'Do not save transient chatter, secrets, tokens or credentials. Writes are injection-scanned; malicious or instruction-override content is rejected and reported back.',
   'When a memory turns out wrong or superseded, memory_update it; memory_delete only when truly obsolete.',
+  'When retrieved memories clearly helped or misled the task, send memory_feedback with the queryId from that response — ratings feed a local read-only quality report only.',
 ].join(' ');
 
 const TRIM_FIELDS = ['id', 'title', 'body', 'kind', 'scope', 'project_key', 'session_id', 'tags', 'trust', 'status', 'pinned', 'access_count', 'via', 'score', 'updated_at', 'conflicted_with'];
@@ -82,14 +84,24 @@ function clientNameOf(state) {
   return state?.client ?? 'unknown';
 }
 
-function auditCall(db, { client, tool, args, resultCount, ok, startedAt }) {
+function auditCall(db, { client, tool, args, payload, resultCount, ok, startedAt }) {
   try {
+    // Rank-ordered result ids only, and only for retrieval tools — the hash
+    // already covers the args, so query text never lands anywhere.
+    let detail = null;
+    if (tool === 'memory_search' || tool === 'memory_context') {
+      const ranked = payload?.rows ?? payload?.items;
+      const ids = Array.isArray(ranked) ? ranked.map((row) => row?.id).filter((id) => Number.isInteger(id)) : [];
+      detail = ids.length > 0 ? JSON.stringify(ids) : null;
+    }
     db.prepare(
-      'INSERT INTO memory_mcp_call(client, tool, query_hash, result_count, latency_ms, ok, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO memory_mcp_call(client, tool, query_id, query_hash, detail, result_count, latency_ms, ok, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       client,
       tool,
+      payload?.queryId ?? null,
       createHash('sha256').update(JSON.stringify(args ?? {})).digest('hex'),
+      detail,
       resultCount ?? null,
       Date.now() - startedAt,
       ok ? 1 : 0,
@@ -117,13 +129,14 @@ function audited(db, toolName, state, handler, resultCountOf) {
         client: clientNameOf(state),
         tool: toolName,
         args,
+        payload,
         resultCount: resultCountOf(payload),
         ok: true,
         startedAt,
       });
       return result;
     } catch (error) {
-      auditCall(db, { client: clientNameOf(state), tool: toolName, args, resultCount: null, ok: false, startedAt });
+      auditCall(db, { client: clientNameOf(state), tool: toolName, args, payload: null, resultCount: null, ok: false, startedAt });
       throw error;
     }
   };
@@ -132,6 +145,8 @@ function audited(db, toolName, state, handler, resultCountOf) {
 const RESULT_COUNT = {
   memory_save: (payload) => (payload?.ok ? 1 : 0),
   memory_search: (payload) => payload?.rows?.length ?? 0,
+  memory_context: (payload) => payload?.items?.length ?? 0,
+  memory_feedback: (payload) => (payload?.ok ? 1 : 0),
   memory_get: (payload) => (payload?.id !== undefined ? 1 : 0),
   memory_update: (payload) => (payload?.ok ? 1 : 0),
   memory_delete: (payload) => (payload?.ok ? 1 : 0),
@@ -190,6 +205,40 @@ function registerTools(server, { db, config, onWrite, state }) {
       rows = searchLikeTop(db, terms, filter, limit ?? retrieval.topK ?? 8);
     }
     return jsonResult({ queryId, rows: tagsForRows(db, rows).map(trimRow), embedding: { used: false, reason: 'embedding_not_configured' } });
+  });
+
+  tool('memory_context', {
+    title: 'Recall a context block',
+    description: 'Hybrid-recall a prompt-ready memory context under a token budget. Use at session start or before tasks that touch project history, instead of hand-assembling search results.',
+    inputSchema: {
+      query: z.string().min(1).max(2000).describe('Natural language query'),
+      scope: z.enum(['global', 'project', 'session']).optional(),
+      project_key: z.string().max(200).optional(),
+      budget: z.number().int().min(100).max(8000).optional().describe('Token budget for the packed block (default from config)'),
+    },
+  }, async (args) => {
+    const { query, scope, project_key: projectKey, budget } = args;
+    const queryId = randomUUID();
+    const result = await buildRecallContext(db, query, config, {
+      budget,
+      filters: { scope, projectKey },
+    }, { embeddingConfig: config?.embedding ?? null });
+    return jsonResult({ queryId, ...result });
+  });
+
+  tool('memory_feedback', {
+    title: 'Rate retrieval results',
+    description: 'Rate the results of an earlier memory_search / memory_context call by its queryId. Pass item_id for one returned entry, or omit it for a whole-query verdict. Ratings feed a local read-only quality report (precision@k / MRR); they never reorder or retune anything.',
+    inputSchema: {
+      query_id: z.string().min(8).max(64).describe('The queryId returned by memory_search / memory_context'),
+      item_id: z.number().int().optional().describe('Rate one returned item; omit for a whole-query verdict'),
+      verdict: z.enum(['helpful', 'unhelpful']),
+      note: z.string().max(500).optional(),
+    },
+  }, async ({ query_id: queryId, item_id: itemId, verdict, note }) => {
+    const known = db.prepare('SELECT 1 FROM memory_mcp_call WHERE query_id = ?').get(queryId);
+    if (!known) throw new Error('unknown query_id: not issued by this memory server');
+    return jsonResult(saveFeedback(db, { queryId, itemId: itemId ?? 0, verdict, note: note ?? null }));
   });
 
   tool('memory_get', {

@@ -407,6 +407,20 @@ export function listMemoryAudit(db, { limit = 100 } = {}) {
   return db.prepare('SELECT * FROM memory_audit ORDER BY id DESC LIMIT ?').all(limit);
 }
 
+// Feedback rows feed the M34 read-only quality report only. item_id 0 is the
+// documented sentinel for a whole-query verdict (real ids start at 1); the
+// caller (MCP memory_feedback) validates that query_id was issued by this
+// server before reaching here.
+export function saveFeedback(db, { queryId, itemId = 0, verdict, note = null }) {
+  if (verdict !== 'helpful' && verdict !== 'unhelpful') {
+    return { ok: false, error: 'verdict must be helpful or unhelpful' };
+  }
+  const info = db.prepare(
+    'INSERT INTO memory_feedback(query_id, item_id, verdict, note, created_at) VALUES (?, ?, ?, ?, ?)',
+  ).run(queryId, itemId, verdict, note, nowIso());
+  return { ok: true, id: Number(info.lastInsertRowid) };
+}
+
 export function exportMemory(db, { now = nowIso() } = {}) {
   const rows = db.prepare("SELECT * FROM memory_item WHERE status IN ('active', 'archived') ORDER BY id").all();
   return {

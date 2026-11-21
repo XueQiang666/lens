@@ -17,6 +17,9 @@ test('memory page: five views, five nav items, domain switcher, no usage filter 
   // 记忆域不出现用量过滤语义（模型/口径/自动刷新间隔）
   assert.ok(!/id="f-model"/.test(html), 'no model filter');
   assert.ok(!/自动刷新/.test(html), 'no auto-refresh interval control');
+  // M34：调用分析完整统计容器（分位、未命中哈希、只读反馈评估）
+  assert.ok(html.includes('id="calls-unmatched"') && html.includes('id="calls-feedback"') && html.includes('id="calls-days"'), 'M34 calls analytics containers present');
+  assert.ok(!/随 M34 交付/.test(html), 'no milestone placeholder left on the page');
 });
 
 test('memory page: js is bridge-only (zero direct connections) with confirm guards', () => {

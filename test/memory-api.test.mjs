@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,6 +8,7 @@ import { test } from 'node:test';
 
 import { closeDatabase, openMemoryDatabase } from '../src/memory/db.mjs';
 import { createMemoryApiHandler } from '../src/memory/api.mjs';
+import { callAnalytics } from '../src/memory/report.mjs';
 import { saveMemory, archiveMemory, getMemory } from '../src/memory/store.mjs';
 import { memoryConfig } from '../src/memory/config.mjs';
 
@@ -159,21 +161,51 @@ test('memory api: conflict resolve keep clears markers both ways, supersede arch
   }
 });
 
-test('memory api: calls skeleton counts by client and tool', async () => {
+test('memory api: calls endpoint serves the full M34 analytics — percentiles, empty rate, unmatched hashes, feedback', async () => {
   const api = await startApi();
   try {
-    api.db.prepare('INSERT INTO memory_mcp_call(client, tool, query_hash, result_count, latency_ms, ok, created_at) VALUES (?,?,?,?,?,?,?)')
-      .run('qoder', 'memory_search', 'h1', 0, 12, 1, new Date().toISOString());
-    api.db.prepare('INSERT INTO memory_mcp_call(client, tool, query_hash, result_count, latency_ms, ok, created_at) VALUES (?,?,?,?,?,?,?)')
-      .run('claude-code', 'memory_save', 'h2', 1, 5, 1, new Date().toISOString());
-    api.db.prepare('INSERT INTO memory_mcp_call(client, tool, query_hash, result_count, latency_ms, ok, created_at) VALUES (?,?,?,?,?,?,?)')
-      .run('qoder', 'memory_search', 'h3', 3, 30, 1, new Date().toISOString());
+    const now = new Date().toISOString();
+    const hashOf = (n) => createHash('sha256').update(n).digest('hex');
+    api.db.prepare("INSERT INTO memory_mcp_call(client, tool, query_id, query_hash, detail, result_count, latency_ms, ok, created_at) VALUES ('qoder','memory_search','qa',?, '[11,12]',2,20,1,?)").run(hashOf('qa'), now);
+    api.db.prepare("INSERT INTO memory_mcp_call(client, tool, query_id, query_hash, detail, result_count, latency_ms, ok, created_at) VALUES ('qoder','memory_search','qb',?,NULL,0,40,1,?)").run(hashOf('qb'), now);
+    api.db.prepare("INSERT INTO memory_mcp_call(client, tool, query_id, query_hash, detail, result_count, latency_ms, ok, created_at) VALUES ('claude-code','memory_save','qc',?,NULL,1,5,1,?)").run(hashOf('qc'), now);
+    api.db.prepare("INSERT INTO memory_feedback(query_id, item_id, verdict, created_at) VALUES ('qa',11,'helpful',?)").run(now);
+    api.db.prepare("INSERT INTO memory_feedback(query_id, item_id, verdict, created_at) VALUES ('qa',12,'unhelpful',?)").run(now);
+
     const calls = await api.get('/api/memory/calls');
     assert.equal(calls.total, 3);
-    const qoderRow = calls.byClientTool.find((row) => row.client === 'qoder');
+    const qoderRow = calls.byClientTool.find((row) => row.client === 'qoder' && row.tool === 'memory_search');
     assert.equal(qoderRow.calls, 2);
-    assert.equal(qoderRow.empty, 1, 'empty-result rate counted');
+    assert.equal(qoderRow.empty, 1);
     assert.ok(Array.isArray(calls.recent));
+
+    assert.equal(calls.retrievalCalls, 2, 'search + context count as retrieval-shaped');
+    assert.equal(calls.emptyResults, 1);
+    assert.equal(calls.emptyRate, 0.5);
+    assert.equal(calls.latency.p50, 20, 'ok latencies [5,20,40] nearest-rank p50');
+    assert.equal(calls.latency.p95, 40);
+
+    assert.equal(calls.unmatched.length, 1);
+    const unmatched = calls.unmatched[0];
+    assert.equal(unmatched.query_hash, hashOf('qb'));
+    assert.match(unmatched.query_hash, /^[0-9a-f]{64}$/, 'unmatched list carries the args hash only');
+    assert.ok(!('query' in unmatched) && !('query_text' in unmatched), 'no query-text field exists at all');
+
+    assert.equal(calls.feedback.queries.rated, 1);
+    assert.equal(calls.feedback.queries.precisionAtK, 0.5, '1 of 2 top results helpful');
+    assert.equal(calls.feedback.queries.mrr, 1, 'helpful at rank 1');
+    assert.equal(calls.feedback.totals.total, 2);
+    assert.equal(calls.candidates.rrfK, 60, 'candidate thresholds echoed read-only');
+    assert.ok(calls.feedback.note.includes('read-only'));
+
+    // 三方一致：page payload === report 模块 === 独立 SQL
+    const analytics = callAnalytics(api.db);
+    assert.equal(analytics.total, calls.total);
+    assert.equal(analytics.emptyRate, calls.emptyRate);
+    assert.equal(analytics.latency.p50, calls.latency.p50);
+    const sqlLatencies = api.db.prepare('SELECT latency_ms FROM memory_mcp_call WHERE ok = 1 ORDER BY latency_ms').all().map((r) => r.latency_ms);
+    const sqlP50 = sqlLatencies[Math.ceil(0.5 * sqlLatencies.length) - 1];
+    assert.equal(sqlP50, calls.latency.p50, 'independent SQL recompute agrees');
   } finally {
     await api.close();
   }

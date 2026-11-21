@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 
 import { buildMemoryFilter, deleteMemory, getMemory, listMemory, restoreMemory, tagsForRows, updateMemory, archiveMemory, importMemory, exportMemory } from './store.mjs';
 import { searchHybrid } from './search.mjs';
-import { memoryStats } from './report.mjs';
+import { callAnalytics, evalCandidates, feedbackReport, memoryStats } from './report.mjs';
 import { memoryConfig, saveMemoryConfig } from './config.mjs';
 import { embedTexts, resolveEmbeddingConfig } from './embed.mjs';
 
@@ -281,15 +281,15 @@ export function createMemoryApiHandler({ db, config, configPath = null, dataDir 
     }
 
     if (req.method === 'GET' && pathname === '/api/memory/calls') {
-      const total = db.prepare('SELECT COUNT(*) AS n FROM memory_mcp_call').get().n;
-      const byClientTool = db.prepare(
-        `SELECT client, tool, COUNT(*) AS calls,
-                SUM(CASE WHEN result_count = 0 THEN 1 ELSE 0 END) AS empty,
-                AVG(latency_ms) AS avg_latency
-         FROM memory_mcp_call GROUP BY client, tool ORDER BY calls DESC`,
-      ).all();
+      const analytics = callAnalytics(db);
       const recent = db.prepare('SELECT id, client, tool, result_count, latency_ms, ok, created_at FROM memory_mcp_call ORDER BY id DESC LIMIT 50').all();
-      return sendJson(res, { total, byClientTool, recent, note: 'full analytics land in M34 (percentiles, unmatched hashes, feedback)' });
+      return sendJson(res, {
+        ...analytics,
+        byClientTool: analytics.clientTool,
+        recent,
+        feedback: feedbackReport(db),
+        candidates: evalCandidates(retrieval),
+      });
     }
 
     if (req.method === 'GET' && pathname === '/api/memory/settings') {

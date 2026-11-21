@@ -9,7 +9,9 @@ import { buildMemoryFilter, searchFtsTop, searchLikeTop, tagsForRows } from './s
 import { EmbeddingError, embedTexts, resolveEmbeddingConfig } from './embed.mjs';
 import { cosineTopK, ensureVecIndex, loadVecCandidates, vecTopK } from './vec.mjs';
 
-const NEAR_DUPLICATE_SIMILARITY = 0.97;
+// Exported for the M34 eval report: candidate thresholds are echoed read-only,
+// so the constant must stay single-sourced with the search itself.
+export const NEAR_DUPLICATE_SIMILARITY = 0.97;
 
 function metaGet(db, key) {
   return db.prepare('SELECT value FROM memory_meta WHERE key = ?').get(key)?.value ?? null;

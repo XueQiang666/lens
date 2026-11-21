@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.64 — 2026-11-22
+
+M34 调用分析与反馈闭环（docs/07 记忆中心卡第五批，本卡收尾）：工具面 7→9（memory_context + memory_feedback）、schema v3 调用明细列、完整调用统计、precision@k / MRR 只读评估、`lens memory stats` 与 `lens memory eval`。
+
+- **schema v3**（`memory_mcp_call` 增 `query_id` + `detail` 两列、`memory_feedback` 增 `note` 列 + query_id 索引）：search/context 调用审计行持久化 queryId（回评句柄）与按名次排序的结果条目 id JSON——**只存 id 不存任何文本**，检索词原文依旧零落库；`lens memory stats` 对既有库自动迁移。
+- **memory_context 工具**：复用 M31 recall 拼装（混合检索 + token 预算打包），返回 queryId + context 块 + 条目清单 + used/dropped/embedding 降级原因；同样入审计并记 detail，会话开局装上下文一个调用即可。initialize 使用说明新增 feedback 引导句。
+- **memory_feedback 工具**：按 queryId 回评，`item_id` 可选（条目级评价）/缺省（整查询判定，落库用 item_id=0 哨兵，真 id 从 1 起）；verdict 封闭枚举 helpful/unhelpful + 可选 note；queryId 必须是本服务发出的（未知 id 直接工具错误，不落行）；写前校验 + 审计照常。
+- **完整调用统计**（`src/memory/report.mjs` 新增 callAnalytics / feedbackReport / evalCandidates / percentile，serve `/api/memory/calls` 换新载荷）：近 30 天窗口内总量/成败、客户端 × 工具矩阵（次数/空结果/失败/平均延迟）、按日调用量、空结果率（检索类调用 ok 且 0 结果 / 检索类总数）、延迟 p50/p95（最近名次法，独立可复算）、未命中哈希清单（64-hex，无 query 字段）。页面调用分析从骨架换完整渲染：4 状态卡 + 客户端×工具表 + 按日表 + 未命中清单 + 反馈质量块。
+- **只读评估报告**：条目级反馈与 detail 名次对齐 → precision@k（有用条目占返回集比例）与 MRR（首个有用条目倒数名次，均值），同 queryId 重复评价后到者覆盖；整查询判定只进总数不进名次统计；detail 缺失的旧调用跳过名次统计。报告注明 read-only、不改排序不改配置；`evalCandidates` 把当前检索阈值（topK/rrfK/projectBoost/衰减半衰期/近重复 0.97/contextBudget）只报告输出——按卡备注自动调参不做。
+- **CLI**：`lens memory stats`（库统计 + 调用分析 + 反馈总数，--json）与 `lens memory eval`（p@k/MRR + 候选阈值），与页面、独立 SQL 三方可对账；help 文本同步。
+- **验收**：npm test 396 项全绿（新增 test/memory-report.test.mjs 6 项：分位数学、callAnalytics 聚合/窗口过滤、feedbackReport 名次复算 + 纯读、候选阈值、CLI stats/eval 三方一致 + 评估零写入；MCP 测试更新为九工具 + context/feedback/detail 四项；API calls 测试换成完整统计断言含 SQL 复算；页面守护新增 M34 容器与占位清除；v2 迁移测试改为在 schema 头版本下验证 v2 产物）；`verify:m34` 23/23 三连跑全绿（A 九工具与审计明细、B 页面===report===SQL 三方对账、C 最近名次法复算、D p@k/MRR 名次复算 + 评估零写入、E 检索词标记页面/CLI 全链路零泄漏 + 哈希形态、F 页面容器、G CLI stats/eval 与页面对齐、H 真 serve 启动 + SIGTERM 干净退出）。
+
 ## 0.1.63 — 2026-11-22
 
 M33 记忆中心页面（docs/07 记忆中心卡第四批）：`/api/memory/*` 只读为主的路由 + 五视图独立域页面 + 域切换 + 设置持久化 + 备份导出导入；渲染端保持零直连。

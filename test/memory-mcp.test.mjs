@@ -57,14 +57,83 @@ function toolPayload(result) {
   return JSON.parse(text);
 }
 
-test('mcp: initialize, tools/list exposes exactly the seven first-version tools', async () => {
+test('mcp: initialize, tools/list exposes exactly the nine tools (M34 adds context + feedback)', async () => {
   const server = await startMcpServer();
   try {
     const { client } = await connectClient(server.url);
     const tools = await client.listTools();
     assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
-      'memory_delete', 'memory_get', 'memory_list', 'memory_save', 'memory_search', 'memory_stats', 'memory_update',
+      'memory_context', 'memory_delete', 'memory_feedback', 'memory_get', 'memory_list', 'memory_save', 'memory_search', 'memory_stats', 'memory_update',
     ]);
+    await client.close();
+  } finally {
+    await server.close();
+  }
+});
+
+test('mcp: memory_context packs a budgeted context block and audits query_id + rank-ordered detail ids', async () => {
+  const server = await startMcpServer();
+  try {
+    const { client } = await connectClient(server.url);
+    const saved = toolPayload(await client.callTool({ name: 'memory_save', arguments: { title: '部署方式', body: 'docker compose 单机部署' } }));
+    const context = toolPayload(await client.callTool({ name: 'memory_context', arguments: { query: '部署方式', budget: 400 } }));
+    assert.ok(typeof context.queryId === 'string' && context.queryId.length > 10, 'context returns a feedback handle too');
+    assert.ok(context.context.includes('部署方式'), 'packed block carries the title');
+    assert.equal(context.items[0].id, saved.id);
+    assert.ok(context.used > 0 && context.budget === 400);
+    assert.equal(context.embedding.used, false, 'embeddingless config degrades to keyword path');
+
+    await client.close();
+    const row = server.db.prepare("SELECT * FROM memory_mcp_call WHERE tool = 'memory_context' ORDER BY id DESC LIMIT 1").get();
+    assert.equal(row.query_id, context.queryId, 'query_id persisted for feedback');
+    assert.equal(row.result_count, 1);
+    assert.deepEqual(JSON.parse(row.detail), [saved.id], 'detail is rank-ordered item ids');
+    assert.ok(!row.detail.includes('部署'), 'detail never carries text');
+  } finally {
+    await server.close();
+  }
+});
+
+test('mcp: memory_search audit row records query_id and the rank-ordered result ids', async () => {
+  const server = await startMcpServer();
+  try {
+    const { client } = await connectClient(server.url);
+    await client.callTool({ name: 'memory_save', arguments: { title: '部署方式', body: 'docker compose 单机部署' } });
+    await client.callTool({ name: 'memory_save', arguments: { title: '缓存策略', body: '热点数据本地缓存五分钟' } });
+    const search = toolPayload(await client.callTool({ name: 'memory_search', arguments: { query: '部署' } }));
+    assert.ok(search.rows.length >= 1);
+    await client.close();
+    const row = server.db.prepare("SELECT * FROM memory_mcp_call WHERE tool = 'memory_search' ORDER BY id DESC LIMIT 1").get();
+    assert.equal(row.query_id, search.queryId);
+    assert.deepEqual(JSON.parse(row.detail), search.rows.map((r) => r.id), 'detail order == returned rank order');
+  } finally {
+    await server.close();
+  }
+});
+
+test('mcp: memory_feedback records item-level and query-level verdicts; unknown query ids are tool errors', async () => {
+  const server = await startMcpServer();
+  try {
+    const { client } = await connectClient(server.url);
+    const saved = toolPayload(await client.callTool({ name: 'memory_save', arguments: { title: '部署方式', body: 'docker compose 单机部署' } }));
+    const search = toolPayload(await client.callTool({ name: 'memory_search', arguments: { query: '部署' } }));
+
+    const good = toolPayload(await client.callTool({ name: 'memory_feedback', arguments: { query_id: search.queryId, item_id: saved.id, verdict: 'helpful', note: '顶条命中' } }));
+    assert.equal(good.ok, true);
+    const row = server.db.prepare('SELECT * FROM memory_feedback WHERE query_id = ?').get(search.queryId);
+    assert.equal(row.item_id, saved.id);
+    assert.equal(row.verdict, 'helpful');
+    assert.equal(row.note, '顶条命中');
+
+    const queryLevel = toolPayload(await client.callTool({ name: 'memory_feedback', arguments: { query_id: search.queryId, verdict: 'unhelpful' } }));
+    assert.equal(queryLevel.ok, true);
+    const qrow = server.db.prepare('SELECT item_id FROM memory_feedback WHERE query_id = ? AND verdict = ?').get(search.queryId, 'unhelpful');
+    assert.equal(qrow.item_id, 0, 'query-level verdict stored with the item_id 0 sentinel');
+
+    const unknown = await client.callTool({ name: 'memory_feedback', arguments: { query_id: 'not-a-real-query-id', verdict: 'helpful' } });
+    assert.equal(unknown.isError, true, 'feedback must reference a query this server issued');
+    const badVerdict = await client.callTool({ name: 'memory_feedback', arguments: { query_id: search.queryId, verdict: 'meh' } });
+    assert.equal(badVerdict.isError, true, 'verdict is a closed enum');
     await client.close();
   } finally {
     await server.close();

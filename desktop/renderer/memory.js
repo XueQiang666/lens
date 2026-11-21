@@ -255,15 +255,37 @@ async function loadMaintenance() {
     : '<div class="empty-hint">没有拦截记录。</div>';
 }
 
-// ---------- 调用分析（骨架） ----------
+// ---------- 调用分析（M34 完整统计） ----------
 
 async function loadCalls() {
   const result = await call('/api/memory/calls');
   const data = result.json;
   if (!data) return;
+  $('calls-total').textContent = String(data.total ?? 0);
+  $('calls-empty-rate').textContent = `${Math.round((data.emptyRate ?? 0) * 100)}%`;
+  $('calls-p50').textContent = data.latency?.p50 != null ? `${data.latency.p50}ms` : '—';
+  $('calls-p95').textContent = data.latency?.p95 != null ? `${data.latency.p95}ms` : '—';
+
   $('calls-table').innerHTML = (data.byClientTool ?? []).length
-    ? `<table class="dist-table"><tr><td><b>客户端</b></td><td><b>工具</b></td><td><b>次数</b></td><td><b>空结果</b></td><td><b>平均延迟</b></td></tr>${data.byClientTool.map((row) => `<tr><td>${esc(row.client)}</td><td>${esc(row.tool)}</td><td>${row.calls}</td><td>${row.empty}</td><td>${Number(row.avg_latency).toFixed(1)}ms</td></tr>`).join('')}</table>`
+    ? `<table class="dist-table"><tr><td><b>客户端</b></td><td><b>工具</b></td><td><b>次数</b></td><td><b>空结果</b></td><td><b>失败</b></td><td><b>平均延迟</b></td></tr>${data.byClientTool.map((row) => `<tr><td>${esc(row.client)}</td><td>${esc(row.tool)}</td><td>${row.calls}</td><td>${row.empty}</td><td>${row.errors}</td><td>${row.avgLatency == null ? '—' : `${row.avgLatency.toFixed(1)}ms`}</td></tr>`).join('')}</table>`
     : '<div class="empty-hint">还没有 MCP 调用。在各编辑器接入 lens-memory 后这里会出现数据。</div>';
+
+  $('calls-days').innerHTML = (data.byDay ?? []).length
+    ? `<table class="dist-table"><tr><td><b>日期</b></td><td><b>调用</b></td><td><b>失败</b></td></tr>${data.byDay.map((row) => `<tr><td>${esc(row.day)}</td><td>${row.calls}</td><td>${row.errors}</td></tr>`).join('')}</table>`
+    : '<div class="empty-hint">暂无按日数据。</div>';
+
+  $('calls-unmatched').innerHTML = (data.unmatched ?? []).length
+    ? data.unmatched.map((row) => `<div class="log-row"><span class="act">${esc(row.tool)}</span> ${esc(row.client)} <span class="reject">${esc(String(row.query_hash ?? '')).slice(0, 16)}…</span> <span class="t">${esc(fmtTime(row.created_at))}</span></div>`).join('')
+    : '<div class="empty-hint">没有空结果的检索调用。</div>';
+
+  const fb = data.feedback ?? {};
+  const pct = (value) => (value == null ? '—' : `${(value * 100).toFixed(1)}%`);
+  $('calls-feedback').innerHTML = (fb.totals?.total ?? 0) > 0
+    ? `<div class="mono-dim">反馈 ${fb.totals.total} 条：有用 ${fb.totals.helpful} / 无用 ${fb.totals.unhelpful}（条目级 ${fb.totals.itemLevel}，整查询 ${fb.totals.queryLevel}）<br>`
+      + `有评分查询 ${fb.queries.rated} 条 — precision@k ${pct(fb.queries.precisionAtK)} · MRR ${pct(fb.queries.mrr)}<br>${esc(fb.note ?? '')}</div>`
+      + `<div class="mono-dim">候选阈值（只报告）：${esc(JSON.stringify(data.candidates ?? {}))}</div>`
+    : '<div class="empty-hint">还没有反馈。模型可对检索结果用 memory_feedback 按 queryId 回评。</div>';
+
   $('calls-recent').innerHTML = (data.recent ?? []).length
     ? data.recent.map((row) => `<div class="recent-row"><span>${esc(row.client)} · ${esc(row.tool)}${row.ok ? '' : ' <span style="color:var(--coral)">失败</span>'}</span><span class="t">${row.result_count ?? '—'} 条 · ${row.latency_ms ?? '—'}ms</span></div>`).join('')
     : '<div class="empty-hint">暂无调用。</div>';
