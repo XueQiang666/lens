@@ -35,6 +35,20 @@ test('RingBuffer assigns monotonic seq, replays since and caps capacity', () => 
   assert.deepEqual(ring.recent(2).map((item) => item.event.event_id), ['c', 'd']);
 });
 
+test('D16 RingBuffer treats a Last-Event-ID ahead of this boot as a stale pre-restart id', () => {
+  // A serve restart resets seq to 0. A client reconnecting with the old boot's
+  // id (2) must still receive the new boot's frames — an id ahead of the
+  // current counter cannot belong to this boot, so replay everything held.
+  const ring = new RingBuffer(500);
+  ring.push({ event_id: 'n1' });
+  assert.deepEqual(ring.since(2).map((item) => item.event.event_id), ['n1'], 'stale larger id replays the new boot');
+  assert.deepEqual(ring.since('2').map((item) => item.event.event_id), ['n1'], 'header strings behave the same');
+  // Within one boot the normal resume rule is unchanged.
+  ring.push({ event_id: 'n2' });
+  assert.deepEqual(ring.since(1).map((item) => item.event.event_id), ['n2']);
+  assert.deepEqual(ring.since(2), [], 'an up-to-date id replays nothing');
+});
+
 test('aggregate reads today totals, active sessions and last request from SQLite', () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);

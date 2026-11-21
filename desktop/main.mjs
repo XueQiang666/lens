@@ -30,6 +30,8 @@ let tray = null;
 let alertMuted = false;
 let alertStream = null;
 let alertRetry = null;
+// D16: last usage seq seen on the SSE stream, for Last-Event-ID resume.
+let lastEventSeq = 0;
 
 const ASSETS = path.join(__dirname, 'assets');
 const APP_ICON = path.join(ASSETS, 'icon.ico');
@@ -260,6 +262,15 @@ function setStreamState(connected) {
 function dispatchFrame(frame) {
   const parsed = parseSseFrame(frame);
   if (!parsed) return;
+  // D16: remember the last usage seq so a reconnect can resume via
+  // Last-Event-ID instead of losing the frames missed while disconnected.
+  if (parsed.event === 'usage' && parsed.id !== null && parsed.id !== '') {
+    const seq = Number(parsed.id);
+    // Pure max: a serve restart resets the ring seq, and RingBuffer.since
+    // treats a Last-Event-ID ahead of the new boot as stale and replays the
+    // new boot — the client never has to guess a restart from a smaller seq.
+    if (Number.isFinite(seq)) lastEventSeq = Math.max(lastEventSeq, seq);
+  }
   handleAlertFrame(parsed);
   broadcastToWindows('server-frame', parsed);
 }
@@ -275,7 +286,13 @@ function scheduleAlertRetry() {
 }
 
 function startAlertStream() {
-  const req = http.get({ host: '127.0.0.1', port: settings.port, path: '/events', headers: { Accept: 'text/event-stream' } }, (res) => {
+  // D16: resume from the last seen usage seq. The serve ring replays events
+  // after that id; gaps beyond the ring capacity are covered by the /snapshot
+  // prefill the renderers already do. Alert frames carry no seq — their gap is
+  // covered by the /api/alerts pull in renderAlerts.
+  const headers = { Accept: 'text/event-stream' };
+  if (lastEventSeq > 0) headers['Last-Event-ID'] = String(lastEventSeq);
+  const req = http.get({ host: '127.0.0.1', port: settings.port, path: '/events', headers }, (res) => {
     setStreamState(true);
     let buf = '';
     res.setEncoding('utf8');
@@ -351,9 +368,12 @@ app.whenReady().then(() => {
 ipcMain.handle('get-settings', () => settings);
 ipcMain.handle('get-port', () => settings.port);
 
+// D17-4: anchor trust to this app's own renderer directory.
+const RENDERER_ROOT = path.join(__dirname, 'renderer');
+
 function trustedSender(event) {
   const senderUrl = event.senderFrame?.url ?? event.sender?.getURL?.() ?? '';
-  return isTrustedSenderUrl(senderUrl);
+  return isTrustedSenderUrl(senderUrl, RENDERER_ROOT);
 }
 
 // About page: version/commit/builtAt plus runtime versions. Read-only and local.
@@ -414,7 +434,7 @@ ipcMain.handle('restart-serve', async (event) => {
 // it, and only whitelisted read models plus the two mutating endpoints proceed.
 ipcMain.handle('api-request', (event, payload) => {
   const senderUrl = event.senderFrame?.url ?? event.sender?.getURL?.() ?? '';
-  if (!isTrustedSenderUrl(senderUrl)) return { ok: false, status: 0, error: 'untrusted sender' };
+  if (!isTrustedSenderUrl(senderUrl, RENDERER_ROOT)) return { ok: false, status: 0, error: 'untrusted sender' };
   return requestLoopback({ port: settings.port, payload });
 });
 // CSV export from the drill view: the renderer owns the formatted rows and

@@ -483,7 +483,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
                 COALESCE(SUM(credits), 0) AS credits,
                 MIN(ts_utc) AS first_ts,
                 MAX(ts_utc) AS last_ts,
-                COUNT(DISTINCT session_id) AS sessions,
+                json_group_array(DISTINCT session_id) AS session_ids,
                 SUM(CASE WHEN token_quality = 'estimated' THEN 1 ELSE 0 END) AS estimated_requests
          FROM usage_event ${clause}
          GROUP BY source, project_key, project_path`
@@ -503,7 +503,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
         total_tokens: 0,
         credits: 0,
         estimated_requests: 0,
-        sessions: 0,
+        sessionIds: new Set(),
         first_ts: null,
         last_ts: null,
         sources: new Set(),
@@ -517,7 +517,11 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       acc.total_tokens += row.total_tokens;
       acc.credits += row.credits;
       acc.estimated_requests += row.estimated_requests;
-      acc.sessions += row.sessions;
+      // D14: sessions are unique ids, not per-group counts — the same session
+      // seen through two sources (or two spellings) must count once.
+      for (const id of row.session_ids ? JSON.parse(row.session_ids) : []) {
+        if (id !== null && id !== undefined) acc.sessionIds.add(id);
+      }
       acc.sources.add(row.source);
       if (row.project_path && !acc.paths.includes(row.project_path)) acc.paths.push(row.project_path);
       if (row.first_ts && (!acc.first_ts || row.first_ts < acc.first_ts)) acc.first_ts = row.first_ts;
@@ -540,7 +544,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       to.total_tokens += from.total_tokens;
       to.credits += from.credits;
       to.estimated_requests += from.estimated_requests;
-      to.sessions += from.sessions;
+      for (const id of from.sessionIds) to.sessionIds.add(id);
       for (const src of from.sources) to.sources.add(src);
       for (const p of from.paths) if (!to.paths.includes(p)) to.paths.push(p);
       if (from.first_ts && (!to.first_ts || from.first_ts < to.first_ts)) to.first_ts = from.first_ts;
@@ -568,7 +572,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
           total_tokens: acc.total_tokens,
           credits: acc.credits,
           sources: acc.sources.size,
-          sessions: acc.sessions,
+          sessions: acc.sessionIds.size,
           first_ts: acc.first_ts,
           last_ts: acc.last_ts,
           unassigned: acc.project_key === '(未归属)',

@@ -1,6 +1,6 @@
 # 缺陷清单与修复排期：全库审计落地（D01 起）
 
-> 状态：P0（0.1.54）、P1（0.1.55）、P2（0.1.57，2026-11-21）已完成；P3 待拍板。承接 2026-11-21 全库代码与架构审计（证据与复现见 `docs/audit-2026-11-21/research/`，研究验证器 full 通过、14 条已验证证据）。本文按 04 排期卡格式整理为项目缺陷文档：编号 D01–D17，泳道沿用 04 六泳道，验收标准可独立复算。基线数字为 2026-11-21 只读快照（真实库 `~/.lens/lens.db`），会随使用漂移，验收时以同一时刻复算值为准，不硬编码本文数字。修复未开工；批次采纳与开工顺序待用户拍板，版本纪律 patch-only、push 须明确指令。
+> 状态：P0（0.1.54）、P1（0.1.55）、P2（0.1.57）、P3（0.1.58，2026-11-21）已完成（D17-3 报表拉行重构按"先压测再动"约定缓做）。承接 2026-11-21 全库代码与架构审计（证据与复现见 `docs/audit-2026-11-21/research/`，研究验证器 full 通过、14 条已验证证据）。本文按 04 排期卡格式整理为项目缺陷文档：编号 D01–D17，泳道沿用 04 六泳道，验收标准可独立复算。基线数字为 2026-11-21 只读快照（真实库 `~/.lens/lens.db`），会随使用漂移，验收时以同一时刻复算值为准，不硬编码本文数字。修复未开工；批次采纳与开工顺序待用户拍板，版本纪律 patch-only、push 须明确指令。
 
 ## 一、总原则
 
@@ -188,7 +188,7 @@
 
 ### D13 workbuddy 游标 O(n²) 全量重写
 
-- 泳道：工程硬化；严重度：中；批次 P3；0.5 人日。
+- 泳道：工程硬化；严重度：中；批次 P3；0.5 人日。**2026-11-21 完成（0.1.58）：audit Set/Map 化 + auditVersion 2（v1 就地升级不重扫）；coverageTotals 热路径免转换、仅 missing-end 时索引。3 万请求 + 3k 缺失 end 重压 fixture：空闲 tick ~121–203ms→~21ms，覆盖计数与归因前后逐项一致；m26 独立复算 8/8 不回退。**
 - 快照证据：audit.enqueueIds/startIds/endIds 用数组 includes 查重（`src/adapters/workbuddy.mjs:333/340/348`），coverageTotals:189 再套 find+includes；真实库 workbuddy 游标 241.6KB（十源最大），每 tick JSON.stringify 全量重写 source_state。
 - 范围与理由：日志保留约一个月（约 3.6 万请求），n 增长后每 tick 数万次线性扫描 + 大 JSON 序列化，压迫 M15 空闲 CPU<1% 承诺。
 - 验收标准：
@@ -199,7 +199,7 @@
 
 ### D14 matrix/project 会话数跨源重复计数
 
-- 泳道：成本与价值；严重度：低；批次 P3；0.25 人日。
+- 泳道：成本与价值；严重度：低；批次 P3；0.25 人日。**2026-11-21 完成（0.1.58）：json_group_array(DISTINCT) + JS Set 跨源/短名合并去重，requests/tokens 不变；跨源同 id 回归 sessions=1，M17-10 增断言，m17 10/10。**
 - 快照证据（E11）：同 session_id 跨源 a/b 各 1 条，matrix sessions=2（真实唯一 1）。真实库当前跨源同 id 为 0 例（2026-11-21 复算），属潜伏口径错误；qoder 系两源共用 uuid 空间，未来可能命中。
 - 位置与机制：`engine.mjs:474/508`、`matrix.mjs:83/148` COUNT(DISTINCT session_id) 按 source×project 分组后相加。
 - 验收标准：
@@ -210,7 +210,7 @@
 
 ### D15 qoder 读失败无 per-file 隔离
 
-- 泳道：数据可信；严重度：低；批次 P3；0.25 人日。
+- 泳道：数据可信；严重度：低；批次 P3；0.25 人日。**2026-11-21 完成（0.1.58）：增量/rebuild 两路 try/catch 隔离，失败文件不进 scannedFiles/游标（rebuild 删冻结条目下轮整读），coverage.unreadableFiles 计数；故障注入回归绿，m3 11/11、qoder-desktop 16/16 不回退。**
 - 快照证据（代码对照）：`src/adapters/qoder.mjs:160/177` readChunk 无 try/catch；dsh.mjs:445-455 与 raccoon.mjs:350-356 均有隔离。单文件读失败（权限/占用/瞬时 IO）→ 整源 readIncremental 抛出 → 游标不推进、整源停摆到下轮。
 - 验收标准：
   1. 照 dsh unreadable 集合模式隔离读失败文件：失败文件不进 scannedFiles、不写游标、下轮重试；其余文件正常入库
@@ -220,7 +220,7 @@
 
 ### D16 Electron SSE 重连无 Last-Event-ID
 
-- 泳道：观测与告警；严重度：低；批次 P3；0.25 人日。
+- 泳道：观测与告警；严重度：低；批次 P3；0.25 人日。**2026-11-21 完成（0.1.58）：主进程记录 usage seq 重连带 Last-Event-ID；根因修在 RingBuffer.since——超前于本 boot 的 id 判为重启前旧 id 回放全量（否则 serve 重启后重连饿死），客户端纯 max。真实 ring stub 回归：补发恰好一次、重启后新帧可达；m6/m20 clients=1 口径不变。**
 - 快照证据（代码直读）：`desktop/main.mjs:269` startAlertStream 的 http.get 无 Last-Event-ID 头；serve `/events` 支持补发（server.mjs:124-127）但桌面不用。serve 重启或断线期间 usage/alert 帧丢失；悬浮框今日读数靠 /snapshot 轮询兜底，告警徽标会漏。
 - 验收标准：
   1. 主进程记录最后收到的 usage seq，重连时带 Last-Event-ID；ring 容量外的缺口由 /snapshot 预填兜底（现行机制）
@@ -230,7 +230,7 @@
 
 ### D17 低危观察项打包
 
-- 泳道：工程硬化；严重度：低；批次 P3；0.5 人日（整包）。
+- 泳道：工程硬化；严重度：低；批次 P3；0.5 人日（整包）。**2026-11-21 完成 1/2/4/5（0.1.58）：zcode header 身份检测重建+purge 限定前缀；/health bootId + idleSkip tickToken 纳入；isTrustedSenderUrl 锚定 renderer 根；POST 流式 413。各项聚焦回归绿，m20 静态审计 10/10 不回退。第 3 项（报表拉行重构）按"先压测再动"约定缓做。**
 - 内容（各项独立可拆，拍板后可单独降级不做）：
   1. zcode 无 rebuild/轮转路径：源库被外部重建时水位失效、旧事件残留。加源库身份检测（如 file header change counter 或 mtime+size 突变）触发水位重置与按 raw_ref 清理。
   2. idleSkip 依赖 lastSeq 单调：serve 重启归零再涨回旧值会误判跳过约 30s。/health 暴露 bootId（或 startedAt），tickToken 纳入。

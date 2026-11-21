@@ -20,6 +20,10 @@ export class RingBuffer {
   since(lastSeq) {
     const from = Number(lastSeq);
     if (!Number.isFinite(from)) return this.items.slice();
+    // D16: an id ahead of this boot's counter cannot belong to this boot — the
+    // client resumed with a pre-restart id after a serve restart reset seq to
+    // 0. Replay everything held instead of starving the reconnect forever.
+    if (from > this.seq) return this.items.slice();
     return this.items.filter((item) => item.seq > from);
   }
 

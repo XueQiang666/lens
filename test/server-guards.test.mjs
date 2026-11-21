@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { test } from 'node:test';
+
+import { createRealtimeServer } from '../src/realtime/server.mjs';
+import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
+import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { makeTempHome } from './helpers.mjs';
+
+function get(port, path) {
+  return new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path }, (res) => {
+      let body = '';
+      res.on('data', (c) => (body += c));
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    }).on('error', reject);
+  });
+}
+
+function post(port, path, payload) {
+  return new Promise((resolve, reject) => {
+    const body = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, (res) => {
+      let data = '';
+      res.on('data', (c) => (data += c));
+      res.on('end', () => resolve({ status: res.statusCode, body: data }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+async function withServer(fn) {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  const server = createRealtimeServer({ dbPath, db, config: { timezone: 'Asia/Shanghai', sources: {}, alerts: {} }, ring: new RingBuffer(10), port: 0 });
+  const port = await server.listen();
+  try {
+    await fn(port);
+  } finally {
+    await server.close();
+    closeDatabase(db);
+    cleanup();
+  }
+}
+
+test('D17-2 /health exposes a bootId that changes across server instances', async () => {
+  await withServer(async (port) => {
+    const a = JSON.parse((await get(port, '/health')).body);
+    assert.ok(a.bootId, 'health carries a bootId');
+    assert.equal(a.ok, true);
+  });
+  // A second server instance (simulating a restart) must have a different bootId.
+  let firstBoot;
+  await withServer(async (port) => { firstBoot = JSON.parse((await get(port, '/health')).body).bootId; });
+  await withServer(async (port) => {
+    const secondBoot = JSON.parse((await get(port, '/health')).body).bootId;
+    assert.notEqual(secondBoot, firstBoot, 'a restart yields a new bootId');
+  });
+});
+
+test('D17-5 an oversized POST body is rejected with 413 while streaming', async () => {
+  await withServer(async (port) => {
+    const huge = JSON.stringify({ source: 'x', enabled: true, pad: 'a'.repeat(8192) });
+    const res = await post(port, '/api/collectors', huge);
+    assert.equal(res.status, 413, 'oversized body rejected');
+    assert.match(JSON.parse(res.body).error, /too large/i);
+    // A normal small body still works after the rejection.
+    const ok = await post(port, '/api/alerts/mute', { muted: true });
+    assert.equal(ok.status, 200);
+  });
+});
+
+test('D17-5 a malformed JSON body is a 500, not a crash', async () => {
+  await withServer(async (port) => {
+    const res = await post(port, '/api/alerts/mute', '{not json');
+    assert.equal(res.status, 500);
+    // server still alive
+    const health = JSON.parse((await get(port, '/health')).body);
+    assert.equal(health.ok, true);
+  });
+});

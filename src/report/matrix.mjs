@@ -80,7 +80,7 @@ export function buildMatrixReport(db, { clause, params, range, config, flags = {
               SUM(CASE WHEN token_quality = 'estimated' THEN 1 ELSE 0 END) AS estimated_requests,
               MIN(ts_utc) AS first_ts,
               MAX(ts_utc) AS last_ts,
-              COUNT(DISTINCT session_id) AS sessions
+              json_group_array(DISTINCT session_id) AS session_ids
        FROM usage_event ${clause}
        GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`,
     )
@@ -104,7 +104,7 @@ export function buildMatrixReport(db, { clause, params, range, config, flags = {
       bySource: new Map(),
       paths: [],
       sources: new Set(),
-      sessions: 0,
+      sessionIds: new Set(),
       first_ts: null,
       last_ts: null,
     };
@@ -145,7 +145,10 @@ export function buildMatrixReport(db, { clause, params, range, config, flags = {
     acc.bySource.set(group.source, cell);
 
     acc.sources.add(group.source);
-    acc.sessions += Number(group.sessions) || 0;
+    // D14: unique session ids across sources/hours, not a sum of per-group counts.
+    for (const id of group.session_ids ? JSON.parse(group.session_ids) : []) {
+      if (id !== null && id !== undefined) acc.sessionIds.add(id);
+    }
     if (group.project_path && !acc.paths.includes(group.project_path)) acc.paths.push(group.project_path);
     if (!acc.first_ts || group.first_ts < acc.first_ts) acc.first_ts = group.first_ts;
     if (!acc.last_ts || group.last_ts > acc.last_ts) acc.last_ts = group.last_ts;
@@ -164,7 +167,7 @@ export function buildMatrixReport(db, { clause, params, range, config, flags = {
       mergeCell(to.bySource.get(source) ?? (to.bySource.set(source, emptyCell()), to.bySource.get(source)), cell);
     }
     for (const source of from.sources) to.sources.add(source);
-    to.sessions += from.sessions;
+    for (const id of from.sessionIds) to.sessionIds.add(id);
     for (const path of from.paths) if (!to.paths.includes(path)) to.paths.push(path);
     if (from.first_ts && (!to.first_ts || from.first_ts < to.first_ts)) to.first_ts = from.first_ts;
     if (from.last_ts && (!to.last_ts || from.last_ts > to.last_ts)) to.last_ts = from.last_ts;
@@ -200,7 +203,7 @@ export function buildMatrixReport(db, { clause, params, range, config, flags = {
       reasoning_tokens: acc.total.reasoning_tokens,
       total_tokens: acc.total.total_tokens,
       credits: round4(acc.total.credits),
-      sessions: acc.sessions,
+      sessions: acc.sessionIds.size,
       first_ts: acc.first_ts,
       last_ts: acc.last_ts,
       estimated_ratio: acc.total.requests ? acc.total.estimated_requests / acc.total.requests : null,

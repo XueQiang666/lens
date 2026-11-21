@@ -96,17 +96,21 @@ export function requestLoopback({ port, host = '127.0.0.1', payload, timeoutMs =
 }
 
 /**
- * Split one raw SSE frame into `{ event, data }`. Comment-only frames
+ * Split one raw SSE frame into `{ event, data, id }`. Comment-only frames
  * (heartbeat `: ping`) return null so they are neither broadcast nor parsed.
+ * `id` is the SSE event id (the usage seq) when present, so the main process
+ * can resume with Last-Event-ID after a reconnect (D16).
  */
 export function parseSseFrame(raw) {
   if (typeof raw !== 'string' || raw.length === 0) return null;
   let event = 'usage';
   let data = '';
+  let id = null;
   let hasData = false;
   for (const line of raw.split('\n')) {
     if (line.startsWith(':')) continue;
     if (line.startsWith('event:')) event = line.slice(6).trim();
+    else if (line.startsWith('id:')) id = line.slice(3).trim();
     else if (line.startsWith('data:')) {
       const value = line.slice(5);
       data += value.startsWith(' ') ? value.slice(1) : value;
@@ -114,15 +118,22 @@ export function parseSseFrame(raw) {
     }
   }
   if (!hasData) return null;
-  return { event, data };
+  return { event, data, id };
 }
 
 /**
  * Only our own file:// renderer pages may talk to the bridge. A remote page
  * loaded into a window (or a devtools extension) must not inherit it.
+ * D17-4: anchor to the app's own renderer directory, not any path that merely
+ * contains the substring (a foreign page at /evil/desktop/renderer/ must fail).
  */
-export function isTrustedSenderUrl(url) {
+export function isTrustedSenderUrl(url, rendererRoot = null) {
   if (typeof url !== 'string' || !url.startsWith('file://')) return false;
   const normalised = url.replace(/\\/g, '/');
+  if (rendererRoot) {
+    let root = rendererRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!root.startsWith('/')) root = `/${root}`; // Windows drive paths: file:///D:/...
+    return normalised.startsWith(`file://${root}/`);
+  }
   return normalised.includes('/desktop/renderer/');
 }

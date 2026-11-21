@@ -297,3 +297,13 @@ test('alerts view exposes history, thresholds, mute switch and nav badge', () =>
   assert.ok(js.includes("event === 'mute'"), 'mute frames sync the switch');
   assert.ok(js.includes('/api/alerts/mute'), 'mute switch posts to the API');
 });
+
+test('D17-2 idle skip token includes the serve bootId, not lastSeq alone', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  // A serve restart resets lastSeq to 0 and it can climb back to the old value
+  // within ~30s; without bootId in the token the dashboard would mis-skip
+  // refreshes across the restart. The token must join bootId AND lastSeq.
+  assert.match(js, /const next = `\$\{health\.bootId \?\? ''\}\|\$\{health\.lastSeq\}\|\$\{token\}`/, 'tickToken joins bootId|lastSeq|day');
+  // The skip streak cap stays: out-of-band writes still surface within ~35s.
+  assert.match(js, /state\.tickSkips < 6/, 'skip streak stays capped');
+});

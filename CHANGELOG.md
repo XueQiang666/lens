@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.58 — 2026-11-21
+
+P3 打磨批（docs/06 缺陷卡 D13/D14/D15/D16/D17）：游标性能、会话口径去重、读失败隔离、SSE 断线补发与低危观察项。
+
+- **D13 workbuddy 游标 O(n²) 全量重写**：audit 三 id 列表数组→Set、startInfo 对象→Map（O(1) 查重），auditVersion 1→2，v1 数组游标加载时就地升级不重扫（id 内容一致，不丢覆盖审计）；rotatedMissingIds 同步 Set 化。coverageTotals 热路径直接迭代序列化数组，仅存在 missing-end 时才做按文件 Set/Map 索引（空闲 tick 零额外分配），rotated 归因 includes→Set。性能证据（合成 3 万请求，HEAD vs 本批，同机同 fixture，覆盖三计数与归因逐项一致）：3000 缺失 end 归因重压下空闲 tick ~121–203ms→~21ms（约 6 倍）、追加 tick ~133–142ms→44–83ms、冷扫 9544ms→7036ms；干净 fixture 冷扫 9766ms→7146ms，追加 tick 因 serializeAudit 转换略慢（17–19ms→25–44ms），如实记录。新增 JSON round-trip/v1 升级回归 + 3 万请求规模回归。
+- **D14 matrix/project 会话数跨源重复计数**：COUNT(DISTINCT session_id) 按组求和改为 json_group_array(DISTINCT session_id) + JS Set 跨组/跨源/短名合并去重（engine/matrix 两处同源改法），requests/tokens 不受影响。新增跨源同 id、短名合并去重回归；verify:m17 增 M17-10（共享会话只计 1）。
+- **D15 qoder 读失败无 per-file 隔离**：照 dsh unreadable 集合模式，增量与 rebuild 两路 readChunk 均 try/catch 隔离——失败文件不进 scannedFiles、不写游标（rebuild 时删除冻结游标条目，下轮 offset 0 整读重试），其余文件正常入库，coverage.unreadableFiles 显式计数。新增故障注入回归（一文件不可读其余照常产出、恢复后下轮补读）。
+- **D16 Electron SSE 重连无 Last-Event-ID**：主进程记录最后 usage seq，重连带 Last-Event-ID，serve ring 补发缺口帧恰好一次；ring 容量外缺口仍由 /snapshot 预填兜底，alert 帧缺口由 /api/alerts 拉取兜底，不新增协议。**根因修复在 RingBuffer.since**：serve 重启 seq 归零后，旧 boot 的大 id 会把新 boot 帧全部过滤（重连饿死）；现收到超前于本 boot 计数器的 id 即判定为重启前旧 id，回放 ring 全量（replayLimit 截断兜底），客户端 seq 规则简化为纯 max。新增真实 RingBuffer stub 断线重连/重启复位回归（恰好一次、不重复、重启后新帧可达）。
+- **D17 低危观察项**：① zcode 源库身份检测——读 SQLite header change counter（24–27 字节）+ schema cookie（96–99 字节），计数器回退或 schema 变更判定外部重建，水位归零全量重读，scannedFiles=['model_usage'] 限定 purge 到 zcode raw_ref 前缀（新增重建/正常追加/端到端 purge 回归）；② /health 暴露 bootId，dashboard idleSkip tickToken 纳入 bootId——serve 重启 lastSeq 归零再涨回旧值不再误跳过 ~30s（新增静态回归+bootId 变更回归）；④ isTrustedSenderUrl 支持锚定自家 renderer 根目录（main.mjs 两处调用传入），外来页面仅含 /desktop/renderer/ 子串不再被信任（新增正反例回归）；⑤ POST body 上限改为 data 事件流式检查，超 4KB 即回 413 并停止缓冲（先响应后 drain，避免连接重置），新增超限/坏 JSON 回归。③ latency/heatmap/hourly 全量拉行重构按缺陷卡"先压测再动，无实测证据不重构"约定本批缓做。
+- **验收**：npm test 313 项全绿（较 P2 的 296 净增 17：D13 规模/升级 2、D14 去重 2、D15 注入 1、D16 重连/重启 2+ring stale-id 1+parse id 1、D17-1 zcode 3、D17-2 bootId/idleSkip 2、D17-4 锚定 1、D17-5 413/坏 JSON 2）；m17 验收脚本内另增 M17-10 跨源会话去重断言；m6/m20/m3/qoder-desktop/m17/m26 验收脚本全绿（m20 静态审计 10/10 不回退）。
+- **既有失败（非本批引入，HEAD 基线 worktree 对照确认）**：verify:m15 M15-2/3/5 在本批与 HEAD 基线以相同形态失败（idle CPU ~99–101%、idleTicks=0、RSS 超限；本机环境噪声），M15-7 回落后 CPU 0.78% 达标，空闲承诺未被本批破坏；m8/m12/m18/m19 同前批记录。
+
 ## 0.1.57 — 2026-11-21
 
 P2 架构边界批（docs/06 缺陷卡 D08/D09/D10/D11/D12）：并发守门、输入边界、午夜快照、审计表保留与采集编排去重。

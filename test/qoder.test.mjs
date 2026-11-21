@@ -38,6 +38,41 @@ function setupProjects(dir) {
   return { projectsDir, full };
 }
 
+test('D15 an unreadable file is isolated: others ingest, cursor untouched, retried next round', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir } = setupProjects(dir);
+    // A second, healthy session file.
+    const goodRel = 'proj-a/sess-2.jsonl';
+    const goodFull = join(projectsDir, goodRel);
+    writeFileSync(goodFull, jsonl(sampleEntries().map((e, i) => ({ ...e, uuid: e.uuid ? `b${i}` : e.uuid }))), 'utf8');
+    const config = { projectsDir };
+    const discovery = await qoderAdapter.discover(config);
+    assert.equal(discovery.files.length, 2);
+
+    // Make the first file unreadable by replacing it with a directory at the
+    // same path after discovery (open/read fails with EISDIR/ENOENT).
+    rmSync(join(projectsDir, REL));
+    mkdirSync(join(projectsDir, REL), { recursive: true });
+
+    const result = await qoderAdapter.readIncremental({}, config, discovery);
+    assert.ok(result.events.length >= 1, 'the healthy file still produces events');
+    assert.ok(result.events.every((e) => e.file === goodRel), 'no events from the unreadable file');
+    assert.deepEqual(result.scannedFiles, [goodRel], 'the unreadable file is out of the purge scope');
+    assert.ok(!(REL in result.cursor.files), 'no cursor entry for the unreadable file');
+    assert.equal(result.coverage.unreadableFiles, 1, 'coverage reports the read failure');
+
+    // Restore the file; the next round reads it (retry, not permanent skip).
+    rmSync(join(projectsDir, REL), { recursive: true });
+    writeFileSync(join(projectsDir, REL), jsonl(sampleEntries()), 'utf8');
+    const second = await qoderAdapter.readIncremental(result.cursor, config, await qoderAdapter.discover(config));
+    assert.ok(second.events.some((e) => e.file === REL), 'the restored file is read on the next round');
+    assert.equal(second.coverage.unreadableFiles ?? 0, 0);
+  } finally {
+    cleanup();
+  }
+});
+
 test('estimateTokens uses ASCII/4 and CJK/1.6', () => {
   assert.equal(estimateTokens(''), 0);
   assert.equal(estimateTokens('abcd'), 1);

@@ -230,6 +230,23 @@ for (const row of matrix.rows) {
 check('M17-9 merged-key drill-down equals the matrix row and every cell (D03)', gammaRow?.requests === 2 && gammaDrill === 2
   && gammaWb === 1 && drillDiffs.length === 0, { gammaRow: gammaRow?.requests, gammaDrill, gammaWb, drillDiffs });
 
+// M17-10 (D14): sessions are unique ids across sources, not summed per group.
+// Insert a session shared by two sources under one project and check the count.
+const dbS = new DatabaseSync(dbPath);
+dbS.prepare(
+  `INSERT INTO usage_event (source, event_id, project_key, model_raw, model_display, ts_utc, ts_local_day,
+     input_tokens, output_tokens, total_tokens, token_quality, session_id, ingested_at)
+   VALUES ('dsh', 'dup-s1', 'd-workspace-alpha', 'dfmodel', 'DeepSeek-V4-Flash', '2026-11-19T05:00:00.000Z', '2026-11-19',
+     100, 10, 110, 'recorded', 'shared-session', '2026-11-19T13:00:00.000Z'),
+          ('qoder', 'dup-s2', 'd-workspace-alpha', 'dfmodel', 'DeepSeek-V4-Flash', '2026-11-19T06:00:00.000Z', '2026-11-19',
+     200, 20, 220, 'recorded', 'shared-session', '2026-11-19T13:00:00.000Z')`,
+).run();
+dbS.close();
+const matrixDup = cliJson(['report', 'matrix', '--limit', '100']);
+const alphaDup = matrixDup.rows.find((row) => row.project_key === 'd-workspace-alpha');
+// alpha had 2 distinct sessions (s-a1, s-a2); the shared one adds exactly 1, not 2.
+check('M17-10 sessions dedup across sources sharing one id (D14)', alphaDup?.sessions === 3 && alphaDup?.requests === 4, { sessions: alphaDup?.sessions, requests: alphaDup?.requests });
+
 // M17-7: exports flatten the matrix and keep the watermark.
 const md = cliOk(['report', 'matrix', '--format', 'md']);
 const csvPath = join(home, 'matrix.csv');
@@ -257,7 +274,7 @@ const countsAfter = {
   prices: after.prepare('SELECT COUNT(*) AS c FROM model_price').get().c,
 };
 after.close();
-check('M17-8 report matrix is read-only and deterministic', JSON.stringify(rerun) === JSON.stringify(matrix)
+check('M17-8 report matrix is read-only and deterministic', JSON.stringify(rerun) === JSON.stringify(matrixDup)
   && countsAfter.events === countsBefore.events && countsAfter.prices === countsBefore.prices, { countsBefore, countsAfter });
 
 rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

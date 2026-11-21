@@ -144,6 +144,10 @@ export function createQoderAdapter({ id, provider, label }) {
       let sums = { ...prevSums };
       let records = [];
       let bytesRead = 0;
+      // D15: a file that cannot be read is isolated (like dsh/raccoon): it stays
+      // out of scannedFiles and the cursor so the next round retries it, while
+      // the healthy files keep ingesting. One bad file must not stall the source.
+      const unreadable = new Set();
 
       for (const file of files) {
         const prev = prevFiles[file.relPath];
@@ -157,9 +161,16 @@ export function createQoderAdapter({ id, provider, label }) {
           continue;
         }
         const offset = prev?.offset ?? 0;
-        const { text, bytesRead: chunkBytes } = await readChunk(file, offset);
-        bytesRead += chunkBytes;
-        const parsed = parseSessionChunk(text, prev?.state ?? initialFileState(), metaOf(file));
+        let chunk;
+        try {
+          chunk = await readChunk(file, offset);
+        } catch {
+          unreadable.add(file.relPath);
+          if (prev) nextFiles[file.relPath] = { ...prev };
+          continue;
+        }
+        bytesRead += chunk.bytesRead;
+        const parsed = parseSessionChunk(chunk.text, prev?.state ?? initialFileState(), metaOf(file));
         records.push(...parsed.records);
         accumulateRecords(sums, parsed.records);
         nextFiles[file.relPath] = { offset: parsed.state.offset, size: file.size, mtimeMs: file.mtimeMs, state: parsed.state };
@@ -174,9 +185,17 @@ export function createQoderAdapter({ id, provider, label }) {
         sums = emptySums();
         records = [];
         for (const file of files) {
-          const { text, bytesRead: chunkBytes } = await readChunk(file, 0);
-          bytesRead += chunkBytes;
-          const parsed = parseSessionChunk(text, initialFileState(), metaOf(file));
+          let chunk;
+          try {
+            chunk = await readChunk(file, 0);
+          } catch {
+            // A rebuild must not purge a file it cannot re-read (dsh lesson):
+            // keep it out of scannedFiles and retry next round.
+            unreadable.add(file.relPath);
+            continue;
+          }
+          bytesRead += chunk.bytesRead;
+          const parsed = parseSessionChunk(chunk.text, initialFileState(), metaOf(file));
           records.push(...parsed.records);
           accumulateRecords(sums, parsed.records);
           nextFiles[file.relPath] = { offset: parsed.state.offset, size: file.size, mtimeMs: file.mtimeMs, state: parsed.state };
@@ -187,6 +206,12 @@ export function createQoderAdapter({ id, provider, label }) {
       // Vanished files keep frozen cursor state so reappearance never double-counts calibration sums.
       for (const [relPath, prev] of Object.entries(prevFiles)) {
         if (!(relPath in nextFiles)) nextFiles[relPath] = { ...prev };
+      }
+      // Unreadable files must NOT keep a frozen cursor entry on a rebuild pass:
+      // they are excluded from scannedFiles so the purge skips them, and the
+      // next round reads them whole (no cursor = offset 0).
+      if (rebuild) {
+        for (const relPath of unreadable) delete nextFiles[relPath];
       }
 
       const events = records.map((rec) => {
@@ -206,7 +231,7 @@ export function createQoderAdapter({ id, provider, label }) {
         events,
         cursor: { files: nextFiles, sums, calibration, parserVersion: PARSER_VERSION },
         filesScanned: files.length,
-        scannedFiles: files.map((file) => file.relPath),
+        scannedFiles: files.map((file) => file.relPath).filter((relPath) => !unreadable.has(relPath)),
         bytesRead,
         badLines: 0,
         rotatedFiles,
@@ -218,6 +243,7 @@ export function createQoderAdapter({ id, provider, label }) {
           recordedRecords,
           estimatedOnlyRecords: events.length - recordedRecords,
           skippedNoEnd,
+          unreadableFiles: unreadable.size,
           rebuild,
         },
       };

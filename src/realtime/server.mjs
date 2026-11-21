@@ -89,6 +89,9 @@ export function createRealtimeServer({
   const sourceStats = { version: -1, value: null };
   const clients = new Set();
   let heartbeat = null;
+  // D17-2: a boot identity so clients can tell a serve restart (lastSeq resets
+  // to 0) from a quiet stream, instead of mis-skipping refreshes for ~30s.
+  const bootId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
   // Other-process writes (CLI ingest, price set) show up in PRAGMA
   // data_version; reload the in-memory snapshot when that happens.
@@ -208,25 +211,44 @@ export function createRealtimeServer({
     return sendJson(res, { error: 'not found' }, 404);
   }
 
+  // D17-5: cap the body while streaming, not after 'end' — a malicious or
+  // broken client must not make the server buffer an unbounded payload first.
+  function readBody(req, res, onParsed) {
+    let body = '';
+    let aborted = false;
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      body += chunk;
+      if (body.length > 4096) {
+        aborted = true;
+        // Respond first, then stop reading; destroying the socket immediately
+        // can reset the connection before the 413 reaches the client.
+        sendJson(res, { error: 'body too large' }, 413);
+        req.removeAllListeners('data');
+        req.resume(); // drain the rest so the response can flush
+      }
+    });
+    req.on('end', () => {
+      if (aborted) return;
+      try {
+        onParsed(JSON.parse(body || '{}'));
+      } catch (error) {
+        sendJson(res, { error: String(error?.message ?? error) }, 500);
+      }
+    });
+  }
+
   // POST /api/collectors {source, enabled} is the only mutation on this
   // loopback-bound surface: source ids are whitelisted against the registry,
   // the flag flips in-memory config (next collector tick obeys it) and persists.
   function handleCollectorToggle(req, res) {
-    let body = '';
-    req.on('data', (chunk) => { body += chunk; });
-    req.on('end', () => {
-      try {
-        if (body.length > 4096) return sendJson(res, { error: 'body too large' }, 413);
-        const payload = JSON.parse(body || '{}');
-        const source = typeof payload.source === 'string' ? payload.source : null;
-        if (!source || !getAdapter(source)) return sendJson(res, { error: 'unknown collector' }, 404);
-        if (typeof payload.enabled !== 'boolean') return sendJson(res, { error: 'enabled must be a boolean' }, 400);
-        config.sources[source] = { ...(config.sources?.[source] ?? {}), enabled: payload.enabled };
-        const path = saveSourceEnabled(configPath, source, payload.enabled);
-        return sendJson(res, { ok: true, source, enabled: payload.enabled, configPath: path, ...buildCollectors(db, { config, collector }) });
-      } catch (error) {
-        return sendJson(res, { error: String(error?.message ?? error) }, 500);
-      }
+    readBody(req, res, (payload) => {
+      const source = typeof payload.source === 'string' ? payload.source : null;
+      if (!source || !getAdapter(source)) return sendJson(res, { error: 'unknown collector' }, 404);
+      if (typeof payload.enabled !== 'boolean') return sendJson(res, { error: 'enabled must be a boolean' }, 400);
+      config.sources[source] = { ...(config.sources?.[source] ?? {}), enabled: payload.enabled };
+      const path = saveSourceEnabled(configPath, source, payload.enabled);
+      return sendJson(res, { ok: true, source, enabled: payload.enabled, configPath: path, ...buildCollectors(db, { config, collector }) });
     });
   }
 
@@ -234,21 +256,13 @@ export function createRealtimeServer({
   // the collector immediately, so no restart is needed.
   const IDLE_CHOICES = new Set([1000, 2000, 5000, 10000]);
   function handleCollectorInterval(req, res) {
-    let body = '';
-    req.on('data', (chunk) => { body += chunk; });
-    req.on('end', () => {
-      try {
-        if (body.length > 4096) return sendJson(res, { error: 'body too large' }, 413);
-        const payload = JSON.parse(body || '{}');
-        const idleIntervalMs = Number(payload.idleIntervalMs);
-        if (!IDLE_CHOICES.has(idleIntervalMs)) return sendJson(res, { error: 'unsupported idleIntervalMs' }, 400);
-        config.realtime = { ...(config.realtime ?? {}), idleIntervalMs };
-        collector?.setIntervals?.({ idleIntervalMs });
-        const path = saveRealtimeConfig(configPath, { idleIntervalMs });
-        return sendJson(res, { ok: true, idleIntervalMs, configPath: path });
-      } catch (error) {
-        return sendJson(res, { error: String(error?.message ?? error) }, 500);
-      }
+    readBody(req, res, (payload) => {
+      const idleIntervalMs = Number(payload.idleIntervalMs);
+      if (!IDLE_CHOICES.has(idleIntervalMs)) return sendJson(res, { error: 'unsupported idleIntervalMs' }, 400);
+      config.realtime = { ...(config.realtime ?? {}), idleIntervalMs };
+      collector?.setIntervals?.({ idleIntervalMs });
+      const path = saveRealtimeConfig(configPath, { idleIntervalMs });
+      return sendJson(res, { ok: true, idleIntervalMs, configPath: path });
     });
   }
 
@@ -256,20 +270,12 @@ export function createRealtimeServer({
   // touching history recording; the flip persists and broadcasts so every
   // connected window and the tray react immediately.
   function handleAlertMute(req, res) {
-    let body = '';
-    req.on('data', (chunk) => { body += chunk; });
-    req.on('end', () => {
-      try {
-        if (body.length > 4096) return sendJson(res, { error: 'body too large' }, 413);
-        const payload = JSON.parse(body || '{}');
-        if (typeof payload.muted !== 'boolean') return sendJson(res, { error: 'muted must be a boolean' }, 400);
-        config.alerts = { ...(config.alerts ?? {}), muted: payload.muted };
-        const path = saveAlertsConfig(configPath, { muted: payload.muted });
-        broadcastMute(payload.muted);
-        return sendJson(res, { ok: true, muted: payload.muted, configPath: path });
-      } catch (error) {
-        return sendJson(res, { error: String(error?.message ?? error) }, 500);
-      }
+    readBody(req, res, (payload) => {
+      if (typeof payload.muted !== 'boolean') return sendJson(res, { error: 'muted must be a boolean' }, 400);
+      config.alerts = { ...(config.alerts ?? {}), muted: payload.muted };
+      const path = saveAlertsConfig(configPath, { muted: payload.muted });
+      broadcastMute(payload.muted);
+      return sendJson(res, { ok: true, muted: payload.muted, configPath: path });
     });
   }
 
@@ -294,6 +300,7 @@ export function createRealtimeServer({
     if (url.pathname === '/health') {
       return sendJson(res, {
         ok: true,
+        bootId,
         lastSeq: ring.lastSeq,
         clients: clients.size,
         dataVersion: version.version,

@@ -11,7 +11,10 @@ const PREFIX_RE = /^\[(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})
 const PID_RE = /\[pid=(\d+)\]/;
 // Bump when the coverage audit state shape changes: cursors written before the
 // audit existed trigger a one-time full rescan so totals are not stuck at zero.
-const AUDIT_VERSION = 1;
+// v2 switches the id lists from arrays to Sets (O(1) dedup instead of O(n)
+// includes per line, D13); v1 array cursors are upgraded in place on load, no
+// rescan needed — the id content is identical.
+const AUDIT_VERSION = 2;
 
 async function walkLogs(rootDir) {
   const files = [];
@@ -149,19 +152,36 @@ export function normalizeWorkBuddy(raw, { timezone = 'Asia/Shanghai', source = '
 }
 
 function emptyAudit() {
-  return { enqueueIds: [], startIds: [], endIds: [], startInfo: {}, pidChanges: [], lastQuaSeq: 0, quaSeq: 0 };
+  return { enqueueIds: new Set(), startIds: new Set(), endIds: new Set(), startInfo: new Map(), pidChanges: [], lastQuaSeq: 0, quaSeq: 0 };
 }
 
+// The cursor round-trips through JSON, where Sets become arrays and Maps become
+// objects. Restore them on load; a v1 array-based audit upgrades in place.
 function cloneAudit(audit) {
   if (!audit) return emptyAudit();
+  const toSet = (value) => value instanceof Set ? new Set(value) : new Set(value ?? []);
+  const toMap = (value) => value instanceof Map ? new Map(value) : new Map(Object.entries(value ?? {}));
   return {
-    enqueueIds: [...(audit.enqueueIds ?? [])],
-    startIds: [...(audit.startIds ?? [])],
-    endIds: [...(audit.endIds ?? [])],
-    startInfo: { ...(audit.startInfo ?? {}) },
+    enqueueIds: toSet(audit.enqueueIds),
+    startIds: toSet(audit.startIds),
+    endIds: toSet(audit.endIds),
+    startInfo: toMap(audit.startInfo),
     pidChanges: (audit.pidChanges ?? []).map((c) => [...c]),
     lastQuaSeq: audit.lastQuaSeq ?? 0,
     quaSeq: audit.quaSeq ?? 0,
+  };
+}
+
+// JSON-safe form for cursor persistence (Sets -> arrays, Map -> object).
+function serializeAudit(audit) {
+  return {
+    enqueueIds: [...audit.enqueueIds],
+    startIds: [...audit.startIds],
+    endIds: [...audit.endIds],
+    startInfo: Object.fromEntries(audit.startInfo),
+    pidChanges: audit.pidChanges,
+    lastQuaSeq: audit.lastQuaSeq,
+    quaSeq: audit.quaSeq,
   };
 }
 
@@ -171,31 +191,51 @@ function cloneAudit(audit) {
 // Missing-end attribution: a later pid change in the same file proves the
 // process restarted mid-request; a start on the file's last qua line may
 // still be in flight (window edge); starts lost to rotation are kept apart.
+// Coverage receives the SERIALIZED nextFiles (JSON-safe arrays/objects); the
+// hot path iterates them directly and only the missing-end attribution
+// converts to Sets/Maps, so a quiet tick allocates nothing extra.
 function coverageTotals(filesState, rotatedMissingIds) {
   const enqueue = new Set();
   const start = new Set();
   const end = new Set();
   const attribution = { processRestart: [], windowEdge: [], noEndSamePid: [], rotated: [] };
   const states = Object.values(filesState).map((s) => s?.audit).filter(Boolean);
+  // Global dedup walks the raw arrays/Sets directly — no per-file conversion
+  // on the hot idle path (a quiet tick must stay cheap, D13).
   for (const a of states) {
-    for (const id of a.enqueueIds) enqueue.add(id);
-    for (const id of a.startIds) start.add(id);
-    for (const id of a.endIds) end.add(id);
+    for (const id of a.enqueueIds ?? []) enqueue.add(id);
+    for (const id of a.startIds ?? []) start.add(id);
+    for (const id of a.endIds ?? []) end.add(id);
   }
   // Missing is a global property (an end may land in another file); the
-  // attribution evidence stays per-file where the start was observed.
+  // attribution evidence stays per-file where the start was observed. Only
+  // when something is missing do we pay for per-file Set/Map lookups (O(1)
+  // per id instead of the pre-D13 find+includes quadratic scan).
   const missingEndIds = [...start].filter((id) => !end.has(id));
-  for (const id of missingEndIds) {
-    const a = states.find((s) => s.startIds.includes(id) && !s.endIds.includes(id));
-    if (!a) continue;
-    const info = a.startInfo[id];
-    const laterChange = info ? a.pidChanges.find(([seq, pid]) => seq > info.seq && pid !== info.pid) : null;
-    if (laterChange) attribution.processRestart.push(id);
-    else if (info && info.seq === a.lastQuaSeq) attribution.windowEdge.push(id);
-    else attribution.noEndSamePid.push(id);
+  if (missingEndIds.length > 0) {
+    const indexed = states.map((a) => ({
+      startIds: a.startIds instanceof Set ? a.startIds : new Set(a.startIds ?? []),
+      endIds: a.endIds instanceof Set ? a.endIds : new Set(a.endIds ?? []),
+      startInfo: a.startInfo instanceof Map ? a.startInfo : new Map(Object.entries(a.startInfo ?? {})),
+      pidChanges: a.pidChanges ?? [],
+      lastQuaSeq: a.lastQuaSeq ?? 0,
+    }));
+    for (const id of missingEndIds) {
+      const a = indexed.find((s) => s.startIds.has(id) && !s.endIds.has(id));
+      if (!a) continue;
+      const info = a.startInfo.get(id);
+      const laterChange = info ? a.pidChanges.find(([seq, pid]) => seq > info.seq && pid !== info.pid) : null;
+      if (laterChange) attribution.processRestart.push(id);
+      else if (info && info.seq === a.lastQuaSeq) attribution.windowEdge.push(id);
+      else attribution.noEndSamePid.push(id);
+    }
   }
-  for (const id of rotatedMissingIds) {
-    if (!end.has(id) && !attribution.rotated.includes(id)) attribution.rotated.push(id);
+  const rotatedSeen = new Set();
+  for (const id of new Set(rotatedMissingIds)) {
+    if (!end.has(id) && !rotatedSeen.has(id)) {
+      rotatedSeen.add(id);
+      attribution.rotated.push(id);
+    }
   }
   return {
     enqueueUniqueIds: enqueue.size,
@@ -233,8 +273,10 @@ export const workbuddyAdapter = defineAdapter({
     let startLines = 0;
     let endLines = 0;
     let enqueueLines = 0;
-    const rotatedMissingIds = [...(cursor?.rotatedMissingIds ?? [])];
-    const staleAudit = (cursor?.auditVersion ?? 0) < AUDIT_VERSION;
+    const rotatedMissingIds = new Set(cursor?.rotatedMissingIds ?? []);
+    // Only a pre-audit cursor (version 0) forces a rescan; a v1 array audit is
+    // upgraded in place by cloneAudit, no rescan needed (D13).
+    const staleAudit = (cursor?.auditVersion ?? 0) < 1;
 
     for (const file of files) {
       const prev = prevFiles[file.relPath];
@@ -252,9 +294,10 @@ export const workbuddyAdapter = defineAdapter({
       if (prev && file.size < prev.offset) {
         rotatedFiles.push(file.relPath);
         // Open starts lost to rotation keep their attribution across rescans.
-        const prevEnds = new Set(prev.audit?.endIds ?? []);
-        for (const id of prev.audit?.startIds ?? []) {
-          if (!prevEnds.has(id) && !rotatedMissingIds.includes(id)) rotatedMissingIds.push(id);
+        const prevEnds = prev.audit?.endIds instanceof Set ? prev.audit.endIds : new Set(prev.audit?.endIds ?? []);
+        const prevStarts = prev.audit?.startIds instanceof Set ? prev.audit.startIds : new Set(prev.audit?.startIds ?? []);
+        for (const id of prevStarts) {
+          if (!prevEnds.has(id)) rotatedMissingIds.add(id);
         }
         offset = 0;
         lineBase = 0;
@@ -267,7 +310,7 @@ export const workbuddyAdapter = defineAdapter({
 
       const length = file.size - offset;
       if (length <= 0) {
-        nextFiles[file.relPath] = { offset: file.size, size: file.size, mtimeMs: file.mtimeMs, lines: lineBase, audit };
+        nextFiles[file.relPath] = { offset: file.size, size: file.size, mtimeMs: file.mtimeMs, lines: lineBase, audit: serializeAudit(audit) };
         continue;
       }
 
@@ -282,7 +325,7 @@ export const workbuddyAdapter = defineAdapter({
       } catch {
         nextFiles[file.relPath] = prev
           ? { ...prev }
-          : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0, audit: emptyAudit() };
+          : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0, audit: serializeAudit(emptyAudit()) };
         continue;
       } finally {
         await handle?.close().catch(() => {});
@@ -330,22 +373,22 @@ export const workbuddyAdapter = defineAdapter({
           enqueueLines += 1;
           if (messageId) {
             enqueueIds.add(messageId);
-            if (!audit.enqueueIds.includes(messageId)) audit.enqueueIds.push(messageId);
+            audit.enqueueIds.add(messageId);
           }
         }
         if (isStart) {
           startLines += 1;
           if (messageId) {
             startIds.add(messageId);
-            if (!audit.startIds.includes(messageId)) audit.startIds.push(messageId);
-            audit.startInfo[messageId] = { pid, seq };
+            audit.startIds.add(messageId);
+            audit.startInfo.set(messageId, { pid, seq });
           }
         }
         if (isEnd) {
           endLines += 1;
           if (messageId) {
             endIds.add(messageId);
-            if (!audit.endIds.includes(messageId)) audit.endIds.push(messageId);
+            audit.endIds.add(messageId);
           }
           events.push({ payload, relPath: file.relPath, lineNo, tsUtc });
         }
@@ -356,13 +399,13 @@ export const workbuddyAdapter = defineAdapter({
         size: file.size,
         mtimeMs: file.mtimeMs,
         lines: lineNo,
-        audit,
+        audit: serializeAudit(audit),
       };
     }
 
     return {
       events,
-      cursor: { files: nextFiles, rotatedMissingIds, auditVersion: AUDIT_VERSION },
+      cursor: { files: nextFiles, rotatedMissingIds: [...rotatedMissingIds], auditVersion: AUDIT_VERSION },
       filesScanned: files.length,
       bytesRead,
       badLines,

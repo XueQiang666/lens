@@ -185,7 +185,7 @@ test('workbuddy stale cursor without auditVersion rescans to build coverage audi
     assert.equal(run.coverage.totals.startUniqueIds, 2);
     assert.equal(run.coverage.totals.endUniqueIds, 1);
     assert.deepEqual(run.coverage.totals.missingEndIds, ['m2']);
-    assert.equal(run.cursor.auditVersion, 1);
+    assert.equal(run.cursor.auditVersion, 2);
     // The rescan re-emits events; dedup is the store's job (INSERT OR IGNORE).
     const db = openDatabase(dbPath);
     try {

@@ -38,6 +38,95 @@ function insertUsage(db, overrides = {}) {
   return row;
 }
 
+test('D17-1 an externally rebuilt source db resets the watermark and re-reads', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const dbPath = join(dir, 'source.sqlite');
+    const src = createSourceDb(dbPath);
+    insertUsage(src, { id: 'u1', logical_request_id: 'r1', completed_at: 1000 });
+    insertUsage(src, { id: 'u2', logical_request_id: 'r2', completed_at: 2000 });
+    src.close();
+
+    const config = { dbPath };
+    const first = await zcodeAdapter.readIncremental({}, config, await zcodeAdapter.discover(config));
+    assert.equal(first.events.length, 2);
+    assert.equal(first.cursor.completedAtWatermark, 2000);
+    assert.ok(first.cursor.sourceIdentity, 'cursor carries the source identity');
+    assert.equal(first.rebuild, false);
+
+    // External rebuild: drop and recreate the source db with NEW rows whose
+    // completed_at is BELOW the old watermark. Without detection they'd be skipped.
+    const { rmSync } = await import('node:fs');
+    rmSync(dbPath);
+    const src2 = createSourceDb(dbPath);
+    insertUsage(src2, { id: 'u3', logical_request_id: 'r3', completed_at: 500 });
+    src2.close();
+
+    const second = await zcodeAdapter.readIncremental(first.cursor, config, await zcodeAdapter.discover(config));
+    assert.equal(second.rebuild, true, 'rebuild detected via change counter regression');
+    assert.equal(second.events.length, 1, 'the new low-watermark row is read, not skipped');
+    assert.equal(second.events[0].logical_request_id, 'r3');
+    assert.equal(second.cursor.completedAtWatermark, 500);
+    assert.equal(second.coverage.sourceRebuilt, true);
+    assert.deepEqual(second.scannedFiles, ['model_usage'], 'rebuild scopes the purge to the zcode prefix');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D17-1 rebuild purge replaces stale rows end-to-end', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const dbPath = join(dir, 'source.sqlite');
+    const src = createSourceDb(dbPath);
+    insertUsage(src, { id: 'u1', logical_request_id: 'r1', completed_at: 1000 });
+    insertUsage(src, { id: 'u2', logical_request_id: 'r2', completed_at: 2000 });
+    src.close();
+    const config = { dbPath };
+    const lensDb = openDatabase(join(dir, 'lens.db'));
+    const { ingestSource } = await import('../src/store/ingest.mjs');
+    const a = await ingestSource(lensDb, zcodeAdapter, config, { timezone: 'Asia/Shanghai' });
+    assert.equal(a.run.rowsNew, 2);
+
+    // Rebuild the source with a DIFFERENT single row.
+    const { rmSync } = await import('node:fs');
+    rmSync(dbPath);
+    const src2 = createSourceDb(dbPath);
+    insertUsage(src2, { id: 'u3', logical_request_id: 'r3', completed_at: 500 });
+    src2.close();
+
+    const b = await ingestSource(lensDb, zcodeAdapter, config, { timezone: 'Asia/Shanghai' });
+    assert.equal(b.run.rebuild, true);
+    const ids = lensDb.prepare("SELECT event_id FROM usage_event WHERE source='zcode' ORDER BY event_id").all().map((r) => r.event_id);
+    assert.deepEqual(ids, ['r3:0'], 'old rows purged, only the new db row remains');
+    closeDatabase(lensDb);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D17-1 a normal append does not trigger a rebuild', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const dbPath = join(dir, 'source.sqlite');
+    const src = createSourceDb(dbPath);
+    insertUsage(src, { id: 'u1', completed_at: 1000 });
+    src.close();
+    const config = { dbPath };
+    const first = await zcodeAdapter.readIncremental({}, config, await zcodeAdapter.discover(config));
+    const src2 = new DatabaseSync(dbPath);
+    insertUsage(src2, { id: 'u2', logical_request_id: 'r2', completed_at: 3000 });
+    src2.close();
+    const second = await zcodeAdapter.readIncremental(first.cursor, config, await zcodeAdapter.discover(config));
+    assert.equal(second.rebuild, false, 'append advances the counter, no rebuild');
+    // >= watermark re-reads the boundary row (u1 at 1000); dedup is the store's job.
+    assert.equal(second.events.length, 2);
+    assert.equal(second.cursor.completedAtWatermark, 3000);
+  } finally {
+    cleanup();
+  }
+});
+
 test('zcode discover reports availability and count', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

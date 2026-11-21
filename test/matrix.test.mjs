@@ -167,6 +167,44 @@ test('D03 drill-down by a merged display key reaches the short-name rows too', (
   }
 });
 
+test('D14 sessions are deduplicated across sources and spellings, not summed', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    // The SAME session id seen through two sources (qoder family shares a uuid
+    // space) plus a second distinct session: unique sessions = 2, not 3.
+    insertEvent(db, { source: 'dsh', eventId: 'x1', projectKey: 'd-workspace-zeta', session: 'shared-uuid', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-11-19T02:00:00.000Z', input: 100, output: 10 });
+    insertEvent(db, { source: 'qoder', eventId: 'x2', projectKey: 'D--workspace-zeta', session: 'shared-uuid', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-11-19T03:00:00.000Z', input: 200, output: 20 });
+    insertEvent(db, { source: 'dsh', eventId: 'x3', projectKey: 'd-workspace-zeta', session: 'other-uuid', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-11-19T04:00:00.000Z', input: 300, output: 30 });
+
+    const matrix = buildReport(db, { kind: 'matrix', flags: {}, config: CONFIG });
+    const zeta = matrix.rows.find((row) => row.project_key === 'd-workspace-zeta');
+    assert.equal(zeta.requests, 3, 'requests still add up');
+    assert.equal(zeta.sessions, 2, 'the shared session counts once, not per source');
+
+    const project = buildReport(db, { kind: 'project', flags: {}, config: CONFIG });
+    const zetaProject = project.rows.find((row) => row.project_key === 'd-workspace-zeta');
+    assert.equal(zetaProject.sessions, 2, 'project view dedups the same way');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D14 short-name merge also dedups sessions across the merged keys', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    // gamma (short) and d-workspace-gamma (full) merge; the same session id
+    // appears under both spellings and must count once after the merge.
+    insertEvent(db, { source: 'workbuddy', eventId: 'm1', projectKey: 'gamma', session: 'merge-uuid', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-11-19T02:00:00.000Z', input: 100, output: 10 });
+    insertEvent(db, { source: 'dsh', eventId: 'm2', projectKey: 'd-workspace-gamma', session: 'merge-uuid', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-11-19T03:00:00.000Z', input: 200, output: 20 });
+    const matrix = buildReport(db, { kind: 'matrix', flags: {}, config: CONFIG });
+    const gamma = matrix.rows.find((row) => row.project_key === 'd-workspace-gamma');
+    assert.equal(gamma.requests, 2);
+    assert.equal(gamma.sessions, 1, 'merged keys dedup the shared session');
+  } finally {
+    cleanup();
+  }
+});
+
 test('matrix limit keeps the unassigned row and rerun is deterministic', () => {
   const { db, cleanup } = seededDb();
   try {

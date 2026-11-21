@@ -2569,7 +2569,7 @@ async function idleSkip() {
   const token = `${new Date().toDateString()}`;
   try {
     const health = await api('/health');
-    const next = `${health.lastSeq}|${token}`;
+    const next = `${health.bootId ?? ''}|${health.lastSeq}|${token}`;
     if (next === state.tickToken && state.tickSkips < 6) {
       state.tickSkips += 1;
       return true;

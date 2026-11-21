@@ -9,6 +9,20 @@ import {
   validateRequest,
 } from '../desktop/ipc-bridge.mjs';
 
+test('D17-4 isTrustedSenderUrl anchors to the app renderer root when provided', () => {
+  const root = 'D:/workspace/lens/desktop/renderer';
+  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/index.html', root), true);
+  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/dashboard.html', root), true);
+  // A foreign page that merely contains the substring must NOT be trusted.
+  assert.equal(isTrustedSenderUrl('file:///C:/evil/desktop/renderer/page.html', root), false);
+  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer-evil/x.html', root), false);
+  assert.equal(isTrustedSenderUrl('https://example.com/desktop/renderer/x.html', root), false);
+  // Backslash normalization still works.
+  assert.equal(isTrustedSenderUrl('file:///D:\\workspace\\lens\\desktop\\renderer\\index.html', root), true);
+  // Without a root the legacy substring rule applies (backward compatible).
+  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/index.html'), true);
+});
+
 test('bridge forwards whitelisted read models and the two mutating endpoints', () => {
   for (const path of [
     '/snapshot',
@@ -84,10 +98,16 @@ test('requestLoopback resolves transport failures instead of throwing', async ()
 });
 
 test('parseSseFrame keeps event/data and drops heartbeat comments', () => {
-  assert.deepEqual(parseSseFrame('event: alert\ndata: {"message":"x"}'), { event: 'alert', data: '{"message":"x"}' });
-  assert.deepEqual(parseSseFrame('data: {"seq":1}'), { event: 'usage', data: '{"seq":1}' });
+  assert.deepEqual(parseSseFrame('event: alert\ndata: {"message":"x"}'), { event: 'alert', data: '{"message":"x"}', id: null });
+  assert.deepEqual(parseSseFrame('data: {"seq":1}'), { event: 'usage', data: '{"seq":1}', id: null });
   assert.equal(parseSseFrame(': ping'), null);
   assert.equal(parseSseFrame(''), null);
+});
+
+test('D16 parseSseFrame extracts the SSE id for Last-Event-ID resume', () => {
+  assert.deepEqual(parseSseFrame('id: 42\nevent: usage\ndata: {"seq":42}'), { event: 'usage', data: '{"seq":42}', id: '42' });
+  assert.equal(parseSseFrame('id: 42'), null, 'id without data carries no payload');
+  assert.deepEqual(parseSseFrame('event: alert\ndata: {}'), { event: 'alert', data: '{}', id: null });
 });
 
 test('only own file:// renderer pages are trusted bridge senders', () => {
