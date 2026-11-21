@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计 E16：raccoon 适配器增量读取跨 chunk 请求丢失复现",
+  "text": "lens raccoon 适配器增量读取实验（源 src/adapters/raccoon.mjs）\n首轮 events=0（step/start 已读，usage 未到，期望 0）\n追加 assistant/message(usage) 后增量 events=0（真实请求已发生，期望 1，实际 0 即跨 chunk 请求被静默丢弃）\n增量 coverage.requests=1 stepsWithUsage=1（统计称有 1 个请求，事件却为 0，游标 offset 照常推进到文件尾）\n强制重建 events=1（期望 1，证明数据在源里但增量丢失）",
+  "navigation_status": 200,
+  "final_url": "file:src/adapters/raccoon.mjs#L167,L423-450"
+}

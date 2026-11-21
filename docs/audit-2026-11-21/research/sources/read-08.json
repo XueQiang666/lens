@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计 E8：dsh 适配器 torn 帧补全后增量永久跳过复现",
+  "text": "lens dsh 适配器多帧 zstd 增量实验（源 src/adapters/dsh.mjs）\n首轮 events=1 frames=1\n追加 torn 帧（魔数+3字节）后 badFrames=1 游标 frames=2（torn 帧被计入 frames）\ntorn 帧补全为完整第二帧后增量 events=0（期望 1，实际 0 即补全内容被永久跳过）",
+  "navigation_status": 200,
+  "final_url": "file:src/adapters/dsh.mjs#L457-470,L502-509"
+}

@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计 E19：Node zstdDecompressSync 对 torn 帧返回空串不抛错",
+  "text": "lens dsh badFrames 计数根因实验（源 src/adapters/dsh.mjs decodeFrames）\nNode v24.15.0 zstdDecompressSync(Buffer[28 b5 2f fd 00 01 02])：不抛错，输出长度 0\nonBadFrame 不触发 → badFrames=0 → test/dsh.test.mjs:396 断言 badFrames>0 失败（npm test 267 项唯一失败用例）",
+  "navigation_status": 200,
+  "final_url": "file:src/adapters/dsh.mjs#L70-84"
+}

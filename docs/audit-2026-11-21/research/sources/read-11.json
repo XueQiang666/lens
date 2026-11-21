@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计 E11：matrix/project 会话数跨源重复计数复现",
+  "text": "lens 会话计数实验（源 src/report/matrix.mjs COUNT(DISTINCT session_id) 按源分组后相加）\n同一 session_id=S 跨源 a/b 各 1 条，matrix 项目 p sessions=2（真实唯一会话 1，重复计数为 2）",
+  "navigation_status": 200,
+  "final_url": "file:src/report/matrix.mjs#L83,L148"
+}

@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计 E4/E15：normalizeEvent total 透传与负数不拦截复现",
+  "text": "lens 入库口径守门实验（源 src/store/events.mjs:116-118 仅 total 为 null 时复算 input+output）\n源给 total=999（input=100,output=10）入库后 total_tokens=999（透传，未按 input+output=110 复算，偏离 conventions.md:39）\n负数 input=-5 归一化后 input_tokens=-5 total_tokens=-2（不拦截）\n真实库当前 0 行 total 与 input+output 不一致（各适配器自觉复算），属约定靠自觉无守门的架构缺口",
+  "navigation_status": 200,
+  "final_url": "file:src/store/events.mjs#L116-118"
+}

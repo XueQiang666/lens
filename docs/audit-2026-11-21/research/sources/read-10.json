@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计 E10：recap --days 14 成本窗口错位复现",
+  "text": "lens recap 成本窗口实验（源 src/cli.mjs:637 range=${days}d 与 src/time.mjs parseRange 只认 today/7d/30d/all）\nparseRange('14d') 返回 label=all since=null（落入 all 分支，无窗口）\n40 天前+今天各 1 条，recap --days 14 的 cost totalRequests=2（期望 1，实际 2，把 40 天前也算进来）",
+  "navigation_status": 200,
+  "final_url": "file:src/cli.mjs#L637"
+}

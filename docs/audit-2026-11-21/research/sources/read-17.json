@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计 E17/E18：CLI recap --days 非整数与超大值未防护复现",
+  "text": "lens recap days 边界实验（源 src/recap/query.mjs recapDayKeys/boundsOf，CLI cli.mjs:616 只校验 days>0 不校验整数与上限）\nrecapDayKeys(0.5)=[]（空数组）→ queryRecap(0.5) 抛错：Cannot read properties of undefined (reading 'split')\nqueryRecap(days=40000) 抛错：too many SQL variables（IN 占位符超 SQLite 变量上限；server 侧 clamp 到 3650 但 CLI 无上限）",
+  "navigation_status": 200,
+  "final_url": "file:src/recap/query.mjs#L3-12"
+}

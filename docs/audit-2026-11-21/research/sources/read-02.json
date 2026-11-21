@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计 E2：项目短名合并后下钻漏行复现",
+  "text": "lens 项目视图短名合并与下钻实验（源 src/report/engine.mjs rawProjectKeysFor 不做合并）\n项目视图合并行 d-workspace-lens requests=2（workbuddy 短名 lens 1 条 + dsh 全路径 1 条）\n下钻 project=d-workspace-lens 的 source 报表 totalRequests=1（期望 2，实际 1，短名 lens 行丢失）\n真实库受影响 3 对键：keep-one-memory 1133 条、lens 1015 条、novel-selector 856 条，合计 3004 条请求下钻漏计",
+  "navigation_status": 200,
+  "final_url": "file:src/report/engine.mjs#L223-231,L520-546"
+}

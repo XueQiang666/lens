@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计 E12：/snapshot 午夜不滚动 day 与实时层稳态验证",
+  "text": "lens 快照跨日实验（源 src/realtime/snapshot-state.mjs snapshot() 不重算 day，day 仅在 reload 固化）\nsnapshot() 源码是否重算 day：否（午夜后无新事件则 today.day 与 totals 停留昨日，第一条今日事件 apply 才 reload 修正）\n稳态对照 E13：apply 增量后 activeSessions S1 requests=2 tokens=33（期望 2/33，增量聚合正确）\n稳态对照 E7：data_version 自写 changed=false（期望 false）外部写 changed=true（期望 true，缓存失效链路正确）\n稳态对照 E6：canonicalQueryKey 参数顺序无关=true（期望 true）",
+  "navigation_status": 200,
+  "final_url": "file:src/realtime/snapshot-state.mjs#L22-52,L82-127"
+}

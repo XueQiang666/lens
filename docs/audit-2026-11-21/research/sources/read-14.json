@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计：架构重复与边界防护代码直读证据",
+  "text": "lens 架构交叉验证（源 src/cli.mjs commandIngest 与 src/realtime/collector.mjs tick）\ncli.mjs 含 rebuild 事务分支=true，collector.mjs 含同款分支=true（采集编排约 80 行逐字重复）\nderiveDimensions 在 cli.mjs=true 与 collector.mjs=true 各一份（重复实现）\nsrc/db/index.mjs 含 busy_timeout=false（缺失，serve 与 CLI 并发写抛 SQLITE_BUSY，node:sqlite 默认 0）\ndesktop/main.mjs SSE 重连带 Last-Event-ID=false（缺失，serve 重启期间帧丢失）\nsrc/adapters/qoder.mjs readChunk 包 try/catch=false（缺失，单文件读失败放大为整源停摆）",
+  "navigation_status": 200,
+  "final_url": "file:src/cli.mjs#L233-340"
+}

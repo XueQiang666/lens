@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计：真实库只读统计（ingest_run 无保留策略 / workbuddy 游标 / cacheWrite）",
+  "text": "lens 真实库 ~/.lens/lens.db 只读统计（源 src/store/state.mjs recordIngestRun 只插不删）\ningest_run 总行数=220599，空转行=184131（83.5%），usage_event=68712 行\ndbstat 占用：ingest_run=16.1MB idx_ingest_source_time=9.7MB（合计 25.8MB）usage_event=31.0MB\nworkbuddy 游标 cursor_json=241.6KB（最大，audit 数组 includes 查重 O(n²)，每 tick 全量重写）\ncacheWrite>0 行数=17 合计=72404 token（全部 minimax）",
+  "navigation_status": 200,
+  "final_url": "file:src/store/state.mjs#L32-48"
+}

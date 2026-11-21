@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "topic": "lens-code-audit",
+  "target_entities": [
+    {
+      "entity": "lens",
+      "aliases": [
+        "lens 用量中心",
+        "个人智能体应用中心"
+      ],
+      "official_domains": []
+    }
+  ],
+  "evidence": [
+    {
+      "entity": "lens",
+      "claim": "lens raccoon 适配器增量读取静默丢弃跨 chunk 请求：追加 assistant/message(usage) 后增量 events=0，强制重建 events=1，游标 offset 照常推进。",
+      "source_url": "file:src/adapters/raccoon.mjs#L167,L423-450",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens raccoon 适配器增量读取实验（源 src/adapters/raccoon.mjs）\n追加 assistant/message(usage) 后增量 events=0（真实请求已发生，期望 1，实际 0 即跨 chunk 请求被静默丢弃）\n强制重建 events=1（期望 1，证明数据在源里但增量丢失）\n增量 coverage.requests=1 stepsWithUsage=1（统计称有 1 个请求，事件却为 0，游标 offset 照常推进到文件尾）",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "运行时复现 E16，真实输出存 sources/read-16.json；脚本 .box-agent-scratch/audit-captures.mjs。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens dsh 适配器 torn 帧补全后增量永久跳过：追加 torn 帧后 badFrames=1 游标 frames=2，补全为完整第二帧后增量 events=0。",
+      "source_url": "file:src/adapters/dsh.mjs#L457-470,L502-509",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens dsh 适配器多帧 zstd 增量实验（源 src/adapters/dsh.mjs）\n追加 torn 帧（魔数+3字节）后 badFrames=1 游标 frames=2（torn 帧被计入 frames）\ntorn 帧补全为完整第二帧后增量 events=0（期望 1，实际 0 即补全内容被永久跳过）",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "运行时复现 E8，真实输出存 sources/read-08.json。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens dsh badFrames 计数失效：Node v24.15.0 zstdDecompressSync 对 torn 帧不抛错输出长度 0，onBadFrame 不触发，npm test 267 项唯一失败用例。",
+      "source_url": "file:src/adapters/dsh.mjs#L70-84",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens dsh badFrames 计数根因实验（源 src/adapters/dsh.mjs decodeFrames）\nNode v24.15.0 zstdDecompressSync(Buffer[28 b5 2f fd 00 01 02])：不抛错，输出长度 0\nonBadFrame 不触发 → badFrames=0 → test/dsh.test.mjs:396 断言 badFrames>0 失败（npm test 267 项唯一失败用例）",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "运行时复现 E19，真实输出存 sources/read-19.json。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens 项目短名合并后下钻漏行：合并行 d-workspace-lens requests=2，下钻 totalRequests=1，真实库 3 对键合计 3004 条请求受影响。",
+      "source_url": "file:src/report/engine.mjs#L223-231,L520-546",
+      "source_type": "user_input",
+      "evidence_excerpt": "项目视图合并行 d-workspace-lens requests=2（workbuddy 短名 lens 1 条 + dsh 全路径 1 条）\n下钻 project=d-workspace-lens 的 source 报表 totalRequests=1（期望 2，实际 1，短名 lens 行丢失）\n真实库受影响 3 对键：keep-one-memory 1133 条、lens 1015 条、novel-selector 856 条，合计 3004 条请求下钻漏计",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "运行时复现 E2 + 真实库只读统计，真实输出存 sources/read-02.json。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens cacheWrite 计价双计潜伏：minimax 入库 input=26151 已含 cacheWrite=26151，设 cacheWrite 价 2.6 后金额 0.1234 虚高 123%，真实库 17 行 72404 token。",
+      "source_url": "file:src/pricing/peak.mjs#L102-121",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens minimax cacheWrite 计价实验（源 src/pricing/peak.mjs bucketCost freshInput=input-cacheRead 不减 cacheWrite）\nminimax 入库 input=26151 已含 cacheWrite=26151（input=input+cacheRead+cacheWrite）\n设 cacheWrite 价 2.6 后金额=0.1234（同一 token 被换价重计，虚高 123%）\n真实库 minimax 17 行 cacheWrite>0 合计 72404 token；当前 catalog 无 cacheWrite 价故金额未错，price set --cache-write 即触发双计",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "运行时复现 E3/E3b + 真实库统计，真实输出存 sources/read-03.json。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens recap --days 14 成本窗口错位：parseRange('14d') 返回 label=all since=null，cost totalRequests=2 把 40 天前算入。",
+      "source_url": "file:src/cli.mjs#L637",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens recap 成本窗口实验（源 src/cli.mjs:637 range=${days}d 与 src/time.mjs parseRange 只认 today/7d/30d/all）\nparseRange('14d') 返回 label=all since=null（落入 all 分支，无窗口）\n40 天前+今天各 1 条，recap --days 14 的 cost totalRequests=2（期望 1，实际 2，把 40 天前也算进来）",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "运行时复现 E10，真实输出存 sources/read-10.json。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens normalizeEvent total 透传不守门：total=999（input=100,output=10）入库 999 未按 110 复算，负数 input=-5 不拦截，真实库当前 0 行不一致。",
+      "source_url": "file:src/store/events.mjs#L116-118",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens 入库口径守门实验（源 src/store/events.mjs:116-118 仅 total 为 null 时复算 input+output）\n源给 total=999（input=100,output=10）入库后 total_tokens=999（透传，未按 input+output=110 复算，偏离 conventions.md:39）\n负数 input=-5 归一化后 input_tokens=-5 total_tokens=-2（不拦截）\n真实库当前 0 行 total 与 input+output 不一致（各适配器自觉复算），属约定靠自觉无守门的架构缺口",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "运行时复现 E4/E15 + 真实库统计，真实输出存 sources/read-04.json。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens ingest_run 无保留策略：总行数 220599 空转 184131（83.5%），ingest_run 16.1MB + idx_ingest_source_time 9.7MB 合计 25.8MB，usage_event 31.0MB。",
+      "source_url": "file:src/store/state.mjs#L32-48",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens 真实库 ~/.lens/lens.db 只读统计（源 src/store/state.mjs recordIngestRun 只插不删）\ningest_run 总行数=220599，空转行=184131（83.5%），usage_event=68712 行\ndbstat 占用：ingest_run=16.1MB idx_ingest_source_time=9.7MB（合计 25.8MB）usage_event=31.0MB",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "真实库只读统计，真实输出存 sources/read-13.json。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens /snapshot 午夜不滚动 day：snapshot() 源码不重算 day，无新事件时今日读数停留昨日；稳态 apply 增量聚合 requests=2 tokens=33 正确。",
+      "source_url": "file:src/realtime/snapshot-state.mjs#L22-52,L82-127",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens 快照跨日实验（源 src/realtime/snapshot-state.mjs snapshot() 不重算 day，day 仅在 reload 固化）\nsnapshot() 源码是否重算 day：否（午夜后无新事件则 today.day 与 totals 停留昨日，第一条今日事件 apply 才 reload 修正）\n稳态对照 E13：apply 增量后 activeSessions S1 requests=2 tokens=33（期望 2/33，增量聚合正确）",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "静态断言 E12 + 稳态复现 E13，真实输出存 sources/read-12.json。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens CLI recap --days 边界未防护：recapDayKeys(0.5)=[] 致 queryRecap 抛 Cannot read properties of undefined，days=40000 抛 too many SQL variables。",
+      "source_url": "file:src/recap/query.mjs#L3-12",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens recap days 边界实验（源 src/recap/query.mjs recapDayKeys/boundsOf，CLI cli.mjs:616 只校验 days>0 不校验整数与上限）\nrecapDayKeys(0.5)=[]（空数组）→ queryRecap(0.5) 抛错：Cannot read properties of undefined (reading 'split')\nqueryRecap(days=40000) 抛错：too many SQL variables（IN 占位符超 SQLite 变量上限；server 侧 clamp 到 3650 但 CLI 无上限）",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "运行时复现 E17/E18，真实输出存 sources/read-17.json。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens 采集编排重复约 80 行：cli.mjs 与 collector.mjs 均含 rebuild 事务分支，deriveDimensions 各一份；src/db/index.mjs 含 busy_timeout=false 缺失。",
+      "source_url": "file:src/cli.mjs#L233-340",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens 架构交叉验证（源 src/cli.mjs commandIngest 与 src/realtime/collector.mjs tick）\ncli.mjs 含 rebuild 事务分支=true，collector.mjs 含同款分支=true（采集编排约 80 行逐字重复）\nderiveDimensions 在 cli.mjs=true 与 collector.mjs=true 各一份（重复实现）\nsrc/db/index.mjs 含 busy_timeout=false（缺失，serve 与 CLI 并发写抛 SQLITE_BUSY，node:sqlite 默认 0）",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "代码直读交叉验证，真实输出存 sources/read-14.json。busy_timeout 机制确证未做并发复现。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens matrix/project 会话数跨源重复计数：同一 session_id=S 跨源 a/b 各 1 条，matrix 项目 p sessions=2 真实唯一会话 1。",
+      "source_url": "file:src/report/matrix.mjs#L83,L148",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens 会话计数实验（源 src/report/matrix.mjs COUNT(DISTINCT session_id) 按源分组后相加）\n同一 session_id=S 跨源 a/b 各 1 条，matrix 项目 p sessions=2（真实唯一会话 1，重复计数为 2）",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "运行时复现 E11，真实输出存 sources/read-11.json。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens workbuddy 游标 O(n²)：cursor_json=241.6KB 最大，audit 数组 includes 查重每 tick 全量重写。",
+      "source_url": "file:src/adapters/workbuddy.mjs#L333,L340,L348",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens 真实库 ~/.lens/lens.db 只读统计（源 src/store/state.mjs recordIngestRun 只插不删）\nworkbuddy 游标 cursor_json=241.6KB（最大，audit 数组 includes 查重 O(n²)，每 tick 全量重写）",
+      "evidence_basis": "user_input",
+      "confidence": "high",
+      "status": "verified",
+      "verification_note": "代码直读 + 真实库 LENGTH(cursor_json) 统计，真实输出存 sources/read-13.json。"
+    },
+    {
+      "entity": "lens",
+      "claim": "lens Electron SSE 重连无 Last-Event-ID（desktop/main.mjs=false），qoder readChunk 无 try/catch 隔离（=false），代码直读未复现。",
+      "source_url": "file:desktop/main.mjs#L269",
+      "source_type": "user_input",
+      "evidence_excerpt": "lens 架构交叉验证（源 src/cli.mjs commandIngest 与 src/realtime/collector.mjs tick）\ndesktop/main.mjs SSE 重连带 Last-Event-ID=false（缺失，serve 重启期间帧丢失）\nsrc/adapters/qoder.mjs readChunk 包 try/catch=false（缺失，单文件读失败放大为整源停摆）",
+      "evidence_basis": "user_input",
+      "confidence": "medium",
+      "status": "verified",
+      "verification_note": "代码直读确证，真实输出存 sources/read-14.json；未构造时序/故障注入复现。"
+    }
+  ]
+}

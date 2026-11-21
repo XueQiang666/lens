@@ -1,0 +1,6 @@
+{
+  "title": "lens 审计 E3：cacheWrite 计价与折入 input 口径冲突复现",
+  "text": "lens minimax cacheWrite 计价实验（源 src/pricing/peak.mjs bucketCost freshInput=input-cacheRead 不减 cacheWrite）\nminimax 入库 input=26151 已含 cacheWrite=26151（input=input+cacheRead+cacheWrite）\n无 cacheWrite 价时金额=0.0554（正确口径 0.0554，cacheWrite 桶报缺价但金额恰好正确）\n设 cacheWrite 价 2.6 后金额=0.1234（同一 token 被换价重计，虚高 123%）\n真实库 minimax 17 行 cacheWrite>0 合计 72404 token；当前 catalog 无 cacheWrite 价故金额未错，price set --cache-write 即触发双计",
+  "navigation_status": 200,
+  "final_url": "file:src/pricing/peak.mjs#L102-121"
+}
