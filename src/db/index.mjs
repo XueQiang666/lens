@@ -5,6 +5,10 @@ export function openDatabase(dbPath, { readOnly = false } = {}) {
   const db = new DatabaseSync(dbPath, { readOnly });
   if (!readOnly) {
     db.exec('PRAGMA journal_mode = WAL');
+    // serve writes continuously while the user runs CLI writers (recap, price
+    // set, ingest, backup). Without a busy timeout the second writer throws
+    // SQLITE_BUSY immediately; wait out short competing transactions instead.
+    db.exec('PRAGMA busy_timeout = 5000');
     runMigrations(db);
   }
   return db;

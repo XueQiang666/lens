@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { getAdapter } from '../src/adapters/index.mjs';
+import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { ingestSource } from '../src/store/ingest.mjs';
+import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
+import { makeTempHome, runCli } from './helpers.mjs';
+
+// D09: the CLI command and the shared ingestSource must produce identical
+// rows, cursors and audit counts for the same source — one orchestration,
+// two callers, no drift.
+test('D09 CLI ingest and shared ingestSource agree row-for-row on the same source', async () => {
+  const a = makeTempHome();
+  const b = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', a.dbPath], { env: a.env });
+    const cliRun = runCli(['ingest', '--source', 'fixture', '--json', '--db', a.dbPath], { env: a.env });
+    assert.equal(cliRun.status, 0, cliRun.stderr);
+    const cliOut = JSON.parse(cliRun.stdout);
+
+    const dbB = openDatabase(b.dbPath);
+    const adapter = getAdapter('fixture');
+    const { run } = await ingestSource(dbB, adapter, { enabled: true }, { timezone: 'Asia/Shanghai' });
+
+    assert.equal(run.rowsNew, cliOut.runs[0].rowsNew);
+    assert.equal(run.rowsDup, cliOut.runs[0].rowsDup);
+    assert.equal(run.rowsBad, cliOut.runs[0].rowsBad);
+    assert.equal(run.error, cliOut.runs[0].error);
+
+    const dbA = openDatabase(a.dbPath, { readOnly: true });
+    const rowsOf = (db) => db.prepare('SELECT source, event_id, session_id, project_key, model_raw, input_tokens, output_tokens, total_tokens, token_quality, timing_quality, status, stop_reason FROM usage_event ORDER BY event_id').all();
+    assert.deepEqual(JSON.parse(JSON.stringify(rowsOf(dbB))), JSON.parse(JSON.stringify(rowsOf(dbA))), 'event rows identical');
+    const cursorOf = (db) => db.prepare("SELECT cursor_json FROM source_state WHERE source='fixture'").get()?.cursor_json;
+    assert.equal(cursorOf(dbB), cursorOf(dbA), 'cursor identical');
+    const dimsOf = (db) => ({
+      sessions: db.prepare('SELECT COUNT(*) c FROM session').get().c,
+      projects: db.prepare('SELECT COUNT(*) c FROM project').get().c,
+    });
+    assert.deepEqual(dimsOf(dbB), dimsOf(dbA), 'dimensions identical');
+    closeDatabase(dbA);
+    closeDatabase(dbB);
+  } finally {
+    a.cleanup();
+    b.cleanup();
+  }
+});
+
+test('D09 hooks fire exactly as the collector expects (ring seq + onCommit + onEvent)', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const ring = new RingBuffer(10);
+    const commits = [];
+    const events = [];
+    const adapter = getAdapter('fixture');
+    const { run } = await ingestSource(db, adapter, { enabled: true }, {
+      timezone: 'Asia/Shanghai',
+      hooks: { ring, onCommit: (c) => commits.push(c), onEvent: (e) => events.push(e) },
+    });
+    assert.equal(run.rowsNew, 10);
+    assert.equal(commits.length, 1, 'one commit callback per ingest with new rows');
+    assert.equal(commits[0].reset, false);
+    assert.equal(commits[0].events.length, 10);
+    assert.equal(events.length, 10);
+    assert.deepEqual(events.map((e) => e.seq), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'seq comes from the ring');
+    assert.equal(ring.lastSeq, 10);
+
+    // Idle second pass: no commit callback, no events, no new ring entries.
+    const second = await ingestSource(db, adapter, { enabled: true }, {
+      timezone: 'Asia/Shanghai',
+      hooks: { ring, onCommit: (c) => commits.push(c), onEvent: (e) => events.push(e) },
+    });
+    assert.equal(second.run.rowsNew, 0);
+    assert.equal(commits.length, 1, 'idle pass fires no commit');
+    assert.equal(events.length, 10);
+    assert.equal(ring.lastSeq, 10);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D09 the resident collector path produces the same rows as the CLI', async () => {
+  const { createCollector } = await import('../src/realtime/collector.mjs');
+  const { stopCollector } = await import('./helpers.mjs');
+  const a = makeTempHome();
+  const b = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', a.dbPath], { env: a.env });
+    const cliRun = runCli(['ingest', '--source', 'fixture', '--json', '--db', a.dbPath], { env: a.env });
+    assert.equal(cliRun.status, 0, cliRun.stderr);
+
+    // Drive the real collector (serve's path) against an identical temp home.
+    const config = { timezone: 'Asia/Shanghai', sources: { fixture: { enabled: true } }, alerts: {} };
+    const ring = new RingBuffer(100);
+    const collector = createCollector({ config, dbPath: b.dbPath, ring, only: 'fixture', activeIntervalMs: 50, idleIntervalMs: 50 });
+    collector.start();
+    for (let i = 0; i < 100 && collector.status.ticks < 1; i += 1) await new Promise((r) => setTimeout(r, 20));
+    await stopCollector(collector);
+
+    const dbA = openDatabase(a.dbPath, { readOnly: true });
+    const dbB = openDatabase(b.dbPath, { readOnly: true });
+    const rowsOf = (db) => db.prepare('SELECT source, event_id, session_id, project_key, model_raw, input_tokens, output_tokens, total_tokens, token_quality, timing_quality, status, stop_reason FROM usage_event ORDER BY event_id').all();
+    assert.deepEqual(JSON.parse(JSON.stringify(rowsOf(dbB))), JSON.parse(JSON.stringify(rowsOf(dbA))), 'collector rows identical to CLI');
+    assert.equal(ring.lastSeq, 10, 'collector pushed every inserted row to the ring');
+    closeDatabase(dbA);
+    closeDatabase(dbB);
+  } finally {
+    a.cleanup();
+    b.cleanup();
+  }
+});
+
+test('D09 without hooks the shared path stays side-effect free (CLI caliber)', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const adapter = getAdapter('fixture');
+    const { run, insertedEvents } = await ingestSource(db, adapter, { enabled: true }, { timezone: 'Asia/Shanghai' });
+    assert.equal(run.rowsNew, 10);
+    assert.equal(insertedEvents.length, 10);
+    // run is JSON-safe (no row payloads leak into the CLI summary)
+    const round = JSON.parse(JSON.stringify(run));
+    assert.equal(round.rowsNew, 10);
+    assert.equal(round.insertedEvents, undefined);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});

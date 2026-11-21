@@ -1,0 +1,136 @@
+// Shared single-source ingest orchestration (D09): the CLI `ingest` command
+// and the resident collector tick used to carry ~80 duplicated lines each
+// (rebuild transaction, rotation purge, coverage/calibration, cursor save,
+// run audit). One implementation, two callers; realtime side effects ride in
+// as hooks so the CLI path stays side-effect free.
+import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, upsertProject, upsertSession } from './events.mjs';
+import { loadSourceState, recordIngestRun, saveSourceState } from './state.mjs';
+import { upsertCalibration } from './calibration.mjs';
+
+// Session/project dimension upserts from normalized events. Single copy shared
+// by the CLI and the collector (D09). Both callers pass the INSERTED rows only:
+// a duplicate event was already dimensioned when it first landed, and the
+// upserts are COALESCE-idempotent, so re-running them on duplicates adds no
+// information. (The CLI historically passed all normalized events; aligning it
+// to inserted-only removes a redundant write path without losing dimensions.)
+export function deriveDimensions(db, events) {
+  const sessions = new Map();
+  const projects = new Map();
+  for (const event of events) {
+    const ts = event?.ts_utc ?? event?.ts ?? null;
+    if (event?.session_id) {
+      sessions.set(`${event.source}:${event.session_id}`, {
+        source: event.source,
+        session_id: event.session_id,
+        project_key: event.project_key ?? null,
+        project_path: event.project_path ?? null,
+        agent_role: event.agent_role ?? null,
+        started_at: ts,
+        updated_at: ts,
+      });
+    }
+    if (event?.project_key) {
+      projects.set(event.project_key, {
+        key: event.project_key,
+        path: event.project_path ?? null,
+        display_name: event.project_path ?? null,
+      });
+    }
+  }
+  for (const session of sessions.values()) upsertSession(db, session);
+  for (const project of projects.values()) upsertProject(db, project);
+}
+
+// Run one adapter against the open db and return { run, insertedEvents }.
+// `run` is the audit object (JSON-safe, what the CLI prints); insertedEvents
+// stays separate so the CLI summary never serializes row payloads.
+// hooks (all optional, collector-only):
+//   onCommit({ events, reset }) — snapshot/cache invalidation after a commit
+//   onEvent({ seq, event })     — per inserted row, after ring.push by caller
+//   ring                        — RingBuffer; when present, inserted rows are
+//                                 pushed and onEvent fires with the seq
+export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia/Shanghai', hooks = {} } = {}) {
+  const run = {
+    source: adapter.id,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    filesScanned: 0,
+    bytesRead: 0,
+    rowsNew: 0,
+    rowsDup: 0,
+    rowsBad: 0,
+    rowsRemoved: 0,
+    rotatedFiles: [],
+    rebuild: false,
+    calibrationWritten: 0,
+    coverage: null,
+    error: null,
+  };
+  const previous = loadSourceState(db, adapter.id);
+  const sourceCfg = { ...sourceConfig, timezone };
+  let insertedEvents = [];
+
+  try {
+    const discovery = await adapter.discover(sourceCfg);
+    if (discovery?.available === false) {
+      run.error = discovery.reason ?? 'source unavailable';
+      saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null, error: run.error });
+      return { run, insertedEvents };
+    }
+    const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
+
+    const events = (result?.events ?? [])
+      .map((raw) => adapter.normalize(raw, sourceCfg))
+      .filter(Boolean);
+
+    let inserted;
+    if (result?.rebuild) {
+      db.exec('BEGIN');
+      try {
+        const removed = purgeRebuildEvents(db, adapter.id, result?.scannedFiles);
+        inserted = insertEvents(db, events, { timezone, transaction: false });
+        db.exec('COMMIT');
+        run.rowsRemoved += removed;
+        run.rebuild = true;
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK');
+        throw error;
+      }
+    } else {
+      for (const relPath of result?.rotatedFiles ?? []) {
+        run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
+      }
+      inserted = insertEvents(db, events, { timezone });
+    }
+    run.rowsNew = inserted.inserted;
+    run.rowsDup = inserted.duplicates;
+    run.rowsBad = inserted.bad.length + Number(result?.badLines ?? 0);
+    run.filesScanned = Number(result?.filesScanned ?? 0);
+    run.bytesRead = Number(result?.bytesRead ?? 0);
+    run.coverage = result?.coverage ?? null;
+    run.rotatedFiles = result?.rotatedFiles ?? [];
+    if (result?.calibration) {
+      run.calibrationWritten = upsertCalibration(db, result.calibration, { version: `${adapter.id}-m13` });
+    }
+
+    const reset = Boolean(result?.rebuild) || (result?.rotatedFiles?.length ?? 0) > 0;
+    // Calibration writes change reconcile reports without adding events.
+    if (hooks.onCommit && (inserted.inserted > 0 || reset || run.calibrationWritten > 0)) {
+      hooks.onCommit({ events: inserted.insertedEvents, reset });
+    }
+    deriveDimensions(db, inserted.insertedEvents);
+    for (const row of inserted.insertedEvents) {
+      const seq = hooks.ring ? hooks.ring.push(row) : null;
+      hooks.onEvent?.({ seq, event: row });
+    }
+    saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null, coverage: result?.coverage ?? null });
+    insertedEvents = inserted.insertedEvents;
+  } catch (error) {
+    run.error = String(error?.message ?? error);
+    saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null, error });
+  } finally {
+    run.finishedAt = new Date().toISOString();
+    recordIngestRun(db, run);
+  }
+  return { run, insertedEvents };
+}

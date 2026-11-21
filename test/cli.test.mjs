@@ -51,7 +51,10 @@ test('cli ingest is incremental and idempotent', () => {
     const statusOut = JSON.parse(status.stdout);
     assert.equal(statusOut.events, 10);
     assert.equal(statusOut.bySource[0].source, 'fixture');
-    assert.ok(statusOut.recentIngestRuns.length >= 3);
+    // D10: the fully idle second ingest is no longer recorded; the two runs
+    // with activity (10 new, then 10 dup) are.
+    assert.ok(statusOut.recentIngestRuns.length >= 2);
+    assert.ok(statusOut.recentIngestRuns.every((r) => r.rows_new > 0 || r.rows_dup > 0 || r.rows_bad > 0 || r.error));
   } finally {
     cleanup();
   }

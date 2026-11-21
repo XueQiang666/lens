@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.57 — 2026-11-21
+
+P2 架构边界批（docs/06 缺陷卡 D08/D09/D10/D11/D12）：并发守门、输入边界、午夜快照、审计表保留与采集编排去重。
+
+- **D11 并发写守门**：openDatabase 写连接加 `PRAGMA busy_timeout=5000`，serve 常驻写与用户手动 CLI（recap/price set/ingest/backup）并发时第二写者等待而非立即抛 SQLITE_BUSY。新增并发回归（子进程持事务 600ms，父连接在超时内成功落库）。
+- **D12 recap days 边界**：`assertRecapDays` 单一校验源（正整数 1..3650），CLI / server / queryRecap / recapDayKeys 四处同源；非法值 CLI 退出码 1、API 返 400（不再静默 clamp 或落 all）。新增 0.5/0/-1/40000/非数字边界单测。
+- **D08 午夜快照**：createSnapshotState 注入 now 时钟（默认 Date.now，既有调用方不变），snapshot() 每读检查 localDayKey(now)!==day 则 reload——午夜后无新事件时今日读数不再停留昨日。新增注入时钟跨日回归（day/totals 归零重算）。
+- **D10 ingest_run 保留**：空转 tick（new/dup/bad/removed 全 0 且无 error）不再记 run（状态已由 source_state.last_ok_at 表达）；pruneIngestRuns 保留每源 newest-200 + 有新增/坏行/错误的全留，只删 ingest_run 自家行。CLI ingest 后清理、collector 每 720 tick（5s 空闲节奏约 1h）慢速清理，不占热路径。真实库首次清理 279589→7714 行（删 271875，863ms），ingest_run+索引 dbstat 34.3MB→1.1MB；清理后 0 新增空转行，recentRuns 展示不回退。
+- **D09 采集编排去重**：抽 `src/store/ingest.mjs` 的 ingestSource 共享编排（rebuild 事务/轮转清理/coverage/calibration/游标/run 审计单份），deriveDimensions 入 store 单份；cli/collector 调用，hooks(ring/onCommit/onEvent) 保持 collector 实时行为。新增 CLI vs ingestSource vs 真实 collector 三路逐行一致回归 + hooks 行为回归。recap 骨架不强并（事务/轮转语义不同）。
+- **验收**：npm test 296 项全绿（新增 D11 并发 2、D12 边界 3、D08 跨日 1、D10 保留 3、D09 一致性 4 共 13 项）；m0/m1/m2/m3/m5/m7/m9/m10/m11/m13/m26/m14/m16/m17/m27/m28/m20/m6/qoder-desktop 19 个验收脚本全绿。
+- **既有失败（非本批引入，HEAD 基线对照确认）**：verify:m15 M15-2/3/5（本机 CPU 抢占致 idle 窗口失真，idleTicks=0；M15-7 回落后 CPU 0.15% 正常，P2 未破坏空闲承诺）；m8/m12/m18/m19 同前批记录。m9 首跑偶发活源竞态假红，复跑绿。
+- **现场**：serve 重启新代码（PID 11328）；真实库 ingest_run 已首次清理。
+
 ## 0.1.56 — 2026-11-21
 
 修复悬浮框在屏幕外“消失”：副屏上保存的位置在主屏独用时不再把悬浮框带出屏幕。

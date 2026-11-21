@@ -11,7 +11,7 @@ function zeroTotals() {
   return { requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: 0 };
 }
 
-export function createSnapshotState({ db, timezone = 'Asia/Shanghai' }) {
+export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date.now }) {
   let day = null;
   let totals = new Map();
   let window = [];
@@ -20,7 +20,7 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai' }) {
   let schema = null;
 
   function reload() {
-    day = localDayKey(new Date().toISOString(), timezone);
+    day = localDayKey(new Date(now()).toISOString(), timezone);
     totals = new Map();
     const rows = db
       .prepare(
@@ -42,7 +42,7 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai' }) {
         credits: row.credits,
       });
     }
-    const since = new Date(Date.now() - ACTIVE_WINDOW_MS).toISOString();
+    const since = new Date(now() - ACTIVE_WINDOW_MS).toISOString();
     window = db
       .prepare('SELECT source, session_id, project_key, total_tokens, ts_utc FROM usage_event WHERE ts_utc >= ?')
       .all(since);
@@ -80,7 +80,11 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai' }) {
   }
 
   function snapshot(ring) {
-    const since = new Date(Date.now() - ACTIVE_WINDOW_MS).toISOString();
+    // The day label is fixed at reload time; with no new events after midnight
+    // nothing else would notice the date change, so check it on every read.
+    const today = localDayKey(new Date(now()).toISOString(), timezone);
+    if (today !== day) reload();
+    const since = new Date(now() - ACTIVE_WINDOW_MS).toISOString();
     window = window.filter((row) => row.ts_utc >= since);
     const bySession = new Map();
     for (const row of window) {
@@ -115,7 +119,7 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai' }) {
       zeroTotals(),
     );
     return {
-      generatedAt: new Date().toISOString(),
+      generatedAt: new Date(now()).toISOString(),
       dataThrough,
       schemaVersion: schema,
       today: { day, perSource, total },

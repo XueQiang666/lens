@@ -16,7 +16,7 @@ import { buildCollectors, buildSourceStats } from './collectors.mjs';
 import { canonicalQueryKey, createDataVersion, createResultCache } from './cache.mjs';
 import { createSnapshotState } from './snapshot-state.mjs';
 import { renderReportPage } from './report-page.mjs';
-import { queryRecap } from '../recap/query.mjs';
+import { queryRecap, assertRecapDays } from '../recap/query.mjs';
 import { aggregateProjects, attachUsage, rankFiles, summarize } from '../recap/aggregate.mjs';
 
 function isoOrNull(ts) {
@@ -173,7 +173,7 @@ export function createRealtimeServer({
         return cachedJson(url, res, () => buildReport(db, { kind, flags, config }));
       }
       if (url.pathname === '/api/recap') {
-        const days = Math.min(Math.max(Number(flags.days ?? 7) || 7, 1), 3650);
+        const days = assertRecapDays(Number(flags.days ?? 7));
         return cachedJson(url, res, () => buildRecapReport(db, { days, config }));
       }
       if (url.pathname === '/api/query') return cachedJson(url, res, () => buildQuery(db, { flags, config }));
@@ -202,7 +202,7 @@ export function createRealtimeServer({
       }
     } catch (error) {
       const message = String(error?.message ?? error);
-      const badInput = message.startsWith('unknown report kind') || message.startsWith('invalid range') || message.includes('Invalid time value') || message.includes('Invalid Date');
+      const badInput = message.startsWith('unknown report kind') || message.startsWith('invalid range') || message.startsWith('invalid days') || message.includes('Invalid time value') || message.includes('Invalid Date');
       return sendJson(res, { error: message }, badInput ? 400 : 500);
     }
     return sendJson(res, { error: 'not found' }, 404);

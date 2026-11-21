@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { openDatabase } from '../src/db/index.mjs';
 import { collectRecap } from '../src/recap/store.mjs';
 import { queryRecap, recapDayKeys } from '../src/recap/query.mjs';
+
+const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
 const NOW = Date.parse('2026-11-20T12:00:00.000Z');
 const HOUR = 3600000;
@@ -56,6 +60,45 @@ test('recapDayKeys returns the last N local days ending today', () => {
   assert.equal(keys.length, 3);
   assert.equal(keys[2], '2026-11-20');
   assert.equal(keys[0], '2026-11-18');
+});
+
+test('D12 recapDayKeys rejects non-integer and out-of-range day counts', () => {
+  for (const bad of [0.5, 0, -1, 40000, NaN, '7', null, undefined]) {
+    assert.throws(() => recapDayKeys(bad), /days/i, `days=${bad} must be rejected`);
+  }
+  assert.equal(recapDayKeys(1, 'Asia/Shanghai', new Date(NOW)).length, 1);
+  assert.equal(recapDayKeys(3650, 'Asia/Shanghai', new Date(NOW)).length, 3650);
+});
+
+test('D12 queryRecap validates days before touching SQL', () => {
+  const ctx = setup();
+  try {
+    for (const bad of [0.5, 0, -1, 40000, NaN]) {
+      assert.throws(() => queryRecap(ctx.db, { days: bad }), /days/i, `days=${bad} must be rejected, not crash SQL`);
+    }
+    const ok = queryRecap(ctx.db, { days: 7, timezone: 'Asia/Shanghai', now: new Date(NOW) });
+    assert.equal(ok.dayKeys.length, 7);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('D12 CLI recap --days rejects non-integer and oversized values with exit 1', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'lens-recap-days-'));
+  try {
+    const projectsDir = path.join(root, 'projects');
+    mkdirSync(projectsDir, { recursive: true });
+    const configFile = path.join(root, 'lens.config.json');
+    writeFileSync(configFile, JSON.stringify({ sources: { qoder: { projectsDir } } }));
+    const dbPath = path.join(root, 'lens.db');
+    for (const bad of ['0.5', '0', '-1', '40000', 'abc']) {
+      const r = spawnSync(process.execPath, [CLI_PATH, 'recap', '--days', bad, '--config', configFile, '--db', dbPath], { encoding: 'utf8' });
+      assert.equal(r.status, 1, `--days ${bad} must exit 1`);
+      assert.match(`${r.stderr}${r.stdout}`, /days/i);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('collectRecap stores session, day and todo rows from a transcript', async () => {

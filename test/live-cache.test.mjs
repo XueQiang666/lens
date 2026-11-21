@@ -131,6 +131,40 @@ test('rebuilds reload from SQLite so deleted history leaves the snapshot', () =>
   }
 });
 
+test('D08 snapshot rolls the local day at midnight without any new event', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    // A controllable clock: 2026-11-20 23:59 Shanghai (= 15:59Z).
+    let nowMs = Date.parse('2026-11-20T15:59:00.000Z');
+    const now = () => nowMs;
+    const state = createSnapshotState({ db, timezone: TZ, now });
+    insertEvents(db, [event({ event_id: 'late', ts_utc: new Date(nowMs - 60_000).toISOString() })]);
+    state.reload();
+    const before = state.snapshot(null);
+    assert.equal(before.today.day, '2026-11-20');
+    assert.equal(before.today.total.requests, 1);
+
+    // Cross midnight with NO new events, no external writes, no reload call:
+    // the snapshot itself must notice the day change and recompute.
+    nowMs = Date.parse('2026-11-20T16:00:30.000Z'); // 2026-11-21 00:00:30 Shanghai
+    const after = state.snapshot(null);
+    assert.equal(after.today.day, '2026-11-21', 'the day label must roll at midnight');
+    assert.equal(after.today.total.requests, 0, 'yesterday totals must not leak into the new day');
+    assert.equal(after.today.perSource.length, 0);
+
+    // And a fresh event on the new day accumulates from zero, not from yesterday.
+    insertEvents(db, [event({ event_id: 'first-of-day', ts_utc: new Date(nowMs).toISOString() })]);
+    state.reload();
+    const fresh = state.snapshot(null);
+    assert.equal(fresh.today.day, '2026-11-21');
+    assert.equal(fresh.today.total.requests, 1);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('server caches reports between writes and invalidates on external commits', async () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);

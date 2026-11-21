@@ -70,6 +70,13 @@ test('/api/recap serves the captured window with counts, todos and skills', asyn
     const narrow = JSON.parse((await get(port, '/api/recap?days=1')).body);
     assert.equal(narrow.days, 1);
     assert.equal(narrow.window.keys.length, 1);
+
+    // D12: invalid days are a 400, never a silent clamp or a 500 crash.
+    for (const bad of ['0.5', '0', '-1', '40000', 'abc']) {
+      const res = await get(port, `/api/recap?days=${bad}`);
+      assert.equal(res.status, 400, `days=${bad} must be a 400`);
+      assert.match(JSON.parse(res.body).error, /days/i);
+    }
   } finally {
     await server.close();
     cleanup();

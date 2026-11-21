@@ -12,8 +12,7 @@ import {
   schemaVersion,
 } from './db/index.mjs';
 import { resolveAdapters, listAdapters, getAdapter } from './adapters/index.mjs';
-import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, upsertProject, upsertSession } from './store/events.mjs';
-import { upsertCalibration } from './store/calibration.mjs';
+import { ingestSource } from './store/ingest.mjs';
 import { RingBuffer } from './realtime/ring-buffer.mjs';
 import { createCollector } from './realtime/collector.mjs';
 import { createRealtimeServer } from './realtime/server.mjs';
@@ -22,7 +21,7 @@ import { createSnapshotState } from './realtime/snapshot-state.mjs';
 import { buildQuery, buildReport, buildDigest, buildExportMeta } from './report/engine.mjs';
 import { ALERT_DEFAULTS, alertThresholds } from './alerts/rules.mjs';
 import { listAlerts } from './store/alerts.mjs';
-import { loadSourceState, recentIngestRuns, recordIngestRun, saveSourceState } from './store/state.mjs';
+import { recentIngestRuns, pruneIngestRuns } from './store/state.mjs';
 import { DEFAULT_KEEP, listBackups, parseRetention, runBackup } from './store/backup.mjs';
 import { DEFAULT_CATALOG_PATH, loadCatalog } from './pricing/catalog.mjs';
 import { latestPriceSummary, seedCatalog, upsertPriceRow } from './pricing/store.mjs';
@@ -31,7 +30,7 @@ import { aggregateProjects, attachUsage, rankFiles, summarize } from './recap/ag
 import { renderRecapMd } from './recap/render.mjs';
 import { DEFAULT_OLLAMA_URL, DEFAULT_RECAP_MODEL, buildPolishMessages, buildPolishPrompt, polish } from './recap/llm.mjs';
 import { collectRecap } from './recap/store.mjs';
-import { queryRecap } from './recap/query.mjs';
+import { queryRecap, assertRecapDays } from './recap/query.mjs';
 
 const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'status', 'serve', 'backup', 'help'];
 
@@ -101,36 +100,6 @@ function withDatabase(flags, fn) {
   } finally {
     closeDatabase(db);
   }
-}
-
-function deriveDimensions(db, events) {
-  const sessions = new Map();
-  const projects = new Map();
-
-  for (const event of events) {
-    const ts = event?.ts_utc ?? event?.ts ?? null;
-    if (event?.session_id) {
-      sessions.set(`${event.source}:${event.session_id}`, {
-        source: event.source,
-        session_id: event.session_id,
-        project_key: event.project_key ?? null,
-        project_path: event.project_path ?? null,
-        agent_role: event.agent_role ?? null,
-        started_at: ts,
-        updated_at: ts,
-      });
-    }
-    if (event?.project_key) {
-      projects.set(event.project_key, {
-        key: event.project_key,
-        path: event.project_path ?? null,
-        display_name: event.project_path ?? null,
-      });
-    }
-  }
-
-  for (const session of sessions.values()) upsertSession(db, session);
-  for (const project of projects.values()) upsertProject(db, project);
 }
 
 function commandInit(flags) {
@@ -239,80 +208,13 @@ async function commandIngest(flags) {
   const runs = [];
 
   for (const { adapter, config: sourceConfig } of targets) {
-    const startedAt = new Date().toISOString();
-    const run = {
-      source: adapter.id,
-      startedAt,
-      finishedAt: null,
-      filesScanned: 0,
-      bytesRead: 0,
-      rowsNew: 0,
-      rowsDup: 0,
-      rowsBad: 0,
-      rowsRemoved: 0,
-      rotatedFiles: [],
-      rebuild: false,
-      calibrationWritten: 0,
-      coverage: null,
-      error: null,
-    };
-    const previous = loadSourceState(db, adapter.id);
-    const sourceCfg = { ...sourceConfig, timezone: config.timezone };
-
-    try {
-      const discovery = await adapter.discover(sourceCfg);
-      if (discovery?.available === false) {
-        run.error = discovery.reason ?? 'source unavailable';
-        saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null, error: run.error });
-        continue;
-      }
-      const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
-
-      const events = (result?.events ?? [])
-        .map((raw) => adapter.normalize(raw, sourceCfg))
-        .filter(Boolean);
-
-      let inserted;
-      if (result?.rebuild) {
-        db.exec('BEGIN');
-        try {
-          const removed = purgeRebuildEvents(db, adapter.id, result?.scannedFiles);
-          inserted = insertEvents(db, events, { timezone: config.timezone, transaction: false });
-          db.exec('COMMIT');
-          run.rowsRemoved += removed;
-          run.rebuild = true;
-        } catch (error) {
-          if (db.isTransaction) db.exec('ROLLBACK');
-          throw error;
-        }
-      } else {
-        for (const relPath of result?.rotatedFiles ?? []) {
-          run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
-        }
-        inserted = insertEvents(db, events, { timezone: config.timezone });
-      }
-      run.rowsNew = inserted.inserted;
-      run.rowsDup = inserted.duplicates;
-      run.rowsBad = inserted.bad.length + Number(result?.badLines ?? 0);
-      run.filesScanned = Number(result?.filesScanned ?? 0);
-      run.bytesRead = Number(result?.bytesRead ?? 0);
-      run.coverage = result?.coverage ?? null;
-      run.rotatedFiles = result?.rotatedFiles ?? [];
-      if (result?.calibration) {
-        run.calibrationWritten = upsertCalibration(db, result.calibration, { version: `${adapter.id}-m13` });
-      }
-
-      deriveDimensions(db, events);
-      saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null, coverage: result?.coverage ?? null });
-    } catch (error) {
-      run.error = String(error?.message ?? error);
-      saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null, error });
-    } finally {
-      run.finishedAt = new Date().toISOString();
-      recordIngestRun(db, run);
-      runs.push(run);
-    }
+    const { run } = await ingestSource(db, adapter, sourceConfig, { timezone: config.timezone });
+    runs.push(run);
   }
+
+  // Retention (D10): the CLI ingest is an explicit user action, a natural
+  // point to trim surplus duplicate-only history without a background job.
+  pruneIngestRuns(db);
 
   closeDatabase(db);
 
@@ -614,7 +516,7 @@ function commandDigest(flags) {
 
 async function commandRecap(flags) {
   const days = Number(flagString(flags, 'days') ?? RECAP_DEFAULT_DAYS);
-  if (!Number.isInteger(days) || days <= 0) throw new Error('--days expects a positive integer');
+  assertRecapDays(days);
   const config = loadConfig(flagString(flags, 'config'));
   const timezone = config.timezone ?? 'Asia/Shanghai';
   const now = Date.now();

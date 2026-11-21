@@ -1,6 +1,6 @@
 # 缺陷清单与修复排期：全库审计落地（D01 起）
 
-> 状态：P0 止血批（0.1.54，dbba76b）与 P1 口径批（0.1.55，2026-11-21）已完成；P2–P3 待拍板。承接 2026-11-21 全库代码与架构审计（证据与复现见 `docs/audit-2026-11-21/research/`，研究验证器 full 通过、14 条已验证证据）。本文按 04 排期卡格式整理为项目缺陷文档：编号 D01–D17，泳道沿用 04 六泳道，验收标准可独立复算。基线数字为 2026-11-21 只读快照（真实库 `~/.lens/lens.db`），会随使用漂移，验收时以同一时刻复算值为准，不硬编码本文数字。修复未开工；批次采纳与开工顺序待用户拍板，版本纪律 patch-only、push 须明确指令。
+> 状态：P0（0.1.54）、P1（0.1.55）、P2（0.1.57，2026-11-21）已完成；P3 待拍板。承接 2026-11-21 全库代码与架构审计（证据与复现见 `docs/audit-2026-11-21/research/`，研究验证器 full 通过、14 条已验证证据）。本文按 04 排期卡格式整理为项目缺陷文档：编号 D01–D17，泳道沿用 04 六泳道，验收标准可独立复算。基线数字为 2026-11-21 只读快照（真实库 `~/.lens/lens.db`），会随使用漂移，验收时以同一时刻复算值为准，不硬编码本文数字。修复未开工；批次采纳与开工顺序待用户拍板，版本纪律 patch-only、push 须明确指令。
 
 ## 一、总原则
 
@@ -129,7 +129,7 @@
 
 ### D08 /snapshot 午夜不滚动 day
 
-- 泳道：观测与告警；严重度：中；批次 P2；0.25 人日。
+- 泳道：观测与告警；严重度：中；批次 P2；0.25 人日。**2026-11-21 完成（0.1.57）：snapshot 注入 now 时钟、每读检查跨日 reload；注入时钟跨日回归（day/totals 归零）；m5 全绿、稳态不回退。**
 - 快照证据（E12/E5）：snapshot() 不重算 day（day 仅 reload 时固化）；午夜后无新事件、无外部写、无重启时，today.day 与 totals 停留昨日，第一条今日事件 apply 才触发 reload 修正。悬浮框"今日"读数与心电图跨日清空（renderer.js beatDay 比较）受影响。
 - 位置与机制：`src/realtime/snapshot-state.mjs:22-52`（reload 固化 day）、82-127（snapshot 不检查跨日）、54-80（apply 仅 rowDay!==day 时 reload）。
 - 范围与理由：影响窗口是 00:00 → 当日第一条新事件之间，对夜间观察场景可见；M29 内存化快照引入的边界缺口。
@@ -141,7 +141,7 @@
 
 ### D09 采集编排三处重复
 
-- 泳道：工程硬化；严重度：中；批次 P2；1 人日。
+- 泳道：工程硬化；严重度：中；批次 P2；1 人日。**2026-11-21 完成（0.1.57）：ingestSource 共享编排 + deriveDimensions 入 store 单份，cli/collector 调用 hooks 保持实时行为；CLI/ingestSource/真实 collector 三路逐行一致回归；recap 不强并。**
 - 快照证据（代码比对）：`src/cli.mjs:233-340` commandIngest 与 `src/realtime/collector.mjs:63-161` tick 逐字重复约 80 行（rebuild 事务分支、rotatedFiles 清理、coverage/calibration 落库、saveSourceState、recordIngestRun）；deriveDimensions 在 cli.mjs:106-134 与 collector.mjs:14-36 各一份；recap/store.mjs 是第三套骨架。
 - 范围与理由：D01/D05 类修复须两处同步易漏，是本次数据丢失 bug 的结构性温床。先修 P0/P1 再抽共享，避免重构与修复互相干扰。
 - 验收标准：
@@ -153,7 +153,7 @@
 
 ### D10 ingest_run 无保留策略
 
-- 泳道：工程硬化；严重度：中；批次 P2；0.5 人日。
+- 泳道：工程硬化；严重度：中；批次 P2；0.5 人日。**2026-11-21 完成（0.1.57）：空转不记 run + pruneIngestRuns 每源 newest-200 + 有新增/坏行/错误全留；真实库首清 279589→7714 行、dbstat 34.3MB→1.1MB；清理后 0 新增空转、recentRuns 不回退。**
 - 快照证据（真实库 2026-11-21 只读，数字漂移中）：ingest_run 248751 行（84.1% 空转），表 18.1MB + idx_ingest_source_time 11.0MB = 29.1MB，占库页面总量 84.3MB 的 34.5%；usage_event 31.0MB——审计表与业务表几乎等重。增速约 11 万行/天，一月约 330 万行。
 - 位置与机制：`src/store/state.mjs:32-48` recordIngestRun 只插不删；collector 每 tick 每源一行。backup 有保留策略，ingest_run 没有。
 - 范围与理由：库体积、备份时间、recentIngestRuns 查询都被空转行主导；违背 M15 资源承诺的精神。
@@ -166,7 +166,7 @@
 
 ### D11 openDatabase 无 busy_timeout
 
-- 泳道：工程硬化；严重度：中；批次 P2；0.1 人日。
+- 泳道：工程硬化；严重度：中；批次 P2；0.1 人日。**2026-11-21 完成（0.1.57）：写连接 busy_timeout=5000；并发回归（持事务 600ms 第二连接超时内成功）；m10 全绿。**
 - 快照证据：grep 全仓无 busy_timeout/busyTimeout；node:sqlite 默认 0。serve 常驻写 + 用户手动 CLI（recap/price set/ingest/backup）并发写即抛 SQLITE_BUSY。机制确证，未构造并发复现（medium 置信度）。
 - 位置与机制：`src/db/index.mjs:4-11` openDatabase 只设 WAL。
 - 验收标准：
@@ -177,7 +177,7 @@
 
 ### D12 CLI recap --days 边界未防护
 
-- 泳道：产品化；严重度：中；批次 P2；0.1 人日。
+- 泳道：产品化；严重度：中；批次 P2；0.1 人日。**2026-11-21 完成（0.1.57）：assertRecapDays 单一校验源四处同源；CLI exit 1 / API 400；0.5/0/-1/40000/非数字边界单测全绿。**
 - 快照证据（E17/E18）：`--days 0.5` → recapDayKeys(0.5)=[] → boundsOf 读 dayKeys[0].split 抛 TypeError；`--days 40000` → IN 占位符超 SQLite 变量上限抛 too many SQL variables。server 侧 clamp 1–3650 但 CLI 只校验 >0。
 - 位置与机制：`src/cli.mjs:616-617`（只校验正数）+ `src/recap/query.mjs:3-12`（无整数/上限/空数组防御）。
 - 验收标准：

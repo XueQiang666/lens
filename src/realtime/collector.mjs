@@ -4,36 +4,11 @@
 // cursors persist in source_state so a restart resumes without re-ingesting.
 
 import { resolveAdapters } from '../adapters/index.mjs';
-import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, upsertProject, upsertSession } from '../store/events.mjs';
-import { loadSourceState, recordIngestRun, saveSourceState } from '../store/state.mjs';
-import { upsertCalibration } from '../store/calibration.mjs';
+import { ingestSource } from '../store/ingest.mjs';
+import { pruneIngestRuns } from '../store/state.mjs';
 import { insertAlert } from '../store/alerts.mjs';
 import { evaluateAlerts } from '../alerts/rules.mjs';
 import { closeDatabase, openDatabase } from '../db/index.mjs';
-
-function deriveDimensions(db, events) {
-  const sessions = new Map();
-  const projects = new Map();
-  for (const event of events) {
-    const ts = event?.ts_utc ?? null;
-    if (event?.session_id) {
-      sessions.set(`${event.source}:${event.session_id}`, {
-        source: event.source,
-        session_id: event.session_id,
-        project_key: event.project_key ?? null,
-        project_path: event.project_path ?? null,
-        agent_role: event.agent_role ?? null,
-        started_at: ts,
-        updated_at: ts,
-      });
-    }
-    if (event?.project_key) {
-      projects.set(event.project_key, { key: event.project_key, path: event.project_path ?? null, display_name: event.project_path ?? null });
-    }
-  }
-  for (const session of sessions.values()) upsertSession(db, session);
-  for (const project of projects.values()) upsertProject(db, project);
-}
 
 export function createCollector({
   config,
@@ -59,6 +34,10 @@ export function createCollector({
   let ticks = 0;
   let ticking = false;
   let lastTickAt = null;
+  // Retention runs on a slow cadence (every N ticks), never per tick: pruning
+  // is a windowed scan and the idle-CPU promise forbids per-tick table work.
+  let ticksSincePrune = 0;
+  const PRUNE_EVERY_TICKS = 720;
 
   async function tick() {
     if (stopped) return;
@@ -70,74 +49,12 @@ export function createCollector({
     const freshEvents = [];
 
     for (const { adapter, config: sourceConfig } of targets) {
-      const sourceCfg = { ...sourceConfig, timezone: config.timezone };
-      const run = {
-        source: adapter.id, startedAt: new Date().toISOString(), finishedAt: null,
-        filesScanned: 0, bytesRead: 0, rowsNew: 0, rowsDup: 0, rowsBad: 0, rowsRemoved: 0,
-        rotatedFiles: [], rebuild: false, calibrationWritten: 0, coverage: null, error: null,
-      };
-      const previous = loadSourceState(db, adapter.id);
-      try {
-        const discovery = await adapter.discover(sourceCfg);
-        if (discovery?.available === false) {
-          run.error = discovery.reason ?? 'source unavailable';
-          saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null, error: run.error });
-          continue;
-        }
-        const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
-
-        const events = (result?.events ?? []).map((raw) => adapter.normalize(raw, sourceCfg)).filter(Boolean);
-
-        let inserted;
-        if (result?.rebuild) {
-          db.exec('BEGIN');
-          try {
-            const removed = purgeRebuildEvents(db, adapter.id, result?.scannedFiles);
-            inserted = insertEvents(db, events, { timezone: config.timezone, transaction: false });
-            db.exec('COMMIT');
-            run.rowsRemoved += removed;
-            run.rebuild = true;
-          } catch (error) {
-            if (db.isTransaction) db.exec('ROLLBACK');
-            throw error;
-          }
-        } else {
-          for (const relPath of result?.rotatedFiles ?? []) {
-            run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
-          }
-          inserted = insertEvents(db, events, { timezone: config.timezone });
-        }
-        run.rowsNew = inserted.inserted;
-        run.rowsDup = inserted.duplicates;
-        run.rowsBad = inserted.bad.length + Number(result?.badLines ?? 0);
-        run.filesScanned = Number(result?.filesScanned ?? 0);
-        run.bytesRead = Number(result?.bytesRead ?? 0);
-        run.coverage = result?.coverage ?? null;
-        run.rotatedFiles = result?.rotatedFiles ?? [];
-        if (result?.calibration) {
-          run.calibrationWritten = upsertCalibration(db, result.calibration, { version: `${adapter.id}-m13` });
-        }
-
-        const reset = Boolean(result?.rebuild) || (result?.rotatedFiles?.length ?? 0) > 0;
-        // Calibration writes change reconcile reports without adding events.
-        if (onCommit && (inserted.inserted > 0 || reset || run.calibrationWritten > 0)) {
-          onCommit({ events: inserted.insertedEvents, reset });
-        }
-        deriveDimensions(db, inserted.insertedEvents);
-        for (const row of inserted.insertedEvents) {
-          const seq = ring.push(row);
-          onEvents?.({ seq, event: row });
-        }
-        freshEvents.push(...inserted.insertedEvents);
-        totalNew += inserted.inserted;
-        saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null, coverage: result?.coverage ?? null });
-      } catch (error) {
-        run.error = String(error?.message ?? error);
-        saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null, error });
-      } finally {
-        run.finishedAt = new Date().toISOString();
-        recordIngestRun(db, run);
-      }
+      const { run, insertedEvents } = await ingestSource(db, adapter, sourceConfig, {
+        timezone: config.timezone,
+        hooks: { ring, onCommit, onEvent: onEvents },
+      });
+      freshEvents.push(...insertedEvents);
+      totalNew += run.rowsNew;
     }
 
     // Alert evaluation runs only when something new arrived, so idle ticks
@@ -149,6 +66,15 @@ export function createCollector({
         const stored = insertAlert(db, draft);
         onAlert?.({ ...stored, muted: config.alerts?.muted === true });
       }
+    }
+
+    // D10 retention on a slow cadence: idle ticks no longer insert rows, and
+    // surplus duplicate-only history is trimmed about once per hour at the
+    // 5s idle cadence (720 ticks), keeping the prune off the hot path.
+    ticksSincePrune += 1;
+    if (ticksSincePrune >= PRUNE_EVERY_TICKS) {
+      ticksSincePrune = 0;
+      pruneIngestRuns(db);
     }
 
     ticking = false;

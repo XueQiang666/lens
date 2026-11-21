@@ -1,6 +1,18 @@
 import { localDayKey, wallTimeToUtc } from '../time.mjs';
 
+// The window is a plain IN-list of day keys, so the count must stay a positive
+// integer within SQLite's variable limit (server clamps to the same range).
+export const RECAP_MAX_DAYS = 3650;
+
+export function assertRecapDays(days) {
+  if (!Number.isInteger(days) || days < 1 || days > RECAP_MAX_DAYS) {
+    throw new Error(`invalid days: ${days} (expected an integer 1..${RECAP_MAX_DAYS})`);
+  }
+  return days;
+}
+
 export function recapDayKeys(days, timezone = 'Asia/Shanghai', now = new Date()) {
+  assertRecapDays(days);
   const today = localDayKey(now.toISOString(), timezone);
   const [year, month, day] = today.split('-').map(Number);
   const base = Date.UTC(year, month - 1, day);
@@ -34,6 +46,7 @@ function safeParse(text) {
 // bodies); `human` is a placeholder array so aggregate/summarize can run
 // unchanged against on-the-fly extraction.
 export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Date() }) {
+  assertRecapDays(days);
   const dayKeys = recapDayKeys(days, timezone, now);
   const { sinceIso, untilIso } = boundsOf(dayKeys, timezone);
   const placeholders = dayKeys.map(() => '?').join(',');
