@@ -219,6 +219,18 @@ query → embedding → 向量 Top-K → FTS Top-K → RRF 融合 → 过滤（s
   5. 真机对账：listEditors 对本机状态判定与人工核对一致（zcode applied、其余未接入）。
 - 落地修订（代理自行拍板，用户未否决）：dsh 只保留规则目标（其 MCP 配置形态未实证，不猜路径）；qoder 的 `~/.qoder/mcp.json` 按 README“通用 JSON”口径落，文件不存在时 apply 直接创建；健康度不做主动探测（页面自身经 serve 通信已证活，编辑器侧以会话清单 + 调用历史为准）；Qoder/Claude 等“配置已写但编辑器未重启”阶段由页面说明文案提示。
 
+### M36 kom 退役与记忆迁移（2026-11-22 追加卡）
+
+- 泳道：记忆中心；本卡为卡外追加（用户 2026-11-22 拍板“逐渐退役 kom、转向 lens”，命中上方重启触发器），不占 M30–M34 排期；完整方案与阶段 gate 见 `08-kom-retire-migration.md`。
+- 范围一句话：`scripts/kom-import.mjs` dry-run 导入器 + 知识层逐条迁移（全局 profile/coding-style/toolchain + 7 项目 conventions/decisions/glossary/INDEX）+ open-loops→pinned relay 接力棒约定 + 编辑器三件套接线 + AGENTS.md kom 块退役。
+- 验收标准：
+  1. dry-run 清单先行，导入幂等（重跑零新增，content_hash 去重）；
+  2. 抽查命中：全局 10 条 + 每项目 3 条 memory_search 全命中；
+  3. 接力棒闭环：真实收尾更新 relay 条目→下次会话 hook 注入接力到位；
+  4. 退役干净：8 处 AGENTS.md 无 kom 块，keep-one-memory skill 停用，连续 2 个真实会话无 kom 正常跑；
+  5. 回滚通道：迁移条目统一 tag=kom-import 可批量归档；kom 数据全程未删（全局层先行 zip 备份）。
+- 落地修订（代理自行拍板，用户未否决）：72 份日志默认不迁、只抽 LESSON 行（reported）；接力棒用 pinned relay 约定替代而非新功能；导入器直调 store.mjs 走 source=`import` 不经 MCP；trust 口径知识层 trusted / LESSON reported；编号顺延 M36（M35 被智能体卡占用）。
+
 ## 六、风险与重启触发器
 
 | 风险 | 处置 |
@@ -235,7 +247,7 @@ query → embedding → 向量 Top-K → FTS Top-K → RRF 融合 → 过滤（s
 
 - 某主流客户端只支持 stdio 且无法桥接 → 补 stdio 传输，不改变存储与检索层。
 - 检索质量经 feedback 评估持续偏低 → 评估重排策略与向量模型，按数据立项。
-- 用户提出外部记忆数据批量迁移需求 → 另立 M35 导入卡，本卡不预留工期。
+- 用户提出外部记忆数据批量迁移需求 → 另立迁移卡，本卡不预留工期。（2026-11-22 触发：用户拍板 kom 退役转向 lens，落为 M36，见 `08-kom-retire-migration.md`；M35 编号已被智能体卡占用。）
 - 用户明确提出跨机共享 → 另立同步卡，需先过隐私设计评审。
 
 ## 七、明确不做

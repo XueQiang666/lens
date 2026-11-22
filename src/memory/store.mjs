@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { scanMemoryInjection } from './scan.mjs';
+import { memoryProjectKey } from './project-key.mjs';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -127,7 +128,9 @@ function dedupedOutcome(db, { hash, source, threats, force, now, raced = false }
 export function saveMemory(db, input = {}, { force = false, now = nowIso() } = {}) {
   const kind = input.kind ?? 'note';
   const scope = input.scope ?? 'global';
-  const projectKey = input.projectKey ?? null;
+  // 写入口统一归一化项目键：MCP/CLI/导入各路传入形态不一（原始路径、短名），
+  // 存储侧只有一个口径，读取侧过滤才对得齐（见 memory-project-key 单测）。
+  const projectKey = memoryProjectKey(input.projectKey);
   const sessionId = input.sessionId ?? null;
   const title = String(input.title ?? '').normalize('NFC').trim();
   const body = String(input.body ?? '');
@@ -210,7 +213,7 @@ export function listMemory(db, { status = 'active', scope, projectKey, sessionId
     params.push(status);
   }
   if (scope) { conditions.push('scope = ?'); params.push(scope); }
-  if (projectKey) { conditions.push('project_key = ?'); params.push(projectKey); }
+  if (projectKey) { conditions.push('project_key = ?'); params.push(memoryProjectKey(projectKey) ?? projectKey); }
   if (sessionId) { conditions.push('session_id = ?'); params.push(sessionId); }
   if (source) { conditions.push('source = ?'); params.push(source); }
   if (kind) { conditions.push('kind = ?'); params.push(kind); }
@@ -339,7 +342,18 @@ export function buildMemoryFilter(filters = {}) {
   const conditions = [filters.includeArchived ? "status IN ('active', 'archived')" : "status = 'active'"];
   const params = [];
   if (filters.scope) { conditions.push('scope = ?'); params.push(filters.scope); }
-  if (filters.projectKey) { conditions.push('project_key IS ?'); params.push(filters.projectKey); }
+  if (filters.projectKey) {
+    const projectKey = memoryProjectKey(filters.projectKey) ?? String(filters.projectKey);
+    // includeGlobals（recall 语义）：项目过滤是"本项目 + 全局"而不是"仅本项目"，
+    // 否则 SessionStart hook 带 --project 时用户级偏好永远进不了开场注入。
+    if (filters.includeGlobals) {
+      conditions.push('(project_key IS ? OR project_key IS NULL)');
+      params.push(projectKey);
+    } else {
+      conditions.push('project_key IS ?');
+      params.push(projectKey);
+    }
+  }
   if (filters.sessionId) { conditions.push('session_id = ?'); params.push(filters.sessionId); }
   if (filters.kind) { conditions.push('kind = ?'); params.push(filters.kind); }
   if (filters.trust) { conditions.push('trust = ?'); params.push(filters.trust); }

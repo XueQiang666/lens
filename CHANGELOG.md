@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.69 — 2026-11-22
+
+kom 退役迁移 M36 的 P0–P2 三阶段交付：迁移卡、导入器与第一批落库。
+
+- **迁移卡**：新增 `docs/08-kom-retire-migration.md`（M36，07 卡挂追加卡条目并记录重启触发器命中）——数据映射、阶段 gate 与回滚、落地修订齐全；kom 全局层与 7 个项目层盘点数字以实测为准。
+- **project_key 全链路规范化**：新增 `src/memory/project-key.mjs`（Windows 反斜杠/`$PWD` 正斜杠/短名统一收敛到用量域同款 `d-workspace-lens` 口径）；`saveMemory` 写入与 `buildMemoryFilter` / `listMemory` / 混检 boost 三处过滤边界统一归一——hook 传原始路径才能命中存储键。新增 `test/memory-project-key.test.mjs` 4 项。
+- **recall 并入全局**：`buildRecallContext` 默认 `includeGlobals`（`project_key IS ? OR IS NULL`），SessionStart hook 带 `--project` 时用户级偏好不再被过滤掉；`memory_search` 严格过滤语义不变。
+- **导入器** `scripts/kom-import.mjs`：dry-run 默认出清单（`.keep-memory/local/kom-import-*.json`）、`--apply` 写库；分节拆条一事实一条（profile/coding-style/toolchain 逐条、conventions 带别名转 tags、decisions 四段式、glossary 表行、INDEX 概览与常用命令、日志 LESSON 抽取、open-loops→relay）；幂等靠 content_hash 去重（临时库二跑 174 条零新增），relay 同文跳过/变文走 update 不制造同名冲突；trust 口径知识层 trusted / LESSON reported；统一 tag `kom-import` 作回滚锚点。
+- **接力棒收尾约定**：`DEFAULT_RULES` 增收尾段（memory_list 找 kind=relay 条目→memory_update 正文“焦点+下一步”，没有就 save 新建并 pin）；zcode 规则块已重应用（备份落 `~/.lens/backups/editor-configs/`）。
+- **落库实况**：P1 全局 27 条 + lens 知识层 130 条（库内 158）；P2 lens 接力棒 id=159（pinned）；gate 三项全过（条数对账 / 抽查 10 条 9 命中+1 条属拍板跳过节 / hook 注入与 relay recall 排名第一实证）。嵌入 pending 由常驻 serve worker 自动补齐。
+- **验收**：npm test 410 项全绿（406 + 新增 4）；dry-run 全量 533 解析/527 可写/0 冲突 0 拦截。P3（六项目 + 编辑器接线）、P4（kom 退役）按卡待续。
+
 ## 0.1.68 — 2026-11-22
 
 编辑器接入补齐 ZCode 的第三件：会话 Hook。此前注册表只有 Claude Code 带 hook 目标，ZCode 卡片少了“会话 Hook”块；现在六编辑器里两个都有了。

@@ -22,7 +22,10 @@ export async function buildRecallContext(db, query, memoryConfigValue, {
 } = {}) {
   const retrieval = memoryConfigValue.retrieval ?? {};
   const budgetTokens = budget ?? retrieval.contextBudget ?? 1500;
-  const result = await searchHybrid(db, query, retrieval, filters, {
+  // recall 是会话开场注入语义：项目过滤默认并入全局条目（用户偏好/跨项目事实），
+  // 纯项目范围的严格过滤由 memory_search 自行传参控制。
+  const recallFilters = { ...filters, includeGlobals: filters.includeGlobals ?? true };
+  const result = await searchHybrid(db, query, retrieval, recallFilters, {
     limit: limit ?? retrieval.topK ?? 8,
     fetchImpl,
     embeddingConfig,

@@ -6,6 +6,7 @@
 // card's acceptance demands the degradation be visible, never silent.
 
 import { buildMemoryFilter, searchFtsTop, searchLikeTop, tagsForRows } from './store.mjs';
+import { memoryProjectKey } from './project-key.mjs';
 import { EmbeddingError, embedTexts, resolveEmbeddingConfig } from './embed.mjs';
 import { cosineTopK, ensureVecIndex, loadVecCandidates, vecTopK } from './vec.mjs';
 
@@ -41,7 +42,11 @@ export async function searchHybrid(db, query, retrieval, filters = {}, {
   const raw = String(query ?? '').trim();
   const topK = filters.limit ?? retrieval.topK ?? 8;
   const rrfK = retrieval.rrfK ?? 60;
-  const filter = buildMemoryFilter({ ...filters, includeArchived: filters.includeArchived ?? false });
+  // 项目键先归一化再进过滤与 boost，原始路径形态（hook 传入）才能对上存储键。
+  const normalizedFilters = filters.projectKey
+    ? { ...filters, projectKey: memoryProjectKey(filters.projectKey) ?? filters.projectKey }
+    : filters;
+  const filter = buildMemoryFilter({ ...normalizedFilters, includeArchived: normalizedFilters.includeArchived ?? false });
   if (!raw) return { rows: [], embedding: { used: false, reason: 'empty query' }, suppressed: 0 };
 
   const terms = raw.split(/\s+/).filter(Boolean);
@@ -129,7 +134,7 @@ export async function searchHybrid(db, query, retrieval, filters = {}, {
   // nudge one rank. Otherwise hot-but-irrelevant items win, as the verify
   // baseline caught on the first calibration.
   for (const entry of fused.values()) {
-    const project = filters.projectKey && entry.row.project_key === filters.projectKey ? projectBoost : 1;
+    const project = normalizedFilters.projectKey && entry.row.project_key === normalizedFilters.projectKey ? projectBoost : 1;
     const ageDays = Math.max(0, (now - Date.parse(entry.row.updated_at)) / 86400000);
     const decay = 0.5 ** (ageDays / halfLifeDays);
     const access = 1 + 0.005 * Math.log1p(entry.row.access_count ?? 0);
