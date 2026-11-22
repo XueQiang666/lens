@@ -1,0 +1,278 @@
+{
+  "generatedAt": "2026-11-22T09:35:54.912Z",
+  "itemsAtGeneration": 525,
+  "queries": [
+    {
+      "class": "两字词",
+      "query": "忆统",
+      "expect": [
+        "retire kom: 记忆统一迁往 lens 记忆中心（M36）"
+      ],
+      "note": "标题[13,15)"
+    },
+    {
+      "class": "两字词",
+      "query": "沟通",
+      "expect": [
+        "沟通语言"
+      ],
+      "note": "标题[0,2)"
+    },
+    {
+      "class": "两字词",
+      "query": "令极",
+      "expect": [
+        "指令极简、授权度高"
+      ],
+      "note": "标题[1,3)"
+    },
+    {
+      "class": "两字词",
+      "query": "理论",
+      "expect": [
+        "理论取舍自己拍板并写进项目文档（排期卡「落地修订」/CHANGELOG 影响面），不回头问"
+      ],
+      "note": "标题[0,2)"
+    },
+    {
+      "class": "两字词",
+      "query": "成并",
+      "expect": [
+        "完成并自测通过的工作单元直接自动提交（conventional commit 分组），不等用…"
+      ],
+      "note": "标题[1,3)"
+    },
+    {
+      "class": "两字词",
+      "query": "重视",
+      "expect": [
+        "重视审计闭环"
+      ],
+      "note": "标题[0,2)"
+    },
+    {
+      "class": "两字词",
+      "query": "多批",
+      "expect": [
+        "多批次并发开发用 git worktree 一批一树（每树独立 install/测试），先完…"
+      ],
+      "note": "标题[0,2)"
+    },
+    {
+      "class": "两字词",
+      "query": "工按",
+      "expect": [
+        "并发分工按「文件面不相交」切"
+      ],
+      "note": "标题[3,5)"
+    },
+    {
+      "class": "词中断",
+      "query": "并发时",
+      "expect": [
+        "跨编辑器并发时 kom 接力棒「当前焦点」全局唯一归主批次"
+      ],
+      "note": "标题[4,7)"
+    },
+    {
+      "class": "词中断",
+      "query": "忆层只",
+      "expect": [
+        "记忆层只在本机改不算数——写完要提交入库并推送，否则换台机器、换个编辑器的会话读不到，等于没写"
+      ],
+      "note": "标题[1,4)"
+    },
+    {
+      "class": "词中断",
+      "query": "e）只",
+      "expect": [
+        "全量 gate（pnpm run gate）只在用户要求推送时执行"
+      ],
+      "note": "标题[20,23)"
+    },
+    {
+      "class": "词中断",
+      "query": "t 属",
+      "expect": [
+        "git commit 属正常工作流可随时做"
+      ],
+      "note": "标题[9,12)"
+    },
+    {
+      "class": "词中断",
+      "query": "*多笔",
+      "expect": [
+        "**多笔批量修复期间不逐笔跑全量 gate，整批修完再统一跑一次**（逐笔跑浪费时间）"
+      ],
+      "note": "标题[1,4)"
+    },
+    {
+      "class": "词中断",
+      "query": "能侧问",
+      "expect": [
+        "技能侧问题（脚本缺陷、噪声、无声失效）一经发现必须当轮向用户显式报告，只报不修、不攒批不静默…"
+      ],
+      "note": "标题[1,4)"
+    },
+    {
+      "class": "词中断",
+      "query": "型回复",
+      "expect": [
+        "模型回复与思考必须全部使用中文（代码、命令与英文提交信息按项目约定保持原语言） · 出处"
+      ],
+      "note": "标题[1,4)"
+    },
+    {
+      "class": "词中断",
+      "query": "e 脚",
+      "expect": [
+        "node 脚本路径必须写 Windows 正斜杠形式（D:/...）"
+      ],
+      "note": "标题[3,6)"
+    },
+    {
+      "class": "词中断",
+      "query": "机 m",
+      "expect": [
+        "本机 mavis 的 bash 工具跑的是 PowerShell 5.1（不是 Git Ba…"
+      ],
+      "note": "标题[1,4)"
+    },
+    {
+      "class": "词中断",
+      "query": "l 里",
+      "expect": [
+        "PowerShell 里 python -c 传多行文本或带三引号/嵌套引号的字符串会被 s…"
+      ],
+      "note": "标题[9,12)"
+    },
+    {
+      "class": "标识符子串",
+      "query": "SKILL_DIR（base.",
+      "expect": [
+        "kom wire 写进指针的脚本路径 = 运行时的 SKILL_DIR（base.mjs 从…"
+      ],
+      "note": "标识符 SKILL_DIR（base.mjs"
+    },
+    {
+      "class": "标识符子串",
+      "query": "D:\\workspace\\keep-one-mem",
+      "expect": [
+        "本机 D:\\workspace\\keep-one-memory 工作区的 Windows 文…"
+      ],
+      "note": "标识符 D:\\workspace\\keep-one-memory"
+    },
+    {
+      "class": "标识符子串",
+      "query": "snake_c",
+      "expect": [
+        "数据库列与事件字段用 snake_case"
+      ],
+      "note": "标识符 snake_case"
+    },
+    {
+      "class": "标识符子串",
+      "query": "model_raw（源内",
+      "expect": [
+        "模型保留双列 model_raw（源内键）与 model_display（可读名）"
+      ],
+      "note": "标识符 model_raw（源内键）与"
+    },
+    {
+      "class": "标识符子串",
+      "query": "ts_ut",
+      "expect": [
+        "时间列 ts_utc 存 ISO8601 UTC，ts_local_day 存 Asia/S…"
+      ],
+      "note": "标识符 ts_utc"
+    },
+    {
+      "class": "标识符子串",
+      "query": "patch（0.",
+      "expect": [
+        "版本号只能自裁升 patch（0.1.x 线）"
+      ],
+      "note": "标识符 patch（0.1.x"
+    },
+    {
+      "class": "标识符子串",
+      "query": "total_tok",
+      "expect": [
+        "total_tokens 一律按 input + output 复算"
+      ],
+      "note": "标识符 total_tokens"
+    },
+    {
+      "class": "标识符子串",
+      "query": "session_usage.used/s",
+      "expect": [
+        "WorkBuddy 的 session_usage.used/size 是会话上下文快照，不…"
+      ],
+      "note": "标识符 session_usage.used/size"
+    },
+    {
+      "class": "同义转述",
+      "query": "改完记忆层要提交吗",
+      "expect": [
+        "**记忆层改完要提交入库**（只留在本机等于没写，换台机器或换个编辑器的会话读不到那天的轨迹）"
+      ],
+      "note": "目标标题含「记忆层改完要提交入库」"
+    },
+    {
+      "class": "同义转述",
+      "query": "会话收尾该做什么",
+      "expect": [
+        "**收尾必须写回接力棒**（这条是缺口补丁）"
+      ],
+      "note": "目标标题含「收尾必须写回接力棒」"
+    },
+    {
+      "class": "同义转述",
+      "query": "整文件重写有什么坑",
+      "expect": [
+        "**整文件重写 `.py` 会把 LF 变成 CRLF**，整仓 diff 会炸（0.2.2…"
+      ],
+      "note": "目标标题含「会把 LF 变成 CRLF」"
+    },
+    {
+      "class": "同义转述",
+      "query": "术语怎么才算收录",
+      "expect": [
+        "F-25 已收录口径＝术语名＋别名，定义正文不算"
+      ],
+      "note": "目标标题含「已收录口径」"
+    },
+    {
+      "class": "同义转述",
+      "query": "唯一写入口是哪个文件",
+      "expect": [
+        "`engine.py` 是唯一写入口，`--confirm` 代表用户令"
+      ],
+      "note": "目标标题含「是唯一写入口」"
+    },
+    {
+      "class": "同义转述",
+      "query": "版本号怎么定",
+      "expect": [
+        "版本号规矩"
+      ],
+      "note": "目标标题含「版本号规矩」"
+    },
+    {
+      "class": "同义转述",
+      "query": "旧书改动的验收要求",
+      "expect": [
+        "旧书兼容是每笔改动的前置验收项"
+      ],
+      "note": "目标标题含「旧书兼容是每笔改动的前置验收项」"
+    },
+    {
+      "class": "同义转述",
+      "query": "第三方依赖原则",
+      "expect": [
+        "运行期零第三方依赖"
+      ],
+      "note": "目标标题含「运行期零第三方依赖」"
+    }
+  ]
+}

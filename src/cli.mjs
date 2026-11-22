@@ -1079,6 +1079,24 @@ async function commandMemory(flags, positional) {
     if (sub === 'eval') {
       // Read-only quality report: precision@k / MRR over item-level feedback,
       // plus the candidate retrieval thresholds (reported, never tuned).
+      // --bench <file>（M41）：标注集基准——查询 × 期望命中跑真实管线（混合 +
+      // 纯关键词两路），R@k / MRR / 通道分布输出；只读，不改排序与配置。
+      const benchFile = flagString(flags, 'bench');
+      if (benchFile) {
+        const { runBench } = await import('./memory/eval-bench.mjs');
+        const set = JSON.parse(readFileSync(resolve(benchFile), 'utf8'));
+        const bench = await runBench(db, memory, {
+          queries: set.queries ?? [],
+          topK: flagString(flags, 'topk') ? Number(flagString(flags, 'topk')) : 8,
+        });
+        output({
+          ok: true,
+          items: db.prepare("SELECT COUNT(*) AS n FROM memory_item WHERE status = 'active'").get().n,
+          snapshotAt: new Date().toISOString(),
+          ...bench,
+        }, flags);
+        return;
+      }
       output({ ...feedbackReport(db), candidates: evalCandidates(memory.retrieval) }, flags);
       return;
     }
@@ -1125,7 +1143,7 @@ Commands:
                                 recall <query> [--budget N] [--hook] — hybrid (vector+FTS, RRF) context block under a token budget; --hook prints the editor-hook JSON shape ({"additionalContext": ...}); needs the embedding service configured
                                 export [--out PATH]; import --file PATH [--force]
                                 stats [--json] — library stats + M34 call analytics (client×tool×day, empty rate, latency percentiles, unmatched hashes)
-                                eval [--json] — read-only feedback report: precision@k, MRR, candidate thresholds (never auto-tuned)
+                                eval [--json] — read-only feedback report: precision@k, MRR, candidate thresholds (never auto-tuned); --bench <file> runs a labeled query set ({"queries":[{query,expect:[titles],class}]}) through the real pipeline for R@k / MRR
 
 Common flags:
   --json                       machine-readable output
