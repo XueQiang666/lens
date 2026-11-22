@@ -631,6 +631,34 @@ test('memory recall: pinned relay is guaranteed into the session-start context (
   }
 });
 
+test('memory recall: stale relay appends a renewal hint to the session-start context (write-side discipline guard)', async () => {
+  const home = makeMemoryHome();
+  const db = openMemoryDatabase(home.dbPath);
+  try {
+    const relay = saveMemory(db, {
+      title: '接力棒：lens',
+      kind: 'relay',
+      body: '焦点：久未续写的旧焦点。',
+      projectKey: 'lens',
+      pinned: true,
+    }, { now: '2020-01-01T00:00:00.000Z' });
+    const configValue = { retrieval: { topK: 2, rrfK: 60 } };
+    const result = await buildRecallContext(db, '部署编排', configValue, { filters: { projectKey: 'lens' } }, {});
+    assert.ok(result.context.includes('未更新'), 'stale relay appends the renewal hint');
+    assert.ok(result.context.includes('memory_update'), 'hint names the renewal action');
+    assert.ok(result.items.some((item) => item.id === relay.id), 'relay still rides the pinned union');
+    assert.ok(!result.items.some((item) => String(item.title ?? '').includes('提醒')), 'the hint is a trailing line, not an item');
+    const relaxed = await buildRecallContext(db, '部署编排', { retrieval: { topK: 2, rrfK: 60, relayStaleDays: 36500 } }, { filters: { projectKey: 'lens' } }, {});
+    assert.ok(!relaxed.context.includes('未更新'), 'relayStaleDays config raises the threshold');
+    updateMemory(db, relay.id, { body: '焦点：收尾续写过的新焦点。' });
+    const fresh = await buildRecallContext(db, '部署编排', configValue, { filters: { projectKey: 'lens' } }, {});
+    assert.ok(!fresh.context.includes('未更新'), 'freshly updated relay does not trigger the hint');
+  } finally {
+    closeDatabase(db);
+    home.cleanup();
+  }
+});
+
 test('memory import: export→import roundtrip preserves archived status and timestamps (L-1)', () => {
   const home = makeMemoryHome();
   const db = openMemoryDatabase(join(home.dir, 'src.db'));

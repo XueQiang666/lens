@@ -24,6 +24,28 @@ function pinnedRecallRows(db, filters) {
   ).all(...filter.params));
 }
 
+// 接力棒保鲜提示：开场注入在接力棒停更超过阈值（retrieval.relayStaleDays，默认 1 天）
+// 时追加一行提醒，防“收尾续写”纪律断链后无人察觉——0.1.80 之前正是“写侧断链 +
+// 读侧注入缺失”叠加才长期未被发现。独立于置顶并集的 LIMIT 查询（relay 被挤出注入
+// 时提醒反而更要紧）；条目本身不计入 items。
+function relayStaleHint(db, filters, { staleDays, now = Date.now() } = {}) {
+  const relays = pinnedRecallRows(db, { ...filters, kind: 'relay' });
+  if (relays.length === 0) return null;
+  const thresholdDays = staleDays ?? 1;
+  const stale = relays
+    .map((row) => ({ row, ageDays: (now - Date.parse(row.updated_at)) / 86400000 }))
+    .filter((entry) => Number.isFinite(entry.ageDays) && entry.ageDays > thresholdDays)
+    .sort((a, b) => b.ageDays - a.ageDays);
+  if (stale.length === 0) return null;
+  const worst = stale[0];
+  const days = Math.max(1, Math.floor(worst.ageDays));
+  const last = new Date(worst.row.updated_at);
+  const pad = (value) => String(value).padStart(2, '0');
+  const lastLocal = `${last.getFullYear()}-${pad(last.getMonth() + 1)}-${pad(last.getDate())} ${pad(last.getHours())}:${pad(last.getMinutes())}`;
+  const subject = stale.length === 1 ? '接力棒' : `${stale.length} 条接力棒中最旧一条`;
+  return `（提醒：${subject}已 ${days} 天未更新（上次更新 ${lastLocal}）；本场收尾若有进展，请用 memory_update 续写接力棒）`;
+}
+
 // Cheap, calibration-free estimate: CJK-heavy text runs roughly one token per
 // character, latin prose closer to one per four; 0.6 per char sits between
 // the two without pulling in a tokenizer.
@@ -81,6 +103,12 @@ export async function buildRecallContext(db, query, memoryConfigValue, {
     lines.push(block);
     used += tokens;
     items.push({ id: row.id, title: row.title, tokens, score: row.score?.total ?? null });
+  }
+
+  const staleHint = relayStaleHint(db, recallFilters, { staleDays: retrieval.relayStaleDays });
+  if (staleHint) {
+    lines.push(staleHint);
+    used += estimateTokens(staleHint);
   }
 
   return {
