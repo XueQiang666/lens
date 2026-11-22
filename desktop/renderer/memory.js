@@ -51,24 +51,33 @@ async function runSearch() {
   if ($('f-scope').value) params.set('scope', $('f-scope').value);
   if ($('f-project').value.trim()) params.set('project', $('f-project').value.trim());
   if ($('f-trust').value) params.set('trust', $('f-trust').value);
-  if ($('f-status').value === '1') params.set('include_archived', '1');
-  const list = $('search-list');
-  list.innerHTML = '<div class="empty-hint">检索中…</div>';
-  const result = await call(`/api/memory/search?${params}`);
+  const browse = !q;
+  let result;
+  if (browse) {
+    // 浏览模式：空查询 = 最新记忆清单（置顶在前），接力棒与全库内容由此可看——
+    // 旧版空查询直接打 search 返回空列表，页面除了调用分析什么都看不到。
+    if ($('f-status').value === '1') params.set('status', 'all');
+    params.set('limit', '100');
+    result = await call(`/api/memory/list?${params}`);
+  } else {
+    if ($('f-status').value === '1') params.set('include_archived', '1');
+    result = await call(`/api/memory/search?${params}`);
+  }
   const rows = result.json?.rows ?? [];
   state.lastSearch = rows;
   state.selectedId = null;
   if (rows.length === 0) {
-    list.innerHTML = '<div class="empty-hint">没有命中的记忆。试试更短的查询，或放宽过滤。</div>';
-    $('search-detail').innerHTML = '<div class="empty-hint">左侧选中条目后，这里展开正文、来源、分数与操作。</div>';
+    list.innerHTML = `<div class="empty-hint">${browse ? '库中没有匹配过滤的记忆。放宽过滤或输入关键词检索。' : '没有命中的记忆。试试更短的查询，或放宽过滤。'}</div>`;
+    $('search-detail').innerHTML = '<div class="empty-hint">左侧选中条目后，这里展开正文、来源与操作。</div>';
     return;
   }
   list.innerHTML = rows.map((row) => `
     <div class="result-card" data-id="${row.id}">
       <div class="r-title">${esc(row.title || '(无标题)')}</div>
       <div class="r-meta">
-        <span class="score-pill">${esc(scoreText(row))}</span>
-        <span>${esc(row.via === 'like' ? '关键词' : row.via === 'fts' ? '关键词' : '混合')}</span>
+        ${row.score
+          ? `<span class="score-pill">${esc(scoreText(row))}</span><span>${esc(row.via === 'like' || row.via === 'fts' ? '关键词' : '混合')}</span>`
+          : `<span class="score-pill">${esc(row.kind ?? '')}</span>`}
         <span>${esc(row.scope)}${row.project_key ? ` · ${esc(row.project_key)}` : ''}</span>
         <span>${esc(fmtTime(row.updated_at))}</span>
         ${row.pinned ? '<span>置顶</span>' : ''}
@@ -551,6 +560,11 @@ function switchView(view) {
 
 $('search-btn').addEventListener('click', runSearch);
 $('search-input').addEventListener('keydown', (event) => { if (event.key === 'Enter') runSearch(); });
+$('chip-relay').addEventListener('click', () => {
+  $('search-input').value = '';
+  $('f-kind').value = 'relay';
+  runSearch();
+});
 $('set-provider').addEventListener('change', toggleProviderFields);
 $('embed-check').addEventListener('click', checkEmbedding);
 $('settings-save').addEventListener('click', saveSettings);
@@ -589,5 +603,5 @@ if (onServerFrame) {
   });
 }
 
-// 开场：检索优先（先搜后看，首屏不是九宫格）
+// 开场：浏览优先——空查询走 list 展示最新记忆与接力棒，输入关键词才切混合检索
 runSearch();
