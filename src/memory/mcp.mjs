@@ -227,7 +227,7 @@ function mapMcpArgs(args = {}) {
   };
 }
 
-const REPORT_KINDS = ['hourly', 'daily', 'weekly', 'monthly', 'source', 'model', 'project', 'session', 'agent', 'reconcile', 'latency', 'heatmap', 'composition', 'status', 'cost', 'matrix'];
+const REPORT_KINDS = ['hourly', 'daily', 'weekly', 'monthly', 'source', 'model', 'project', 'session', 'agent', 'reconcile', 'latency', 'heatmap', 'composition', 'status', 'cost', 'billing', 'matrix'];
 const SORTABLE_USAGE_COLUMNS = ['ts_utc', 'total_tokens', 'input_tokens', 'cache_read_tokens', 'output_tokens', 'reasoning_tokens', 'ttft_ms', 'duration_ms', 'output_tps', 'credits'];
 
 // MCP 入参 → buildFilters/buildQuery 的 flags（flagString 只认字符串，snake_case

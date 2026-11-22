@@ -913,6 +913,60 @@ async function renderCost() {
   state.viewSummary = `估算 ${fmtMoney(s.estimatedAmount, currency)} · 真实积分 ${fmtInt(s.realCredits)} · 未定价 ${fmtInt(s.unpricedModels)} 个模型`;
 }
 
+// Billing fetch drops the top time-range filter (months are their own window)
+// but keeps source/model/project/status. `_day` day-scopes the server cache
+// key so the projection moves with the calendar even without fresh ingests.
+function billingQuery() {
+  const f = state.filters;
+  const params = new URLSearchParams();
+  if (f.source) params.set('source', f.source);
+  if (f.model) params.set('model', f.model);
+  if (f.project) params.set('project', f.project);
+  if (f.status) params.set('status', f.status);
+  params.set('_day', new Date().toLocaleDateString('en-CA'));
+  return params.toString();
+}
+
+async function renderBilling() {
+  const data = await api(`/api/report?kind=billing&${billingQuery()}`);
+  const p = data.projection;
+  const currency = p.currency ?? 'CNY';
+  const fmtBill = (n) => (n == null ? '—' : fmtMoney(n, currency));
+  const momText = p.momRatio == null ? '环比 —' : `日均环比 ${p.momRatio >= 0 ? '+' : ''}${(p.momRatio * 100).toFixed(1)}%`;
+  renderCards($('billing-cards'), [
+    { k: '本月至今', raw: p.monthToDate, fmt: fmtBill, s: `${esc(p.month ?? '—')} · 截至 ${esc(p.today ?? '—')}` },
+    { k: '本月预测 · 按当月节奏', raw: p.projected, fmt: fmtBill, s: p.projectedByLastMonth == null ? '上月无同期数据可对照' : `按上月节奏 ${fmtBill(p.projectedByLastMonth)}` },
+    { k: '上月同期', raw: p.lastMonthSamePeriod, fmt: fmtBill, s: momText },
+    { k: '上月整月', raw: p.lastMonth, fmt: fmtBill, s: p.projectedByLastMonth != null ? '对照参考' : '—' },
+  ]);
+  $('billing-sub').textContent = `预测 = 当月至今日均 × 当月天数（${currency}，估算口径）`;
+  $('billing-projection-note').textContent = `${esc(p.note)}。两个节奏给出的是解释性区间而不是精确预言：当月节奏反映“照这几天这么用”，上月节奏反映“照上个月这么用”，哪边更接近取决于剩余天数的波动。`;
+
+  const monthCell = (r) => `${esc(r.month)}${r.partial ? '<span class=”tag est”>进行中</span>' : ''}`;
+  table($('billing-months'), [
+    { title: '月份', render: monthCell },
+    { title: '请求', render: (r) => fmtInt(r.requests) },
+    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '估算金额', render: (r) => (r.estimated_amount ? `${fmtBill(r.estimated_amount)} <span class=”tag est”>估</span>` : '<span class=”tag bad”>—</span>') },
+    { title: '官方价 / 假设价', render: (r) => (r.estimated_amount ? `${fmtBill(r.official_amount)} / ${fmtBill(r.assumed_amount)}` : '—') },
+    { title: '真实积分', render: (r) => (r.credits ? fmtInt(r.credits) : '—') },
+    { title: '已定价 token', render: (r) => (r.priced_token_ratio == null ? '—' : pct(r.priced_token_ratio)) },
+  ], data.months, { emptyText: '该筛选条件下没有请求' });
+  table($('billing-years'), [
+    { title: '年份', render: (r) => esc(r.year) },
+    { title: '请求', render: (r) => fmtInt(r.requests) },
+    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '估算金额', render: (r) => (r.estimated_amount ? `${fmtBill(r.estimated_amount)} <span class=”tag est”>估</span>` : '<span class=”tag bad”>—</span>') },
+    { title: '真实积分', render: (r) => (r.credits ? fmtInt(r.credits) : '—') },
+    { title: '已定价 token', render: (r) => (r.priced_token_ratio == null ? '—' : pct(r.priced_token_ratio)) },
+  ], data.years, { emptyText: '该筛选条件下没有请求' });
+
+  const applied = [state.filters.source && srcLabel(state.filters.source), state.filters.model, state.filters.project && ('项目 ' + state.filters.project)].filter(Boolean);
+  const projectedText = p.projected == null ? '—' : fmtBill(p.projected);
+  const appliedText = applied.length ? '，其余筛选生效：' + applied.join(' / ') : '';
+  state.viewSummary = `账单窗口：全部自然月（顶部时间筛选不适用${appliedText}） · 本月预测 ${projectedText}`;
+}
+
 async function renderProject() {
   const data = await api(`/api/report?kind=project&${filterQuery()}&limit=100`);
   table($('project-table'), [
@@ -2352,6 +2406,7 @@ const RENDERERS = {
   recap: renderRecap,
   dist: renderDist,
   cost: renderCost,
+  billing: renderBilling,
   quality: renderQuality,
   collectors: renderCollectors,
   live: renderLive,
@@ -2371,7 +2426,7 @@ async function refreshView() {
     if (view !== 'live') setConn(true);
     if (view === 'live' || view === 'settings') {
       $('filter-note').textContent = '';
-    } else if (view === 'collectors') {
+    } else if (view === 'collectors' || view === 'billing') {
       $('filter-note').textContent = state.viewSummary;
     } else {
       const bits = [rangeLabel()];

@@ -449,6 +449,44 @@ function renderReportMd(data) {
     }
     return lines.join('\n');
   }
+  if (data.kind === 'billing') {
+    const s = data.summary;
+    const p = data.projection;
+    const monthRows = (data.months ?? []).map((row) => ({
+      month: row.month + (row.partial ? '（进行中）' : ''),
+      requests: row.requests,
+      total_tokens: row.total_tokens,
+      estimated_amount: row.estimated_amount || '',
+      official_amount: row.official_amount || '',
+      assumed_amount: row.assumed_amount || '',
+      credits: row.credits || '',
+      priced_token_ratio: row.priced_token_ratio == null ? '' : (row.priced_token_ratio * 100).toFixed(1) + '%',
+    }));
+    const yearRows = (data.years ?? []).map((row) => ({
+      year: row.year,
+      requests: row.requests,
+      total_tokens: row.total_tokens,
+      estimated_amount: row.estimated_amount || '',
+      credits: row.credits || '',
+      priced_token_ratio: row.priced_token_ratio == null ? '' : (row.priced_token_ratio * 100).toFixed(1) + '%',
+    }));
+    const lines = [
+      `# report billing`,
+      '',
+      `> 预测本月 ${p.projected ?? '—'} ${p.currency ?? ''}（按当月节奏）· 按上月节奏 ${p.projectedByLastMonth ?? '—'} · 本月至今 ${p.monthToDate} · 上月同期 ${p.lastMonthSamePeriod ?? '—'} · 环比 ${p.momRatio == null ? '—' : (p.momRatio >= 0 ? '+' : '') + (p.momRatio * 100).toFixed(1) + '%'}`,
+      `> ${s.note}`,
+      `> ${p.note}`,
+      '',
+      '## 月度账单',
+      '',
+      mdTable(monthRows, ['month', 'requests', 'total_tokens', 'estimated_amount', 'official_amount', 'assumed_amount', 'credits', 'priced_token_ratio']),
+      '',
+      '## 年度账单',
+      '',
+      mdTable(yearRows, ['year', 'requests', 'total_tokens', 'estimated_amount', 'credits', 'priced_token_ratio']),
+    ];
+    return lines.join('\n');
+  }
   if (data.kind === 'status') {
     const columns = ['status', 'semantics', 'total', 'truncated', ...(data.sources ?? [])];
     const rows = (data.rows ?? []).map((row) => ({
@@ -1127,7 +1165,7 @@ Commands:
   init                         create or migrate the local database
   ingest [--source id]         run enabled adapters and write events
   query [filters]              aggregate usage events
-  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost|matrix); --out <path> exports csv/md with caliber + snapshot watermark; --project accepts the normalized key shown in reports (drill-down matches raw adapter keys)
+  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost|billing|matrix); --out <path> exports csv/md with caliber + snapshot watermark; --project accepts the normalized key shown in reports (drill-down matches raw adapter keys)
   digest                       weekly digest (requests/tokens/credits/top projects); --week YYYY-MM-DD picks the ISO week (default: current); --out <path> writes md
   recap [--days N]             capture Qoder transcripts into recap_* (incremental; --rescan rebuilds, --no-collect reads only) then render a work skeleton; --out <path> writes md; --llm adds a local Ollama narration (bodies read on the fly, never stored)
   alerts [list|mute|set]       alert history + thresholds; mute on|off; set <key> <value> (requestTokens/ttftMs/errorRate/errorRateWindow/errorRateMinSample/cooldownMinutes/dailyTokenBudget.<source>)

@@ -7,6 +7,7 @@ import { recentIngestRuns } from '../store/state.mjs';
 import { schemaVersion } from '../db/index.mjs';
 import { summarize, ratio, weekStart, monthKey } from './stats.mjs';
 import { buildCostReport } from './cost.mjs';
+import { buildBillingReport } from './billing.mjs';
 import { buildMatrixReport } from './matrix.mjs';
 import { modelAliasMap, rawModelNamesFor } from './model-alias.mjs';
 import { parseRange, localDayKey } from '../time.mjs';
@@ -752,6 +753,10 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
     // Cost joins the price table to per-hour token buckets; the module owns the
     // peak/off-peak split and the price-provenance fields.
     return buildCostReport(db, { clause, params, range, config, flags });
+  }
+
+  if (kind === 'billing') {
+    return buildBillingReport(db, { clause, params, range, config, flags });
   }
 
   if (kind === 'matrix') {

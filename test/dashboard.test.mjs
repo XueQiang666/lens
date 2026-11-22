@@ -330,12 +330,12 @@ test('D17-2 idle skip token includes the serve bootId, not lastSeq alone', () =>
   assert.match(js, /state\.tickSkips < 6/, 'skip streak stays capped');
 });
 
-test('sidebar collapses to eight views and every merged face has a chip and a pane', () => {
+test('sidebar collapses to nine views and every merged face has a chip and a pane', () => {
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
 
   const views = [...html.matchAll(/class="nav-item[^"]*"\s+data-view="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(views, ['overview', 'time', 'recap', 'dist', 'cost', 'quality', 'collectors', 'live'],
+  assert.deepEqual(views, ['overview', 'time', 'recap', 'dist', 'cost', 'billing', 'quality', 'collectors', 'live'],
     'the sidebar keeps one entry per question, not per report kind');
   for (const old of ['source', 'model', 'agent', 'project', 'session', 'matrix', 'composition', 'latency', 'status', 'alerts', 'caliber', 'rhythm']) {
     assert.ok(!html.includes(`data-view="${old}"`), `old view ${old} must not return to the sidebar`);

@@ -80,10 +80,10 @@ test('shell: per-domain accent themes, dark scrollbars, both pages wired', () =>
   }
 });
 
-test('dashboard: eight usage views untouched, switcher pinned to a row in the shell', () => {
+test('dashboard: nine usage views (billing added 0.1.88), switcher pinned to a row in the shell', () => {
   const html = readFileSync(join(renderer, 'dashboard.html'), 'utf8');
   const navItems = html.match(/class="nav-item[" ]/g)?.length ?? 0;
-  assert.equal(navItems, 8, 'usage sidebar still has exactly eight views (0.1.59 contract)');
+  assert.equal(navItems, 9, 'usage sidebar stays one entry per question, not per report kind');
   // 0.1.64 修复沿用：裸 nav 规则是 column + flex:1，会把切换器拉满侧栏高度——
   // #domain-switch 必须 pin 成 row（骨架归 shell.css 之后仍要保持）
   const shellCss = readFileSync(join(renderer, 'shell.css'), 'utf8');
