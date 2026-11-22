@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.70 — 2026-11-22
+
+kom 退役迁移 M36 的 P3–P4 收官：全量落库、编辑器接线、kom 全面退役。
+
+- **P3 全量导入**：其余 6 项目知识层 + 全部日志 LESSON 落库（新建 370 条，库内 528）；每项目抽查 3 条检索命中全过（mingchao-yuetan / novel-store 本就模板为主，relay+lesson 如实反映）。
+- **占位符过滤**：kom 模板占位符（“决策标题”、"例：…"）不迁（7 条解析层拦截）；库内误入 3 条已归档；新增“已处置条目不复活”语义（归档过的 kom 条目重跑不重建，人工处置优先）。
+- **归档清冲突标记**：`archiveMemory` 归档时把本条从对侧 `conflicted_with` 引用摘除（07 卡“保留（清标记）”处置闭环补全），新增测试；导入中 1 对冲突（同事实 conventions/lesson 双记）按此处置完毕。
+- **P3 编辑器接线**：claude（mcp+rules+hook）/ codex / qoder / codebuddy（mcp+rules）/ dsh（rules）全部 applied，`listEditors` 六编辑器 configured 对账一致；配置写入均自动备份。
+- **P4 kom 退役**：12 处指令文件 kom 块摘除（6 编辑器面 + 6 项目根，lens-memory 块原样保留，整目录备份 `~/.lens/backups/kom-retire-20261122/`）；8 处技能链接拆除（7 编辑器 + magpie 库中转层，仅删 ReparsePoint，kom 仓库原样未动）；6 个项目 `.keep-memory` 冻结标注并各自提交（mingchao-yuetan 重做提交隔离了仓库内先前暂存的无关 WIP）。
+- **验收**：npm test 411 项全绿（410 + 归档清标记 1）；全量 dry-run 重跑收敛为零操作（523 已入 + 6 内部重复 + 7 占位符 + 4 已处置，writable=0）。P4 gate（连续 2 个真实会话无 kom 正常接力）留待真机观察。
+
 ## 0.1.69 — 2026-11-22
 
 kom 退役迁移 M36 的 P0–P2 三阶段交付：迁移卡、导入器与第一批落库。

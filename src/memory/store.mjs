@@ -303,6 +303,14 @@ export function archiveMemory(db, id, { now = nowIso() } = {}) {
   if (!row) return { ok: false, error: 'not found' };
   return runInTransaction(db, () => {
     db.prepare("UPDATE memory_item SET status = 'archived', updated_at = ? WHERE id = ?").run(now, id);
+    // 归档即冲突处置完成（07 卡“保留（清标记）”）：把本条从对侧 conflicted_with 引用里摘掉，
+    // 否则对侧永远挂着指向已归档条目的冲突标记，处置闭环走不完。
+    for (const otherId of row.conflicted_with ? JSON.parse(row.conflicted_with) : []) {
+      const other = db.prepare('SELECT id, conflicted_with FROM memory_item WHERE id = ?').get(otherId);
+      if (!other) continue;
+      const rest = (other.conflicted_with ? JSON.parse(other.conflicted_with) : []).filter((x) => x !== Number(id));
+      db.prepare('UPDATE memory_item SET conflicted_with = ? WHERE id = ?').run(rest.length ? JSON.stringify(rest) : null, other.id);
+    }
     recordAudit(db, { action: 'archive', itemId: id, source: row.source, hash: row.content_hash, now });
     return { ok: true, id, status: 'archived' };
   });

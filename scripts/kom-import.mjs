@@ -122,6 +122,15 @@ function komLegacy(text) {
   return /kom\b|keep-one|keep-one-memory/i.test(String(text ?? '')) ? ['kom-legacy'] : [];
 }
 
+// kom 模板占位符（未填写真实内容的示例行）不迁：decisions 模板标题、glossary/conventions
+// 的“例：…”行。判断保守，宁漏勿杀——真条目被误杀可在 kom 原文件重跑找回。
+function isPlaceholder(item) {
+  const title = String(item.title ?? '').trim();
+  if (title === '决策标题' || title === '约定文字' || title === '术语' || title === '一句话定位') return true;
+  if (/^<例|^例[:：]/.test(title)) return true;
+  return false;
+}
+
 function bulletToItem(entry, { kind, scope, projectKey, baseTags, trust }) {
   const text = String(entry.text ?? '').trim();
   if (!text) return null;
@@ -359,13 +368,17 @@ function annotate(items, db) {
 
   const existing = new Map();
   const existingRelay = new Map();
+  const archived = new Set();
   if (db) {
     for (const row of db.prepare("SELECT id, title, scope, project_key, kind, content_hash FROM memory_item WHERE status = 'active'").all()) {
       existing.set(row.content_hash, row);
       if (row.kind === 'relay') existingRelay.set(`${row.scope}|${row.project_key ?? ''}`, row);
     }
+    // 已处置（归档）的条目不复活：人工处置结果优先于重跑导入
+    for (const row of db.prepare("SELECT content_hash FROM memory_item WHERE status = 'archived'").all()) archived.add(row.content_hash);
     for (const item of items) {
       if (item.skip) continue;
+      if (archived.has(item.hash)) { item.skip = 'archived-dupe'; continue; }
       const hit = existing.get(item.hash);
       if (hit) { item.dedupWith = hit.id; item.skip = 'existing-dupe'; continue; }
       if (item.kind === 'relay') {
@@ -412,6 +425,8 @@ function main() {
   const db = openMemoryDatabase(dbPath, { readOnly: !flags.apply && dbExists });
 
   const { items, skipped } = collect({ globalDir, projectDirs, options: flags });
+  const placeholders = items.filter((item) => isPlaceholder(item));
+  for (const item of placeholders) { item.skip = 'placeholder'; skipped.push({ file: item.sourceFile, reason: `placeholder skipped: ${item.title}` }); }
   const { intraDupes } = annotate(items, flags.apply ? db : (dbExists ? db : null));
 
   const writable = items.filter((item) => !item.skip && !item.oversize && !item.blocked);
@@ -442,6 +457,7 @@ function main() {
     skipped,
     items: writable.map((i) => ({ kind: i.kind, scope: i.scope, projectKey: i.projectKey, title: i.title, tags: i.tags, trust: i.trust, pinned: i.pinned === true, hash: i.hash.slice(0, 12), sourceFile: i.sourceFile, conflictsWith: i.conflictsWith ?? null })),
   };
+  result.placeholderCount = placeholders.length;
   for (const item of writable) {
     result.byKind[item.kind] = (result.byKind[item.kind] ?? 0) + 1;
     const key = item.scope === 'global' ? 'global' : (item.projectKey ?? '?');

@@ -148,6 +148,22 @@ test('memory save: same title in one project with different body marks a bidirec
   });
 });
 
+test('memory archive: archiving one side of a conflict clears the counterpart mark', () => {
+  withDb((db) => {
+    const a = save(db, { title: '部署方式', body: 'docker 部署', scope: 'project', projectKey: 'lens' });
+    const b = save(db, { title: '部署方式', body: 'pm2 部署', scope: 'project', projectKey: 'lens' });
+    assert.deepEqual(JSON.parse(getMemory(db, a.id).conflicted_with), [b.id]);
+    const archived = archiveMemory(db, b.id);
+    assert.equal(archived.ok, true);
+    // 处置完成（保留 a）：a 的标记清空，b 本身随归档不再参与冲突
+    assert.equal(getMemory(db, a.id).conflicted_with, null);
+    assert.equal(getMemory(db, b.id).status, 'archived');
+    // 恢复 b 后冲突标记不复活（历史冲突已人工处置）
+    assert.equal(restoreMemory(db, b.id).ok, true);
+    assert.equal(getMemory(db, a.id).conflicted_with, null);
+  });
+});
+
 test('memory save: same title across different projects or scopes does not conflict', () => {
   withDb((db) => {
     const a = save(db, { title: '部署方式', body: 'docker 部署', scope: 'project', projectKey: 'lens' });
