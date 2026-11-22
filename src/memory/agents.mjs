@@ -51,6 +51,11 @@ function buildDshHookCommand(cliEntry) {
 
 // 编辑器注册表：file 相对用户主目录。clients 是 MCP initialize
 // clientInfo.name 的预期取值（小写匹配），用于把 /mcp 活跃会话对回编辑器行。
+// L-4（审计 2026-11-22）：target 合法性判断必须有白名单——原来的 truthy 检查
+// 让 target:'id'/'name'/'clients' 过守卫，进 editorPath 后 join(home, undefined)
+// 炸 TypeError（H-1 的同根触发面）。
+export const AGENT_TARGET_KEYS = ['mcp', 'rules', 'hook'];
+
 export const AGENT_EDITORS = [
   {
     id: 'zcode', name: 'ZCode', clients: ['zcode'],
@@ -405,7 +410,7 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
     const history = callHistory();
     return AGENT_EDITORS.map((editor) => {
       const targets = {};
-      for (const key of ['mcp', 'rules', 'hook']) {
+      for (const key of AGENT_TARGET_KEYS) {
         const status = targetStatus(key, editor);
         if (status) targets[key] = status;
       }
@@ -426,6 +431,7 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
   function applyConfig({ editor: editorId, target, action, url = null, content = null, command = null } = {}) {
     const editor = AGENT_EDITORS.find((entry) => entry.id === editorId);
     if (!editor) return { ok: false, error: `unknown editor: ${editorId ?? '(missing)'}` };
+    if (!AGENT_TARGET_KEYS.includes(target)) return { ok: false, error: `unknown target: ${target ?? '(missing)'}` };
     if (!editor[target]) return { ok: false, error: `editor ${editorId} has no ${target} target` };
     if (action !== 'apply' && action !== 'remove') return { ok: false, error: `unknown action: ${action ?? '(missing)'}` };
     const file = editorPath(editor, target);

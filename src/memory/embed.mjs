@@ -4,6 +4,8 @@
 // call time. Failures surface as typed EmbeddingError codes so callers can
 // degrade to keyword search instead of crashing.
 
+import { vecIndexAppendBatch } from './vec.mjs';
+
 export class EmbeddingError extends Error {
   constructor(code, message) {
     super(message ?? code);
@@ -198,6 +200,13 @@ export function createEmbeddingWorker(db, embeddingConfig, {
         "UPDATE memory_item SET embedding_status = 'ready', embedding_attempts = 0, embedding_model = ?, embedding_dim = ?, embedding = ? WHERE id = ?",
       ).run(result.model, result.dim, Buffer.from(new Float32Array(vector).buffer), row.id);
     }
+    // A-2（审计 2026-11-22）：向量索引的维护在写侧——批次 ready 后增量插索引，
+    // 读路径不再靠 count 失配触发全量重建（背填期间每次搜索都是一次重建）。
+    vecIndexAppendBatch(
+      db,
+      rows.map((row, index) => ({ id: row.id, vector: result.embeddings[index] })),
+      { model: result.model, dim: result.dim },
+    );
     learnDim(db, target, result.dim, now());
     return { processed: rows.length, ready: rows.length, failed: 0, error: null };
   }

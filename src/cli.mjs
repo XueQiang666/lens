@@ -717,6 +717,16 @@ function commandStatus(flags) {
 }
 
 async function commandServe(flags) {
+  // H-1（审计 2026-11-22）：常驻 serve 的进程级错误兜底。单请求异常若未被各
+  // handler 接住，Node 默认（unhandled-rejections=throw）会直接终止进程——用量
+  // 监控、SSE 与 MCP 一起下线。对常驻监控服务，记录后继续跑比干净退出重要；
+  // 只装在 serve 命令里，其他 CLI 子命令仍然快速失败。
+  process.on('unhandledRejection', (reason) => {
+    console.error(`[lens serve] unhandled rejection: ${String(reason?.stack ?? reason)}`);
+  });
+  process.on('uncaughtException', (error) => {
+    console.error(`[lens serve] uncaught exception: ${String(error?.stack ?? error)}`);
+  });
   const config = loadConfig(flagString(flags, 'config'));
   const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
   const port = Number(flagString(flags, 'port') ?? config.realtime?.port ?? 8787);

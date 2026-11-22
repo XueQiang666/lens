@@ -364,3 +364,31 @@ test('mcp: store search unchanged — plain store path still dedups and searches
     home.cleanup();
   }
 });
+
+test('mcp: snake_case args map at the boundary — list filters by project_key, save keeps pin/project_key/session_id (M-1/M-2/M-6)', async () => {
+  const server = await startMcpServer();
+  try {
+    const { client } = await connectClient(server.url);
+    // 直接用 store 的 camelCase 路径播种两个项目
+    saveMemory(server.db, { title: 'alpha note', body: 'alpha body text', projectKey: 'd-workspace-alpha' });
+    saveMemory(server.db, { title: 'beta note', body: 'beta body text', projectKey: 'd-workspace-beta' });
+
+    const listed = toolPayload(await client.callTool({ name: 'memory_list', arguments: { project_key: 'd-workspace-alpha' } }));
+    assert.equal(listed.rows.length, 1, 'project_key filter must hide the other project (M-1: was returning both)');
+    assert.equal(listed.rows[0].title, 'alpha note');
+
+    const saved = toolPayload(await client.callTool({
+      name: 'memory_save',
+      arguments: { title: 'relay', body: 'relay body text', kind: 'relay', tags: ['relay'], project_key: 'd-workspace-alpha', session_id: 'sess-1', pin: true },
+    }));
+    assert.equal(saved.ok, true);
+    const row = listMemory(server.db, { projectKey: 'd-workspace-alpha' }).find((entry) => entry.id === saved.id);
+    assert.ok(row, 'saved row must be visible under its project filter');
+    assert.equal(row.pinned, 1, 'pin must survive the MCP boundary (M-2: relay workflow depends on it)');
+    assert.equal(row.project_key, 'd-workspace-alpha', 'project_key must survive the MCP boundary (M-6)');
+    assert.equal(row.session_id, 'sess-1', 'session_id must survive the MCP boundary (M-6)');
+    await client.close();
+  } finally {
+    await server.close();
+  }
+});

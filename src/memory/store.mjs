@@ -29,7 +29,14 @@ function nowIso() {
 // of sync with the row. BEGIN IMMEDIATE also serializes the dedup check
 // against the active-hash unique index, so a racing identical write waits
 // its turn and settles as a dedup instead of crashing on the constraint.
-function runInTransaction(db, fn) {
+// L-1（审计 2026-11-22）：支持嵌套——外层组合调用（如 importMemory 的整体
+// 事务）已开事务时，内层 saveMemory 直接并入；SQLite 不允许 BEGIN 嵌套，
+// 原先一旦有人组合调用就炸。内层抛错由外层统一回滚，整体原子。
+const transactionsActive = new WeakSet();
+
+export function runInTransaction(db, fn) {
+  if (transactionsActive.has(db)) return fn();
+  transactionsActive.add(db);
   db.exec('BEGIN IMMEDIATE');
   try {
     const result = fn();
@@ -38,6 +45,8 @@ function runInTransaction(db, fn) {
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
+  } finally {
+    transactionsActive.delete(db);
   }
 }
 
@@ -125,7 +134,9 @@ function dedupedOutcome(db, { hash, source, threats, force, now, raced = false }
   return winnerId;
 }
 
-export function saveMemory(db, input = {}, { force = false, now = nowIso() } = {}) {
+// status/createdAt/updatedAt 由 importMemory（备份还原语义）传入：归档状态与
+// 原始时间戳原样带回，缺省时保持旧行为（active + 导入时刻）。手动路径不传。
+export function saveMemory(db, input = {}, { force = false, now = nowIso(), status = 'active', createdAt = null, updatedAt = null } = {}) {
   const kind = input.kind ?? 'note';
   const scope = input.scope ?? 'global';
   // 写入口统一归一化项目键：MCP/CLI/导入各路传入形态不一（原始路径、短名），
@@ -168,12 +179,15 @@ export function saveMemory(db, input = {}, { force = false, now = nowIso() } = {
         return { ok: true, id: duplicateId, created: false, deduped: true, conflicts: [] };
       }
 
-      const conflictIds = findConflicts(db, { scope, projectKey, title, hash });
+      // 归档导入是历史条目，不参与冲突标记（linkConflicts 会写到对侧活跃条目，
+      // 污染冲突视图）；只有活跃导入才扫描。
+      const conflictIds = status === 'archived' ? [] : findConflicts(db, { scope, projectKey, title, hash });
       const info = db.prepare(
         'INSERT INTO memory_item(kind, scope, project_key, session_id, title, body, source, trust, content_hash, status, conflicted_with, pinned, created_at, updated_at, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(
         kind, scope, projectKey, sessionId, title, normalized, source, trust, hash,
-        'active', conflictIds.length ? JSON.stringify(conflictIds) : null, pinned, now, now, tags.join(' '),
+        status, conflictIds.length ? JSON.stringify(conflictIds) : null, pinned,
+        createdAt ?? now, updatedAt ?? now, tags.join(' '),
       );
       const id = Number(info.lastInsertRowid);
       syncTags(db, id, tags);
@@ -244,7 +258,10 @@ export function updateMemory(db, id, patch = {}, { force = false, now = nowIso()
     body: patch.body !== undefined ? String(patch.body) : row.body,
     kind: patch.kind ?? row.kind,
     scope: patch.scope ?? row.scope,
-    projectKey: patch.projectKey !== undefined ? patch.projectKey : row.project_key,
+    // M-4（审计 2026-11-22）：update 侧与 save 侧（store.mjs saveMemory）同走
+    // memoryProjectKey 归一——否则页面更新传原始路径后，条目从项目视图消失。
+    // null/空串保持清空语义（memoryProjectKey 归 null）。
+    projectKey: patch.projectKey !== undefined ? memoryProjectKey(patch.projectKey) : row.project_key,
     sessionId: patch.sessionId !== undefined ? patch.sessionId : row.session_id,
     trust: patch.trust ?? row.trust,
     tags: patch.tags !== undefined ? normalizeTags(patch.tags) : currentTags,
@@ -282,9 +299,20 @@ export function updateMemory(db, id, patch = {}, { force = false, now = nowIso()
       excludeId: row.id,
     });
 
+    // H-2（审计 2026-11-22）：worker 只重嵌 pending 行，编辑内容后若保持 ready，
+    // 旧向量会永久参与向量召回与近重去重（NEAR_DUPLICATE_SIMILARITY 用的是陈旧
+    // 向量）。内容实际变更（title/body/tags，与 embedInputFor 的输入一致）时置回
+    // pending 并清空向量——近重去重要求两侧都有向量，清空即让它在重嵌完成前跳过。
+    const invalidateEmbedding = contentChanged;
     db.prepare(
-      'UPDATE memory_item SET kind = ?, scope = ?, project_key = ?, session_id = ?, title = ?, body = ?, trust = ?, content_hash = ?, pinned = ?, updated_at = ?, tags = ? WHERE id = ?',
-    ).run(next.kind, next.scope, next.projectKey, next.sessionId, next.title, normalized, next.trust, hash, next.pinned, now, next.tags.join(' '), row.id);
+      'UPDATE memory_item SET kind = ?, scope = ?, project_key = ?, session_id = ?, title = ?, body = ?, trust = ?, content_hash = ?, pinned = ?, updated_at = ?, tags = ?, embedding_status = ?, embedding = ?, embedding_attempts = ? WHERE id = ?',
+    ).run(
+      next.kind, next.scope, next.projectKey, next.sessionId, next.title, normalized, next.trust, hash, next.pinned, now, next.tags.join(' '),
+      invalidateEmbedding ? 'pending' : row.embedding_status,
+      invalidateEmbedding ? null : row.embedding,
+      invalidateEmbedding ? 0 : row.embedding_attempts,
+      row.id,
+    );
     syncTags(db, row.id, next.tags);
     linkConflicts(db, row.id, conflictIds, { source: row.source, hash, now });
 
@@ -476,24 +504,35 @@ export function exportMemory(db, { now = nowIso() } = {}) {
 export function importMemory(db, payload, { force = false, now = nowIso() } = {}) {
   const items = Array.isArray(payload?.items) ? payload.items : [];
   const counts = { total: items.length, created: 0, deduped: 0, blocked: 0, failed: 0 };
-  for (const item of items) {
-    const result = saveMemory(db, {
-      kind: item.kind ?? 'note',
-      scope: item.scope ?? 'global',
-      projectKey: item.projectKey ?? null,
-      sessionId: item.sessionId ?? null,
-      title: item.title ?? '',
-      body: item.body ?? '',
-      source: item.source ?? 'manual',
-      trust: item.trust ?? undefined,
-      tags: item.tags ?? [],
-      pinned: item.pinned ?? false,
-    }, { force, now });
-    if (result.ok) {
-      if (result.created) counts.created += 1;
-      else counts.deduped += 1;
-    } else if (result.blocked) counts.blocked += 1;
-    else counts.failed += 1;
-  }
-  return { ok: true, ...counts };
+  // L-1（审计 2026-11-22）：整体事务——崩溃半途不留残局。逐条 saveMemory 的
+  // 内层事务并入这里（runInTransaction 支持嵌套），任一条失败整体回滚。
+  return runInTransaction(db, () => {
+    for (const item of items) {
+      const result = saveMemory(db, {
+        kind: item.kind ?? 'note',
+        scope: item.scope ?? 'global',
+        projectKey: item.projectKey ?? null,
+        sessionId: item.sessionId ?? null,
+        title: item.title ?? '',
+        body: item.body ?? '',
+        source: item.source ?? 'manual',
+        trust: item.trust ?? undefined,
+        tags: item.tags ?? [],
+        pinned: item.pinned ?? false,
+      }, {
+        force,
+        // L-1 保真：归档状态与创建/更新时间原样带回（export→import 是备份还原，
+        // 不是"复制成新条目"）；导出缺字段时回退到导入时刻。
+        status: item.status === 'archived' ? 'archived' : 'active',
+        createdAt: item.createdAt ?? now,
+        updatedAt: item.updatedAt ?? now,
+      });
+      if (result.ok) {
+        if (result.created) counts.created += 1;
+        else counts.deduped += 1;
+      } else if (result.blocked) counts.blocked += 1;
+      else counts.failed += 1;
+    }
+    return { ok: true, ...counts };
+  });
 }

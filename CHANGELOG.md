@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.76 — 2026-11-22
+
+第二轮审计（docs/audit-2026-11-22/，含独立复审）全项修复：1 个 serve 存活性缺陷、1 个检索正确性缺陷、6 个 MCP/API 工具面缺陷（含复审新增 M-6）、若干保真/事务/资源项。npm test 428/428。
+
+- **P0 存活性（H-1）**：`/api/memory/*` 挂载处包错误边界——原先裸挂，单个坏请求的 promise 拒绝按 Node 默认行为终止常驻 serve（用量监控 + MCP + SSE 一起下线）；`lens serve` 进程加装 `unhandledRejection`/`uncaughtException` 兜底（记录后继续跑；只装在 serve 命令，其他 CLI 子命令保持快速失败）。
+- **P0 检索正确性（H-2）**：updateMemory 在内容实际变更（title/body/tags，与 embedInputFor 输入一致）时把 embedding_status 置回 pending、清空向量并重置尝试次数——原先编辑后旧向量永久参与向量召回与近重去重，直到更换 embedding 模型才重嵌。pin/unpin 等元数据编辑不动向量。
+- **P1 MCP/API 工具面（M-1/M-2/M-6/M-3/M-4/M-5）**：MCP 参数边界立 `mapMcpArgs` 单一映射（A-3）——memory_list 的 `project_key` 过滤静默失效、memory_save 的 `pin`/`project_key`/`session_id` 三处静默丢一并修掉（M-6 为复审新增：MCP 存的记忆全部无项目归属进全局池）；feedbackReport 兼容 0.1.75 对象形态 detail（原只认旧数组形态，0.1.75 后 precision@k/MRR 恒 null，测试夹具同步补新形态）；updateMemory 的 projectKey 与 save 侧同走 memoryProjectKey 归一（原样入库会让条目从项目视图消失）；buildRecallContext 的 limit 并入 filters（原放 options 被 searchHybrid 静默忽略，潜伏雷）。
+- **P2 索引生命周期与事务（A-2/L-1/L-2）**：向量索引维护挪到写侧——embed worker 批次 ready 后增量插索引（vecIndexAppendBatch），读路径 ensureVecIndex 只兜底：结构失配（模型/维度变更、索引表缺失）立即重建，仅 count 失配受 30 秒节流（原先背填期间每次搜索触发一次全量重建，且 DROP/CREATE 裸在事务外）；重建整体入事务；searchHybrid 对 ensureVecIndex 异常降级 cosine 兜底而不是报错。importMemory 整体事务 + 保真（archived 状态与 created/updated 时间戳原样带回，归档导入不参与冲突标记）；runInTransaction 支持嵌套（SQLite 不允许 BEGIN 嵌套，原先组合调用即炸）；resolveConflict 的 supersede 多语句入事务。
+- **P3 边界与口径（L-3/L-4/A-5/A-6/A-7/A-8）**：`/api/memory/search` 的 limit 封顶 100、backupMemory 连接补 busy_timeout=5000（node:sqlite 默认 0）；applyConfig 的 target 白名单校验（原 truthy 检查放行 `target:'id'` 后炸 TypeError，H-1 同根）；memory_mcp_call 保留策略落地（30 天 + 窗外最新 1 万行双保险，审计写路径按天节流清理，A-5 前瞻项）；适配器跨块契约协议化——parseState 续接契约文档进 base.mjs + 通用 `assertCrossChunkContinuity` 断言接线 raccoon/dsh 测试（游标 JSON 往返模拟持久化）；桌面端 restartServe 从旧进程命令行回读 `--db/--config/--memory-db` 原样带上（原只带 --port，手工起参的 serve 重启后数据"消失"）；调用分析 byDay 改报告时区本地日期（原 UTC 截断，与用量域对账差一天）、短词场景 FTS 超取加倍、MCP 无 embedding 回退路径并入 store.searchMemory（access touch 与混合路径对齐）。
+- **测试**：新增 15 个回归——H-1 挂载守卫（真 server 打坏请求断言进程存活）、H-2 向量失效/pin 不动向量、MCP 边界 snake_case round-trip、report 对象形态、update 归一与 null 清空、recall limit、vec 写侧增量免重建/节流/表缺失立即重建、导入保真（状态+时间戳+不污染冲突）、事务嵌套与整体回滚、A-7 携带参数三形态、A-6 两个适配器跨块对账；审计复现脚本 9 项中 7 项转 OK，余 2 项（B2/B3）是脚本直调 store 层的旧框架——修复按 A-3 落在 MCP 边界，产品路径由 MCP round-trip 回归覆盖。
+- **注意**：serve 需重启到 0.1.76 生效（挂载守卫、worker 增量索引、保留策略均为 serve 进程行为）；H-2 只对修复后的新编辑生效，历史陈旧向量由节流重建/模型变更时追平。
+
 ## 0.1.75 — 2026-11-22
 
 调用分析补逐条明细：时间/编辑器/工具/耗时/状态 + 可展开的出入参。

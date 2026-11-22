@@ -1,3 +1,61 @@
+// A-6（审计 2026-11-22 · 协议化）：chunked 适配器的跨块状态续接契约。
+//
+// 契约：源会把一条完整请求写跨多个块（进程重启、网络重连、轮转都会制造块
+// 边界）。chunked 适配器的 readIncremental 必须：
+//   1. 把块尾"未闭合"的半截记录（raccoon 的未收尾 step、dsh 的 open step 与
+//      model selection）写进返回 cursor 的 parseState 字段；
+//   2. 下一块读进来时用 prev.parseState 续接解析（新文件/重建/腐坏游标除外）；
+//   3. cursor 同时携带逐文件 offset / 帧游标，续接从上次停的位置继续。
+// 违反形态：只按 offset/size 截断、把块尾半截记录当垃圾丢掉——静默丢请求
+// （上轮 H1：raccoon 跨 chunk 丢 401 条的根因；dsh 同族 D02）。
+//
+// assertCrossChunkContinuity 是这条契约的通用断言：同一 transcript 切成 N 块
+// 逐块喂 readIncremental（游标按 SQLite 持久化做 JSON 往返），再整段一次喂，
+// 两边的事件键序必须完全一致。所有 chunked 适配器（raccoon/dsh 与后续新适配
+// 器）的测试都应跑一遍；接入新适配器时把本断言加进它的测试。
+export async function assertCrossChunkContinuity({
+  adapter,
+  config,
+  chunks,
+  append,
+  reset,
+  eventKey = defaultCrossChunkEventKey,
+  label = adapter?.id ?? 'adapter',
+}) {
+  let cursor = {};
+  const streamedKeys = [];
+  for (const chunk of chunks) {
+    await append(chunk);
+    const read = await adapter.readIncremental(cursor, config, await adapter.discover(config));
+    // JSON 往返模拟 SQLite 对游标的持久化：契约必须对纯 JSON 形态成立。
+    cursor = read.cursor ? JSON.parse(JSON.stringify(read.cursor)) : cursor;
+    for (const event of read.events ?? []) streamedKeys.push(eventKey(event));
+  }
+  await reset(chunks);
+  const whole = await adapter.readIncremental({}, config, await adapter.discover(config));
+  const wholeKeys = (whole.events ?? []).map(eventKey);
+
+  const missing = wholeKeys.filter((key) => !streamedKeys.includes(key));
+  const extra = streamedKeys.filter((key) => !wholeKeys.includes(key));
+  if (missing.length || extra.length || streamedKeys.length !== wholeKeys.length) {
+    throw new Error(
+      `[${label}] cross-chunk continuity broken: streamed ${streamedKeys.length} events vs whole-file ${wholeKeys.length}` +
+        (missing.length ? `; missing from stream: ${missing.slice(0, 3).join(' | ')}` : '') +
+        (extra.length ? `; extra in stream: ${extra.slice(0, 3).join(' | ')}` : ''),
+    );
+  }
+  for (let index = 0; index < wholeKeys.length; index += 1) {
+    if (wholeKeys[index] !== streamedKeys[index]) {
+      throw new Error(`[${label}] cross-chunk continuity broken: event order differs at #${index} (streamed ${streamedKeys[index]} vs whole ${wholeKeys[index]})`);
+    }
+  }
+  return { streamed: streamedKeys.length, whole: wholeKeys.length };
+}
+
+export function defaultCrossChunkEventKey(event) {
+  return JSON.stringify(event?.request ?? event);
+}
+
 export function defineAdapter(spec) {
   if (!spec || typeof spec.id !== 'string' || spec.id.length === 0) {
     throw new Error('adapter requires a non-empty string id');

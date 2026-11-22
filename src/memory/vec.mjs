@@ -47,6 +47,17 @@ export function resetVecCache() {
 // (Re)build the vec0 index when the extension is available and the model or
 // dimension moved. Returns { active, rebuilt, version } — active=false means
 // callers must use the cosine fallback.
+//
+// A-2（审计 2026-11-22）：索引生命周期从读路径挪到写侧——embed worker 每把一批
+// 行置 ready 就增量插索引（vecIndexAppendBatch），这里只兜底：结构性失配（模型/
+// 维度变了、表没了）立即重建；仅 count 失配（增量维护异常、手工改库）受节流，
+// 最坏 30s 陈旧索引，换掉"背填期间每次搜索一次全量重建 + 跨进程 BUSY 面"。
+const REBUILD_MIN_INTERVAL_MS = 30_000;
+
+function vecTableExists(db) {
+  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'memory_vec'").get();
+}
+
 export async function ensureVecIndex(db, { model, dim } = {}) {
   const load = await tryLoadVec(db);
   if (!load.ok) {
@@ -61,32 +72,63 @@ export async function ensureVecIndex(db, { model, dim } = {}) {
 
   const stored = metaGet(db, 'vec_state');
   const state = stored ? JSON.parse(stored) : {};
-  const tableExists = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'memory_vec'").get();
   const readyCount = db.prepare(
     "SELECT COUNT(*) AS n FROM memory_item WHERE embedding_status = 'ready' AND embedding_model = ? AND embedding_dim = ?",
   ).get(model, dim).n;
-  const needsRebuild = state.active !== true || state.model !== model || state.dim !== dim || state.count !== readyCount;
+  const structurallyStale = state.active !== true || state.model !== model || state.dim !== dim || !vecTableExists(db);
+  const countStale = state.count !== readyCount;
+  const throttleDue = (Date.now() - (state.lastRebuildAt ?? 0)) >= REBUILD_MIN_INTERVAL_MS;
+  const needsRebuild = structurallyStale || (countStale && throttleDue);
 
   if (needsRebuild) {
-    db.exec('DROP TABLE IF EXISTS memory_vec');
-    db.exec(`CREATE VIRTUAL TABLE memory_vec USING vec0(embedding float[${dim}] distance_metric=cosine)`);
-    const insert = db.prepare('INSERT INTO memory_vec(rowid, embedding) VALUES (?, ?)');
-    const rows = db.prepare(
-      'SELECT id, embedding FROM memory_item WHERE embedding_status = ? AND embedding_model = ? AND embedding_dim = ?',
-    ).all('ready', model, dim);
+    // DROP/CREATE/插数/记账整体进一个事务——旧实现 DROP/CREATE 裸在 BEGIN 外，
+    // 插数一旦失败表已经没了，索引丢失面被放大。
+    let inserted = 0;
     db.exec('BEGIN IMMEDIATE');
     try {
+      db.exec('DROP TABLE IF EXISTS memory_vec');
+      db.exec(`CREATE VIRTUAL TABLE memory_vec USING vec0(embedding float[${dim}] distance_metric=cosine)`);
+      const insert = db.prepare('INSERT INTO memory_vec(rowid, embedding) VALUES (?, ?)');
+      const rows = db.prepare(
+        'SELECT id, embedding FROM memory_item WHERE embedding_status = ? AND embedding_model = ? AND embedding_dim = ?',
+      ).all('ready', model, dim);
       for (const row of rows) insert.run(BigInt(row.id), new Uint8Array(row.embedding).buffer);
+      inserted = rows.length;
+      metaSet(db, 'vec_state', JSON.stringify({ active: true, model, dim, count: inserted, lastRebuildAt: Date.now() }));
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
-    metaSet(db, 'vec_state', JSON.stringify({ active: true, model, dim, count: rows.length }));
-    return { active: true, rebuilt: true, version: load.version, count: rows.length };
+    return { active: true, rebuilt: true, version: load.version, count: inserted };
   }
 
   return { active: true, rebuilt: false, version: load.version, count: state.count };
+}
+
+// A-2 写侧增量维护：worker 批次 ready 后调用。索引未激活或 model/dim 不匹配时
+// 跳过（读路径的结构重建兜底）；逐行先查 rowid（与并发重建竞态时防重复插入）；
+// 插入失败把 state 置回 inactive——下次搜索走 cosine 兜底并按节流重建，自愈。
+export function vecIndexAppendBatch(db, entries, { model, dim } = {}) {
+  if (!Array.isArray(entries) || entries.length === 0) return 0;
+  const stored = metaGet(db, 'vec_state');
+  const state = stored ? JSON.parse(stored) : {};
+  if (state.active !== true || state.model !== model || String(state.dim) !== String(dim) || !vecTableExists(db)) return 0;
+  const exists = db.prepare('SELECT 1 FROM memory_vec WHERE rowid = ?');
+  const insert = db.prepare('INSERT INTO memory_vec(rowid, embedding) VALUES (?, ?)');
+  let inserted = 0;
+  try {
+    for (const entry of entries) {
+      if (exists.get(BigInt(entry.id))) continue;
+      insert.run(BigInt(entry.id), Buffer.from(new Float32Array(entry.vector).buffer));
+      inserted += 1;
+    }
+  } catch (error) {
+    metaSet(db, 'vec_state', JSON.stringify({ ...state, active: false, reason: String(error?.message ?? error) }));
+    return inserted;
+  }
+  if (inserted > 0) metaSet(db, 'vec_state', JSON.stringify({ ...state, count: (state.count ?? 0) + inserted }));
+  return inserted;
 }
 
 // KNN over the vec0 table. The status/trust filters are applied by the caller
@@ -100,10 +142,6 @@ export function vecTopK(db, queryBuffer, { k = 8, overfetch = 3 } = {}) {
 
 export function vecInsert(db, id, vector) {
   db.prepare('INSERT INTO memory_vec(rowid, embedding) VALUES (?, ?)').run(BigInt(id), Buffer.from(new Float32Array(vector).buffer));
-}
-
-export function vecDelete(db, id) {
-  db.prepare('DELETE FROM memory_vec WHERE rowid = ?').run(BigInt(id));
 }
 
 export function cosineSimilarity(a, b) {

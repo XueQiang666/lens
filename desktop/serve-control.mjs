@@ -123,6 +123,33 @@ async function commandLineOf(pid, io) {
   return (await execText('ps', ['-p', String(pid), '-o', 'command='], io)).trim();
 }
 
+// A-7（审计 2026-11-22）：重启原先只带 --port，手工 `serve --db/--config` 起的
+// 进程会被换成默认库，重启后数据"消失"观感。从旧进程命令行回读这些参数，
+// 重启时原样带上（命令行解析从 commandLineOf 已有数据出发，不加新探测面）。
+const RESTART_CARRIED_FLAGS = ['--db', '--config', '--memory-db'];
+
+export function tokenizeCommandLine(line) {
+  const tokens = [];
+  for (const match of String(line ?? '').matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)) {
+    tokens.push(match[1] ?? match[2] ?? match[3]);
+  }
+  return tokens;
+}
+
+export function carriedServeFlags(commandLine) {
+  const tokens = tokenizeCommandLine(commandLine);
+  const flags = {};
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const eqIndex = token.indexOf('=');
+    const name = token.startsWith('--') && eqIndex > 0 ? token.slice(0, eqIndex) : token;
+    if (!RESTART_CARRIED_FLAGS.includes(name)) continue;
+    if (eqIndex > 0) flags[name] = token.slice(eqIndex + 1);
+    else if (index + 1 < tokens.length && !tokens[index + 1].startsWith('--')) flags[name] = tokens[index + 1];
+  }
+  return flags;
+}
+
 async function waitStopped(port, io, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -177,6 +204,7 @@ async function doRestart(options) {
     previousPids = [];
   }
 
+  let carriedFlags = {};
   for (const pid of previousPids) {
     let commandLine = '';
     try {
@@ -193,6 +221,8 @@ async function doRestart(options) {
         error: `端口 ${port} 被其他进程占用（PID ${pid}），已拒绝结束`,
       };
     }
+    // A-7：记下旧 serve 的携带参数（--db/--config/--memory-db），重启原样带上
+    carriedFlags = { ...carriedFlags, ...carriedServeFlags(commandLine) };
   }
 
   for (const pid of previousPids) {
@@ -211,7 +241,11 @@ async function doRestart(options) {
   }
 
   const entry = resolveCliEntry(options);
-  const child = io.spawn(nodeBinary, [entry, 'serve', '--port', String(port)], {
+  const spawnArgs = [entry, 'serve', '--port', String(port)];
+  for (const flag of RESTART_CARRIED_FLAGS) {
+    if (carriedFlags[flag]) spawnArgs.push(flag, carriedFlags[flag]);
+  }
+  const child = io.spawn(nodeBinary, spawnArgs, {
     cwd: os.homedir(),
     detached: true,
     windowsHide: true,

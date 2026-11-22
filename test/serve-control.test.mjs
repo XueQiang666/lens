@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  carriedServeFlags,
   isLensServeCommandLine,
   parseLsofPids,
   parseNetstatListeners,
@@ -197,4 +198,38 @@ test('packaged builds unpack the CLI so system node can run it', () => {
   assert.ok(Array.isArray(pkg.build.asarUnpack));
   assert.ok(pkg.build.asarUnpack.includes('src/**'));
   assert.ok(pkg.build.asarUnpack.includes('pricing/**'));
+});
+
+test('A-7 restart carries --db/--config/--memory-db from the old serve command line', async () => {
+  const { io, state } = makeIo({
+    netstat: NETSTAT,
+    commandLine: '"C:\\Program Files\\nodejs\\node.exe" D:\\lens\\src\\cli.mjs serve --port 8787 --db "D:\\my data\\usage.db" --config=D:\\lens\\lens.config.json --memory-db "D:\\my data\\memory.db"',
+    child: fakeChild(4242),
+  });
+  const result = await restartServe({ ...baseOptions, io });
+  assert.equal(result.ok, true);
+  const args = state.spawns[0].args;
+  const dbAt = args.indexOf('--db');
+  assert.ok(dbAt > 0, '--db must be carried over');
+  assert.equal(args[dbAt + 1], 'D:\\my data\\usage.db');
+  assert.ok(args.includes('--config') && args[args.indexOf('--config') + 1] === 'D:\\lens\\lens.config.json', '--config=Value form is carried over');
+  assert.ok(args.includes('--memory-db') && args[args.indexOf('--memory-db') + 1] === 'D:\\my data\\memory.db');
+  assert.deepEqual(args.slice(0, 4), [join(root, 'src', 'cli.mjs'), 'serve', '--port', '8787'], '--port stays first');
+});
+
+test('A-7 restart without carried flags keeps the plain spawn args', async () => {
+  const { io, state } = makeIo({
+    netstat: NETSTAT,
+    commandLine: 'node src/cli.mjs serve --port 8787',
+    child: fakeChild(4242),
+  });
+  await restartServe({ ...baseOptions, io });
+  assert.deepEqual(state.spawns[0].args, [join(root, 'src', 'cli.mjs'), 'serve', '--port', '8787']);
+});
+
+test('A-7 carried flag extraction handles quotes, = form and non-carried flags', () => {
+  assert.deepEqual(carriedServeFlags('node src/cli.mjs serve --db "C:\\a b\\u.db" --port 9000'), { '--db': 'C:\\a b\\u.db' });
+  assert.deepEqual(carriedServeFlags('node src/cli.mjs serve --memory-db=D:\\m\\mem.db'), { '--memory-db': 'D:\\m\\mem.db' });
+  assert.deepEqual(carriedServeFlags('node src/cli.mjs serve --buffer 100'), {}, 'unknown flags are not carried');
+  assert.deepEqual(carriedServeFlags('node src/cli.mjs serve --db'), {}, 'dangling flag without a value is ignored');
 });

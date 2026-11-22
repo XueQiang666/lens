@@ -182,3 +182,28 @@ test('cli memory stats/eval: json output matches the same db the page reads', ()
     home.cleanup();
   }
 });
+
+test('report: feedbackReport reads the 0.1.75 object detail form — output.rows ids in rank order (M-3)', () => {
+  const home = makeMemoryHome();
+  const db = openMemoryDatabase(home.dbPath);
+  try {
+    const now = new Date().toISOString();
+    // 0.1.75 形态：detail 是 {input, output:{rows}} 对象（mcp.mjs auditDetail）
+    insertCall(db, {
+      client: 'c', tool: 'memory_search', queryId: 'q75',
+      detail: JSON.stringify({ input: { query: '部署' }, output: { rows: [{ id: 5 }, { id: 2 }, { id: 9 }] } }),
+      resultCount: 3, createdAt: now,
+    });
+    const fb = (queryId, itemId, verdict) => db.prepare('INSERT INTO memory_feedback(query_id, item_id, verdict, created_at) VALUES (?, ?, ?, ?)').run(queryId, itemId, verdict, now);
+    fb('q75', 2, 'helpful');    // rank 2
+    fb('q75', 5, 'unhelpful');  // rank 1
+
+    const report = feedbackReport(db);
+    assert.equal(report.queries.rated, 1, 'object-form detail must count as a rated query (was: rated=0 for all 0.1.75 calls)');
+    assert.ok(Math.abs(report.queries.precisionAtK - 1 / 3) < 1e-12);
+    assert.ok(Math.abs(report.queries.mrr - 1 / 2) < 1e-12, 'first helpful at rank 2');
+  } finally {
+    closeDatabase(db);
+    home.cleanup();
+  }
+});

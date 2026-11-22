@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync, statSync, existsSync } from 'no
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 
-import { buildMemoryFilter, deleteMemory, getMemory, listMemory, restoreMemory, tagsForRows, updateMemory, archiveMemory, importMemory, exportMemory } from './store.mjs';
+import { buildMemoryFilter, deleteMemory, getMemory, listMemory, restoreMemory, tagsForRows, updateMemory, archiveMemory, importMemory, exportMemory, runInTransaction } from './store.mjs';
 import { searchHybrid } from './search.mjs';
 import { callAnalytics, evalCandidates, feedbackReport, memoryStats } from './report.mjs';
 import { memoryConfig, saveMemoryConfig } from './config.mjs';
@@ -88,36 +88,41 @@ function conflictEntries(db) {
 function resolveConflict(db, id, action, { now }) {
   const row = getMemory(db, id);
   if (!row) return { ok: false, error: 'not found' };
-  const others = JSON.parse(row.conflicted_with ?? '[]');
-  const clearBoth = () => {
-    db.prepare('UPDATE memory_item SET conflicted_with = NULL, updated_at = ? WHERE id = ?').run(now, id);
-    for (const other of others) {
-      const otherRow = db.prepare('SELECT conflicted_with FROM memory_item WHERE id = ?').get(other);
-      if (!otherRow) continue;
-      const rest = (otherRow.conflicted_with ? JSON.parse(otherRow.conflicted_with) : []).filter((entry) => entry !== id);
-      db.prepare('UPDATE memory_item SET conflicted_with = ?, updated_at = ? WHERE id = ?')
-        .run(rest.length ? JSON.stringify(rest) : null, now, other);
-    }
-  };
-  if (action === 'keep') {
-    clearBoth();
-    db.prepare('INSERT INTO memory_audit(action, item_id, source, detail, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run('conflict_keep', id, 'page', JSON.stringify({ cleared: others }), now);
-    return { ok: true, id, action };
-  }
-  if (action === 'supersede') {
-    // the resolved item wins; every conflicting older entry points at it and
-    // is archived
-    for (const other of others) {
-      db.prepare('UPDATE memory_item SET superseded_by = ?, status = ?, conflicted_with = NULL, updated_at = ? WHERE id = ?')
-        .run(id, 'archived', now, other);
+  // L-2（审计 2026-11-22）：supersede 是"归档对侧 + 回写 superseded_by + 清双方
+  // 标记 + 审计"的多语句组合，散装 autocommit 崩在半途会留下指向已处置条目的
+  // 悬挂标记——与 store 层 runInTransaction 纪律对齐，整体进事务。
+  return runInTransaction(db, () => {
+    const others = JSON.parse(row.conflicted_with ?? '[]');
+    const clearBoth = () => {
+      db.prepare('UPDATE memory_item SET conflicted_with = NULL, updated_at = ? WHERE id = ?').run(now, id);
+      for (const other of others) {
+        const otherRow = db.prepare('SELECT conflicted_with FROM memory_item WHERE id = ?').get(other);
+        if (!otherRow) continue;
+        const rest = (otherRow.conflicted_with ? JSON.parse(otherRow.conflicted_with) : []).filter((entry) => entry !== id);
+        db.prepare('UPDATE memory_item SET conflicted_with = ?, updated_at = ? WHERE id = ?')
+          .run(rest.length ? JSON.stringify(rest) : null, now, other);
+      }
+    };
+    if (action === 'keep') {
+      clearBoth();
       db.prepare('INSERT INTO memory_audit(action, item_id, source, detail, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run('conflict_supersede', other, 'page', JSON.stringify({ supersededBy: id }), now);
+        .run('conflict_keep', id, 'page', JSON.stringify({ cleared: others }), now);
+      return { ok: true, id, action };
     }
-    clearBoth();
-    return { ok: true, id, action, superseded: others };
-  }
-  return { ok: false, error: 'unknown action' };
+    if (action === 'supersede') {
+      // the resolved item wins; every conflicting older entry points at it and
+      // is archived
+      for (const other of others) {
+        db.prepare('UPDATE memory_item SET superseded_by = ?, status = ?, conflicted_with = NULL, updated_at = ? WHERE id = ?')
+          .run(id, 'archived', now, other);
+        db.prepare('INSERT INTO memory_audit(action, item_id, source, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+          .run('conflict_supersede', other, 'page', JSON.stringify({ supersededBy: id }), now);
+      }
+      clearBoth();
+      return { ok: true, id, action, superseded: others };
+    }
+    return { ok: false, error: 'unknown action' };
+  });
 }
 
 // Memory-library snapshot: same discipline as the usage backup (VACUUM INTO +
@@ -133,6 +138,10 @@ function backupMemory({ dbPath, backupsDir, now = new Date() }) {
     target = target.replace('.db', `-${attempt}.db`);
   }
   const db = new DatabaseSync(dbPath);
+  // L-3（审计 2026-11-22）：备份连接是独立短命连接，不带 memory db 的
+  // busy_timeout=5000（node:sqlite 默认 0）——serve 并发写时 VACUUM INTO 会
+  // 立即 SQLITE_BUSY 变 500。与 src/memory/db.mjs 的开库口径一致。
+  db.exec('PRAGMA busy_timeout = 5000');
   let integrity = null;
   try {
     db.exec(`VACUUM INTO '${target.replaceAll('\\', '/').replaceAll("'", "''")}'`);
@@ -158,12 +167,18 @@ export function createMemoryApiHandler({ db, config, configPath = null, dataDir 
     const query = parsedUrl.searchParams;
 
     if (req.method === 'GET' && pathname === '/api/memory/search') {
+      // L-3（审计 2026-11-22）：limit 直入无上限——?limit=1e9 会放大 FTS 扫描；
+      // 非法值回退 topK，合法值封顶 100（对齐浏览列表量级）。
+      const requestedLimit = Number(query.get('limit'));
+      const searchLimit = Number.isFinite(requestedLimit) && requestedLimit > 0
+        ? Math.min(Math.floor(requestedLimit), 100)
+        : (retrieval.topK ?? 8);
       const rows = await searchHybrid(db, query.get('q') ?? '', retrieval, {
         scope: query.get('scope') || undefined,
         projectKey: query.get('project') || undefined,
         kind: query.get('kind') || undefined,
         trust: query.get('trust') || undefined,
-        limit: Number(query.get('limit')) || (retrieval.topK ?? 8),
+        limit: searchLimit,
         includeArchived: query.get('include_archived') === '1',
       }, { embeddingConfig: config?.embedding ?? null });
       return sendJson(res, { rows: rows.rows.map((row) => ({ ...trimRow(row) })) });
@@ -287,7 +302,7 @@ export function createMemoryApiHandler({ db, config, configPath = null, dataDir 
     }
 
     if (req.method === 'GET' && pathname === '/api/memory/calls') {
-      const analytics = callAnalytics(db);
+      const analytics = callAnalytics(db, { timezone: config?.timezone });
       // 调用明细（0.1.75 起 detail 携带出入参）：旧行是纯 id 数组形态，包装成
       // {legacyIds} 让页面单一路径渲染；坏 JSON 归 null
       const recent = db.prepare('SELECT id, client, tool, result_count, latency_ms, ok, created_at, detail FROM memory_mcp_call ORDER BY id DESC LIMIT 100').all().map((row) => {

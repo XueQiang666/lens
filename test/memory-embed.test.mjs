@@ -509,3 +509,77 @@ test('cli memory recall: degrades to keyword path when the embedding service is 
     home.cleanup();
   }
 });
+
+test('vec index: worker batches keep the index current without read-path rebuild (A-2)', async () => {
+  const home = makeMemoryHome();
+  const mock = await startMockEmbedder();
+  const db = openMemoryDatabase(home.dbPath);
+  try {
+    saveMemory(db, { title: '甲', body: '部署配置写在 config 文件里' });
+    saveMemory(db, { title: '乙', body: '检索方案采用 trigram 分词' });
+    const worker = makeWorker(db, mock.baseUrl);
+    await worker.drain();
+    // 冷启动：索引还没建，第一次 ensureVecIndex 结构重建（全量）
+    const first = await ensureVecIndex(db, { model: 'mock-embed', dim: 64 });
+    assert.equal(first.rebuilt, true);
+    assert.equal(first.count, 2);
+
+    // 新条目经 worker ready：写侧增量直接进索引，读路径不再全量重建
+    const third = saveMemory(db, { title: '丙', body: '增量插入的正文内容' });
+    const drainResult = await worker.drain();
+    assert.equal(drainResult.ready, 1);
+    const second = await ensureVecIndex(db, { model: 'mock-embed', dim: 64 });
+    assert.equal(second.rebuilt, false, 'write-side append keeps the index current — no read-path rebuild');
+    assert.equal(second.count, 3);
+
+    // 增量行真实可召回（k=3 覆盖全部 3 行，丙必须在索引里）
+    const query = Buffer.from(new Float32Array(hashEmbed('丙\n增量插入的正文内容', 64)).buffer);
+    const knn = vecTopK(db, query, { k: 3 });
+    assert.ok(knn.map((entry) => Number(entry.id)).includes(third.id), 'appended row lives in the vec0 index');
+  } finally {
+    closeDatabase(db);
+    await mock.close();
+    home.cleanup();
+  }
+});
+
+test('vec index: count-mismatch rebuild is throttled; a missing table rebuilds immediately (A-2)', async () => {
+  const home = makeMemoryHome();
+  const mock = await startMockEmbedder();
+  const db = openMemoryDatabase(home.dbPath);
+  try {
+    saveMemory(db, { title: '甲', body: '部署配置写在 config 文件里' });
+    const worker = makeWorker(db, mock.baseUrl);
+    await worker.drain();
+    const first = await ensureVecIndex(db, { model: 'mock-embed', dim: 64 });
+    assert.equal(first.rebuilt, true);
+
+    // 手工造 count 失配（模拟增量维护失败 / 手工改库）：绕过 worker 直接置 ready
+    const second = saveMemory(db, { title: '乙', body: '检索方案采用 trigram 分词' });
+    db.prepare(
+      "UPDATE memory_item SET embedding_status = 'ready', embedding_model = 'mock-embed', embedding_dim = '64', embedding = ? WHERE id = ?",
+    ).run(Buffer.from(new Float32Array(hashEmbed('乙\n检索方案采用 trigram 分词', 64)).buffer), second.id);
+
+    const stale = await ensureVecIndex(db, { model: 'mock-embed', dim: 64 });
+    assert.equal(stale.rebuilt, false, 'within the throttle window the stale index is served instead of rebuilding per search');
+
+    // 节流到期（lastRebuildAt 拨回 31s 前）→ 重建追平
+    const state = JSON.parse(metaGet(db, 'vec_state'));
+    state.lastRebuildAt = Date.now() - 31_000;
+    db.prepare('INSERT INTO memory_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('vec_state', JSON.stringify(state));
+    const rebuilt = await ensureVecIndex(db, { model: 'mock-embed', dim: 64 });
+    assert.equal(rebuilt.rebuilt, true);
+    assert.equal(rebuilt.count, 2);
+
+    // 表被外部删掉 → 结构性失配，立即重建，不等节流
+    db.exec('DROP TABLE memory_vec');
+    const afterDrop = await ensureVecIndex(db, { model: 'mock-embed', dim: 64 });
+    assert.equal(afterDrop.rebuilt, true, 'a missing index table is structural staleness — rebuild at once');
+    assert.equal(afterDrop.count, 2);
+  } finally {
+    closeDatabase(db);
+    await mock.close();
+    home.cleanup();
+  }
+});

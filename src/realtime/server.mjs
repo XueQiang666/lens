@@ -308,7 +308,16 @@ export function createRealtimeServer({
     }
     if (url.pathname === '/events') return handleEvents(req, res);
     if (url.pathname === '/mcp' && memoryMcp) return memoryMcp(req, res);
-    if (url.pathname.startsWith('/api/memory/') && memoryApi) return memoryApi(req, res, url);
+    // H-1（审计 2026-11-22）：usage 域 handleApi 与 /mcp 都有自己的 try/catch→500，
+    // 唯独 memoryApi 裸挂——一个坏请求的 promise 拒绝没人数，Node 默认按
+    // unhandledRejection=throw 直接终止常驻进程（用量监控 + MCP + SSE 一起下线）。
+    // 挂载处兜 500，让错误进响应而不是进程。
+    if (url.pathname.startsWith('/api/memory/') && memoryApi) {
+      return memoryApi(req, res, url).catch((error) => {
+        if (res.headersSent) return res.end();
+        return sendJson(res, { error: String(error?.message ?? error) }, 500);
+      });
+    }
     if (url.pathname === '/snapshot') {
       currentVersion();
       return sendJson(res, live.snapshot(ring));

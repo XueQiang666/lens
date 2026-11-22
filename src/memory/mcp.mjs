@@ -11,7 +11,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
-import { buildMemoryFilter, deleteMemory, getMemory, listMemory, saveFeedback, saveMemory, searchFtsTop, searchLikeTop, tagsForRows, updateMemory } from './store.mjs';
+import { deleteMemory, getMemory, listMemory, saveFeedback, saveMemory, searchMemory, tagsForRows, updateMemory } from './store.mjs';
 import { searchHybrid } from './search.mjs';
 import { buildRecallContext } from './recall.mjs';
 import { memoryStats } from './report.mjs';
@@ -116,6 +116,7 @@ function auditDetail(args, payload, error) {
 }
 
 function auditCall(db, { client, tool, args, payload, resultCount, ok, startedAt, error = null }) {
+  pruneMemoryCallsThrottled(db);
   try {
     db.prepare(
       'INSERT INTO memory_mcp_call(client, tool, query_id, query_hash, detail, result_count, latency_ms, ok, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -132,6 +133,34 @@ function auditCall(db, { client, tool, args, payload, resultCount, ok, startedAt
     );
   } catch {
     // auditing must never break the tool call
+  }
+}
+
+// A-5（审计 2026-11-22）：调用明细（0.1.75 起带出入参，单行 ≤16KB）没有保留
+// 策略的话会重演用量域 ingest_run 的教训（27.9 万行占库 32%）。策略：保留
+// 最近 keepDays 天 + 窗外仍保最新 maxRows 行双保险（审计面留痕需求优先于
+// 节省空间）。跟随 ingest_run 的 pruneIngestRuns 模式挂在写路径，按 UTC 日
+// 节流——一天至多清一次，清理失败不影响调用本身。
+const CALL_KEEP_DAYS = 30;
+const CALL_MAX_ROWS = 10_000;
+
+export function pruneMemoryCalls(db, { keepDays = CALL_KEEP_DAYS, maxRows = CALL_MAX_ROWS } = {}) {
+  const cutoff = new Date(Date.now() - keepDays * 86400000).toISOString();
+  return db.prepare(
+    'DELETE FROM memory_mcp_call WHERE created_at < ? AND id NOT IN (SELECT id FROM memory_mcp_call ORDER BY id DESC LIMIT ?)',
+  ).run(cutoff, maxRows).changes;
+}
+
+let callsPrunedOnDay = null;
+
+function pruneMemoryCallsThrottled(db) {
+  const day = new Date().toISOString().slice(0, 10);
+  if (day === callsPrunedOnDay) return;
+  callsPrunedOnDay = day;
+  try {
+    pruneMemoryCalls(db);
+  } catch {
+    // 清理失败不影响本次调用；明天再试
   }
 }
 
@@ -177,6 +206,20 @@ const RESULT_COUNT = {
   memory_stats: () => null,
 };
 
+// A-3（审计 2026-11-22）：MCP schema 用 snake_case（project_key/session_id/pin），
+// store 层读 camelCase（projectKey/sessionId/pinned）。此前各 handler 手工解构：
+// memory_search/context 映射了 project_key，memory_list 漏（M-1，过滤静默失效），
+// memory_save 直传把 pin、project_key、session_id 一起丢（M-2/M-6，pin 直接打断
+// 接力棒工作流）。参数边界收口成单一映射，新增带过滤/写入字段的 tool 直接过这里。
+function mapMcpArgs(args = {}) {
+  return {
+    ...args,
+    projectKey: args.projectKey ?? args.project_key,
+    sessionId: args.sessionId ?? args.session_id,
+    pinned: args.pinned ?? args.pin,
+  };
+}
+
 function registerTools(server, { db, config, onWrite, state }) {
   const retrieval = config?.retrieval ?? {};
   const tool = (name, spec, handler) => server.registerTool(name, spec, audited(db, name, state, handler, RESULT_COUNT[name]));
@@ -195,7 +238,7 @@ function registerTools(server, { db, config, onWrite, state }) {
       pin: z.boolean().optional(),
     },
   }, async (args) => {
-    const result = saveMemory(db, { ...args, source: 'mcp' });
+    const result = saveMemory(db, { ...mapMcpArgs(args), source: 'mcp' });
     if (result.ok) onWrite?.({ action: 'save', id: result.id });
     return jsonResult(result);
   });
@@ -216,17 +259,10 @@ function registerTools(server, { db, config, onWrite, state }) {
       const hybrid = await searchHybrid(db, query, retrieval, { scope, projectKey, limit: limit ?? retrieval.topK ?? 8 }, { embeddingConfig: config.embedding });
       return jsonResult({ queryId, rows: hybrid.rows.map(trimRow), embedding: hybrid.embedding });
     }
-    const filter = buildMemoryFilter({ scope, projectKey });
-    const terms = query.split(/\s+/).filter(Boolean);
-    const longTerms = terms.filter((term) => [...term].length >= 3);
-    const shortTerms = terms.filter((term) => [...term].length < 3);
-    let rows = longTerms.length > 0
-      ? searchFtsTop(db, longTerms, filter, limit ?? retrieval.topK ?? 8)
-        .filter((row) => shortTerms.every((term) => `${row.title}\n${row.body}\n${row.tags}`.includes(term)))
-      : searchLikeTop(db, terms, filter, limit ?? retrieval.topK ?? 8);
-    if (rows.length === 0 && longTerms.length > 0 && shortTerms.length === 0) {
-      rows = searchLikeTop(db, terms, filter, limit ?? retrieval.topK ?? 8);
-    }
+    // A-8（审计 2026-11-22）：无 embedding 回退路径并入 store.searchMemory——
+    // access touch 与混合路径对齐（原实现手工重组了 searchMemory 的 FTS/like
+    // 逻辑，漏了 touchAccess），语义单点，不再两处漂移。
+    const rows = searchMemory(db, query, { scope, projectKey, limit: limit ?? retrieval.topK ?? 8 });
     return jsonResult({ queryId, rows: tagsForRows(db, rows).map(trimRow), embedding: { used: false, reason: 'embedding_not_configured' } });
   });
 
@@ -312,7 +348,7 @@ function registerTools(server, { db, config, onWrite, state }) {
       limit: z.number().int().min(1).max(100).optional(),
     },
   }, async (args) => {
-    const rows = listMemory(db, args);
+    const rows = listMemory(db, mapMcpArgs(args));
     return jsonResult({ rows: rows.map(trimRow) });
   });
 

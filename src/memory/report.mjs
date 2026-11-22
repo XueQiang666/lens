@@ -5,6 +5,7 @@
 // SQL/row scans so page / CLI / tool can be reconciled three ways.
 
 import { NEAR_DUPLICATE_SIMILARITY } from './search.mjs';
+import { localDayKey } from '../time.mjs';
 
 export function memoryStats(db, { now = new Date().toISOString() } = {}) {
   const total = db.prepare('SELECT COUNT(*) AS n FROM memory_item').get().n;
@@ -76,7 +77,9 @@ export function percentile(values, p) {
 // empty-result counts, latency percentiles, and the unmatched list (retrieval
 // calls that ended ok with zero results). Unmatched rows carry the args hash —
 // the query text is never stored anywhere, so it cannot leak here either.
-export function callAnalytics(db, { days = 30, now = new Date() } = {}) {
+// A-8（审计 2026-11-22）：byDay 与用量域对齐用报告时区的本地日期（原来是
+// created_at.slice(0,10) 即 UTC 日期，跨时区对账时和其它看板差一天）。
+export function callAnalytics(db, { days = 30, now = new Date(), timezone = 'Asia/Shanghai' } = {}) {
   const since = new Date(now.getTime() - days * 86400000).toISOString();
   const rows = db.prepare(
     'SELECT id, client, tool, query_hash, result_count, latency_ms, ok, created_at FROM memory_mcp_call WHERE created_at >= ? ORDER BY id',
@@ -107,7 +110,7 @@ export function callAnalytics(db, { days = 30, now = new Date() } = {}) {
     const mStat = matrix[`${clientKey}|${row.tool}`] ??= { client: clientKey, tool: row.tool, calls: 0, errors: 0, empty: 0, latencySum: 0 };
     mStat.calls += 1;
     if (!ok) mStat.errors += 1;
-    const day = String(row.created_at).slice(0, 10);
+    const day = localDayKey(row.created_at, timezone) ?? String(row.created_at).slice(0, 10);
     const dayStat = byDay[day] ??= { calls: 0, errors: 0 };
     dayStat.calls += 1;
     if (!ok) dayStat.errors += 1;
@@ -186,7 +189,18 @@ export function feedbackReport(db) {
     let ids = null;
     const detail = details.get(queryId);
     if (detail) {
-      try { ids = JSON.parse(detail); } catch { ids = null; }
+      try {
+        const parsed = JSON.parse(detail);
+        if (Array.isArray(parsed)) {
+          ids = parsed;
+        } else if (parsed && typeof parsed === 'object') {
+          // M-3（审计 2026-11-22）：0.1.75 起 detail 是 {input, output:{rows|items}}
+          // 对象形态（出参按排名顺序带 id/标题/分），取 id 列与旧行为数组同义。
+          // 只认旧形态会让 0.1.75 后的调用全部跳出，precision@k/MRR 恒 null。
+          const rows = parsed.output?.rows ?? parsed.output?.items;
+          if (Array.isArray(rows)) ids = rows.map((row) => row?.id).filter((id) => id !== null && id !== undefined);
+        }
+      } catch { ids = null; }
     }
     if (!Array.isArray(ids) || ids.length === 0) continue;
     let helpful = 0;

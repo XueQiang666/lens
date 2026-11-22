@@ -80,7 +80,10 @@ export async function searchHybrid(db, query, retrieval, filters = {}, {
   // --- FTS list (keyword leg) ---
   let ftsRows = [];
   if (longTerms.length > 0) {
-    ftsRows = searchFtsTop(db, longTerms, filter, topK * 2)
+    // A-8（审计 2026-11-22）：短词包含过滤发生在取数之后——有短词时加倍超取，
+    // 降低 LIMIT 之内被过滤掉、满足条件的行留在外面的情况。
+    const overfetch = shortTerms.length > 0 ? 4 : 2;
+    ftsRows = searchFtsTop(db, longTerms, filter, topK * overfetch)
       .filter((row) => shortTerms.every((term) => `${row.title}\n${row.body}\n${row.tags}`.includes(term)));
   } else {
     ftsRows = searchLikeTop(db, terms, filter, topK * 2);
@@ -92,7 +95,14 @@ export async function searchHybrid(db, query, retrieval, filters = {}, {
   if (queryVector) {
     const storedModel = metaGet(db, 'embedding_model');
     const storedDim = metaGet(db, 'embedding_dim');
-    const index = await ensureVecIndex(db, { model: storedModel, dim: storedDim ? Number(storedDim) : null });
+    // A-2（审计 2026-11-22）：索引异常（重建撞上 BUSY 超时等瞬时故障）降级为
+    // cosine 兜底，而不是让整次语义搜索报错。
+    let index;
+    try {
+      index = await ensureVecIndex(db, { model: storedModel, dim: storedDim ? Number(storedDim) : null });
+    } catch (error) {
+      index = { active: false, reason: String(error?.message ?? error) };
+    }
     vectorPath = index.active ? 'sqlite-vec' : 'cosine-fallback';
     if (index.active) {
       const knn = vecTopK(db, toVectorBuffer(queryVector), { k: topK });

@@ -24,9 +24,12 @@ export async function buildRecallContext(db, query, memoryConfigValue, {
   const budgetTokens = budget ?? retrieval.contextBudget ?? 1500;
   // recall 是会话开场注入语义：项目过滤默认并入全局条目（用户偏好/跨项目事实），
   // 纯项目范围的严格过滤由 memory_search 自行传参控制。
+  // M-5（审计 2026-11-22）：limit 走 filters 进 searchHybrid（topK 读 filters.limit），
+  // 放在 options 里会被静默忽略——CLI recall 与 MCP memory_context 都还没传，
+  // 属潜伏雷，趁接口未暴露先修对。
   const recallFilters = { ...filters, includeGlobals: filters.includeGlobals ?? true };
+  if (limit !== null && limit !== undefined) recallFilters.limit = limit;
   const result = await searchHybrid(db, query, retrieval, recallFilters, {
-    limit: limit ?? retrieval.topK ?? 8,
     fetchImpl,
     embeddingConfig,
   });

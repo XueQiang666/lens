@@ -3,7 +3,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { extractSessionEvents, normalizeRaccoon, parseRaccoonSession } from '../src/adapters/raccoon.mjs';
+import { assertCrossChunkContinuity } from '../src/adapters/base.mjs';
+import { extractSessionEvents, normalizeRaccoon, parseRaccoonSession, raccoonAdapter } from '../src/adapters/raccoon.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 function jsonl(records) {
@@ -417,6 +418,42 @@ test('raccoon parser version bump triggers a full rebuild rescan', async () => {
     assert.ok(third.events.length >= 2);
     assert.deepEqual(third.scannedFiles, ['hash1/session.jsonl']);
     assert.equal(third.cursor.parserVersion, 3);
+  } finally {
+    cleanup();
+  }
+});
+
+test('A-6 cross-chunk continuity: chunked reads emit exactly the whole-file request set', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const dirName = 'ef'.repeat(32);
+    mkdirSync(join(sessionsDir, dirName), { recursive: true });
+    const file = join(sessionsDir, dirName, 'session.jsonl');
+    const records = sampleRecords();
+    // 四块切在两个未闭合请求的边界上：c1/c3 各停在 request/header 之后
+    const chunks = [
+      jsonl(records.slice(0, 4)),
+      jsonl(records.slice(4, 8)),
+      jsonl(records.slice(8, 13)),
+      jsonl(records.slice(13)),
+    ];
+    let firstChunk = true;
+    const result = await assertCrossChunkContinuity({
+      adapter: raccoonAdapter,
+      config: { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' },
+      chunks,
+      append: (text) => {
+        if (firstChunk) {
+          writeFileSync(file, text, 'utf8');
+          firstChunk = false;
+        } else {
+          writeFileSync(file, text, { flag: 'a' });
+        }
+      },
+      reset: (parts) => writeFileSync(file, parts.join(''), 'utf8'),
+    });
+    assert.equal(result.streamed, 2, 'both usage-bearing requests survive the chunk boundaries');
   } finally {
     cleanup();
   }

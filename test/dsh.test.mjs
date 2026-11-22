@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import zlib from 'node:zlib';
 
+import { assertCrossChunkContinuity } from '../src/adapters/base.mjs';
 import { dshAdapter, decodeFrames, extractSessionEvents, normalizeDsh, parseDshSession, splitFrames } from '../src/adapters/dsh.mjs';
 import { makeTempHome } from './helpers.mjs';
 
@@ -520,5 +521,41 @@ test('dsh fails loudly when the runtime lacks built-in zstd', async () => {
     assert.throws(() => decodeFrames(Buffer.from('x')), /built-in zstd/i);
   } finally {
     zlib.zstdDecompressSync = original;
+  }
+});
+
+test('A-6 cross-chunk continuity: frame-boundary reads emit exactly the whole-file request set', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-cross');
+    mkdirSync(fileDir, { recursive: true });
+    const file = join(fileDir, 'session.v4.jsonl.zstd');
+    const records = sampleSession();
+    // 四帧切在 open step 的边界上：c1 停在 model/selection 之后，c3 停在 step/start 之后
+    const chunks = [
+      jsonl(records.slice(0, 4)),
+      jsonl(records.slice(4, 6)),
+      jsonl(records.slice(6, 9)),
+      jsonl(records.slice(9)),
+    ];
+    let firstChunk = true;
+    const result = await assertCrossChunkContinuity({
+      adapter: dshAdapter,
+      config: { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' },
+      chunks,
+      append: (text) => {
+        if (firstChunk) {
+          writeFileSync(file, zstdFrames([text]));
+          firstChunk = false;
+        } else {
+          writeFileSync(file, zstdFrames([text]), { flag: 'a' });
+        }
+      },
+      reset: (parts) => writeFileSync(file, zstdFrames(parts)),
+    });
+    assert.equal(result.streamed, 2, 'both usage-bearing requests survive the frame boundaries');
+  } finally {
+    cleanup();
   }
 });

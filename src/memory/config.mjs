@@ -11,6 +11,8 @@ export function memoryConfig(config) {
   const retrieval = block.retrieval ?? {};
   return {
     dbPath: resolve(block.dbPath ?? join(config.dataDir, 'memory.db')),
+    // A-8：调用分析 byDay 的本地日期口径跟着用量域的时区走
+    timezone: config.timezone ?? 'Asia/Shanghai',
     embedding: {
       provider: embedding.provider ?? 'local',
       localBaseUrl: embedding.localBaseUrl ?? 'http://localhost:11434/v1',
