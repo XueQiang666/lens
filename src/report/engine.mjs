@@ -8,6 +8,7 @@ import { schemaVersion } from '../db/index.mjs';
 import { summarize, ratio, weekStart, monthKey } from './stats.mjs';
 import { buildCostReport } from './cost.mjs';
 import { buildMatrixReport } from './matrix.mjs';
+import { modelAliasMap, rawModelNamesFor } from './model-alias.mjs';
 import { parseRange, localDayKey } from '../time.mjs';
 
 function flagString(flags, key) {
@@ -38,8 +39,18 @@ export function buildFilters(flags, config, db = null) {
 
   const model = flagString(flags, 'model');
   if (model) {
-    where.push('(model_display = ? OR model_raw = ?)');
-    params.push(model, model);
+    // Same drill-down contract as the project filter below: a displayed
+    // (canonical) name must land on every raw spelling the alias map folds
+    // onto it, not just rows that happened to store the clean string.
+    const spellings = rawModelNamesFor(modelAliasMap(config), model);
+    if (spellings.length > 1) {
+      const placeholders = spellings.map(() => '?').join(', ');
+      where.push(`(model_display IN (${placeholders}) OR model_raw IN (${placeholders}))`);
+      params.push(...spellings, ...spellings);
+    } else {
+      where.push('(model_display = ? OR model_raw = ?)');
+      params.push(model, model);
+    }
   }
 
   const project = flagString(flags, 'project');

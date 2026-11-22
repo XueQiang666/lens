@@ -6,6 +6,7 @@
 import { effectivePrices, buildPriceIndex, resolvePrice } from '../pricing/store.mjs';
 import { timezoneOffsetModifier } from '../pricing/peak.mjs';
 import { costForBucket, priceDisplay } from '../pricing/cost.mjs';
+import { canonicalModelName, modelAliasMap } from './model-alias.mjs';
 
 const TOKEN_FIELDS = [
   'input_tokens',
@@ -54,14 +55,21 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
   const byModel = new Map();
   const missingFields = new Set();
   const creditsBySource = {};
+  const aliases = modelAliasMap(config);
 
   for (const group of groups) {
-    const price = resolvePrice(index, { modelRaw: group.model_raw, modelDisplay: group.model_display });
-    const key = price ? `priced:${price.model_key}` : `unpriced:${group.model_name}`;
+    // Alias fold first: the canonical name drives the row identity, while price
+    // resolution keeps raw precedence — a variant whose raw id matches a price
+    // entry on its own is priced by that hard evidence, not by the mapping.
+    const canonical = aliases.size
+      ? canonicalModelName(aliases, { modelDisplay: group.model_display, modelRaw: group.model_raw, fallback: null })
+      : null;
+    const price = resolvePrice(index, { modelRaw: group.model_raw, modelDisplay: canonical ?? group.model_display });
+    const key = price ? `priced:${price.model_key}` : `unpriced:${canonical ?? group.model_name}`;
     let agg = byModel.get(key);
     if (!agg) {
       agg = {
-        model: group.model_name,
+        model: canonical ?? group.model_name,
         model_key: price?.model_key ?? null,
         sources: new Set(),
         requests: 0,
@@ -174,6 +182,7 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
       }))
       .sort((a, b) => b.total_tokens - a.total_tokens),
     summary: {
+      // 口径随行：别名生效时数字是被折叠过的，得让看的人知道。
       currency: currencies.length === 1 ? currencies[0] : null,
       currencies,
       priceVersions: versions,
@@ -192,7 +201,8 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
       peakSplit: Boolean(offsetModifier) && pricedRows.some((row) => row.price?.peak_priced),
       missingPriceFields: [...missingFields],
       crossCurrencySum: null,
-      note: '估算金额按价目表计并标“估”；真实积分只在有记录的来源（Qoder 系）单列，不折算成金额；跨源 token 不直接加总；未定价模型不参与金额合计',
+      note: '估算金额按价目表计并标“估”；真实积分只在有记录的来源（Qoder 系）单列，不折算成金额；跨源 token 不直接加总；未定价模型不参与金额合计'
+        + (aliases.size ? `；模型别名 ${aliases.size} 条生效（同名行是折叠后的口径）` : ''),
     },
   };
 }

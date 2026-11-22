@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.87 — 2026-11-22
+
+模型别名映射（成本口径收敛）：各编辑器对同一模型上报的字符串五花八门（渠道前缀、后缀、内部路由名），未定价变体在成本视图里一字一行还各自标"未定价"。新增配置驱动的查询期折叠，原始数据不动。
+
+- **映射层** `src/report/model-alias.mjs`：`lens.config.json` 新增 `modelAliases` 块（键 = 原始串，大小写不敏感匹配 model_display/model_raw；值 = 规范显示名）。映射语义 = "同模型同价"断言：变体映射到已定价规范名 → 继承其价目行并入已定价桶（raw 命中价目时仍以 raw 硬证据优先）；映射到无价目名 → 折叠成一行诚实"未定价"。库内 model_raw/model_display 永不改动（只读采集纪律）。
+- **成本视图**（cost.mjs）：分组身份先过别名再定价/落桶——`trae-cn/deepseek-v4.1-flash-max` 等变体不再各占一行；summary.note 追加"模型别名 N 条生效"让口径随行。**模型过滤器**（engine.mjs buildFilters）：与项目过滤器同款 drill-down 契约——选规范名命中全部被折叠的原始拼写（`model_display IN (...) OR model_raw IN (...)`）。
+- **实机配置**（~/.lens/lens.config.json）：trae-cn 变体（版本号明示 v4.1-flash）→ `DeepSeek-V4-Flash`（并入已定价桶，估算 +¥38.6/全量口径）；astudio/xdeepseek-flash-in（版本不明，不擅自挂价）→ `DeepSeek（渠道变体）`；sn-qwen4-max(-p) → `Qwen-Max（渠道变体）`。全库口径未定价模型 19 → 17、成本行 28 → 26；真实积分不变（映射不动积分）。Auto / qmodel_latest_preview / lmodel / hy4flash-free / Qwen3.7-Max / sn-sensenova-\* 连家族都无法从字符串断言，保持原样——用户确认后加一行配置即可。
+- **范围边界**（落地修订）：v1 只折叠成本视图（用户的痛面）；分布/接口视图按设计展示逐源原始拼写（那是它存在的意义），总览 top 模型维持原样。价目表自带 aliases_json 机制不变（`lens price set --aliases`），两套是互补层级：价目别名管"谁能挂价"，配置映射管"显示与桶怎么折"。
+- **测试**：新增 4 组（helper 归一化与反向展开 / 已定价继承 + 未定价折叠 + 只读断言 / 过滤器展开与空映射精确回退 / 默认配置零行为变化）；npm test 449/449。
+- **注意**：serve 启动时读配置——改 modelAliases 需重启 serve（桌面"重启后台服务"按钮）生效；CLI/单次命令即改即生效。
+
 ## 0.1.86 — 2026-11-22
 
 M41 检索评估基线（09 卡第三阶段收官，轨 1）：给检索质量一个可复算的基线，"要不要做重排迭代"由数据拍板。只读评估纪律：不改排序与配置。

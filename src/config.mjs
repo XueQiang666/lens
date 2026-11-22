@@ -32,6 +32,12 @@ export function defaultConfig() {
   return {
     dataDir: home,
     timezone: 'Asia/Shanghai',
+    // Cost-view name folding: editors report one model under many strings
+    // (provider prefixes, channel suffixes). Keys are matched case-insensitively
+    // against model_display / model_raw; values are the canonical display name.
+    // Mapping asserts same model, same price — a variant mapped onto a priced
+    // canonical inherits its price row (see src/report/model-alias.mjs).
+    modelAliases: {},
     realtime: { port: 8787, activeIntervalMs: 1000, idleIntervalMs: 5000 },
     // recap only talks to a loopback Ollama; the model name is machine-local.
     recap: {
