@@ -15,6 +15,7 @@ import { deleteMemory, getMemory, listMemory, saveFeedback, saveMemory, searchMe
 import { searchHybrid } from './search.mjs';
 import { buildRecallContext } from './recall.mjs';
 import { memoryStats } from './report.mjs';
+import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
 
 const INSTRUCTIONS = [
   'lens memory center: the shared local memory for every editor on this machine.',
@@ -23,6 +24,7 @@ const INSTRUCTIONS = [
   'Do not save transient chatter, secrets, tokens or credentials. Writes are injection-scanned; malicious or instruction-override content is rejected and reported back.',
   'When a memory turns out wrong or superseded, memory_update it; memory_delete only when truly obsolete.',
   'When retrieved memories clearly helped or misled the task, send memory_feedback with the queryId from that response — ratings feed a local read-only quality report only.',
+  'usage_report / usage_query read the same local usage library as the dashboard: answer "how many tokens / how much did this project or model burn" with them instead of guessing; numbers carry per-source calibers (recorded vs estimated) and cross-source token sums are intentionally not provided.',
 ].join(' ');
 
 const TRIM_FIELDS = ['id', 'title', 'body', 'kind', 'scope', 'project_key', 'session_id', 'tags', 'trust', 'status', 'pinned', 'access_count', 'via', 'score', 'updated_at', 'conflicted_with'];
@@ -100,7 +102,10 @@ function auditDetail(args, payload, error) {
   }
   let output = null;
   if (payload && typeof payload === 'object') {
-    if (Array.isArray(payload.rows)) {
+    if (Array.isArray(payload.rows) && (payload.kind || payload.aggregate)) {
+      // 用量工具（M38）：聚合报表/请求行——输出只留 kind + 行数 + 前 5 行样本
+      output = { kind: payload.kind ?? 'query', rows: payload.rows.length, sample: payload.rows.slice(0, 5) };
+    } else if (Array.isArray(payload.rows)) {
       output = { rows: payload.rows.map((row) => ({ id: row?.id, title: row?.title ?? null, score: row?.score?.total ?? null })) };
     } else if (Array.isArray(payload.items)) {
       output = { items: payload.items.map((row) => ({ id: row?.id, title: row?.title ?? null, score: row?.score?.total ?? null })) };
@@ -204,6 +209,8 @@ const RESULT_COUNT = {
   memory_delete: (payload) => (payload?.ok ? 1 : 0),
   memory_list: (payload) => payload?.rows?.length ?? 0,
   memory_stats: () => null,
+  usage_report: (payload) => payload?.rows?.length ?? 0,
+  usage_query: (payload) => payload?.rows?.length ?? 0,
 };
 
 // A-3（审计 2026-11-22）：MCP schema 用 snake_case（project_key/session_id/pin），
@@ -220,7 +227,21 @@ function mapMcpArgs(args = {}) {
   };
 }
 
-function registerTools(server, { db, config, onWrite, state }) {
+const REPORT_KINDS = ['hourly', 'daily', 'weekly', 'monthly', 'source', 'model', 'project', 'session', 'agent', 'reconcile', 'latency', 'heatmap', 'composition', 'status', 'cost', 'matrix'];
+const SORTABLE_USAGE_COLUMNS = ['ts_utc', 'total_tokens', 'input_tokens', 'cache_read_tokens', 'output_tokens', 'reasoning_tokens', 'ttft_ms', 'duration_ms', 'output_tps', 'credits'];
+
+// MCP 入参 → buildFilters/buildQuery 的 flags（flagString 只认字符串，snake_case
+// 映射到 CLI 的 kebab-case 旗标；空值跳过以保持"未传 = 不过滤"）。
+function mapUsageFlags(args) {
+  const flags = {};
+  for (const [key, value] of Object.entries(args ?? {})) {
+    if (value === undefined || value === null || value === '') continue;
+    flags[key.replaceAll('_', '-')] = String(value);
+  }
+  return flags;
+}
+
+function registerTools(server, { db, config, onWrite, state, usageDb = null, usageConfig = null }) {
   const retrieval = config?.retrieval ?? {};
   const tool = (name, spec, handler) => server.registerTool(name, spec, audited(db, name, state, handler, RESULT_COUNT[name]));
 
@@ -357,15 +378,66 @@ function registerTools(server, { db, config, onWrite, state }) {
     description: 'Library size, trust/source distribution, embedding health, conflict count, call volume.',
     inputSchema: {},
   }, async () => jsonResult(memoryStats(db)));
+
+  // M38 用量工具面：与 /api/report、/api/query、CLI report/query 同引擎同参同值，
+  // 只读（用量域无 MCP 写路径）；usageDb 未接（独立记忆库部署）时不注册。
+  if (usageDb && usageConfig) {
+    tool('usage_report', {
+      title: 'Query token usage reports',
+      description: 'Aggregate token / cost / latency reports from the local usage library — same engine and calibers as `lens report` and the dashboard. Use when the user asks how many tokens or money a project, model, editor or time range burned, or wants top project/model breakdowns. Numbers carry per-source calibers (recorded vs estimated); cross-source token sums are intentionally not provided.',
+      inputSchema: {
+        kind: z.enum(REPORT_KINDS).optional().describe('Report kind (default source)'),
+        range: z.string().max(16).optional().describe('today | 7d | 30d | all | Nd (default all)'),
+        source: z.string().max(40).optional().describe('Editor source id (zcode / dsh / raccoon / ...)'),
+        model: z.string().max(120).optional().describe('Display or raw model name'),
+        project: z.string().max(200).optional().describe('Normalized project key, e.g. d-workspace-lens'),
+        session: z.string().max(200).optional(),
+        agent: z.string().max(40).optional(),
+        status: z.string().max(40).optional(),
+        with_dimensions: z.boolean().optional().describe('Also include the dimension lists (editors / models / projects)'),
+      },
+    }, async (args) => {
+      const flags = mapUsageFlags(args);
+      const report = buildReport(usageDb, { kind: args.kind ?? 'source', flags, config: usageConfig });
+      const payload = { ...report };
+      if (args.with_dimensions) payload.dimensions = listDimensions(usageDb);
+      return jsonResult(payload);
+    });
+
+    tool('usage_query', {
+      title: 'Drill into usage request rows',
+      description: 'Request-level drill-down over the local usage library — same engine as `lens query` and the dashboard drill-downs. Use to inspect the individual requests behind a report number: tokens, latency, model, project, session, stop reason.',
+      inputSchema: {
+        range: z.string().max(16).optional().describe('today | 7d | 30d | all | Nd (default all)'),
+        source: z.string().max(40).optional(),
+        model: z.string().max(120).optional(),
+        project: z.string().max(200).optional().describe('Normalized project key'),
+        session: z.string().max(200).optional(),
+        agent: z.string().max(40).optional(),
+        status: z.string().max(40).optional(),
+        stop_reason: z.string().max(60).optional(),
+        quality: z.string().max(40).optional().describe('token_quality filter (recorded / estimated / approx)'),
+        timing_quality: z.string().max(40).optional(),
+        rows: z.boolean().optional().describe('Include request rows (default true)'),
+        limit: z.number().int().min(1).max(1000).optional().describe('Row cap (default 20, engine max 10000)'),
+        sort: z.enum(SORTABLE_USAGE_COLUMNS).optional(),
+        order: z.enum(['asc', 'desc']).optional(),
+      },
+    }, async (args) => {
+      const flags = mapUsageFlags(args);
+      if (args.rows !== false) flags.rows = '1';
+      return jsonResult(buildQuery(usageDb, { flags, config: usageConfig }));
+    });
+  }
 }
 
-export function createMemoryMcpHandler({ db, config, onWrite = null } = {}) {
+export function createMemoryMcpHandler({ db, config, onWrite = null, usageDb = null, usageConfig = null } = {}) {
   const sessions = new Map();
 
   function buildSession() {
     const state = { client: 'unknown' };
     const server = new McpServer({ name: 'lens-memory', version: '0.1.0' }, { instructions: INSTRUCTIONS });
-    registerTools(server, { db, config, onWrite, state });
+    registerTools(server, { db, config, onWrite, state, usageDb, usageConfig });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       enableJsonResponse: true,

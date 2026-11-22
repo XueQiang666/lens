@@ -198,6 +198,7 @@ export function normalizeMiniMax(raw, { source = SOURCE } = {}) {
 
 export const minimaxAdapter = defineAdapter({
   id: SOURCE,
+  chunked: false, // 行原子记录 + offset tail，无跨块请求
   label: 'MiniMax Code',
 
   async discover(sourceConfig = {}) {

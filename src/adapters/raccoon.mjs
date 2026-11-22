@@ -400,6 +400,7 @@ async function walkSessions(rootDir) {
 
 export const raccoonAdapter = defineAdapter({
   id: 'raccoon',
+  chunked: true, // step/start 与 usage 跨块续接（D01 同族，parseState 契约）
   label: '小浣熊',
 
   async discover(sourceConfig = {}) {

@@ -18,10 +18,10 @@ function makeMemoryHome() {
   return { dir, dbPath: join(dir, 'memory.db'), cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
 }
 
-async function startMcpServer({ onWrite = null } = {}) {
+async function startMcpServer({ onWrite = null, usageDb = null, usageConfig = null } = {}) {
   const home = makeMemoryHome();
   const db = openMemoryDatabase(home.dbPath);
-  const handler = createMemoryMcpHandler({ db, config: { retrieval: { topK: 8, rrfK: 60, decayHalfLifeDays: 30, projectBoost: 1.5, contextBudget: 1500 }, embedding: null }, onWrite });
+  const handler = createMemoryMcpHandler({ db, config: { retrieval: { topK: 8, rrfK: 60, decayHalfLifeDays: 30, projectBoost: 1.5, contextBudget: 1500 }, embedding: null }, onWrite, usageDb, usageConfig });
   const httpServer = createServer((req, res) => handler(req, res));
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${httpServer.address().port}/mcp`;
@@ -57,7 +57,7 @@ function toolPayload(result) {
   return JSON.parse(text);
 }
 
-test('mcp: initialize, tools/list exposes exactly the nine tools (M34 adds context + feedback)', async () => {
+test('mcp: initialize, tools/list exposes exactly the nine memory tools when no usage db is wired (M34 adds context + feedback)', async () => {
   const server = await startMcpServer();
   try {
     const { client } = await connectClient(server.url);
@@ -390,5 +390,56 @@ test('mcp: snake_case args map at the boundary — list filters by project_key, 
     await client.close();
   } finally {
     await server.close();
+  }
+});
+
+// M38：用量工具面 —— 与 /api/report、CLI report 同引擎同参同值；审计沿用
+// 0.1.75 口径（入参记录、出参摘要）；with_dimensions 并入 usage_report（无独立工具）。
+test('mcp: usage_report / usage_query agree with the report engine (M38 three-way + audit)', async () => {
+  const home = makeMemoryHome();
+  const { openDatabase } = await import('../src/db/index.mjs');
+  const { ingestSource } = await import('../src/store/ingest.mjs');
+  const { fixtureAdapter } = await import('../src/adapters/fixture.mjs');
+  const { buildQuery, buildReport } = await import('../src/report/engine.mjs');
+  const usageDb = openDatabase(join(home.dir, 'usage.db'));
+  await ingestSource(usageDb, fixtureAdapter, {}, {});
+  const usageConfig = { timezone: 'Asia/Shanghai' };
+  const server = await startMcpServer({ usageDb, usageConfig });
+  try {
+    const { client } = await connectClient(server.url);
+    // usageDb 接入后工具面 = 记忆 9 + 用量 2 = 11（M38）
+    const tools = await client.listTools();
+    assert.equal(tools.tools.length, 11, 'usage tools join the face when the usage db is wired');
+    const report = toolPayload(await client.callTool({ name: 'usage_report', arguments: { kind: 'source', range: 'all' } }));
+    const direct = buildReport(usageDb, { kind: 'source', flags: { range: 'all' }, config: usageConfig });
+    // node:sqlite 行是 null 原型、JSON 往返后是 Object 原型：deepEqual 前先归一
+    const plain = (value) => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(report.rows, plain(direct.rows), 'usage_report rows === engine rows');
+    assert.equal(report.kind, 'source');
+    assert.equal(report.summary.totalRequests, direct.summary.totalRequests);
+
+    const drill = toolPayload(await client.callTool({ name: 'usage_query', arguments: { range: 'all', limit: 5 } }));
+    const directQuery = buildQuery(usageDb, { flags: { range: 'all', rows: '1', limit: '5' }, config: usageConfig });
+    assert.deepEqual(drill.rows, plain(directQuery.rows), 'usage_query rows === engine rows');
+    assert.deepEqual(drill.aggregate, plain(directQuery.aggregate), 'usage_query aggregate === engine aggregate');
+
+    // 调用审计：usage 工具逐条落 memory_mcp_call（入参记录、出参 kind+行数+样本）
+    const audits = server.db.prepare("SELECT tool, detail FROM memory_mcp_call WHERE tool LIKE 'usage_%' ORDER BY id").all();
+    assert.equal(audits.length, 2, 'both usage calls audited');
+    const reportAudit = JSON.parse(audits.find((row) => row.tool === 'usage_report').detail);
+    assert.equal(reportAudit.input.kind, 'source');
+    assert.equal(reportAudit.output.kind, 'source');
+    assert.equal(reportAudit.output.rows, direct.rows.length);
+    assert.ok(Array.isArray(reportAudit.output.sample), 'usage audit carries a row sample');
+
+    // 决策 7：维度清单并入 usage_report，不独立工具
+    const withDims = toolPayload(await client.callTool({ name: 'usage_report', arguments: { kind: 'source', range: 'all', with_dimensions: true } }));
+    assert.ok(withDims.dimensions, 'dimensions ride the report payload');
+    assert.ok(withDims.dimensions.sources || withDims.dimensions.models || withDims.dimensions.projects, 'dimension lists present');
+
+    await client.close();
+  } finally {
+    await server.close();
+    usageDb.close();
   }
 });

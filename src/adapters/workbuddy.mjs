@@ -249,6 +249,7 @@ function coverageTotals(filesState, rotatedMissingIds) {
 
 export const workbuddyAdapter = defineAdapter({
   id: 'workbuddy',
+  chunked: true, // qua.start/end 与审计游标跨读取续接（请求标记跨 tick 落盘）
   label: 'WorkBuddy 国内版',
 
   async discover(sourceConfig = {}) {
@@ -433,6 +434,7 @@ export const workbuddyAdapter = defineAdapter({
 // through the same parser but stays a distinct source so usage never mixes.
 export const workbuddyIntlAdapter = defineAdapter({
   id: 'workbuddy-intl',
+  chunked: true, // 与国内版同骨架：qua 标记与审计游标跨读取续接
   label: 'WorkBuddy 国际版',
   discover: workbuddyAdapter.discover,
   readIncremental: workbuddyAdapter.readIncremental,

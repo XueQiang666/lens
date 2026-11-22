@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.83 — 2026-11-22
+
+M38 用量 MCP 工具面 + A-6 适配器契约收尾（09 卡第三阶段，轨 2）：编辑器里的 agent 现在能反查用量——两域在 /mcp 合流；两轮审计唯一未闭环项 A-6 关账。
+
+- **usage_report / usage_query 工具**（挂同一 /mcp，只读）：与 `/api/report`、`/api/query`、CLI `report`/`query` 同引擎同参同值（buildReport/buildQuery 直调，无独立口径）；工具描述写触发场景（"某项目/模型/时间段烧了多少 token/钱"）；总工具面 serve 态 = 记忆 9 + 用量 2 = 11（不触发折叠）；usageDb 未接的纯记忆部署保持 9。`with_dimensions` 把维度清单并入 usage_report（决策 7：不独立工具）。入参 snake_case → CLI kebab-case 旗标单一映射（A-3 教训的用量侧对位）。
+- **审计**：usage 调用逐条落 memory_mcp_call（沿用 0.1.75 口径——入参记录、出参 kind+行数+前 5 行样本，调用分析页可见）。
+- **A-6 收尾（audit-2026-11-21 A2，两轮审计唯一遗留）**：`defineAdapter` 强制 chunked 声明——每个适配器注册时必须显式回答"一条完整请求能否跨多次读取"，漏答启动即报错（workbuddy-intl 在实现中被当场拦截，机制自证）；dsh/raccoon/codebuddy/workbuddy×2 = true（parseState/游标续接族），zcode/minimax/qoder×2/fixture = false（行原子）。raccoon/dsh 测试对 assertCrossChunkContinuity 的引用进 verify:m38 静态检查。
+- **测试**：memory-mcp 单测 +2（工具面两形态、三方同值含审计断言；node:sqlite null 原型行 JSON 归一后比对）；`verify:m38` 11 项全绿（声明强制/契约接线/CLI-引擎-MCP 三方对齐/审计）；npm test 438/438；verify:m0–m1–m9–m11–m27–m28（chunked 声明触碰全部适配器）与 m30–m34、m37 全部全绿。verify:m32/m34 A1 收回"纯记忆面"职责边界（serve 态 11 工具由 m38 D1 守护）。
+- **注意**：serve 需重启到 0.1.83 生效（新工具面在 /mcp initialize 时下发）；各编辑器的 MCP 会话需重连才能看到新工具。
+
 ## 0.1.82 — 2026-11-22
 
 M37 记忆自动沉淀（会话原料采集，09 卡第三阶段首个里程碑）：编辑器会话日志自动抽取记忆候选，人工放行后入知识层——记忆中心从"手工图书馆"补上"自动生长"一环。

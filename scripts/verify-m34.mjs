@@ -80,7 +80,7 @@ try {
 
   // --- A. nine tools, context packs, feedback records ---
   const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
-  check('A1 tools/list exposes exactly the nine tools', JSON.stringify(tools) === JSON.stringify([
+  check('A1 tools/list exposes exactly the nine memory tools on the memory-only handler (serve face with usage tools is verify:m38 D1)', JSON.stringify(tools) === JSON.stringify([
     'memory_context', 'memory_delete', 'memory_feedback', 'memory_get', 'memory_list', 'memory_save', 'memory_search', 'memory_stats', 'memory_update',
   ]), `tools=${tools.join(',')}`);
 

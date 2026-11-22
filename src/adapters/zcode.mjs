@@ -87,6 +87,7 @@ const SELECT_SQL = `
 
 export const zcodeAdapter = defineAdapter({
   id: 'zcode',
+  chunked: false, // 整库水位读取，请求记录原子
   label: 'ZCode CLI',
 
   async discover(sourceConfig = {}) {

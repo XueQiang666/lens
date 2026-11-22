@@ -65,6 +65,17 @@ export function defineAdapter(spec) {
       throw new Error(`adapter ${spec.id} requires method ${method}()`);
     }
   }
+  // A-6 收尾：跨块契约 declaration 不可跳过。新适配器注册时必须显式回答
+  // "一条完整请求能否跨多次读取"——true 则 cursor 必须携带续接状态（parseState
+  // 或等价字段），且其测试必须跑 assertCrossChunkContinuity；漏答即启动报错，
+  // 不再允许"照旧模式写"静默复现 D01/D02 同族数据丢失。
+  if (typeof spec.chunked !== 'boolean') {
+    throw new Error(
+      `adapter ${spec.id} must declare chunked: true|false — see the cross-chunk contract above. `
+      + 'true = a full request may span multiple reads (cursor carries continuation state; '
+      + 'wire assertCrossChunkContinuity into its tests). false = records are atomic per read.',
+    );
+  }
   return Object.freeze({
     ...spec,
     close: typeof spec.close === 'function' ? spec.close : () => {},

@@ -62,7 +62,8 @@
 
 ### M38 用量 MCP 工具与适配器契约收尾（A-6）
 
-- 泳道：工程硬化；窗口 2026-11-23 → 2026-11-26（4 工作日，第 2 轨）；1.5 人日。
+- 泳道：工程硬化；窗口 2026-11-23 → 2026-11-26（4 工作日，第 2 轨）；1.5 人日。**2026-11-22 开工当日完成（0.1.83，verify:m38 11 项全绿）。**
+- 实际落地：usage_report（16 kind 枚举 + with_dimensions 并入，决策 7 成立）与 usage_query 挂 /mcp，与 API/CLI 三方对齐（verify:m38 C/D 组独立复算）；serve 态工具面 11 个，纯记忆部署 9 个；审计逐条落 memory_mcp_call。A-6 收尾走"声明强制"路线：defineAdapter 强制 chunked 显式声明（workbuddy-intl 实测被拦截），parseState 族 5 个 true、行原子 5 个 false，raccoon/dsh 测试的通用断言引用进 m38 静态检查。
 - 快照证据：`/mcp` 现挂记忆 9 工具；report engine 13 类 + `/api/report` / `/api/query` + buildFilters 现成；审计缺口 A-6（audit-2026-11-22"defineAdapter 仍只验三方法，parseState 模式仍是 raccoon/dsh 私有实现……原建议维持"——0.1.76 已落协议文档与通用断言接线，强制校验未闭环）。
 - 范围与理由：lens 定位是"个人智能体应用中心"，让编辑器里的 agent 反查用量（"这个项目这周烧了多少、哪个模型最贵"）是两域合流的自然闭环；MCP / 审计 / 调用分析基建全现成，边际成本极低。顺带收掉两轮审计唯一未闭环项 A-6。
 - 验收标准：

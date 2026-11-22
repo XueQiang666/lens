@@ -113,6 +113,7 @@ export function normalizeQoder(raw, { source = 'qoder', provider = 'qoder-cn' } 
 export function createQoderAdapter({ id, provider, label }) {
   return defineAdapter({
     id,
+    chunked: false, // 行原子 JSONL 记录 + 文件尾水位，无跨块请求
     label,
 
     async discover(sourceConfig = {}) {

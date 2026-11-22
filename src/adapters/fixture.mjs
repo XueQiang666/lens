@@ -42,6 +42,7 @@ function makeEvents() {
 
 export const fixtureAdapter = defineAdapter({
   id: 'fixture',
+  chunked: false, // 合成源整文件原子写入
   label: '测试夹具',
   async discover() {
     return { available: true, path: 'fixture', note: 'synthetic events for M0 acceptance' };

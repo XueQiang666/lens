@@ -463,6 +463,7 @@ async function walkSessions(rootDir) {
 
 export const dshAdapter = defineAdapter({
   id: 'dsh',
+  chunked: true, // 多帧 zstd + open step/model selection 续接（D02 同族，parseState 契约）
   label: 'DSH',
 
   async discover(sourceConfig = {}) {

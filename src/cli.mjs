@@ -747,6 +747,9 @@ async function commandServe(flags) {
   const memoryMcpHandler = createMemoryMcpHandler({
     db: memoryDb,
     config: memory,
+    // M38 用量工具面：usage_report/usage_query 与 /api/report、CLI 同引擎同参同值
+    usageDb: db,
+    usageConfig: config,
     onWrite: (payload) => server.broadcastMemory(payload),
   });
   const bootStartedAtMs = Date.now();

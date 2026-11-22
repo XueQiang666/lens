@@ -97,7 +97,7 @@ try {
   const { client, transport } = await connect(mcpUrl, 'verify-m32');
   const tools = await client.listTools();
   check(
-    'A1 tools/list exposes exactly the nine tools (M34 added context/feedback) with trigger-style descriptions',
+    'A1 tools/list exposes exactly the nine memory tools on the memory-only handler (serve face with usage tools is verify:m38 D1)',
     tools.tools.length === 9 && tools.tools.every((tool) => (tool.description ?? '').length > 20)
       && ['memory_context', 'memory_feedback'].every((name) => tools.tools.some((tool) => tool.name === name)),
     tools.tools.map((tool) => tool.name).sort().join(','),
