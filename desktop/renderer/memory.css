@@ -258,3 +258,11 @@ body {
   resize: vertical;
 }
 .target-textarea:focus { border-color: var(--cyan); outline: none; }
+
+/* 调用明细出入参展开块（0.1.75） */
+.call-io summary { cursor: pointer; color: var(--accent); user-select: none; }
+.call-io pre {
+  max-height: 260px; overflow: auto; margin: 6px 0 0; padding: 8px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
+  font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all;
+}

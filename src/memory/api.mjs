@@ -288,7 +288,18 @@ export function createMemoryApiHandler({ db, config, configPath = null, dataDir 
 
     if (req.method === 'GET' && pathname === '/api/memory/calls') {
       const analytics = callAnalytics(db);
-      const recent = db.prepare('SELECT id, client, tool, result_count, latency_ms, ok, created_at FROM memory_mcp_call ORDER BY id DESC LIMIT 50').all();
+      // 调用明细（0.1.75 起 detail 携带出入参）：旧行是纯 id 数组形态，包装成
+      // {legacyIds} 让页面单一路径渲染；坏 JSON 归 null
+      const recent = db.prepare('SELECT id, client, tool, result_count, latency_ms, ok, created_at, detail FROM memory_mcp_call ORDER BY id DESC LIMIT 100').all().map((row) => {
+        let detail = null;
+        try {
+          const parsed = row.detail ? JSON.parse(row.detail) : null;
+          detail = Array.isArray(parsed) ? { legacyIds: parsed } : (parsed && typeof parsed === 'object' ? parsed : null);
+        } catch {
+          detail = null;
+        }
+        return { ...row, detail };
+      });
       return sendJson(res, {
         ...analytics,
         byClientTool: analytics.clientTool,

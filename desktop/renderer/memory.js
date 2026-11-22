@@ -321,8 +321,28 @@ async function loadCalls() {
     : '<div class="empty-hint">还没有反馈。模型可对检索结果用 memory_feedback 按 queryId 回评。</div>';
 
   $('calls-recent').innerHTML = (data.recent ?? []).length
-    ? data.recent.map((row) => `<div class="recent-row"><span>${esc(row.client)} · ${esc(row.tool)}${row.ok ? '' : ' <span style="color:var(--coral)">失败</span>'}</span><span class="t">${row.result_count ?? '—'} 条 · ${row.latency_ms ?? '—'}ms</span></div>`).join('')
+    ? `<table class="dist-table"><tr><td><b>时间</b></td><td><b>编辑器</b></td><td><b>工具</b></td><td><b>耗时</b></td><td><b>结果</b></td><td><b>状态</b></td><td><b>出入参</b></td></tr>${data.recent.map((row) => `
+      <tr>
+        <td>${esc(fmtTime(row.created_at))}</td>
+        <td>${esc(row.client)}</td>
+        <td>${esc(row.tool)}</td>
+        <td>${row.latency_ms == null ? '—' : `${row.latency_ms}ms`}</td>
+        <td>${row.result_count ?? '—'}</td>
+        <td>${row.ok ? 'ok' : '<span style="color:var(--coral)">失败</span>'}</td>
+        <td>${renderCallDetail(row.detail)}</td>
+      </tr>`).join('')}</table>`
     : '<div class="empty-hint">暂无调用。</div>';
+}
+
+// 出入参单元格：明细展开为格式化 JSON；旧数据（0.1.75 前）无 input/output 时显示
+// 遗留形态说明；still-null（stats 类）显示 —
+function renderCallDetail(detail) {
+  if (!detail) return '—';
+  const view = detail.legacyIds
+    ? { 说明: '0.1.75 之前的旧明细，只存了排名条目 id', ids: detail.legacyIds }
+    : { 入参: detail.input ?? null, 出参: detail.output ?? null, ...(detail.error ? { 错误: detail.error } : {}) };
+  const text = JSON.stringify(view, null, 2);
+  return `<details class="call-io"><summary>展开</summary><pre>${esc(text)}</pre></details>`;
 }
 
 // ---------- 设置 ----------

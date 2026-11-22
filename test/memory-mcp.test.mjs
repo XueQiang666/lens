@@ -87,8 +87,11 @@ test('mcp: memory_context packs a budgeted context block and audits query_id + r
     const row = server.db.prepare("SELECT * FROM memory_mcp_call WHERE tool = 'memory_context' ORDER BY id DESC LIMIT 1").get();
     assert.equal(row.query_id, context.queryId, 'query_id persisted for feedback');
     assert.equal(row.result_count, 1);
-    assert.deepEqual(JSON.parse(row.detail), [saved.id], 'detail is rank-ordered item ids');
-    assert.ok(!row.detail.includes('部署'), 'detail never carries text');
+    // 0.1.75 起明细带出入参：input 是工具入参（查询原文在），output 只记 id/标题/总分（正文不重复入库）
+    const detail = JSON.parse(row.detail);
+    assert.equal(detail.input.query, '部署方式');
+    assert.deepEqual(detail.output.items, [{ id: saved.id, title: '部署方式', score: null }]);
+    assert.ok(!row.detail.includes('docker compose 单机部署'), 'output carries id+title, never the stored body');
   } finally {
     await server.close();
   }
@@ -105,7 +108,9 @@ test('mcp: memory_search audit row records query_id and the rank-ordered result 
     await client.close();
     const row = server.db.prepare("SELECT * FROM memory_mcp_call WHERE tool = 'memory_search' ORDER BY id DESC LIMIT 1").get();
     assert.equal(row.query_id, search.queryId);
-    assert.deepEqual(JSON.parse(row.detail), search.rows.map((r) => r.id), 'detail order == returned rank order');
+    const detail = JSON.parse(row.detail);
+    assert.deepEqual(detail.output.rows.map((r) => r.id), search.rows.map((r) => r.id), 'detail rank order == returned rank order');
+    assert.deepEqual(detail.input, { query: '部署' }, 'input is the raw tool args');
   } finally {
     await server.close();
   }
@@ -202,7 +207,7 @@ test('mcp: injected save is blocked without force exposure, update/delete/stats 
   }
 });
 
-test('mcp: every call lands in the audit with client, tool, hash and latency — never the query text', async () => {
+test('mcp: every call lands in the audit with client, tool, hash, latency and in/out detail — input text yes, stored body no', async () => {
   const server = await startMcpServer();
   try {
     const { client } = await connectClient(server.url, 'audit-probe');
@@ -220,8 +225,13 @@ test('mcp: every call lands in the audit with client, tool, hash and latency —
     assert.ok(searchRow.result_count >= 1);
     assert.ok(searchRow.latency_ms >= 0);
     assert.equal(searchRow.ok, 1);
-    const blob = JSON.stringify(rows);
-    assert.ok(!blob.includes('审计覆盖'), 'audit rows carry the hash, never the query text');
+    // 0.1.75 口径：入参原文在（编辑器/查询原文可追溯），库内正文不重复入库
+    const searchDetail = JSON.parse(searchRow.detail);
+    assert.equal(searchDetail.input.query, '审计覆盖', 'query text is recorded');
+    const saveDetail = JSON.parse(rows.find((row) => row.tool === 'memory_save').detail);
+    assert.equal(saveDetail.input.body, '审计覆盖正文样本', 'save body recorded once (it already lives in memory_item)');
+    assert.equal(typeof saveDetail.output.id, 'number', 'save output carries the row id');
+    assert.ok(saveDetail.output.ok === true);
   } finally {
     await server.close();
   }

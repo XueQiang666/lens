@@ -84,16 +84,39 @@ function clientNameOf(state) {
   return state?.client ?? 'unknown';
 }
 
-function auditCall(db, { client, tool, args, payload, resultCount, ok, startedAt }) {
-  try {
-    // Rank-ordered result ids only, and only for retrieval tools — the hash
-    // already covers the args, so query text never lands anywhere.
-    let detail = null;
-    if (tool === 'memory_search' || tool === 'memory_context') {
-      const ranked = payload?.rows ?? payload?.items;
-      const ids = Array.isArray(ranked) ? ranked.map((row) => row?.id).filter((id) => Number.isInteger(id)) : [];
-      detail = ids.length > 0 ? JSON.stringify(ids) : null;
+// 出入参明细（0.1.75 放开 M34 的“query text never lands”口径，库主拍板）：记忆库
+// 本身就在本机存同类内容，调用审计面不再例外——但正文不重复占库：输出只记条目
+// id/标题/总分，正文按 id 回库取。长入参截断，序列化超 16KB 整体降级为截断标记。
+const CALL_DETAIL_MAX_BYTES = 16 * 1024;
+
+function auditDetail(args, payload, error) {
+  let input = args && typeof args === 'object' ? { ...args } : args ?? null;
+  if (input && typeof input === 'object') {
+    for (const key of ['body', 'query', 'q', 'note', 'markdown']) {
+      if (typeof input[key] === 'string' && input[key].length > 4096) {
+        input[key] = `${input[key].slice(0, 4096)}…[截断，全长 ${input[key].length} 字符]`;
+      }
     }
+  }
+  let output = null;
+  if (payload && typeof payload === 'object') {
+    if (Array.isArray(payload.rows)) {
+      output = { rows: payload.rows.map((row) => ({ id: row?.id, title: row?.title ?? null, score: row?.score?.total ?? null })) };
+    } else if (Array.isArray(payload.items)) {
+      output = { items: payload.items.map((row) => ({ id: row?.id, title: row?.title ?? null, score: row?.score?.total ?? null })) };
+    } else if (payload.id !== undefined || payload.ok !== undefined || payload.stats !== undefined) {
+      output = { id: payload.id ?? null, ok: payload.ok ?? null, deduped: payload.deduped ?? undefined, error: payload.error ?? undefined };
+    }
+  }
+  const detail = JSON.stringify({ input, output, error: error ?? undefined });
+  if (Buffer.byteLength(detail, 'utf8') > CALL_DETAIL_MAX_BYTES) {
+    return JSON.stringify({ truncated: true, inputKeys: input && typeof input === 'object' ? Object.keys(input) : null });
+  }
+  return detail;
+}
+
+function auditCall(db, { client, tool, args, payload, resultCount, ok, startedAt, error = null }) {
+  try {
     db.prepare(
       'INSERT INTO memory_mcp_call(client, tool, query_id, query_hash, detail, result_count, latency_ms, ok, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
@@ -101,7 +124,7 @@ function auditCall(db, { client, tool, args, payload, resultCount, ok, startedAt
       tool,
       payload?.queryId ?? null,
       createHash('sha256').update(JSON.stringify(args ?? {})).digest('hex'),
-      detail,
+      auditDetail(args, payload, error),
       resultCount ?? null,
       Date.now() - startedAt,
       ok ? 1 : 0,
@@ -136,7 +159,7 @@ function audited(db, toolName, state, handler, resultCountOf) {
       });
       return result;
     } catch (error) {
-      auditCall(db, { client: clientNameOf(state), tool: toolName, args, payload: null, resultCount: null, ok: false, startedAt });
+      auditCall(db, { client: clientNameOf(state), tool: toolName, args, payload: null, resultCount: null, ok: false, startedAt, error: String(error?.message ?? error).slice(0, 500) });
       throw error;
     }
   };
