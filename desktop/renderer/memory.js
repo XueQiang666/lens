@@ -223,7 +223,12 @@ async function loadOverview() {
     <div class="stat-card ${failed ? 'bad' : ''}"><div class="s-value">${failed}</div><div class="s-label">嵌入失败</div></div>`;
   const temp = data.temperature ?? {};
   const total = Math.max(1, temp.hot + temp.warm + temp.cold + temp.archived);
-  const colors = { hot: '#f2b558', warm: '#6fd6ff', cold: '#8b93a7', archived: '#4a5170' };
+  const colors = {
+    hot: 'var(--temp-hot)',
+    warm: 'var(--temp-warm)',
+    cold: 'var(--temp-cold)',
+    archived: 'var(--temp-archived)',
+  };
   $('temp-bar').innerHTML = ['hot', 'warm', 'cold', 'archived']
     .map((key) => `<span style="width:${((temp[key] ?? 0) / total) * 100}%;background:${colors[key]}"></span>`).join('');
   $('temp-legend').innerHTML = ['hot', 'warm', 'cold', 'archived']
@@ -678,7 +683,7 @@ async function agentApply(card, act) {
 
 function switchView(view) {
   state.view = view;
-  document.querySelectorAll('.nav-item').forEach((item) => item.classList.toggle('active', item.dataset.view === view));
+  document.querySelectorAll('#sidebar [data-view]').forEach((item) => item.classList.toggle('active', item.dataset.view === view));
   document.querySelectorAll('.mview').forEach((section) => section.classList.toggle('hidden', section.id !== `mview-${view}`));
   if (view === 'overview') loadOverview();
   if (view === 'maintenance') loadMaintenance();
@@ -756,7 +761,7 @@ $('import-file').addEventListener('change', (event) => {
   const file = event.target.files?.[0];
   if (file) doImport(file);
 });
-document.querySelectorAll('#memory-nav .nav-item').forEach((item) => item.addEventListener('click', () => switchView(item.dataset.view)));
+document.querySelectorAll('#sidebar [data-view]').forEach((item) => item.addEventListener('click', () => switchView(item.dataset.view)));
 
 if (onServerFrame) {
   onServerFrame((frame) => {

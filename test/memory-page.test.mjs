@@ -5,12 +5,13 @@ import { test } from 'node:test';
 
 const renderer = join(import.meta.dirname, '..', 'desktop', 'renderer');
 
-test('memory page: seven views, seven nav items, domain switcher, no usage filter semantics', () => {
+test('memory page: seven views, six nav items, footer settings, domain switcher, no usage filter semantics', () => {
   const html = readFileSync(join(renderer, 'memory.html'), 'utf8');
   for (const view of ['search', 'overview', 'maintenance', 'calls', 'agents', 'settings', 'service']) {
     assert.ok(html.includes(`id="mview-${view}"`), `view ${view} present`);
   }
-  assert.equal(html.match(/class="nav-item/g)?.length, 7, 'exactly seven nav items');
+  assert.equal(html.match(/class="nav-item/g)?.length, 6, 'six main nav items; settings lives in the footer');
+  assert.match(html, /class="sidebar-foot"[\s\S]*data-view="settings"/, 'settings sits in the sidebar footer');
   // 域切换由共享壳渲染：壳里有两条域链接，页面通过 shell.js/shell.css 接壳
   const shellJs = readFileSync(join(renderer, 'shell.js'), 'utf8');
   assert.ok(shellJs.includes('href = \'dashboard.html\'') || shellJs.includes("href: 'dashboard.html'"), 'shell switcher links the usage domain');
@@ -72,7 +73,7 @@ test('shell: per-domain accent themes, dark scrollbars, both pages wired', () =>
   assert.ok(/scrollbar-color:\s*var\(--scroll-thumb\)/.test(shellCss), 'Firefox scrollbar-color fallback present');
   for (const [page, domain] of [['memory.html', 'memory'], ['dashboard.html', 'usage']]) {
     const html = readFileSync(join(renderer, page), 'utf8');
-    assert.ok(html.includes(`<body data-domain="${domain}">`), `${page} carries its domain attribute`);
+    assert.match(html, new RegExp(`<body[^>]*data-domain="${domain}"`), `${page} carries its domain attribute`);
     assert.ok(/<link rel="stylesheet" href="shell\.css"/.test(html), `${page} loads the shared shell css first`);
     assert.ok(html.includes('<script src="shell.js"></script>'), `${page} loads the shell script`);
     assert.ok(!/class="brand"/.test(html), `${page} no longer duplicates the brand block`);

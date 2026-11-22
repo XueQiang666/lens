@@ -215,7 +215,79 @@ const CHART_THEME = {
   warn: '#f28b82',
   dataFont: 'JetBrains Mono, Cascadia Mono, Consolas, monospace',
   series: ['#6fd6ff', '#f2b558', '#63d3a6', '#b18cff', '#f28b82', '#7ee0d2', '#d9a9ff'],
+  tooltipBg: '#131a2e',
+  tooltipBorder: 'rgba(150,165,200,0.26)',
+  tooltipShadow: 'rgba(0,0,0,0.5)',
+  axisPointer: 'rgba(111,214,255,0.07)',
+  barTop: 'rgba(111,214,255,0.95)',
+  barBottom: 'rgba(111,214,255,0.18)',
+  inputGlow: 'rgba(111,214,255,0.25)',
+  outputGlow: 'rgba(99,211,166,0.25)',
+  estGlow: 'rgba(177,140,255,0.25)',
+  spectrumRgb: [[177, 140, 255], [111, 214, 255], [99, 211, 166], [255, 217, 122]],
 };
+
+function parseRgb(color) {
+  if (!color) return null;
+  if (color[0] === '#') {
+    const raw = color.slice(1);
+    const hex = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw.slice(0, 6);
+    const n = Number.parseInt(hex, 16);
+    return Number.isFinite(n) ? [(n >> 16) & 255, (n >> 8) & 255, n & 255] : null;
+  }
+  const match = color.match(/rgba?\(([^)]+)\)/i);
+  if (!match) return null;
+  const parts = match[1].split(',').map((v) => Number.parseFloat(v));
+  return parts.length >= 3 ? parts.slice(0, 3).map(Math.round) : null;
+}
+
+function withAlpha(color, alpha) {
+  const rgb = parseRgb(color) || [111, 214, 255];
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha})`;
+}
+
+function cssColor(name, fallback) {
+  const value = getComputedStyle(document.body).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+// CSS 变量是主题的唯一来源；切换主题时重读一次，再重绘当前视图的图表。
+function refreshChartTheme() {
+  CHART_THEME.text = cssColor('--text', CHART_THEME.text);
+  CHART_THEME.muted = cssColor('--muted', CHART_THEME.muted);
+  CHART_THEME.grid = cssColor('--line', CHART_THEME.grid);
+  CHART_THEME.axis = cssColor('--line-strong', CHART_THEME.axis);
+  CHART_THEME.accent = cssColor('--accent', CHART_THEME.accent);
+  CHART_THEME.cyanBright = cssColor('--cyan-bright', CHART_THEME.cyanBright);
+  CHART_THEME.input = cssColor('--cyan', CHART_THEME.input);
+  CHART_THEME.output = cssColor('--green', CHART_THEME.output);
+  CHART_THEME.est = cssColor('--est', CHART_THEME.est);
+  CHART_THEME.warn = cssColor('--warn', CHART_THEME.warn);
+  CHART_THEME.tooltipBg = cssColor('--panel-2', CHART_THEME.tooltipBg);
+  CHART_THEME.tooltipBorder = cssColor('--line-strong', CHART_THEME.tooltipBorder);
+  CHART_THEME.series = [
+    cssColor('--cyan', '#6fd6ff'),
+    cssColor('--accent', '#f2b558'),
+    cssColor('--green', '#63d3a6'),
+    cssColor('--violet', '#b18cff'),
+    cssColor('--warn', '#f28b82'),
+    cssColor('--cyan-bright', '#9defff'),
+    cssColor('--violet-2', '#d9a9ff'),
+  ];
+  const spectrum = ['--spec-a', '--spec-b', '--spec-c', '--spec-d']
+    .map((name) => parseRgb(cssColor(name, '')))
+    .filter(Boolean);
+  if (spectrum.length === 4) CHART_THEME.spectrumRgb = spectrum;
+  CHART_THEME.axisPointer = withAlpha(CHART_THEME.input, 0.07);
+  CHART_THEME.barTop = withAlpha(CHART_THEME.input, 0.95);
+  CHART_THEME.barBottom = withAlpha(CHART_THEME.input, 0.18);
+  CHART_THEME.inputGlow = withAlpha(CHART_THEME.input, 0.25);
+  CHART_THEME.outputGlow = withAlpha(CHART_THEME.output, 0.25);
+  CHART_THEME.estGlow = withAlpha(CHART_THEME.est, 0.25);
+  CHART_THEME.tooltipShadow = document.body.getAttribute('data-theme') === 'blueprint'
+    ? 'rgba(28,52,88,0.16)'
+    : 'rgba(0,0,0,0.5)';
+}
 
 const chartInstances = new Map();
 
@@ -248,12 +320,12 @@ window.addEventListener('resize', () => {
 function baseTooltip() {
   return {
     trigger: 'axis',
-    axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(111,214,255,0.07)' } },
-    backgroundColor: 'rgba(9,12,22,0.96)',
-    borderColor: 'rgba(111,214,255,0.35)',
+    axisPointer: { type: 'shadow', shadowStyle: { color: CHART_THEME.axisPointer } },
+    backgroundColor: CHART_THEME.tooltipBg,
+    borderColor: CHART_THEME.tooltipBorder,
     borderRadius: 8,
     textStyle: { color: CHART_THEME.text, fontSize: 12, fontFamily: CHART_THEME.dataFont },
-    extraCssText: 'box-shadow: 0 10px 28px rgba(0,0,0,0.5);',
+    extraCssText: `box-shadow: 0 10px 28px ${String(CHART_THEME.tooltipShadow)};`,
   };
 }
 
@@ -281,15 +353,14 @@ function showEmpty(el, text = '暂无数据') {
   el.innerHTML = `<div class="empty">${esc(text)}</div>`;
 }
 
-// The prism walk: violet -> cyan -> green -> amber. Hourly bars sample it by
-// hour of day, so "today" literally reads as light through the lens.
-const SPECTRUM_STOPS = [[177, 140, 255], [111, 214, 255], [99, 211, 166], [255, 217, 122]];
+// The prism walk follows the active theme's four spectrum stops.
 function spectrumColor(t) {
+  const stops = CHART_THEME.spectrumRgb;
   const clamped = Math.min(1, Math.max(0, t));
-  const pos = clamped * (SPECTRUM_STOPS.length - 1);
-  const i = Math.min(SPECTRUM_STOPS.length - 2, Math.floor(pos));
+  const pos = clamped * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(pos));
   const f = pos - i;
-  const mix = SPECTRUM_STOPS[i].map((c, j) => Math.round(c + (SPECTRUM_STOPS[i + 1][j] - c) * f));
+  const mix = stops[i].map((c, j) => Math.round(c + (stops[i + 1][j] - c) * f));
   return { css: `rgb(${mix[0]},${mix[1]},${mix[2]})`, glow: `rgba(${mix[0]},${mix[1]},${mix[2]},0.4)` };
 }
 
@@ -337,11 +408,11 @@ function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '',
         itemStyle: {
           borderRadius: [4, 4, 0, 0],
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: 'rgba(126,231,255,0.95)' },
-            { offset: 1, color: 'rgba(111,140,255,0.18)' },
+            { offset: 0, color: CHART_THEME.barTop },
+            { offset: 1, color: CHART_THEME.barBottom },
           ]),
           shadowBlur: 9,
-          shadowColor: 'rgba(111,214,255,0.30)',
+          shadowColor: withAlpha(CHART_THEME.input, 0.30),
           shadowOffsetY: 2,
         },
         emphasis: { itemStyle: { color: CHART_THEME.cyanBright } },
@@ -386,8 +457,8 @@ function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
     },
     yAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, fontFamily: CHART_THEME.dataFont, formatter: (v) => fmt(v) } },
     series: [
-      { name: '输入', type: 'bar', stack: 'tok', data: rows.map((r) => Number(a(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.input, borderRadius: [0, 0, 0, 0], shadowBlur: 7, shadowColor: 'rgba(111,214,255,0.25)' } },
-      { name: '输出', type: 'bar', stack: 'tok', data: rows.map((r) => Number(b(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.output, borderRadius: [4, 4, 0, 0], shadowBlur: 7, shadowColor: 'rgba(99,211,166,0.25)' } },
+      { name: '输入', type: 'bar', stack: 'tok', data: rows.map((r) => Number(a(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.input, borderRadius: [0, 0, 0, 0], shadowBlur: 7, shadowColor: CHART_THEME.inputGlow } },
+      { name: '输出', type: 'bar', stack: 'tok', data: rows.map((r) => Number(b(r)) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.output, borderRadius: [4, 4, 0, 0], shadowBlur: 7, shadowColor: CHART_THEME.outputGlow } },
     ],
   });
 }
@@ -543,10 +614,10 @@ function renderSparkline(svg, dailyRows) {
   const [ex, ey] = pts[pts.length - 1];
   const halo = document.createElementNS(SVG_NS, 'circle');
   halo.setAttribute('cx', ex.toFixed(1)); halo.setAttribute('cy', ey.toFixed(1));
-  halo.setAttribute('r', '6'); halo.setAttribute('fill', 'rgba(255,217,122,0.22)');
+  halo.setAttribute('r', '6'); halo.setAttribute('fill', withAlpha(CHART_THEME.accent, 0.22));
   const dot = document.createElementNS(SVG_NS, 'circle');
   dot.setAttribute('cx', ex.toFixed(1)); dot.setAttribute('cy', ey.toFixed(1));
-  dot.setAttribute('r', '2.6'); dot.setAttribute('fill', '#ffd97a');
+  dot.setAttribute('r', '2.6'); dot.setAttribute('fill', CHART_THEME.accent);
   svg.append(area, stroke, halo, dot);
 }
 
@@ -1493,9 +1564,9 @@ function renderCompositionChart(el, rows) {
     },
     yAxis: { type: 'value', ...axisCommon(), axisLabel: { color: CHART_THEME.muted, fontSize: 10, fontFamily: CHART_THEME.dataFont, formatter: (v) => fmtTokens(v) } },
     series: [
-      { name: '缓存读', type: 'bar', stack: 'comp', data: rows.map((r) => Number(r.cache_read_tokens) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.est, shadowBlur: 7, shadowColor: 'rgba(177,140,255,0.25)' } },
-      { name: '新鲜输入', type: 'bar', stack: 'comp', data: rows.map((r) => Number(r.fresh_input_tokens) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.input, shadowBlur: 7, shadowColor: 'rgba(111,214,255,0.25)' } },
-      { name: '输出', type: 'bar', stack: 'comp', data: rows.map((r) => Number(r.output_tokens) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.output, borderRadius: [4, 4, 0, 0], shadowBlur: 7, shadowColor: 'rgba(99,211,166,0.25)' } },
+      { name: '缓存读', type: 'bar', stack: 'comp', data: rows.map((r) => Number(r.cache_read_tokens) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.est, shadowBlur: 7, shadowColor: CHART_THEME.estGlow } },
+      { name: '新鲜输入', type: 'bar', stack: 'comp', data: rows.map((r) => Number(r.fresh_input_tokens) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.input, shadowBlur: 7, shadowColor: CHART_THEME.inputGlow } },
+      { name: '输出', type: 'bar', stack: 'comp', data: rows.map((r) => Number(r.output_tokens) || 0), barMaxWidth: 30, itemStyle: { color: CHART_THEME.output, borderRadius: [4, 4, 0, 0], shadowBlur: 7, shadowColor: CHART_THEME.outputGlow } },
     ],
   });
 }
@@ -2693,6 +2764,11 @@ async function main() {
   });
   $('serve-restart').addEventListener('click', restartServe);
   restoreUiState();
+  refreshChartTheme();
+  window.addEventListener('lens:theme', () => {
+    refreshChartTheme();
+    if (state.view !== 'settings' && state.view !== 'drill') refreshView();
+  });
   // A tray/float settings click may have landed before this window wired its
   // navigate listener; claim the parked intent so the first paint shows it.
   const pendingView = await window.lens.takeNavigate?.();

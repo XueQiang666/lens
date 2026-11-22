@@ -3,7 +3,12 @@
    （渲染端零直连）。 */
 body {
   display: flex;
-  background: var(--bg);
+  background:
+    radial-gradient(1px 1px at 20px 32px, rgba(255, 255, 255, 0.65), transparent) 0 0 / 340px 260px,
+    radial-gradient(1px 1px at 140px 120px, rgba(255, 255, 255, 0.38), transparent) 0 0 / 280px 220px,
+    radial-gradient(1050px 700px at 68% -6%, rgba(var(--interactive-rgb), 0.07), transparent 62%),
+    radial-gradient(820px 620px at 6% 104%, rgba(var(--green-rgb), 0.035), transparent 55%),
+    var(--bg);
   color: var(--text);
   font: 13px/1.55 var(--font);
 }
@@ -17,10 +22,13 @@ body {
 .mview { display: flex; flex-direction: column; gap: 14px; }
 .mview.hidden { display: none; }
 .panel {
-  background: var(--panel);
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgba(var(--interactive-rgb), 0.05), transparent 62%),
+    var(--panel);
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 14px 16px;
+  box-shadow: 0 20px 46px -42px rgba(var(--interactive-rgb), 0.45);
 }
 .panel h3 { margin: 0 0 10px; font: 12px var(--font-display); letter-spacing: 0.8px; color: var(--muted); text-transform: uppercase; }
 .panel-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
@@ -33,12 +41,14 @@ body {
   padding: 12px 16px;
   border-radius: 12px;
   border: 1px solid var(--line-strong);
-  background: var(--panel);
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgba(var(--interactive-rgb), 0.05), transparent 70%),
+    var(--panel);
   color: var(--text);
   font: 15px var(--font);
   outline: none;
 }
-.search-hero input:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px var(--cyan-dim); }
+.search-hero input:focus { border-color: var(--interactive); box-shadow: 0 0 0 3px var(--interactive-dim); }
 .filter-row { display: flex; flex-wrap: wrap; gap: 10px; color: var(--muted); font-size: 12px; align-items: center; }
 .filter-row select, .filter-row input {
   background: var(--panel-2);
@@ -48,6 +58,15 @@ body {
   padding: 4px 8px;
   font: inherit;
 }
+#candidates-trust {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font: inherit;
+}
+input[type="checkbox"], input[type="radio"] { accent-color: var(--interactive); }
 .search-body { display: grid; grid-template-columns: minmax(320px, 1.1fr) 1fr; gap: 12px; align-items: start; }
 .result-list, .result-detail {
   background: var(--panel);
@@ -95,7 +114,7 @@ body {
   font: inherit;
   cursor: pointer;
 }
-.btn:hover { color: var(--text); border-color: var(--cyan); }
+.btn:hover { color: var(--text); border-color: var(--interactive); }
 .btn.primary { background: var(--cyan-dim); color: var(--cyan); border-color: transparent; }
 .btn.danger { color: var(--coral); }
 .btn.danger:hover { border-color: var(--coral); }
@@ -103,7 +122,14 @@ body {
 
 /* 总览 */
 .card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-.stat-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.stat-card {
+  background:
+    radial-gradient(120% 100% at 0% 0%, rgba(var(--interactive-rgb), 0.04), transparent 70%),
+    var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
 .stat-card .s-value { font: 26px var(--font-display); color: var(--cyan); }
 .stat-card.warn .s-value { color: var(--accent); }
 .stat-card.bad .s-value { color: var(--coral); }
@@ -208,4 +234,17 @@ body {
   margin: 0 0 8px 26px; padding: 8px 10px; background: var(--panel-2);
   border: 1px solid var(--line); border-radius: 8px;
   font: 12px/1.6 var(--font-data); white-space: pre-wrap; word-break: break-word;
+}
+
+/* ---------- 蓝图（亮色）局部校准 ---------- */
+
+body[data-theme="blueprint"] {
+  background:
+    radial-gradient(rgba(80, 70, 140, 0.16) 1px, transparent 1.2px) 0 0 / 22px 22px,
+    radial-gradient(1050px 700px at 68% -6%, rgba(var(--interactive-rgb), 0.08), transparent 62%),
+    radial-gradient(820px 620px at 6% 104%, rgba(var(--green-rgb), 0.04), transparent 55%),
+    var(--bg);
+}
+body[data-theme="blueprint"] .panel {
+  box-shadow: 0 18px 40px -38px rgba(28, 52, 88, 0.35);
 }
