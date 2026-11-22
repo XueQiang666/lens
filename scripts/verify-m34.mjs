@@ -104,9 +104,17 @@ try {
   check('A5 unknown query_id is a tool error, not a row', unknownFeedback.isError === true, `isError=${unknownFeedback.isError}`);
 
   const contextAudit = memoryDb.prepare("SELECT query_id, detail FROM memory_mcp_call WHERE tool = 'memory_context' ORDER BY id DESC LIMIT 1").get();
-  check('A6 context call audits query_id + rank-ordered detail ids', contextAudit.query_id === context.queryId && JSON.stringify(JSON.parse(contextAudit.detail)) === JSON.stringify(context.items.map((item) => item.id)), `detail=${contextAudit.detail}`);
+  // 0.1.75 口径：detail 是 {input, output} 对象（入参全量、出参 id/标题/分），不再是裸 id 数组
+  const contextDetail = JSON.parse(contextAudit.detail ?? '{}');
+  check('A6 context call audits query_id + rank-ordered detail ids (0.1.75 input/output shape)', contextAudit.query_id === context.queryId
+    && contextDetail?.input?.query === '部署方式' && contextDetail?.input?.budget === 400
+    && JSON.stringify(contextDetail?.output?.items?.map((item) => item.id)) === JSON.stringify(context.items.map((item) => item.id)),
+    `detail=${contextAudit.detail}`);
   const search1Audit = memoryDb.prepare('SELECT detail FROM memory_mcp_call WHERE query_id = ?').get(search1.queryId);
-  check('A7 search audit detail matches the returned rank order', JSON.stringify(JSON.parse(search1Audit.detail)) === JSON.stringify(search1.rows.map((row) => row.id)), `detail=${search1Audit.detail}`);
+  const search1Detail = JSON.parse(search1Audit.detail ?? '{}');
+  check('A7 search audit detail matches the returned rank order (0.1.75 input/output shape)', search1Detail?.input?.query === '部署'
+    && JSON.stringify(search1Detail?.output?.rows?.map((row) => row.id)) === JSON.stringify(search1.rows.map((row) => row.id)),
+    `detail=${search1Audit.detail}`);
 
   // --- B. three-way reconciliation: page === analytics === SQL ---
   const pageCalls = await (await fetch(`${base}/api/memory/calls`)).json();
@@ -160,7 +168,12 @@ try {
 
   // --- E. privacy: marker absent, hashes only ---
   const pageBlob = JSON.stringify(pageCalls);
-  check('E1 the query text never reaches the calls payload', !pageBlob.includes('青霜暗号') && !pageBlob.includes('部署方式'), 'marker + query absent from page payload');
+  // 0.1.75 口径：查询入参全量记录（query text 落库是拍板行为）；隐私边界收敛到
+  // “检索类调用的 output 不重复条目正文”——出参只带 id/标题/分，正文按 id 回库取。
+  const auditOutputBlobs = [search1Audit, contextAudit].map((row) => JSON.stringify(JSON.parse(row.detail ?? '{}')?.output ?? {}));
+  check('E1 audit records query inputs (0.1.75口径) while search/context outputs never duplicate item bodies', pageBlob.includes('青霜暗号') && pageBlob.includes('部署方式')
+    && auditOutputBlobs.every((blob) => !blob.includes('docker compose 单机部署') && !blob.includes('热点数据本地缓存五分钟') && !blob.includes('完全不同的另一段正文')),
+    'inputs recorded, outputs carry id/title/score only');
   check('E2 unmatched list carries 64-hex hashes only', pageCalls.unmatched.length >= 1 && pageCalls.unmatched.every((row) => /^[0-9a-f]{64}$/.test(row.query_hash) && !('query' in row)), `unmatched=${pageCalls.unmatched.length}`);
 
   // --- F. renderer guards ---

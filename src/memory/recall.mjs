@@ -4,6 +4,25 @@
 // hook path.
 
 import { searchHybrid } from './search.mjs';
+import { buildMemoryFilter, tagsForRows } from './store.mjs';
+
+// 开场注入语义下的置顶保底上限：接力棒约定每项目一条 pinned relay，加上全局置顶
+// 条目，4 条足够；超出部分仍靠检索命中自然进入。
+const PINNED_RECALL_LIMIT = 4;
+
+// searchHybrid 的“置顶恒最前”只作用于 RRF 融合池内部——候选池由向量 Top-K 与
+// FTS Top-K 组成，置顶条目若对查询既无关键词命中、向量相似度也不足（接力棒正文
+// 是“焦点/下一步”流水，对 hook 的标准查询常属此类），根本进不了池子，置顶排序
+// 对它形同虚设。开场注入是“续接上一场”语义而非相关性语义，scope 内的置顶活跃
+// 条目在此并集补回、恒排最前；MCP memory_search 的纯相关性语义不受影响。
+function pinnedRecallRows(db, filters) {
+  const filter = buildMemoryFilter({ ...filters, includeArchived: false });
+  filter.conditions.push('pinned = 1');
+  return tagsForRows(db, db.prepare(
+    `SELECT * FROM memory_item WHERE ${filter.conditions.join(' AND ')}
+     ORDER BY updated_at DESC LIMIT ${PINNED_RECALL_LIMIT}`,
+  ).all(...filter.params));
+}
 
 // Cheap, calibration-free estimate: CJK-heavy text runs roughly one token per
 // character, latin prose closer to one per four; 0.6 per char sits between
@@ -38,7 +57,20 @@ export async function buildRecallContext(db, query, memoryConfigValue, {
   const items = [];
   let used = 0;
   let dropped = 0;
+  // 置顶并集：置顶行在前（沿用其检索得分，若无则 via=pinned / score=null），
+  // 其余按检索序补后；去重以置顶位为准。
+  const byId = new Map(result.rows.map((row) => [row.id, row]));
+  const pinnedRows = pinnedRecallRows(db, recallFilters);
+  const seen = new Set();
+  const merged = [];
+  for (const pinned of pinnedRows) {
+    merged.push(byId.get(pinned.id) ?? { ...pinned, via: 'pinned', score: null });
+    seen.add(pinned.id);
+  }
   for (const row of result.rows) {
+    if (!seen.has(row.id)) merged.push(row);
+  }
+  for (const row of merged) {
     const tags = Array.isArray(row.tags) ? row.tags : [];
     const block = `- ${row.title}${tags.length ? ` [${tags.join(', ')}]` : ''}\n${row.body}`;
     const tokens = estimateTokens(block);
@@ -57,6 +89,7 @@ export async function buildRecallContext(db, query, memoryConfigValue, {
     budget: budgetTokens,
     items,
     dropped,
+    pinned: pinnedRows.length,
     embedding: result.embedding,
   };
 }

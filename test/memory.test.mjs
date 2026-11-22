@@ -595,6 +595,42 @@ test('memory recall: limit rides the filters into searchHybrid (M-5, options pla
   }
 });
 
+test('memory recall: pinned relay is guaranteed into the session-start context (hook query may not keyword-match it)', async () => {
+  const home = makeMemoryHome();
+  const db = openMemoryDatabase(home.dbPath);
+  try {
+    const relay = saveMemory(db, {
+      title: '接力棒：lens',
+      kind: 'relay',
+      body: '焦点：调用明细已交付。下一步：重启桌面端验收调用明细页。',
+      projectKey: 'lens',
+      pinned: true,
+    });
+    const foreign = saveMemory(db, {
+      title: '接力棒：其他项目',
+      kind: 'relay',
+      body: '焦点：别的项目的接力棒。',
+      projectKey: 'D:\\workspace\\novel-store',
+      pinned: true,
+    });
+    const configValue = { retrieval: { topK: 2, rrfK: 60 } };
+    // hook 标准查询与接力棒正文零关键词交叠：置顶仍必须进注入并排最前
+    const result = await buildRecallContext(db, '本项目约定与历史决策', configValue, {
+      filters: { projectKey: 'lens' },
+    }, {});
+    assert.equal(result.items[0]?.id, relay.id, 'pinned relay rides first despite zero keyword overlap');
+    assert.ok(result.context.includes('接力棒：lens'), 'relay body lands in the context block');
+    assert.ok(!result.context.includes('别的项目'), 'other projects\' relays stay behind the scope filter');
+    assert.equal(result.pinned, 1, 'pinned injection count is observable');
+    // 空查询（会话冷启动）只剩置顶保底，不再静默空注入
+    const empty = await buildRecallContext(db, '', configValue, { filters: { projectKey: 'lens' } }, {});
+    assert.deepEqual(empty.items.map((item) => item.id), [relay.id]);
+  } finally {
+    closeDatabase(db);
+    home.cleanup();
+  }
+});
+
 test('memory import: export→import roundtrip preserves archived status and timestamps (L-1)', () => {
   const home = makeMemoryHome();
   const db = openMemoryDatabase(join(home.dir, 'src.db'));

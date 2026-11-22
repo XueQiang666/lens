@@ -97,8 +97,9 @@ try {
   const { client, transport } = await connect(mcpUrl, 'verify-m32');
   const tools = await client.listTools();
   check(
-    'A1 tools/list exposes exactly the seven tools with trigger-style descriptions',
-    tools.tools.length === 7 && tools.tools.every((tool) => (tool.description ?? '').length > 20),
+    'A1 tools/list exposes exactly the nine tools (M34 added context/feedback) with trigger-style descriptions',
+    tools.tools.length === 9 && tools.tools.every((tool) => (tool.description ?? '').length > 20)
+      && ['memory_context', 'memory_feedback'].every((name) => tools.tools.some((tool) => tool.name === name)),
     tools.tools.map((tool) => tool.name).sort().join(','),
   );
   const payload = (result) => JSON.parse(result.content?.[0]?.text ?? 'null');
@@ -145,9 +146,13 @@ try {
     `rows=${auditRows.length} client=${auditRows[0]?.client}`,
   );
   const searchAudit = auditRows.find((row) => row.tool === 'memory_search');
+  // 0.1.75 口径：入参全量记录（query text 落库是拍板行为），出参只记 id/标题/分——
+  // 正文永不重复进检索类调用的 output。
+  const searchDetail = JSON.parse(searchAudit.detail ?? '{}');
   check(
-    'C2 audit carries result counts and no query text',
-    searchAudit.result_count >= 1 && !JSON.stringify(auditRows).includes('部署方式'),
+    'C2 audit carries result counts; query input recorded (0.1.75口径); search output carries ids/titles only, never the body',
+    searchAudit.result_count >= 1 && searchDetail?.input?.query === '部署方式'
+      && !JSON.stringify(searchDetail?.output ?? {}).includes('docker compose 单机部署'),
     `searchCount=${searchAudit.result_count}`,
   );
 
