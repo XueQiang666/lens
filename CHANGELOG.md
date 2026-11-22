@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.68 — 2026-11-22
+
+编辑器接入补齐 ZCode 的第三件：会话 Hook。此前注册表只有 Claude Code 带 hook 目标，ZCode 卡片少了“会话 Hook”块；现在六编辑器里两个都有了。
+
+- **注册表**（`src/memory/agents.mjs`）：zcode 增 `hook` 目标，与 MCP 同文件 `.zcode/cli/config.json`，格式 `zcode-hooks`。ZCode 钩子形态与 Claude 不同——事件嵌在 `hooks.events.<Event>` 下，且配置文件钩子默认停用（必须 `hooks.enabled: true` 才会跑）：apply 时显式打开 enabled，remove 不关它（用户可能还有别的配置钩子）；状态判定“lens 命令在且 enabled”才算已应用，用户手动关掉 enabled 后 UI 回落“未应用”，再 apply 自愈。读写仍只动带 `lens memory recall` 标记的组，用户其余 hook 组原样保留。
+- **默认命令**：`node "<本机 lens 入口>" memory recall --hook --project "${ZCODE_PROJECT_DIR}" --hook-marker "lens memory recall" "本项目约定与历史决策"`——lens 未必在 PATH 上，serve 装配注入 `cliEntry`（`fileURLToPath(import.meta.url)`）起本机入口；项目目录用 ZCode 模板变量（ZCode 自行展开，不依赖 hook 所经 shell 的 `$PWD`）；标记串经 `--hook-marker` 随命令携带（命令本体以 `node "…"` 开头，不含标记字样）。无 `cliEntry` 时退回 `lens memory recall …` 全局安装形态。
+- **CLI**：`lens memory recall --hook` 输出 `{"additionalContext": "…"}`——ZCode 钩子 stdout 按严格 JSON 校验，纯文本会被判失败丢弃，此形态才能注入对话；帮助文本同步。
+- **页面**：hook 命令输入框默认值改取 `target.defaultCommand`（listEditors 按编辑器透出各自默认），`defaults.hookCommand` 保留兜底。
+- **验收**：npm test 406 项全绿（新增 zcode hook 用例：默认命令形态/apply 写 enabled+events 嵌套/幂等 no-op/enabled 被关后回落未应用且再 apply 自愈/remove 保留用户组与 enabled/同文件 mcp 注册不受扰）；真机只读验证 listEditors 的 zcode hook 状态与默认命令、`recall --hook` 输出形态。
+
 ## 0.1.67 — 2026-11-22
 
 记忆中心新增第七个导航项“智能体”：编辑器接入页，把三件套（mcpServers 注册、项目规则片段、SessionStart hook）从手工贴配置变成页面内一键写入/移除，并给出每个编辑器的接入健康度。

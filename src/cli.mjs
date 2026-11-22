@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -795,6 +796,8 @@ async function commandServe(flags) {
       agents: createAgentsService({
         dataDir: config.dataDir,
         defaultUrl: `http://127.0.0.1:${port}/mcp`,
+        // 本机 lens 入口：zcode 钩子默认命令用它起进程（lens 未必在 PATH 上）
+        cliEntry: fileURLToPath(import.meta.url),
         sessions: () => memoryMcpHandler.sessionList?.() ?? [],
         callHistory: () => {
           try {
@@ -996,6 +999,12 @@ async function commandMemory(flags, positional) {
           includeArchived: flags['include-archived'] === true,
         },
       }, { fetchImpl: globalThis.fetch, embeddingConfig: memory.embedding });
+      if (flags.hook) {
+        // 编辑器 SessionStart 钩子的消费形态：ZCode 的钩子输出按严格 JSON 校验，
+        // 只有 additionalContext 会被注入对话——纯文本 stdout 会被判失败丢弃
+        console.log(JSON.stringify({ additionalContext: result.context || '' }));
+        return;
+      }
       if (flags.json) {
         output(result, flags);
         return;
@@ -1061,7 +1070,7 @@ Commands:
                                 add --title T --body B [--kind note --scope global|project|session --project K --session ID --source manual --trust trusted|reported|untrusted --tags a,b --pin --force]
                                 search <query> [--scope|--project|--session|--kind|--trust|--limit N --include-archived] (trigram FTS, 2-char terms fall back to LIKE)
                                 list [--status active|archived|all --tag T --limit N]; get <id>; update <id> [--title|--body|--tags|--trust --pin --unpin --force]; delete <id>
-                                recall <query> [--budget N] — hybrid (vector+FTS, RRF) context block under a token budget; needs the embedding service configured
+                                recall <query> [--budget N] [--hook] — hybrid (vector+FTS, RRF) context block under a token budget; --hook prints the editor-hook JSON shape ({"additionalContext": ...}); needs the embedding service configured
                                 export [--out PATH]; import --file PATH [--force]
                                 stats [--json] — library stats + M34 call analytics (client×tool×day, empty rate, latency percentiles, unmatched hashes)
                                 eval [--json] — read-only feedback report: precision@k, MRR, candidate thresholds (never auto-tuned)

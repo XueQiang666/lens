@@ -27,6 +27,15 @@ const DEFAULT_RULES = [
 
 const DEFAULT_HOOK_COMMAND = `${HOOK_MARKER} --project "$PWD" "本项目约定与历史决策" || true`;
 
+// ZCode 的默认钩子命令：项目目录用 ${ZCODE_PROJECT_DIR} 模板变量（ZCode 自己展开，
+// 不依赖 hook 所经 shell 的 $PWD）；--hook 让 recall 输出 ZCode 严格 JSON
+// （additionalContext）；标记串经 --hook-marker 传入——命令本体以 node "<entry>"
+// 开头，不带 "lens memory recall" 字样，lens 只认带该标记的组
+function buildZcodeHookCommand(cliEntry) {
+  const launcher = cliEntry ? `node "${cliEntry}"` : 'lens';
+  return `${launcher} memory recall --hook --project "\${ZCODE_PROJECT_DIR}" --hook-marker "${HOOK_MARKER}" "本项目约定与历史决策"`;
+}
+
 // 编辑器注册表：file 相对用户主目录。clients 是 MCP initialize
 // clientInfo.name 的预期取值（小写匹配），用于把 /mcp 活跃会话对回编辑器行。
 export const AGENT_EDITORS = [
@@ -34,6 +43,9 @@ export const AGENT_EDITORS = [
     id: 'zcode', name: 'ZCode', clients: ['zcode'],
     mcp: { file: '.zcode/cli/config.json', format: 'zcode-json' },
     rules: { file: '.zcode/AGENTS.md' },
+    // zcode 的钩子与 mcp 同文件：事件嵌在 hooks.events.<Event> 下，且配置钩子
+    // 默认停用（必须 hooks.enabled: true 才会跑），读写走 zcode-hooks 分路
+    hook: { file: '.zcode/cli/config.json', format: 'zcode-hooks' },
   },
   {
     id: 'claude', name: 'Claude Code', clients: ['claude-code', 'claude', 'claude-cli'],
@@ -223,8 +235,8 @@ function readRulesContent(raw) {
 
 // ---------- Claude Code hooks（settings.json 的 SessionStart 组） ----------
 
-function readHookCommand(data) {
-  const groups = data?.hooks?.SessionStart;
+function readHookCommand(data, format) {
+  const groups = format === 'zcode-hooks' ? data?.hooks?.events?.SessionStart : data?.hooks?.SessionStart;
   if (!Array.isArray(groups)) return null;
   for (const group of groups) {
     for (const hook of group?.hooks ?? []) {
@@ -245,11 +257,32 @@ function writeClaudeHooks({ data, action, command }) {
   if (action === 'remove' && Object.keys(data.hooks).length === 0) delete data.hooks;
 }
 
+// zcode：事件嵌一层 hooks.events.<Event>，且配置钩子默认停用——apply 时把
+// hooks.enabled 打开；remove 不关它（用户可能还有别的配置钩子在跑）
+function writeZcodeHooks({ data, action, command }) {
+  if (data.hooks === undefined || data.hooks === null || typeof data.hooks !== 'object' || Array.isArray(data.hooks)) data.hooks = {};
+  const hooks = data.hooks;
+  if (action === 'apply') hooks.enabled = true;
+  const events = hooks.events && typeof hooks.events === 'object' && !Array.isArray(hooks.events) ? hooks.events : {};
+  const groups = Array.isArray(events.SessionStart) ? events.SessionStart : [];
+  const kept = groups.filter((group) => !(group?.hooks ?? []).some((hook) => typeof hook?.command === 'string' && hook.command.includes(HOOK_MARKER)));
+  if (action === 'apply') kept.push({ hooks: [{ type: 'command', command }] });
+  if (kept.length > 0) events.SessionStart = kept;
+  else delete events.SessionStart;
+  if (Object.keys(events).length > 0) hooks.events = events;
+  else delete hooks.events;
+  if (action === 'remove' && Object.keys(data.hooks).length === 0) delete data.hooks;
+}
+
 // ---------- 服务 ----------
 
-export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null, sessions = () => [], callHistory = () => [] } = {}) {
+export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null, cliEntry = null, sessions = () => [], callHistory = () => [] } = {}) {
   const home = homeDir ? resolve(homeDir) : homedir();
   const backupsRoot = resolve(dataDir);
+  // zcode 默认命令带上本机 lens 入口（lens 未必在 PATH 上）；没有入口就退回
+  // `lens memory recall`（等价于全局安装形态）
+  const zcodeHookDefault = buildZcodeHookCommand(cliEntry);
+  const editorDefaultHook = (editor) => (editor.hook?.format === 'zcode-hooks' ? zcodeHookDefault : DEFAULT_HOOK_COMMAND);
 
   const editorPath = (editor, targetKey) => {
     const target = editor[targetKey];
@@ -265,7 +298,7 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
     if (!exists) {
       if (targetKey === 'mcp') return { file, status: 'missing-file', url: null, exists: false };
       if (targetKey === 'rules') return { file, status: 'missing-file', content: null, exists: false };
-      return { file, status: 'missing-file', command: null, exists: false };
+      return { file, status: 'missing-file', command: null, exists: false, defaultCommand: editorDefaultHook(editor) };
     }
     if (targetKey === 'mcp') {
       if (spec.format === 'codex-toml') {
@@ -283,8 +316,15 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
     }
     const parsed = readJson(file);
     if (parsed.error) return { file, status: 'parse-error', error: parsed.error, command: null, exists: true };
-    const command = readHookCommand(parsed.data);
-    return { file, status: command ? 'applied' : 'not-applied', command, exists: true };
+    if (spec.format === 'zcode-hooks') {
+      // 命令在且 runner 显式 enabled 才算已应用（zcode 配置钩子默认停用，
+      // 只写命令不打开 enabled 是“看着配了、实际不跑”）
+      const command = readHookCommand(parsed.data, spec.format);
+      const applied = command !== null && parsed.data?.hooks?.enabled === true;
+      return { file, status: applied ? 'applied' : 'not-applied', command, exists: true, defaultCommand: editorDefaultHook(editor) };
+    }
+    const command = readHookCommand(parsed.data, spec.format);
+    return { file, status: command ? 'applied' : 'not-applied', command, exists: true, defaultCommand: editorDefaultHook(editor) };
   }
 
   function matchEditor(entry, editor) {
@@ -370,16 +410,19 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
       return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
     }
 
-    // hook（claude settings.json）
+    // hook（claude settings.json / zcode config.json，按 format 分路）
     const parsed = readJson(file);
     if (parsed.error) return { ok: false, error: `配置文件解析失败，拒绝写入（${parsed.error}）；请手工处理后重试` };
-    const current = readHookCommand(parsed.data);
-    const commandText = action === 'apply' ? (String(command ?? '').trim() || DEFAULT_HOOK_COMMAND) : null;
-    if (action === 'apply' ? current === commandText : current === null) {
-      return { ok: true, file, status: current ? 'applied' : 'not-applied', note: '目标状态已达成，未改动' };
+    const current = readHookCommand(parsed.data, spec.format);
+    const commandText = action === 'apply' ? (String(command ?? '').trim() || editorDefaultHook(editor)) : null;
+    // zcode 的“目标状态已达成”还要求 runner 处于 enabled
+    const runnerEnabled = spec.format === 'zcode-hooks' ? parsed.data?.hooks?.enabled === true : true;
+    if (action === 'apply' ? (current === commandText && runnerEnabled) : current === null) {
+      return { ok: true, file, status: current && runnerEnabled ? 'applied' : 'not-applied', note: '目标状态已达成，未改动' };
     }
     const backup = backupFile(backupsRoot, editor.id, file);
-    writeClaudeHooks({ data: parsed.data, action, command: commandText });
+    if (spec.format === 'zcode-hooks') writeZcodeHooks({ data: parsed.data, action, command: commandText });
+    else writeClaudeHooks({ data: parsed.data, action, command: commandText });
     atomicWrite(file, `${JSON.stringify(parsed.data, null, 2)}\n`);
     return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
   }
@@ -387,4 +430,4 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
   return { listEditors, applyConfig, defaultRules: DEFAULT_RULES, defaultHookCommand: DEFAULT_HOOK_COMMAND, defaultUrl };
 }
 
-export { MCP_SERVER_KEY, RULES_START, RULES_END, HOOK_MARKER, DEFAULT_RULES, DEFAULT_HOOK_COMMAND, TARGET_NAMES };
+export { MCP_SERVER_KEY, RULES_START, RULES_END, HOOK_MARKER, DEFAULT_RULES, DEFAULT_HOOK_COMMAND, TARGET_NAMES, buildZcodeHookCommand };

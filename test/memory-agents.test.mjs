@@ -118,6 +118,65 @@ test('agents service: claude top-level mcpServers + rules markers + hooks apply/
   }
 });
 
+test('agents service: zcode hook apply writes hooks.events.SessionStart with enabled:true, preserves user groups, remove leaves enabled', () => {
+  const home = makeHome();
+  try {
+    const config = join(home.dir, '.zcode', 'cli', 'config.json');
+    mkdirSync(join(home.dir, '.zcode', 'cli'), { recursive: true });
+    writeFileSync(config, `${JSON.stringify({
+      mcp: { servers: { other: { url: 'http://127.0.0.1:9/mcp' } } },
+      hooks: { enabled: false, events: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] } },
+    }, null, 2)}\n`, 'utf8');
+    const agents = createAgentsService({
+      homeDir: home.dir,
+      dataDir: join(home.dir, '.lens'),
+      defaultUrl: URL,
+      cliEntry: 'D:/x/lens/src/cli.mjs',
+    });
+    const list = agents.listEditors().find((editor) => editor.id === 'zcode');
+    assert.ok(list.targets.hook, 'zcode exposes a hook target');
+    assert.equal(list.targets.hook.status, 'not-applied');
+    assert.ok(list.targets.hook.defaultCommand.includes('D:/x/lens/src/cli.mjs'), 'zcode default command launches via the local lens entry');
+    assert.ok(list.targets.hook.defaultCommand.includes('${ZCODE_PROJECT_DIR}'), 'project dir comes from the zcode template variable');
+    assert.ok(list.targets.hook.defaultCommand.includes(HOOK_MARKER), 'marker travels inside the command');
+
+    const applied = agents.applyConfig({ editor: 'zcode', target: 'hook', action: 'apply' });
+    assert.ok(applied.ok && applied.status === 'applied');
+    const data = JSON.parse(readFileSync(config, 'utf8'));
+    assert.equal(data.hooks.enabled, true, 'runner explicitly enabled');
+    assert.equal(data.hooks.events.SessionStart.length, 1);
+    const hook = data.hooks.events.SessionStart[0].hooks[0];
+    assert.equal(hook.type, 'command');
+    assert.ok(hook.command.includes(HOOK_MARKER));
+    assert.equal(data.hooks.events.UserPromptSubmit[0].hooks[0].command, 'echo hi', 'foreign event groups untouched');
+    assert.equal(data.mcp.servers.other.url, 'http://127.0.0.1:9/mcp', 'mcp registration untouched');
+
+    // 幂等：同命令重复 apply 是 no-op
+    const again = agents.applyConfig({ editor: 'zcode', target: 'hook', action: 'apply' });
+    assert.ok(again.ok && again.note, 'repeat apply is a no-op');
+
+    // 命令在但 enabled 被用户关掉 → 未应用；再 apply 重新打开
+    data.hooks.enabled = false;
+    writeFileSync(config, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    const disabled = agents.listEditors().find((editor) => editor.id === 'zcode');
+    assert.equal(disabled.targets.hook.status, 'not-applied', 'command without enabled is not applied');
+    const reenabled = agents.applyConfig({ editor: 'zcode', target: 'hook', action: 'apply' });
+    assert.ok(reenabled.ok && reenabled.status === 'applied', 're-apply re-enables the runner');
+    assert.equal(JSON.parse(readFileSync(config, 'utf8')).hooks.enabled, true);
+
+    // 移除：lens 的组消失，用户的组与 enabled 原样保留
+    const removed = agents.applyConfig({ editor: 'zcode', target: 'hook', action: 'remove' });
+    assert.ok(removed.ok && removed.status === 'not-applied');
+    const after = JSON.parse(readFileSync(config, 'utf8'));
+    assert.equal(after.hooks.events.SessionStart, undefined);
+    assert.equal(after.hooks.enabled, true, 'remove does not touch the enabled flag');
+    assert.equal(after.hooks.events.UserPromptSubmit[0].hooks[0].command, 'echo hi');
+    assert.equal(after.mcp.servers.other.url, 'http://127.0.0.1:9/mcp');
+  } finally {
+    home.cleanup();
+  }
+});
+
 test('agents service: codex TOML section splice preserves foreign sections and rejects on replace', () => {
   const home = makeHome();
   try {

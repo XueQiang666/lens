@@ -456,7 +456,7 @@ function agentTargetHtml(editorId, key, target, defaults) {
     control = `<textarea class="target-textarea" data-field="content" rows="6" spellcheck="false">${esc(target.content ?? defaults.rules ?? '')}</textarea>`;
   } else {
     field = 'command';
-    control = `<label class="target-field">命令 <input class="target-input mono" data-field="command" type="text" value="${esc(target.command ?? defaults.hookCommand ?? '')}"></label>`;
+    control = `<label class="target-field">命令 <input class="target-input mono" data-field="command" type="text" value="${esc(target.command ?? target.defaultCommand ?? defaults.hookCommand ?? '')}"></label>`;
   }
   return `
     <div class="agent-target" data-editor="${esc(editorId)}" data-target="${esc(key)}">
