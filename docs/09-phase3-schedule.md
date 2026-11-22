@@ -90,7 +90,8 @@
 
 ### M40 安装版免系统 Node
 
-- 泳道：产品化；窗口 2026-12-01 → 2026-12-03（3 工作日，第 2 轨）；1 人日。
+- 泳道：产品化；窗口 2026-12-01 → 2026-12-03（3 工作日，第 2 轨）；1 人日。**2026-11-22 开工当日完成（0.1.85，verify:m40 6 项全绿）。**
+- 实际落地：serve 托管默认 ELECTRON_RUN_AS_NODE=1 + 内置二进制（LENS_NODE 优先），A 组实证剥离 PATH 真起 serve；hook 三级回退 = 系统 node / lens-node 垫片（ELECTRON_RUN_AS_NODE=1，cmd/PowerShell/POSIX 通吃，真实执行闭环）/ 全局 bin，现网形态零迁移；关于页标注 serve 托管形态；README 同步。
 - 快照证据：04 卡 M21 落地备注明文"安装版会调系统 node 跑 app.asar.unpacked/src/cli.mjs，所以需要 PATH 里有 Node ≥ 22.15"；serve-control.mjs 按系统 node 拉起；agents.mjs 生成的 hook 命令亦依赖 node 在 PATH（0.1.68 cliEntry 注入缓解，但运行时仍要系统 node）。
 - 范围与理由：Electron 自带 runtime 可用 `ELECTRON_RUN_AS_NODE=1` 跑 cli.mjs——把"双击安装即全功能"补成真命题，去掉分发前最大的环境摩擦。
 - 验收标准：

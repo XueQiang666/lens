@@ -40,12 +40,15 @@ export function loadBuildInfo(root = ROOT, { packaged = false } = {}) {
   return { version: String(pkg.version ?? '0.0.0'), commit, builtAt: null, source: 'dev' };
 }
 
-export function getAppInfo({ root = ROOT, packaged = false, electron = null, node = null } = {}) {
+export function getAppInfo({ root = ROOT, packaged = false, electron = null, node = null, serveRuntime = null } = {}) {
   const info = loadBuildInfo(root, { packaged });
   return {
     ...info,
     packaged: Boolean(packaged),
     electron: electron ?? null,
     node: node ?? null,
+    // M40：serve 托管运行时——安装版默认内置 runtime（ELECTRON_RUN_AS_NODE），
+    // LENS_NODE 显式指定系统 node 时如实标注
+    serveRuntime: serveRuntime ?? null,
   };
 }

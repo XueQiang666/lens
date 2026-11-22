@@ -188,7 +188,10 @@ async function doRestart(options) {
   const startedAt = Date.now();
   const io = options.io ?? defaultIo;
   const port = Number(options.port ?? DEFAULT_PORT);
+  // M40 免系统 Node：桌面默认传内置 runtime（process.execPath + ELECTRON_RUN_AS_NODE=1），
+  // LENS_NODE 显式指定系统 node 时优先。runtimeEnv 由调用方给定并原样并入 spawn env。
   const nodeBinary = options.nodeBinary ?? process.env.LENS_NODE ?? 'node';
+  const runtimeEnv = options.runtimeEnv ?? null;
   const startTimeoutMs = Number(options.startTimeoutMs ?? START_TIMEOUT_MS);
   const stopTimeoutMs = Number(options.stopTimeoutMs ?? STOP_TIMEOUT_MS);
   const base = { port, pid: null, previousPid: null, started: false };
@@ -250,7 +253,7 @@ async function doRestart(options) {
     detached: true,
     windowsHide: true,
     stdio: 'ignore',
-    env: process.env,
+    env: runtimeEnv ? { ...process.env, ...runtimeEnv } : process.env,
   });
 
   // ENOENT arrives asynchronously; surface it as a readable reason instead of
@@ -272,7 +275,7 @@ async function doRestart(options) {
       ok: false,
       previousPid: previousPids[0] ?? null,
       elapsedMs: Date.now() - startedAt,
-      error: reason || spawnError || '无法启动 node 进程（确认 node 在 PATH 中）',
+      error: reason || spawnError || `无法启动 ${nodeBinary}（内置 runtime 或系统 node 均不可用）`,
     };
   }
 

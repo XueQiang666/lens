@@ -6,6 +6,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 const MCP_SERVER_KEY = 'lens-memory';
 const RULES_START = '<!-- lens-memory:start -->';
@@ -32,20 +33,58 @@ const DEFAULT_RULES = [
 
 const DEFAULT_HOOK_COMMAND = `${HOOK_MARKER} --project "$PWD" "本项目约定与历史决策" || true`;
 
+// M40 免系统 Node：hook 运行器三级回退。
+// ① 系统 node 在 PATH → `node "<entry>"`（现网形态，零迁移）；
+// ② 系统 node 缺失但 serve 由内置 runtime 拉起（LENS_RUNTIME_EXE 注入）→ 写
+//    ~/.lens/bin/lens-node.cmd|sh 垫片（内容 = ELECTRON_RUN_AS_NODE=1 + 内置 exe），
+//    hook 命令指向垫片——cmd/PowerShell/POSIX shell 都能执行 .cmd/.sh 文件；
+// ③ 两者皆无 → `lens …`（全局安装 bin；其 shebang 仍需 node，属已知边界）。
+function systemNodeOnPath() {
+  try {
+    const run = spawnSync('node', ['--version'], { encoding: 'utf8', timeout: 5000 });
+    return run.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function writeRuntimeShim(home, runtimeExe, platform = process.platform) {
+  const binDir = join(home, '.lens', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const quoted = `"${runtimeExe.replaceAll('"', '')}"`;
+  if (platform === 'win32') {
+    const shim = join(binDir, 'lens-node.cmd');
+    writeFileSync(shim, `@echo off\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n${quoted} %*\r\n`);
+    return shim;
+  }
+  const shim = join(binDir, 'lens-node.sh');
+  writeFileSync(shim, `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${quoted} "$@"\n`);
+  return shim;
+}
+
+function hookLauncherPrefix({ cliEntry, runtimeExe, home, nodeAvailable }) {
+  if (!cliEntry) return 'lens';
+  const hasNode = nodeAvailable ?? systemNodeOnPath();
+  if (hasNode) return `node "${cliEntry}"`;
+  if (runtimeExe) {
+    const shim = writeRuntimeShim(home, runtimeExe);
+    return `"${shim}" "${cliEntry}"`;
+  }
+  return 'lens';
+}
+
 // ZCode 的默认钩子命令：项目目录用 ${ZCODE_PROJECT_DIR} 模板变量（ZCode 自己展开，
 // 不依赖 hook 所经 shell 的 $PWD）；--hook 让 recall 输出 ZCode 严格 JSON
-// （additionalContext）；标记串经 --hook-marker 传入——命令本体以 node "<entry>"
-// 开头，不带 "lens memory recall" 字样，lens 只认带该标记的组
-function buildZcodeHookCommand(cliEntry) {
-  const launcher = cliEntry ? `node "${cliEntry}"` : 'lens';
+// （additionalContext）；标记串经 --hook-marker 传入——命令本体以运行器前缀开头，
+// 不带 "lens memory recall" 字样，lens 只认带该标记的组
+function buildZcodeHookCommand(launcher) {
   return `${launcher} memory recall --hook --project "\${ZCODE_PROJECT_DIR}" --hook-marker "${HOOK_MARKER}" "本项目约定与历史决策"`;
 }
 
 // dsh 钩子桥按 Claude Code 语义消费输出：--hook-format=claude 输出
 // {continue, hookSpecificOutput.additionalContext}（kom boot 同形态 2026-11-18
 // 桌面版实测注入成立）。dsh 的钩子经 PowerShell 执行：不用 bash 专属的 || true。
-function buildDshHookCommand(cliEntry) {
-  const launcher = cliEntry ? `node "${cliEntry}"` : 'lens';
+function buildDshHookCommand(launcher) {
   return `${launcher} memory recall --hook --hook-format=claude --project "$PWD" --hook-marker "${HOOK_MARKER}" "本项目约定与历史决策"`;
 }
 
@@ -340,13 +379,15 @@ function writeZcodeHooks({ data, action, command }) {
 
 // ---------- 服务 ----------
 
-export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null, cliEntry = null, sessions = () => [], callHistory = () => [] } = {}) {
+export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null, cliEntry = null, runtimeExe = null, nodeAvailable = null, sessions = () => [], callHistory = () => [] } = {}) {
   const home = homeDir ? resolve(homeDir) : homedir();
   const backupsRoot = resolve(dataDir);
-  // zcode 默认命令带上本机 lens 入口（lens 未必在 PATH 上）；没有入口就退回
+  // zcode 默认命令带上本机 lens 入口与最优运行器（lens 未必在 PATH 上；系统
+  // node 缺失时写内置 runtime 垫片，见 hookLauncherPrefix）；没有入口就退回
   // `lens memory recall`（等价于全局安装形态）
-  const zcodeHookDefault = buildZcodeHookCommand(cliEntry);
-  const dshHookDefault = buildDshHookCommand(cliEntry);
+  const launcher = hookLauncherPrefix({ cliEntry, runtimeExe, home, nodeAvailable });
+  const zcodeHookDefault = buildZcodeHookCommand(launcher);
+  const dshHookDefault = buildDshHookCommand(launcher);
   const editorDefaultHook = (editor) => {
     if (editor.hook?.format === 'zcode-hooks') return zcodeHookDefault;
     if (editor.hook?.format === 'dsh-hooks') return dshHookDefault;

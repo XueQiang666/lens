@@ -21,6 +21,7 @@ const BUILD_INFO = getAppInfo({
   packaged: app.isPackaged,
   electron: process.versions.electron,
   node: process.versions.node,
+  serveRuntime: process.env.LENS_NODE ? '系统 node（LENS_NODE）' : '内置 runtime（ELECTRON_RUN_AS_NODE）',
 });
 let win = null;
 let floatRect = null;
@@ -418,6 +419,10 @@ ipcMain.handle('restart-serve', async (event) => {
     packaged: app.isPackaged,
     appPath: app.getAppPath(),
     resourcesPath: process.resourcesPath,
+    // M40 免系统 Node：默认用 Electron 自带 runtime 以 node 语义拉起 serve；
+    // LENS_NODE 显式指定系统 node 时优先。
+    nodeBinary: process.env.LENS_NODE || process.execPath,
+    runtimeEnv: { ELECTRON_RUN_AS_NODE: '1', LENS_RUNTIME_EXE: process.env.LENS_NODE || process.execPath },
   });
   console.log(JSON.stringify({
     event: 'serve-restart',

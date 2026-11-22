@@ -819,6 +819,8 @@ async function commandServe(flags) {
         defaultUrl: `http://127.0.0.1:${port}/mcp`,
         // 本机 lens 入口：zcode 钩子默认命令用它起进程（lens 未必在 PATH 上）
         cliEntry: fileURLToPath(import.meta.url),
+        // M40：hook 运行器垫片需要内置 runtime 路径（serve-control 注入）
+        runtimeExe: process.env.LENS_RUNTIME_EXE ?? null,
         sessions: () => memoryMcpHandler.sessionList?.() ?? [],
         callHistory: () => {
           try {

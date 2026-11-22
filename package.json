@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.84",
+  "version": "0.1.85",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -52,7 +52,8 @@
     "verify:m34": "node scripts/verify-m34.mjs",
     "verify:m37": "node scripts/verify-m37.mjs",
     "verify:m38": "node scripts/verify-m38.mjs",
-    "verify:m39": "node scripts/verify-m39.mjs"
+    "verify:m39": "node scripts/verify-m39.mjs",
+    "verify:m40": "node scripts/verify-m40.mjs"
   },
   "build": {
     "appId": "com.lens.usage",

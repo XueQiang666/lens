@@ -16,7 +16,7 @@ M8 完整程序界面：`npm run desktop` 启动即开主窗口（总览 / 时�
 
 | 项 | 要求 | 说明 |
 |---|---|---|
-| Node.js | **≥ 22.15**（推荐 24.x） | 需内置 `node:sqlite` 与 `zlib.zstdDecompressSync`（dsh 源依赖 zstd，低版本会在采集时明确报错） |
+| Node.js | **≥ 22.15**（推荐 24.x） | 需内置 `node:sqlite` 与 `zlib.zstdDecompressSync`（dsh 源依赖 zstd，低版本会在采集时明确报错）。安装版桌面内功能（后台采集服务托管）用 Electron 自带 runtime 免系统 Node（M40）；CLI 直用与 hook 生成在系统 node 缺失时自动写内置 runtime 垫片（`~/.lens/bin/lens-node.*`） |
 | npm | 随 Node 附带 | 仅用于装 Electron 等开发依赖 |
 
 ```bash

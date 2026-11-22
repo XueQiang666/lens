@@ -1802,6 +1802,7 @@ async function loadAboutPanel() {
     info.packaged ? '安装版' : '开发态',
     info.electron ? 'Electron ' + info.electron : null,
     info.node ? 'Node ' + info.node : null,
+    info.serveRuntime ?? null,
   ].filter(Boolean).join(' · ');
   const snap = await window.lens.api('/snapshot');
   const json = snap?.json ?? null;
