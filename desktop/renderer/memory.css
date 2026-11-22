@@ -1,30 +1,6 @@
-/* 记忆中心独立页：与用量域共用设计系统变量，但视觉隐喻是索引卡与藏书目录。
-   零依赖 dashboard 脚本；数据一律走 window.lens.api（渲染端零直连）。 */
-:root {
-  --bg: #070a12;
-  --panel: #0d1120;
-  --panel-2: #131a2e;
-  --panel-3: #1a2340;
-  --line: rgba(150, 165, 200, 0.13);
-  --line-strong: rgba(150, 165, 200, 0.26);
-  --text: #e9edf6;
-  --text-dim: #b6bdd0;
-  --muted: #8b93a7;
-  --faint: #757e93;
-  --accent: #f2b558;
-  --accent-dim: rgba(242, 181, 88, 0.13);
-  --cyan: #6fd6ff;
-  --cyan-dim: rgba(111, 214, 255, 0.12);
-  --green: #63d3a6;
-  --violet: #b18cff;
-  --coral: #f28b82;
-  --spectrum: linear-gradient(100deg, #b18cff, #6fd6ff 38%, #63d3a6 68%, #ffd97a);
-  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-  --font-display: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", sans-serif;
-  --font-data: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
-}
-* { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+/* 记忆中心独立页：设计系统 token 与侧栏骨架在 shell.css（body[data-domain="memory"]
+   把 accent 切到紫罗兰系）。零依赖 dashboard 脚本；数据一律走 window.lens.api
+   （渲染端零直连）。 */
 body {
   display: flex;
   background: var(--bg);
@@ -32,59 +8,9 @@ body {
   font: 13px/1.55 var(--font);
 }
 
-/* 侧栏 */
-#sidebar {
-  width: 196px;
-  flex: none;
-  border-right: 1px solid var(--line);
-  padding: 14px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  background: var(--panel);
-}
-.brand { display: flex; align-items: center; gap: 10px; }
-.brand svg { width: 30px; height: 30px; }
-.brand-name { font-family: var(--font-display); font-size: 17px; letter-spacing: 0.4px; }
-.brand-sub { color: var(--muted); font-size: 11px; margin-left: 6px; }
-#domain-switch {
-  display: flex;
-  gap: 6px;
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--panel-2);
-}
-.domain-link {
-  flex: 1;
-  text-align: center;
-  padding: 4px 0;
-  border-radius: 6px;
-  color: var(--muted);
-  text-decoration: none;
-  font-size: 12px;
-}
-.domain-link.active { background: var(--cyan-dim); color: var(--cyan); }
+/* 侧栏骨架（#sidebar/.brand/#domain-switch/.nav-item/脚注/滚动条）在 shell.css；
+   这里只保留记忆域的导航容器个性。 */
 #memory-nav { display: flex; flex-direction: column; gap: 3px; }
-.nav-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  color: var(--text-dim);
-  font: inherit;
-  cursor: pointer;
-  text-align: left;
-}
-.nav-item svg { width: 15px; height: 15px; flex: none; }
-.nav-item:hover { background: var(--panel-2); color: var(--text); }
-.nav-item.active { background: var(--accent-dim); color: var(--accent); }
-.sidebar-foot { margin-top: auto; display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }
-.conn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--coral); }
-.conn-dot.on { background: var(--green); }
 
 /* 主区 */
 #memory-main { flex: 1; overflow-y: auto; padding: 18px 22px; }

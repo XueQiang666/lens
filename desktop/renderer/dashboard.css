@@ -4,54 +4,8 @@
    今日分时柱按小时走过光谱；面板带 HUD 角标；墨蓝深空底上铺细网格与
    缓漂极光。电青是交互主色，琥珀留给数据高光。克制处极暗，品牌处发光。 */
 
-* { margin: 0; padding: 0; box-sizing: border-box; }
+/* 设计系统 token、品牌字体与侧栏骨架在 shell.css；这里只保留用量域的页面底色。 */
 
-/* 与内置 ECharts 同纪律：字体本地内置（OFL 许可证同目录），无远程加载。
-   Space Grotesk = 品牌/大数字（几何、科技感），JetBrains Mono = 表格与坐标轴
-   的数据数字（观测台仪表味）；中文一律回退系统微软雅黑。 */
-@font-face {
-  font-family: "Space Grotesk";
-  src: url("vendor/fonts/SpaceGrotesk-var.woff2") format("woff2");
-  font-weight: 300 700;
-  font-display: swap;
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("vendor/fonts/JetBrainsMono-var.woff2") format("woff2");
-  font-weight: 100 800;
-  font-display: swap;
-}
-
-:root {
-  --bg: #070a12;
-  --panel: #0d1120;
-  --panel-2: #131a2e;
-  --panel-3: #1a2340;
-  --line: rgba(150, 165, 200, 0.13);
-  --line-strong: rgba(150, 165, 200, 0.26);
-  --text: #e9edf6;
-  --text-dim: #b6bdd0;
-  --muted: #8b93a7;
-  /* faint 只看得出层次还不够：在面板底上要过 WCAG AA 4.5:1（旧值 3.5:1） */
-  --faint: #757e93;
-  --accent: #f2b558;
-  --accent-dim: rgba(242, 181, 88, 0.13);
-  --cyan: #6fd6ff;
-  --cyan-bright: #9defff;
-  --cyan-dim: rgba(111, 214, 255, 0.12);
-  --green: #63d3a6;
-  --violet: #b18cff;
-  --coral: #f28b82;
-  --warn: #f28b82;
-  --est: #b18cff;
-  --spectrum: linear-gradient(100deg, #b18cff, #6fd6ff 38%, #63d3a6 68%, #ffd97a);
-  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-  --font-display: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", sans-serif;
-  --font-data: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
-  --ease: cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-html, body { height: 100%; }
 body {
   font-family: var(--font);
   font-size: 13px;
@@ -105,80 +59,21 @@ body::after {
 
 #app { display: flex; height: 100vh; }
 
-/* ---------- 侧栏 ---------- */
+/* ---------- 侧栏（骨架在 shell.css；这里只保留用量域的个性覆盖） ---------- */
 
-#sidebar {
-  width: 184px; min-width: 184px;
-  display: flex; flex-direction: column;
-  padding: 16px 12px 14px;
-  background: linear-gradient(180deg, rgba(111, 214, 255, 0.035), transparent 30%);
-  border-right: 1px solid var(--line);
-}
-
-.brand {
-  display: flex; align-items: center; gap: 9px;
-  padding: 0 6px 16px;
-}
-.brand svg { width: 22px; height: 22px; flex: none; filter: drop-shadow(0 0 6px rgba(111, 214, 255, 0.35)); }
-.brand svg .ring { transform-origin: 12px 12px; animation: spin 16s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-.brand-name-wrap { display: flex; flex-direction: column; min-width: 0; }
-.brand-name { font-size: 20px; font-weight: 700; letter-spacing: 0.04em; line-height: 1; font-family: var(--font-display); }
-.brand-sub { display: block; font-size: 10px; font-weight: 400; color: var(--muted); letter-spacing: 0.22em; margin-top: 4px; }
-
-nav { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; }
-/* 域切换（M33）：id 选择器压过上面的裸 nav 规则——否则 column + flex:1 会把
-   两个链接竖着拉开占满侧栏剩余高度（0.1.64 现场修的布局 bug）。 */
-#domain-switch {
-  display: flex; flex-direction: row; flex: none; overflow: visible;
-  gap: 6px; padding: 6px; margin-bottom: 12px;
-  border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2);
-}
-.domain-link {
-  flex: 1; text-align: center; padding: 4px 0; border-radius: 6px;
-  color: var(--muted); text-decoration: none; font-size: 12px;
-}
-.domain-link.active { background: var(--cyan-dim); color: var(--cyan); }
-.nav-group { display: flex; flex-direction: column; gap: 2px; }
-.nav-group + .nav-group { margin-top: 10px; }
-.nav-group-title {
-  font-family: var(--font-data); font-size: 9px; letter-spacing: 0.18em;
-  color: var(--faint); padding: 2px 10px 5px; text-transform: uppercase;
-}
-.nav-item {
-  position: relative;
-  display: flex; align-items: center; gap: 9px;
-  text-align: left; padding: 8px 10px; border: 0; border-radius: 8px;
-  background: transparent; color: var(--muted); font-size: 13px;
-  font-family: inherit; cursor: pointer;
-  transition: background 160ms var(--ease), color 160ms var(--ease), transform 160ms var(--ease);
-}
-.nav-item svg { width: 14px; height: 14px; flex: none; opacity: 0.72; transition: opacity 160ms var(--ease); }
-.nav-item:hover { background: var(--panel-2); color: var(--text-dim); transform: translateX(2px); }
-.nav-item:hover svg { opacity: 0.95; }
-.nav-badge {
-  margin-left: auto;
-  font-family: var(--font-data);
-  font-size: 10px; line-height: 1; color: var(--warn);
-  padding: 2px 6px; border-radius: 20px;
-  background: rgba(242, 139, 130, 0.14); border: 1px solid rgba(242, 139, 130, 0.35);
-}
-.alerts-mute-row {
-  display: flex; align-items: center; gap: 10px;
-  margin: 4px 0 10px; font-size: 12px; color: var(--text-dim);
-}
+/* 用量域的导航激活态保持青色系（用量身份色）；记忆域走 shell 的 accent 紫罗兰 */
 .nav-item.active {
   background: linear-gradient(90deg, rgba(111, 214, 255, 0.12), rgba(111, 214, 255, 0.02));
   color: var(--cyan-bright); font-weight: 600;
 }
 .nav-item.active svg { opacity: 1; }
-/* 激活指示：唯一的品牌时刻之一——发光光谱条 */
 .nav-item.active::before {
-  content: ''; position: absolute; left: -12px; top: 50%;
-  width: 3px; height: 16px; border-radius: 2px;
-  transform: translateY(-50%);
-  background: var(--spectrum);
   box-shadow: 0 0 8px rgba(111, 214, 255, 0.55);
+}
+
+.alerts-mute-row {
+  display: flex; align-items: center; gap: 10px;
+  margin: 4px 0 10px; font-size: 12px; color: var(--text-dim);
 }
 
 .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 7px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -653,13 +548,8 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 /* ---------- 响应式与动效降级 ---------- */
 
 @media (max-width: 900px) {
-  #sidebar { width: 64px; min-width: 64px; padding: 16px 8px 14px; }
-  .brand-name, .brand-sub, .nav-item span, .conn, .clock { display: none; }
-  /* 图标模式下分组标题让位，改用发丝线分隔并保留悬停 title 提示 */
-  .nav-group-title { display: none; }
-  .nav-group + .nav-group { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
-  .nav-item { justify-content: center; padding: 10px 0; }
-  .nav-item.active::before { left: -8px; }
+  /* 侧栏折叠（#sidebar/brand/nav-item）由 shell.css 统一处理 */
+  .conn, .clock { display: none; }
   .ghost-btn { padding: 6px 0; text-align: center; }
   .panel-row { flex-direction: column; }
   .auto-refresh { margin-left: 0; padding-left: 0; border-left: 0; }

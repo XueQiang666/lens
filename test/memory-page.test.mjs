@@ -11,7 +11,10 @@ test('memory page: seven views, seven nav items, domain switcher, no usage filte
     assert.ok(html.includes(`id="mview-${view}"`), `view ${view} present`);
   }
   assert.equal(html.match(/class="nav-item/g)?.length, 7, 'exactly seven nav items');
-  assert.ok(html.includes('href="dashboard.html"') && html.includes('href="memory.html"'), 'domain switcher links both domains');
+  // 域切换由共享壳渲染：壳里有两条域链接，页面通过 shell.js/shell.css 接壳
+  const shellJs = readFileSync(join(renderer, 'shell.js'), 'utf8');
+  assert.ok(shellJs.includes('href = \'dashboard.html\'') || shellJs.includes("href: 'dashboard.html'"), 'shell switcher links the usage domain');
+  assert.ok(shellJs.includes("href: 'memory.html'"), 'shell switcher links the memory domain');
   assert.ok(html.includes('http-equiv="Content-Security-Policy"'), 'CSP meta present');
   assert.ok(!html.includes('echarts'), 'no chart vendor in the memory domain');
   // 记忆域不出现用量过滤语义（模型/口径/自动刷新间隔）
@@ -46,22 +49,39 @@ test('memory page: js is bridge-only (zero direct connections) with confirm guar
   assert.ok(js.includes('runSearch();'), 'search-first: the page opens on the search view');
 });
 
-test('memory page: css is self-contained with its own design variables', () => {
+test('memory page: css rides the shared shell for tokens, keeps content styles self-contained', () => {
   const css = readFileSync(join(renderer, 'memory.css'), 'utf8');
-  assert.ok(css.includes(':root'), 'defines its own variables');
+  const shellCss = readFileSync(join(renderer, 'shell.css'), 'utf8');
   assert.ok(!/@import/.test(css), 'no cross-file imports (independent css)');
-  assert.ok(css.includes('--spectrum'), 'shares the design system palette');
+  assert.ok(shellCss.includes('--spectrum'), 'the shared shell carries the design system palette');
+  // token 与侧栏骨架归 shell；页面 css 不再重复定义 :root / #sidebar / #domain-switch
+  assert.ok(!/:root\s*\{/.test(css), 'tokens live in shell.css only');
+  assert.ok(!/#sidebar\s*\{/.test(css) && !/#domain-switch\s*\{/.test(css), 'sidebar skeleton lives in shell.css only');
 });
 
-test('dashboard: domain switcher added, eight usage views untouched', () => {
+test('shell: per-domain accent themes, dark scrollbars, both pages wired', () => {
+  const shellCss = readFileSync(join(renderer, 'shell.css'), 'utf8');
+  assert.ok(/body\[data-domain="usage"\]\s*\{[^}]*--accent/.test(shellCss), 'usage domain declares its own accent');
+  assert.ok(/body\[data-domain="memory"\]\s*\{[^}]*--accent/.test(shellCss), 'memory domain declares its own accent');
+  assert.ok(/::-webkit-scrollbar-thumb\s*\{/.test(shellCss), 'dark scrollbar thumbs are styled globally (no white slider)');
+  assert.ok(/scrollbar-color:\s*var\(--scroll-thumb\)/.test(shellCss), 'Firefox scrollbar-color fallback present');
+  for (const [page, domain] of [['memory.html', 'memory'], ['dashboard.html', 'usage']]) {
+    const html = readFileSync(join(renderer, page), 'utf8');
+    assert.ok(html.includes(`<body data-domain="${domain}">`), `${page} carries its domain attribute`);
+    assert.ok(/<link rel="stylesheet" href="shell\.css"/.test(html), `${page} loads the shared shell css first`);
+    assert.ok(html.includes('<script src="shell.js"></script>'), `${page} loads the shell script`);
+    assert.ok(!/class="brand"/.test(html), `${page} no longer duplicates the brand block`);
+    assert.ok(!html.includes('id="domain-switch"'), `${page} no longer duplicates the domain switcher`);
+  }
+});
+
+test('dashboard: eight usage views untouched, switcher pinned to a row in the shell', () => {
   const html = readFileSync(join(renderer, 'dashboard.html'), 'utf8');
-  assert.ok(html.includes('href="memory.html"'), 'dashboard links to the memory domain');
-  assert.ok(html.includes('href="dashboard.html"'), 'dashboard self-link present');
   const navItems = html.match(/class="nav-item[" ]/g)?.length ?? 0;
   assert.equal(navItems, 8, 'usage sidebar still has exactly eight views (0.1.59 contract)');
-  // 0.1.64 修复：裸 nav 规则是 column + flex:1，内联样式压不过它会把切换器
-  // 拉满侧栏高度——样式必须落在 #domain-switch 规则里，行内样式禁用
-  const css = readFileSync(join(renderer, 'dashboard.css'), 'utf8');
-  assert.ok(/#domain-switch\s*\{[^}]*flex-direction:\s*row/.test(css), 'dashboard.css pins the switcher to a row');
+  // 0.1.64 修复沿用：裸 nav 规则是 column + flex:1，会把切换器拉满侧栏高度——
+  // #domain-switch 必须 pin 成 row（骨架归 shell.css 之后仍要保持）
+  const shellCss = readFileSync(join(renderer, 'shell.css'), 'utf8');
+  assert.ok(/#domain-switch\s*\{[^}]*flex-direction:\s*row/.test(shellCss), 'shell pins the switcher to a row');
   assert.ok(!html.includes('id="domain-switch" style='), 'switcher carries no inline styles');
 });
