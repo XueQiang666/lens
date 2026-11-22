@@ -154,6 +154,14 @@ export function createEmbeddingWorker(db, embeddingConfig, {
 
   const resolved = () => resolveEmbeddingConfig(embeddingConfig);
 
+  // 自愈：failed 行（MAX_ATTEMPTS 用尽）定期拉回 pending——本地嵌入服务短暂
+  // 不可达（Ollama 重启/过载，如 kom 迁移当晚那条接力棒）不该把向量永久判死。
+  // 10 分钟一档、每档最多 8 行限流：端点持续不可用时不会死循环打服务；
+  // missing_api_key / dimension_mismatch 这类快速失败重试代价可忽略。
+  const FAILED_RETRY_INTERVAL_MS = 10 * 60 * 1000;
+  const FAILED_RETRY_BATCH = 8;
+  let lastFailedRetryAt = 0;
+
   async function runOnce() {
     const target = resolved();
     ensureEmbeddingVersion(db, target, { now: now() });
@@ -161,7 +169,16 @@ export function createEmbeddingWorker(db, embeddingConfig, {
     const rows = db.prepare(
       "SELECT id, title, body, tags FROM memory_item WHERE embedding_status = 'pending' ORDER BY id LIMIT ?",
     ).all(batchSize);
-    if (rows.length === 0) return { processed: 0, ready: 0, failed: 0, error: null };
+    if (rows.length === 0) {
+      if (Date.now() - lastFailedRetryAt >= FAILED_RETRY_INTERVAL_MS) {
+        lastFailedRetryAt = Date.now();
+        const reset = db.prepare(
+          "UPDATE memory_item SET embedding_status = 'pending', embedding_attempts = 0 WHERE embedding_status = 'failed' AND id IN (SELECT id FROM memory_item WHERE embedding_status = 'failed' ORDER BY id LIMIT ?)",
+        ).run(FAILED_RETRY_BATCH);
+        if (reset.changes > 0) return { processed: 0, ready: 0, failed: 0, error: null, retried: reset.changes };
+      }
+      return { processed: 0, ready: 0, failed: 0, error: null };
+    }
 
     let result;
     try {

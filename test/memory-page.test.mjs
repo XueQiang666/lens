@@ -47,6 +47,8 @@ test('memory page: js is bridge-only (zero direct connections) with confirm guar
   assert.ok(js.includes('window.lens?.restartServe'), 'restart goes through the main-process serve-control IPC');
   assert.ok(js.includes("call('/health'") || js.includes('call("/health"'), 'service view reads /health through the bridge');
   assert.ok(js.includes('runSearch();'), 'search-first: the page opens on the search view');
+  assert.ok(js.includes('mcpRecent'), 'service roster merges recent-call editors (live-only list misses idle editors)');
+  assert.ok(js.includes('failedItems'), 'failed embeddings are named, not just counted');
 });
 
 test('memory page: css rides the shared shell for tokens, keeps content styles self-contained', () => {

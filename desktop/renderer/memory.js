@@ -228,12 +228,13 @@ async function loadOverview() {
     ? `<table class="dist-table">${Object.entries(data.byTrust).map(([trust, count]) => `<tr><td>${esc(trust)}</td><td>${count}</td></tr>`).join('')}</table>`
     : '<div class="empty-hint">暂无数据</div>';
   const meta = data.embeddingMeta ?? {};
+  const failedItems = data.embedding?.failedItems ?? [];
   $('embed-health').innerHTML = `
     <table class="dist-table">
       <tr><td>模型</td><td>${esc(meta.model ?? '未运行 worker')}</td></tr>
       <tr><td>维度</td><td>${meta.dim ?? '—'}</td></tr>
       <tr><td>待补向量</td><td>${data.embedding?.pending ?? 0}</td></tr>
-      <tr><td>失败</td><td>${data.embedding?.failed ?? 0}</td></tr>
+      <tr><td>失败</td><td>${data.embedding?.failed ?? 0}${failedItems.length ? `（${failedItems.map((row) => `#${row.id} ${esc(row.title)}`).join('、')}）` : ''}</td></tr>
     </table>`;
   $('recent-writes').innerHTML = (data.recent ?? []).length
     ? data.recent.map((row) => `<div class="recent-row"><span>${esc(row.title || '(无标题)')}</span><span class="t">${esc(fmtTime(row.updated_at))}</span></div>`).join('')
@@ -458,21 +459,43 @@ async function loadService() {
   $('svc-uptime-label').textContent = online && service ? `已运行 · PID ${service.pid ?? '—'} · v${service.version ?? '—'}` : '已运行 · PID / 版本';
   $('svc-conn').textContent = online ? `${data.clients ?? 0} / ${memory?.mcpSessions ?? 0}` : '—';
   $('svc-embed').textContent = online ? `${memory?.pendingEmbeddings ?? 0} / ${memory?.failedEmbeddings ?? 0}` : '—';
-  $('svc-library').textContent = online && memory
+  const failedNames = (memory?.failedItems ?? []).map((row) => `#${row.id} ${row.title}`).join('、');
+  $('svc-library').innerHTML = online && memory
     ? `条目 ${memory.items ?? 0} · 待嵌入 ${memory.pendingEmbeddings ?? 0} · 失败 ${memory.failedEmbeddings ?? 0} · 最近写入 ${memory.lastWrite ? fmtTime(memory.lastWrite) : '—'} · 数据版本 ${data.dataVersion ?? '—'} · 事件序列 ${data.lastSeq ?? '—'}`
+      + (failedNames ? `<br><span class="mono-dim">失败条目：${esc(failedNames)}——本地嵌入服务恢复后 worker 每 10 分钟自动重试，无需手工处理。</span>` : '')
     : '服务无响应：以下状态不可用；可用下方按钮拉起新进程。';
 
-  // 已连接编辑器：MCP 会话清单（JSON 响应模式无持久流，客户端消失走
-  // 10 分钟空闲剪枝——状态标注"空闲"，历史接入过的编辑器见调用分析页）
-  const clients = online ? (memory?.mcpClients ?? []) : [];
-  $('svc-clients').innerHTML = clients.length
-    ? `<table class="dist-table"><tr><td><b>编辑器</b></td><td><b>连接于</b></td><td><b>最近活动</b></td><td><b>状态</b></td></tr>${clients.map((row) => {
-        const status = row.idleSeconds < 60
-          ? '<span style="color:var(--green)">活跃</span>'
-          : `<span style="color:var(--muted)">空闲 ${fmtDuration(row.idleSeconds)}</span>`;
-        return `<tr><td>${esc(row.client)}</td><td>${esc(fmtTime(row.connectedAt))}</td><td>${esc(fmtTime(row.lastSeenAt))}</td><td>${status}</td></tr>`;
-      }).join('')}</table>`
-    : '<div class="empty-hint">当前没有活跃的 MCP 会话。编辑器接入后这里按 initialize 的 clientInfo 显示名单；历史接入过的编辑器在调用分析页。</div>';
+  // 已连接编辑器 = live MCP 会话 + 近 24h 调用过的编辑器合并。JSON 响应模式无
+  // 持久流，会话 10 分钟空闲即被剪枝——只看 live 会把挂着没调工具的常驻编辑器
+  // （如空闲的 zcode）漏成"没有会话"，用户看到的名单必须是"接入过且活着"的。
+  const liveClients = online ? (memory?.mcpClients ?? []) : [];
+  const liveNames = new Set(liveClients.map((row) => row.client));
+  const idleClients = online
+    ? (memory?.mcpRecent ?? [])
+        .filter((row) => !liveNames.has(row.client))
+        .map((row) => ({
+          client: row.client,
+          detail: `最近活跃 ${fmtDuration(Math.max(0, Math.round((Date.now() - Date.parse(row.lastCallAt)) / 1000)))}前 · 近24h ${row.calls} 次调用`,
+        }))
+    : [];
+  const rosterRows = [
+    ...liveClients.map((row) => ({
+      client: row.client,
+      status: row.idleSeconds < 60
+        ? '<span style="color:var(--green)">在线</span>'
+        : `<span style="color:var(--muted)">空闲 ${fmtDuration(row.idleSeconds)}</span>`,
+      detail: `连接于 ${fmtTime(row.connectedAt)}`,
+    })),
+    ...idleClients.map((row) => ({
+      client: row.client,
+      status: '<span style="color:var(--muted)">最近活跃</span>',
+      detail: row.detail,
+    })),
+  ];
+  $('svc-clients').innerHTML = rosterRows.length
+    ? `<table class="dist-table"><tr><td><b>编辑器</b></td><td><b>状态</b></td><td><b>说明</b></td></tr>${rosterRows.map((row) => `
+        <tr><td>${esc(row.client)}</td><td>${row.status}</td><td>${esc(row.detail)}</td></tr>`).join('')}</table>`
+    : '<div class="empty-hint">近 24 小时没有编辑器调用过记忆中心。接入方法见"智能体"页；接入后这里显示各编辑器的会话与最近活跃状态。</div>';
 }
 
 async function restartService() {

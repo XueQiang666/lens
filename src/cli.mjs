@@ -41,7 +41,7 @@ import { createEmbeddingWorker } from './memory/embed.mjs';
 import { createMemoryMcpHandler } from './memory/mcp.mjs';
 import { createMemoryApiHandler } from './memory/api.mjs';
 import { createAgentsService } from './memory/agents.mjs';
-import { memoryHealthSummary, callAnalytics, evalCandidates, feedbackReport, memoryStats } from './memory/report.mjs';
+import { memoryHealthSummary, recentMcpClients, callAnalytics, evalCandidates, feedbackReport, memoryStats } from './memory/report.mjs';
 import {
   deleteMemory,
   exportMemory,
@@ -793,6 +793,9 @@ async function commandServe(flags) {
       ...memoryHealthSummary(memoryDb),
       mcpSessions: memoryMcpHandler.sessionCount?.() ?? null,
       mcpClients: memoryMcpHandler.sessionList?.() ?? null,
+      // 名册补全：live 会话只有 10 分钟空闲窗，挂着没调工具的常驻编辑器会从
+      // 名单消失——近 24h 调用审计回读一段，页面把两段合并展示
+      mcpRecent: recentMcpClients(memoryDb),
     }),
     serviceInfo,
     memoryApi: createMemoryApiHandler({

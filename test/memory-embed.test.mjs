@@ -583,3 +583,33 @@ test('vec index: count-mismatch rebuild is throttled; a missing table rebuilds i
     home.cleanup();
   }
 });
+
+test('embed worker: failed rows self-heal — re-queued once the endpoint recovers', async () => {
+  const home = makeMemoryHome();
+  const mock = await startMockEmbedder();
+  const db = openMemoryDatabase(home.dbPath);
+  try {
+    saveMemory(db, { title: '甲', body: '迁移当晚服务闪断的正文' });
+    // 1) 不可达端点把行打挂（3 次 drain 用尽 attempts，与既有失败路径一致）
+    const badWorker = makeWorker(db, 'http://127.0.0.1:1/v1');
+    for (let round = 0; round < 3; round += 1) await badWorker.drain();
+    const failed = getMemory(db, listMemory(db)[0].id);
+    assert.equal(failed.embedding_status, 'failed');
+    assert.equal(failed.embedding_attempts, 3);
+
+    // 2) 端点恢复：新一轮 worker 的首次空转把 failed 行拉回 pending（不自嵌）
+    const goodWorker = makeWorker(db, mock.baseUrl);
+    const first = await goodWorker.drain();
+    assert.equal(first.ready, 0, 'the retry pass only re-queues, it does not embed');
+    assert.equal(getMemory(db, listMemory(db)[0].id).embedding_status, 'pending');
+
+    // 3) 下一档把它补成 ready
+    const second = await goodWorker.drain();
+    assert.equal(second.ready, 1);
+    assert.equal(getMemory(db, listMemory(db)[0].id).embedding_status, 'ready');
+  } finally {
+    closeDatabase(db);
+    await mock.close();
+    home.cleanup();
+  }
+});

@@ -32,6 +32,10 @@ export function memoryStats(db, { now = new Date().toISOString() } = {}) {
   for (const row of db.prepare('SELECT embedding_status, COUNT(*) AS n FROM memory_item GROUP BY embedding_status').all()) {
     embedding[row.embedding_status] = row.n;
   }
+  // 失败点名（前 3 条）：总览“嵌入健康”面板与服务状态页共用，让失败可定位
+  embedding.failedItems = db.prepare(
+    "SELECT id, title FROM memory_item WHERE embedding_status = 'failed' ORDER BY id LIMIT 3",
+  ).all();
   const lastWrite = db.prepare('SELECT MAX(updated_at) AS t FROM memory_item').get().t;
   const weekAgo = new Date(Date.parse(now) - 7 * 86400000).toISOString();
   const weeklyNew = db.prepare('SELECT COUNT(*) AS n FROM memory_item WHERE created_at >= ?').get(weekAgo).n;
@@ -54,10 +58,28 @@ export function memoryHealthSummary(db) {
     const items = db.prepare('SELECT COUNT(*) AS n FROM memory_item').get().n;
     const pending = db.prepare("SELECT COUNT(*) AS n FROM memory_item WHERE embedding_status = 'pending'").get().n;
     const failed = db.prepare("SELECT COUNT(*) AS n FROM memory_item WHERE embedding_status = 'failed'").get().n;
+    // 失败不再只是个数字：点名前 3 条，服务状态页直接给出"哪条坏了"
+    const failedItems = db.prepare(
+      "SELECT id, title FROM memory_item WHERE embedding_status = 'failed' ORDER BY id LIMIT 3",
+    ).all();
     const lastWrite = db.prepare('SELECT MAX(updated_at) AS t FROM memory_item').get().t;
-    return { items, pendingEmbeddings: pending, failedEmbeddings: failed, lastWrite };
+    return { items, pendingEmbeddings: pending, failedEmbeddings: failed, failedItems, lastWrite };
   } catch (error) {
     return { error: String(error?.message ?? error) };
+  }
+}
+
+// 编辑器名册的"最近活跃"段：MCP 会话清单只覆盖 10 分钟空闲剪枝窗——挂着但
+// 暂时没调工具的常驻编辑器（如空闲的 ZCode）会从名单里消失。从调用审计回读
+// 近 N 分钟有调用的编辑器补全名单（client 即 initialize clientInfo 的落库值）。
+export function recentMcpClients(db, { minutes = 24 * 60, now = new Date() } = {}) {
+  try {
+    const cutoff = new Date(now.getTime() - minutes * 60000).toISOString();
+    return db.prepare(
+      'SELECT client, MAX(created_at) AS lastCallAt, COUNT(*) AS calls FROM memory_mcp_call WHERE created_at >= ? GROUP BY client ORDER BY lastCallAt DESC',
+    ).all(cutoff);
+  } catch {
+    return [];
   }
 }
 
