@@ -32,9 +32,15 @@ function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
 
+// 库内时间戳一律 UTC ISO；展示层换算到本机时区。此前是 raw slice——把 UTC
+// 当本地时间上屏，与系统时钟差一个时区偏移（截图里"04:51"实际是 12:51）。
 function fmtTime(ts) {
   if (!ts) return '—';
-  return String(ts).replace('T', ' ').slice(0, 19);
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) return String(ts);
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function scoreText(row) {

@@ -49,6 +49,9 @@ test('memory page: js is bridge-only (zero direct connections) with confirm guar
   assert.ok(js.includes('runSearch();'), 'search-first: the page opens on the search view');
   assert.ok(js.includes('mcpRecent'), 'service roster merges recent-call editors (live-only list misses idle editors)');
   assert.ok(js.includes('failedItems'), 'failed embeddings are named, not just counted');
+  // 库内时间戳是 UTC ISO，页面展示必须换本机时区——raw slice 会把 UTC 当本地时间
+  assert.match(js, /function fmtTime\(ts\) \{[\s\S]*?new Date\(ts\)/, 'fmtTime converts UTC ISO to local wall clock');
+  assert.ok(!/String\(ts\)\.replace\('T', ' '\)\.slice\(0, 19\)/.test(js), 'no raw UTC slicing left in the page');
 });
 
 test('memory page: css rides the shared shell for tokens, keeps content styles self-contained', () => {
