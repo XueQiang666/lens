@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.74 — 2026-11-22
+
+dsh 三件套补全（用户提供实证：钩子桥插件 + 原生 MCP），并清掉 P4 漏网的 kom dsh 钩子残留。
+
+- **dsh 钩子**：新 `dsh-hooks` 格式——独占文件 `~/.dsh/profiles/desktop/lens-hooks.json`（Claude 组结构，桥插件按 cordis 补丁行的 configPath 整读）；默认命令 `lens memory recall --hook --hook-format=claude --project "$PWD"`，经 PowerShell 执行故不带 bash 专属的 `|| true`。
+- **`--hook-format=claude`**：`lens memory recall --hook` 新输出形态 `{continue, hookSpecificOutput:{hookEventName:'SessionStart', additionalContext}}`（dsh 桥按 Claude Code 语义消费；kom boot 同形态 2026-11-18 桌面版实测注入成立）；默认仍为 ZCode 严格形态。
+- **dsh MCP**：新 `dsh-cordis` 格式——cordis.patch.yml 文本节切片（`# lens-memory:start|end` 标记块），一块管理两行：`lens-hooks-claude-code` 桥插件行（configPath 指向 hooks 文件，正斜杠 POSIX 形态防 YAML 非法转义）+ `lens-mcp-client` 行（streamable-http + url）；apply 原位替换、remove 整块摘除，用户其余补丁行原样。
+- **kom 残留清理**：cordis.patch.yml 的 kom-hooks-claude-code insert 行与两份 kom-hooks.json（根 + profiles）退役清除（备份在 `~/.lens/backups/kom-retire-20261122/`）——P4 盘点当时只扫指令文件，钩子/接线面漏网，教训记入 docs/08 落地修订第 11 条。
+- **验收**：npm test 413/413（新增 dsh cordis 块往返/幂等/用户行保全/configPath 正斜杠断言）；真机 apply 三件套全 applied，listEditors 对账一致；claude 形态输出实测 2180 字符上下文。dsh 侧待真机会话验证钩子触发与 MCP 会话名单。
+
 ## 0.1.73 — 2026-11-22
 
 检索页项目过滤器升级：下拉候选 + 片段模糊匹配。

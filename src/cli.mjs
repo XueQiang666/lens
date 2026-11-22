@@ -1000,9 +1000,16 @@ async function commandMemory(flags, positional) {
         },
       }, { fetchImpl: globalThis.fetch, embeddingConfig: memory.embedding });
       if (flags.hook) {
-        // 编辑器 SessionStart 钩子的消费形态：ZCode 的钩子输出按严格 JSON 校验，
-        // 只有 additionalContext 会被注入对话——纯文本 stdout 会被判失败丢弃
-        console.log(JSON.stringify({ additionalContext: result.context || '' }));
+        // 编辑器 SessionStart 钩子的消费形态（--hook-format 分路）：
+        // zcode（默认）——严格 JSON 只认顶层 additionalContext，纯文本被判失败丢弃；
+        // claude——Claude Code 语义（dsh 钩子桥同此口径，kom boot 同形态 2026-11-18
+        // 桌面版实测注入成立）：{continue, hookSpecificOutput.additionalContext}
+        const payload = result.context || '';
+        const shape = flagString(flags, 'hook-format') ?? 'zcode';
+        const output = shape === 'claude'
+          ? { continue: true, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: payload } }
+          : { additionalContext: payload };
+        console.log(JSON.stringify(output));
         return;
       }
       if (flags.json) {

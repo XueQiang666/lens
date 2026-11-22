@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep as pathSep } from 'node:path';
 import { test } from 'node:test';
 
 import { AGENT_EDITORS, createAgentsService, MCP_SERVER_KEY, RULES_START, RULES_END, HOOK_MARKER } from '../src/memory/agents.mjs';
@@ -258,9 +258,9 @@ test('agents service: parse-error config refuses writes, custom content lands, h
     assert.equal(codebuddy.health, 'unconfigured', 'parse-error file is not applied');
     assert.ok(codebuddy.lastCallAt, 'history timestamp surfaces');
     assert.equal(dsh.health, 'unconfigured');
-    // dsh 没有 mcp/hook 目标
-    assert.equal(dsh.targets.mcp, undefined);
-    assert.equal(dsh.targets.hook, undefined);
+    // dsh 现在有 mcp/hook 目标（cordis 补丁块 + 桥插件 hooks 文件），未接入时 missing-file
+    assert.equal(dsh.targets.mcp.status, 'missing-file');
+    assert.equal(dsh.targets.hook.status, 'missing-file');
     assert.ok(dsh.targets.rules, 'dsh keeps its rules target');
   } finally {
     home.cleanup();
@@ -276,8 +276,6 @@ test('agents service: unknown editor/target/action rejected, url validated', () 
     assert.ok(!agents.applyConfig({ editor: 'zcode', target: 'mcp', action: 'reboot' }).ok, 'unknown action');
     assert.ok(!agents.applyConfig({ editor: 'zcode', target: 'mcp', action: 'apply', url: 'not a url' }).ok, 'bad url');
     assert.ok(!agents.applyConfig({ editor: 'zcode', target: 'mcp', action: 'apply', url: 'ftp://x/y' }).ok, 'bad protocol');
-    // dsh 没有 mcp 目标
-    assert.ok(!agents.applyConfig({ editor: 'dsh', target: 'mcp', action: 'apply', url: URL }).ok, 'missing target rejected');
   } finally {
     home.cleanup();
   }
@@ -326,6 +324,60 @@ test('agents api: GET /api/memory/agents + POST apply through the http router', 
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
     closeDatabase(db);
+    home.cleanup();
+  }
+});
+
+test('agents service: dsh cordis block manages hooks bridge + mcp rows as one marked block, hooks file is claude-shaped', () => {
+  const home = makeHome();
+  try {
+    const svc = makeService({ dir: home.dir });
+    const hooksPath = join(home.dir, '.dsh', 'profiles', 'desktop', 'lens-hooks.json');
+    const cordisPath = join(home.dir, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml');
+    mkdirSync(join(home.dir, '.dsh', 'profiles', 'desktop'), { recursive: true });
+    // 用户既有补丁行必须原样保留
+    writeFileSync(cordisPath, '- id: ui-theme\n  name: "@deepseek-ai/dsh-client-ui-theme"\n  config:\n    preference: system\n');
+
+    const hook = svc.applyConfig({ editor: 'dsh', target: 'hook', action: 'apply' });
+    assert.equal(hook.ok, true);
+    const hooksData = JSON.parse(readFileSync(hooksPath, 'utf8'));
+    const command = hooksData.hooks.SessionStart[0].hooks[0].command;
+    assert.ok(command.includes(HOOK_MARKER), 'hook command carries the marker');
+    assert.ok(command.includes('--hook-format=claude'), 'dsh hook uses the claude output shape');
+    assert.ok(command.includes('"$PWD"'), 'dsh hook resolves the project dir via $PWD');
+
+    const mcp = svc.applyConfig({ editor: 'dsh', target: 'mcp', action: 'apply', url: URL });
+    assert.equal(mcp.ok, true);
+    const cordis = readFileSync(cordisPath, 'utf8');
+    assert.ok(cordis.includes('# lens-memory:start') && cordis.includes('# lens-memory:end'));
+    assert.ok(cordis.includes('id: lens-mcp-client') && cordis.includes('transport: streamable-http'));
+    assert.ok(cordis.includes('id: lens-hooks-claude-code'));
+    // configPath 必须是正斜杠 POSIX 形态（YAML 双引号里 \U 是非法转义）
+    assert.ok(cordis.includes(`configPath: "${join(home.dir, '.dsh', 'profiles', 'desktop', 'lens-hooks.json').split(pathSep).join('/')}"`));
+    assert.ok(cordis.includes('id: ui-theme'), 'user patch rows preserved');
+    assert.ok(cordis.includes('preference: system'));
+
+    // 幂等：同内容重复 apply 是 no-op
+    const again = svc.applyConfig({ editor: 'dsh', target: 'mcp', action: 'apply', url: URL });
+    assert.equal(again.status, 'applied');
+    assert.ok(again.note?.includes('未改动'));
+
+    // 状态判定与对账
+    const listed = svc.listEditors().find((editor) => editor.id === 'dsh');
+    assert.equal(listed.targets.mcp.status, 'applied');
+    assert.equal(listed.targets.mcp.url, URL);
+    assert.equal(listed.targets.hook.status, 'applied');
+    assert.ok(listed.targets.hook.command.includes('--hook-format=claude'));
+
+    // remove：cordis 块整块摘除、用户行仍在；钩子文件里标记组清掉
+    assert.equal(svc.applyConfig({ editor: 'dsh', target: 'mcp', action: 'remove' }).ok, true);
+    const afterRemove = readFileSync(cordisPath, 'utf8');
+    assert.ok(!afterRemove.includes('lens-memory:start'), 'lens block stripped');
+    assert.ok(afterRemove.includes('id: ui-theme'), 'user rows kept');
+    assert.equal(svc.applyConfig({ editor: 'dsh', target: 'hook', action: 'remove' }).ok, true);
+    const hooksAfter = JSON.parse(readFileSync(hooksPath, 'utf8'));
+    assert.ok(!hooksData.hooks.SessionStart || !readFileSync(hooksPath, 'utf8').includes(HOOK_MARKER), 'marker hook gone');
+  } finally {
     home.cleanup();
   }
 });

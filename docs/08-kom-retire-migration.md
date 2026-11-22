@@ -74,3 +74,5 @@
 7. **LESSON 标题截断规则**：全角冒号/分号/句号截断；半角冒号仅后跟空白才截（`node:sqlite`、URL 不截断）。
 8. **实测记录**：dry-run 全量 533 解析 / 527 可写 / 6 组内部重复 / 0 冲突 0 拦截；P1 落库 157 条（global 27 + lens 130，报告 `.keep-memory/local/kom-import-apply.json`）；P2 lens 接力棒 1 条（id=159，pinned）。幂等实证：临时库二跑 174 条全部 existing-dupe、created=0。P1 gate：条数对账 158；抽查 10 条 9 命中 + 1 条属拍板跳过节（M30 事实权威在 docs/07）；hook 注入实证（原始路径过滤 + 全局并入 + relay recall 排名第一）。
 9. **双备份**：全局层 `~/.lens/backups/kom-global-backup-20261122.tar.gz`；记忆库 `~/.lens/backups/memory-pre-kom-import-20261122.db`；规则块重应用自动备份 `~/.lens/backups/editor-configs/`。
+10. **dsh 三件套补全（0.1.74，P4 收尾时用户实证追加）**：用户提供 dsh 钩子桥插件（dsh-hooks-claude-code 按 configPath 读 Claude 格式 hooks JSON）与原生 MCP client（cordis.patch.yml insert 行、streamable-http）实证——M35“dsh 只保留规则目标”口径就此补全：`dsh-cordis` 文本节切片（钩子桥行 + MCP 行同块管理，正斜杠 POSIX 路径防 YAML 非法转义）+ `dsh-hooks` 独占文件；`lens memory recall` 增 `--hook-format=claude`（hookSpecificOutput 形态，kom boot 同形态实测注入成立）。
+11. **P4 漏项补记**：dsh 的 kom 钩子残留（cordis.patch.yml 的 kom-hooks-claude-code insert 行 + 两份 kom-hooks.json）在 P4 盘点时漏网（当时只扫了 AGENTS.md/CLAUDE.md/QWEN.md 指令文件）——本次接线时一并清除（备份 `~/.lens/backups/kom-retire-20261122/dsh-*.bak`）。教训：退役盘点要按“钩子/接线面”扫，不能只扫指令文件。

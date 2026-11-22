@@ -41,6 +41,14 @@ function buildZcodeHookCommand(cliEntry) {
   return `${launcher} memory recall --hook --project "\${ZCODE_PROJECT_DIR}" --hook-marker "${HOOK_MARKER}" "本项目约定与历史决策"`;
 }
 
+// dsh 钩子桥按 Claude Code 语义消费输出：--hook-format=claude 输出
+// {continue, hookSpecificOutput.additionalContext}（kom boot 同形态 2026-11-18
+// 桌面版实测注入成立）。dsh 的钩子经 PowerShell 执行：不用 bash 专属的 || true。
+function buildDshHookCommand(cliEntry) {
+  const launcher = cliEntry ? `node "${cliEntry}"` : 'lens';
+  return `${launcher} memory recall --hook --hook-format=claude --project "$PWD" --hook-marker "${HOOK_MARKER}" "本项目约定与历史决策"`;
+}
+
 // 编辑器注册表：file 相对用户主目录。clients 是 MCP initialize
 // clientInfo.name 的预期取值（小写匹配），用于把 /mcp 活跃会话对回编辑器行。
 export const AGENT_EDITORS = [
@@ -75,7 +83,13 @@ export const AGENT_EDITORS = [
   },
   {
     id: 'dsh', name: 'DSH', clients: ['dsh'],
+    // 2026-11-22 用户实证：dsh 有钩子桥插件（dsh-hooks-claude-code 按 configPath 读
+    // Claude 格式 hooks JSON）与原生 MCP client（cordis.patch.yml 的 insert 行，支持
+    // streamable-http）——M35 的“dsh 只保留规则目标”口径就此补全。cordis 文本节切片，
+    // 不引 YAML 解析器；钩子文件是本服务独占文件，沿用 Claude 组结构读写。
+    mcp: { file: '.dsh/profiles/desktop/cordis.patch.yml', format: 'dsh-cordis' },
     rules: { file: '.dsh/AGENTS.md' },
+    hook: { file: '.dsh/profiles/desktop/lens-hooks.json', format: 'dsh-hooks' },
   },
 ];
 
@@ -156,6 +170,46 @@ function writeMcpJson({ data, format, action, url }) {
   data.mcpServers = ensureMap(data.mcpServers);
   if (action === 'apply') data.mcpServers[MCP_SERVER_KEY] = { url };
   else delete data.mcpServers[MCP_SERVER_KEY];
+}
+
+// ---------- cordis.patch.yml（dsh，文本节切片，不引 YAML 解析器） ----------
+
+const CORDIS_START = '# lens-memory:start';
+const CORDIS_END = '# lens-memory:end';
+
+// 本服务在 cordis 补丁层里是一个完整块：钩子桥插件行（configPath 指向本服务的
+// hooks JSON）+ MCP client 行（streamable-http）。块由注释标记界定，apply 原位
+// 替换、remove 整块摘除，用户其余补丁行不动。
+function buildDshCordisBlock(url, hookFile) {
+  return [
+    CORDIS_START,
+    '- insert:',
+    '    - id: lens-hooks-claude-code',
+    '      name: "@deepseek-ai/dsh-hooks-claude-code"',
+    '      config:',
+    `        configPath: "${hookFile.replaceAll('\\', '/')}"`,
+    '    - id: lens-mcp-client',
+    '      name: "@deepseek-ai/dsh-mcp-client"',
+    '      config:',
+    '        serverName: lens-memory',
+    '        transport: streamable-http',
+    `        url: "${url}"`,
+    CORDIS_END,
+  ].join('\n');
+}
+
+function spliceDshCordis(raw, { action, url, hookFile }) {
+  const pattern = new RegExp(`${CORDIS_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${CORDIS_END}\\n?`, 'g');
+  const stripped = raw.replace(pattern, '').replace(/\n{3,}/g, '\n\n');
+  if (action !== 'apply') return stripped;
+  const block = buildDshCordisBlock(url, hookFile);
+  return `${stripped.replace(/\s+$/, '')}\n\n${block}\n`;
+}
+
+function readMcpUrlFromCordis(raw) {
+  const match = raw.match(new RegExp(`${CORDIS_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${CORDIS_END}`));
+  if (!match) return null;
+  return match[0].match(/url: "([^"]+)"/)?.[1] ?? null;
 }
 
 // ---------- TOML 配置（codex config.toml，文本节切片，不引 TOML 解析器） ----------
@@ -287,7 +341,12 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
   // zcode 默认命令带上本机 lens 入口（lens 未必在 PATH 上）；没有入口就退回
   // `lens memory recall`（等价于全局安装形态）
   const zcodeHookDefault = buildZcodeHookCommand(cliEntry);
-  const editorDefaultHook = (editor) => (editor.hook?.format === 'zcode-hooks' ? zcodeHookDefault : DEFAULT_HOOK_COMMAND);
+  const dshHookDefault = buildDshHookCommand(cliEntry);
+  const editorDefaultHook = (editor) => {
+    if (editor.hook?.format === 'zcode-hooks') return zcodeHookDefault;
+    if (editor.hook?.format === 'dsh-hooks') return dshHookDefault;
+    return DEFAULT_HOOK_COMMAND;
+  };
 
   const editorPath = (editor, targetKey) => {
     const target = editor[targetKey];
@@ -308,6 +367,10 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
     if (targetKey === 'mcp') {
       if (spec.format === 'codex-toml') {
         const url = readMcpUrlFromToml(readFileSync(file, 'utf8').split('\n'));
+        return { file, status: url ? 'applied' : 'not-applied', url, exists: true };
+      }
+      if (spec.format === 'dsh-cordis') {
+        const url = readMcpUrlFromCordis(readFileSync(file, 'utf8'));
         return { file, status: url ? 'applied' : 'not-applied', url, exists: true };
       }
       const parsed = readJson(file);
@@ -391,6 +454,20 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
         atomicWrite(file, spliceCodexToml(raw, { action, url: targetUrl }));
         return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
       }
+      if (spec.format === 'dsh-cordis') {
+        // cordis 补丁块 = 钩子桥插件行 + MCP client 行，一并管理；钩子文件路径取本
+        // 编辑器 hook 目标（dsh-cordis 依赖 hook 目标先存在，apply 前置校验）
+        const hookFilePath = editor.hook ? join(home, editor.hook.file) : null;
+        if (action === 'apply' && !hookFilePath) return { ok: false, error: 'dsh-cordis 需要 hook 目标提供 hooks 文件路径' };
+        const raw = existsSync(file) ? readFileSync(file, 'utf8') : '';
+        const current = readMcpUrlFromCordis(raw);
+        if (action === 'apply' ? current === targetUrl : current === null) {
+          return { ok: true, file, status: current ? 'applied' : 'not-applied', note: '目标状态已达成，未改动' };
+        }
+        const backup = backupFile(backupsRoot, editor.id, file);
+        atomicWrite(file, spliceDshCordis(raw, { action, url: targetUrl, hookFile: hookFilePath }));
+        return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
+      }
       const parsed = readJson(file);
       if (parsed.error) return { ok: false, error: `配置文件解析失败，拒绝写入（${parsed.error}）；请手工处理后重试` };
       const current = readMcpUrlFromJson(parsed.data, spec.format);
@@ -415,11 +492,24 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
       return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
     }
 
-    // hook（claude settings.json / zcode config.json，按 format 分路）
+    // hook（claude settings.json / zcode config.json / dsh 独占文件，按 format 分路）
+    const commandText = action === 'apply' ? (String(command ?? '').trim() || editorDefaultHook(editor)) : null;
+    if (spec.format === 'dsh-hooks') {
+      // 钩子文件是本服务独占的 Claude 组结构（桥插件按 configPath 整读），missing
+      // 视为空基座；沿用 writeClaudeHooks 的组过滤（只动带标记的组）落盘
+      const current = existsSync(file) ? readHookCommand(readJson(file).data ?? {}, spec.format) : null;
+      if (action === 'apply' ? current === commandText : current === null) {
+        return { ok: true, file, status: current ? 'applied' : 'not-applied', note: '目标状态已达成，未改动' };
+      }
+      const backup = backupFile(backupsRoot, editor.id, file);
+      const data = existsSync(file) ? (readJson(file).data ?? {}) : {};
+      writeClaudeHooks({ data, action, command: commandText });
+      atomicWrite(file, `${JSON.stringify(data, null, 2)}\n`);
+      return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
+    }
     const parsed = readJson(file);
     if (parsed.error) return { ok: false, error: `配置文件解析失败，拒绝写入（${parsed.error}）；请手工处理后重试` };
     const current = readHookCommand(parsed.data, spec.format);
-    const commandText = action === 'apply' ? (String(command ?? '').trim() || editorDefaultHook(editor)) : null;
     // zcode 的“目标状态已达成”还要求 runner 处于 enabled
     const runnerEnabled = spec.format === 'zcode-hooks' ? parsed.data?.hooks?.enabled === true : true;
     if (action === 'apply' ? (current === commandText && runnerEnabled) : current === null) {
