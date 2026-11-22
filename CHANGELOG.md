@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.84 — 2026-11-22
+
+M39 备份自动化（09 卡第三阶段，轨 2）：`~/.lens/` 双库唯一真相源的定时快照进 serve，默认关、配置热生效，消除"库被删掉历史全丢"的最大运维风险。
+
+- **worker** `src/store/backup-worker.mjs`：serve 内置 60s 心跳，每次心跳**重读配置文件**——`backup.enabled / intervalHours / keep` 改完免重启生效；开启后启动 10s 补跑一轮（增量快照幂等），此后按间隔对 lens.db 与 memory.db 双库各出一份 VACUUM INTO 快照（integrity_check 逐份校验）。
+- **backup.mjs 泛化**：runBackup/listBackups/pruneBackups 支持 memory 前缀（`memory-*.db` 与 `lens-*.db` 同目录同纪律）；保留策略只删自家前缀文件，备份目录里的无关文件绝不触碰；顺带补 L-3 同款 busy_timeout=5000（独立备份连接此前裸奔，serve 并发写时 VACUUM INTO 会 SQLITE_BUSY）。
+- **状态面**：/health 新增 backup 块（enabled/intervalHours/keep/lastRunAt/lastSnapshots/lastError/totalRuns）；记忆中心"服务状态"页新增"定时备份"面板，未开启时显示开启方法（lens.config.json 的 backup 块），开启后显示节奏、保留数、最近快照与大小。
+- **测试**：新增 4 组单测（默认关零 IO / 双库快照+保留裁剪+无关文件保全 / 同秒 -N 序号不覆盖 / 持写事务下快照等锁成功——D11 口径）；`verify:m39` 5 项 serve 集成断言全绿（默认关 /health + 零备份目录、开启补跑双库 integrity ok、保留裁到 keep、无关文件幸存）；npm test 442/442；verify:m5/m10/m37/m38 不回退。
+- **注意**：serve 需重启到 0.1.84 生效；开启开关即 `"backup": { "enabled": true, "intervalHours": 24, "keep": 7 }`，沿用"默认关、显式开启"纪律；不做远程备份（数据不出本机护栏）。
+
 ## 0.1.83 — 2026-11-22
 
 M38 用量 MCP 工具面 + A-6 适配器契约收尾（09 卡第三阶段，轨 2）：编辑器里的 agent 现在能反查用量——两域在 /mcp 合流；两轮审计唯一未闭环项 A-6 关账。

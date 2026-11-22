@@ -89,6 +89,8 @@ export function createRealtimeServer({
   // 服务状态视图：pid / startedAt / uptime / version，由 CLI 接线注入
   //（server.mjs 不直接摸 package.json，测试可注入桩）
   serviceInfo = null,
+  // M39 定时备份：worker 状态闭包（enabled / lastRunAt / lastError / 快照数）
+  backupStatus = null,
 }) {
   const db = dbOverride ?? openDatabase(dbPath);
   const ownsDb = !dbOverride;
@@ -332,6 +334,7 @@ export function createRealtimeServer({
         cache: results.stats,
         memory: memoryHealth ? memoryHealth() : null,
         service: serviceInfo ? serviceInfo() : null,
+        backup: backupStatus ? backupStatus() : null,
       });
     }
     if (url.pathname.startsWith('/api/')) {

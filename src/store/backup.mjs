@@ -16,8 +16,11 @@ import { DatabaseSync } from 'node:sqlite';
 
 // Snapshots are named lens-YYYY-MM-DD-HHmmss.db; a same-second collision gets
 // an extra -N suffix, so the pattern must accept it or those snapshots would be
-// invisible to listing and retention (and accumulate forever).
+// invisible to listing and retention (and accumulate forever). M39 adds the
+// memory library: memory-*.db snapshots live in the same directory with the
+// same discipline; retention only ever removes files matching its own prefix.
 export const BACKUP_PATTERN = /^lens-(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.db$/;
+export const MEMORY_BACKUP_PATTERN = /^memory-(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.db$/;
 export const DEFAULT_KEEP = 7;
 
 function pad(n) {
@@ -26,8 +29,8 @@ function pad(n) {
 
 // Snapshot name encodes the local clock time so a directory listing sorts
 // chronologically even on filesystems with coarse mtime granularity.
-function snapshotName(now = new Date()) {
-  return `lens-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.db`;
+function snapshotName(now = new Date(), prefix = 'lens') {
+  return `${prefix}-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.db`;
 }
 
 // `7` or `7d` -> 7; anything else -> null (caller reports the bad value).
@@ -39,11 +42,11 @@ export function parseRetention(value) {
   return Number(match[1]);
 }
 
-export function listBackups({ backupsDir }) {
+export function listBackups({ backupsDir, pattern = BACKUP_PATTERN }) {
   if (!backupsDir || !existsSync(backupsDir)) return [];
   const items = [];
   for (const name of readdirSync(backupsDir)) {
-    if (!BACKUP_PATTERN.test(name)) continue;
+    if (!pattern.test(name)) continue;
     const path = join(backupsDir, name);
     let stat;
     try {
@@ -58,8 +61,8 @@ export function listBackups({ backupsDir }) {
   // "...-112700-2.db" because '-' > '.', which would report the older twin as
   // newer and make retention keep the wrong file.
   items.sort((a, b) => {
-    const am = BACKUP_PATTERN.exec(a.name);
-    const bm = BACKUP_PATTERN.exec(b.name);
+    const am = pattern.exec(a.name);
+    const bm = pattern.exec(b.name);
     if (am[1] !== bm[1]) return bm[1].localeCompare(am[1]);
     return Number(bm[2] ?? 1) - Number(am[2] ?? 1);
   });
@@ -67,8 +70,10 @@ export function listBackups({ backupsDir }) {
 }
 
 // Delete snapshots beyond the newest `keep`; returns the removed names.
-export function pruneBackups({ backupsDir, keep = DEFAULT_KEEP }) {
-  const items = listBackups({ backupsDir });
+// Retention only ever touches files matching its own prefix pattern — unrelated
+// files in the backups directory are never touched.
+export function pruneBackups({ backupsDir, keep = DEFAULT_KEEP, pattern = BACKUP_PATTERN }) {
+  const items = listBackups({ backupsDir, pattern });
   if (keep <= 0) {
     for (const item of items) unlinkSync(item.path);
     return items.map((i) => i.name);
@@ -78,21 +83,24 @@ export function pruneBackups({ backupsDir, keep = DEFAULT_KEEP }) {
   return doomed.map((i) => i.name);
 }
 
-export function runBackup({ dbPath, backupsDir, keep = null, now = new Date() }) {
+export function runBackup({ dbPath, backupsDir, keep = null, now = new Date(), prefix = 'lens', countQuery = 'usage_event' }) {
   if (!dbPath || !existsSync(dbPath)) {
     throw new Error(`database not found: ${dbPath ?? '(unset)'}`);
   }
   mkdirSync(backupsDir, { recursive: true });
 
   // Never clobber an existing snapshot (two backups within one second).
-  let target = join(backupsDir, snapshotName(now));
+  let target = join(backupsDir, snapshotName(now, prefix));
   let attempt = 1;
   while (existsSync(target)) {
     attempt += 1;
-    target = join(backupsDir, snapshotName(now).replace('.db', `-${attempt}.db`));
+    target = join(backupsDir, snapshotName(now, prefix).replace('.db', `-${attempt}.db`));
   }
 
   const db = new DatabaseSync(dbPath);
+  // L-3（审计 2026-11-22）同款口径：独立短命连接必须自带 busy_timeout，否则
+  // serve 并发写时 VACUUM INTO 直接 SQLITE_BUSY（node:sqlite 默认 0）。
+  db.exec('PRAGMA busy_timeout = 5000');
   let rows = null;
   let integrity = null;
   try {
@@ -103,7 +111,7 @@ export function runBackup({ dbPath, backupsDir, keep = null, now = new Date() })
     try {
       const check = snap.prepare('PRAGMA integrity_check').get();
       integrity = Object.values(check ?? {})[0] ?? null;
-      rows = snap.prepare('SELECT COUNT(*) AS n FROM usage_event').get().n;
+      rows = countQuery ? snap.prepare(`SELECT COUNT(*) AS n FROM ${countQuery}`).get().n : null;
     } finally {
       snap.close();
     }
@@ -116,7 +124,8 @@ export function runBackup({ dbPath, backupsDir, keep = null, now = new Date() })
   }
 
   const bytes = statSync(target).size;
-  const pruned = keep === null ? [] : pruneBackups({ backupsDir, keep });
+  const pattern = prefix === 'memory' ? MEMORY_BACKUP_PATTERN : BACKUP_PATTERN;
+  const pruned = keep === null ? [] : pruneBackups({ backupsDir, keep, pattern });
 
   return {
     ok: true,
@@ -125,7 +134,7 @@ export function runBackup({ dbPath, backupsDir, keep = null, now = new Date() })
     rows,
     integrity,
     pruned,
-    kept: listBackups({ backupsDir }).length,
+    kept: listBackups({ backupsDir, pattern: prefix === 'memory' ? MEMORY_BACKUP_PATTERN : BACKUP_PATTERN }).length,
     dir: dirname(target),
   };
 }

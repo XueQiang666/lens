@@ -39,6 +39,7 @@ import { memoryConfig } from './memory/config.mjs';
 import { openMemoryDatabase, closeDatabase as closeMemoryDatabase } from './memory/db.mjs';
 import { createEmbeddingWorker } from './memory/embed.mjs';
 import { createCollectWorker, runMemoryCollect } from './memory/collect.mjs';
+import { createBackupWorker } from './store/backup-worker.mjs';
 import { createMemoryMcpHandler } from './memory/mcp.mjs';
 import { createMemoryApiHandler } from './memory/api.mjs';
 import { createAgentsService } from './memory/agents.mjs';
@@ -765,6 +766,7 @@ async function commandServe(flags) {
   // The collector's broadcast closure resolves `server` lazily; ticks only run
   // after collector.start(), which happens after the server is assigned.
   let server;
+  let backupWorker = null; // M39：listen 后创建，/health 闭包惰性取状态
   const collector = createCollector({
     config,
     dbPath,
@@ -802,6 +804,8 @@ async function commandServe(flags) {
       mcpRecent: recentMcpClients(memoryDb),
     }),
     serviceInfo,
+    // M39 定时备份状态进 /health（worker 在 listen 之后创建，闭包惰性取）
+    backupStatus: () => backupWorker?.status() ?? null,
     memoryApi: createMemoryApiHandler({
       db: memoryDb,
       config: memory,
@@ -834,8 +838,17 @@ async function commandServe(flags) {
     onWrite: (payload) => server.broadcastMemory(payload),
   });
   collectWorker.start();
+  // M39 备份自动化：默认关（backup.enabled），开启后双库定时快照，配置热生效
+  backupWorker = createBackupWorker({
+    configPath: resolveConfigPath(flagString(flags, 'config')),
+    usageDbPath: dbPath,
+    memoryDbPath,
+    dataDir: config.dataDir,
+  });
+  backupWorker.start();
   output({ ok: true, port: actualPort, dbPath, memoryDb: memoryDbPath, endpoints: ['/events', '/snapshot', '/health', '/mcp', '/api/report', '/api/query', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
   const shutdown = async () => {
+    backupWorker.stop();
     collectWorker.stop();
     memoryWorker.stop();
     collector.stop();

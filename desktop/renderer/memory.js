@@ -519,6 +519,14 @@ async function loadService() {
       + (failedNames ? `<br><span class="mono-dim">失败条目：${esc(failedNames)}——本地嵌入服务恢复后 worker 每 10 分钟自动重试，无需手工处理。</span>` : '')
     : '服务无响应：以下状态不可用；可用下方按钮拉起新进程。';
 
+  // M39 定时备份：/health.backup（worker 状态；默认关，lens.config.json 开启）
+  const backup = data?.backup ?? null;
+  $('svc-backup').innerHTML = online
+    ? (backup?.enabled
+        ? `已开启 · 每 ${esc(String(backup.intervalHours ?? 24))}h · 保留 ${esc(String(backup.keep ?? 7))} 份 · 双库最近快照 ${backup.lastRunAt ? esc(fmtTime(backup.lastRunAt)) : '等待首轮'} · 累计 ${backup.totalRuns ?? 0} 轮${backup.lastError ? `<br><span class="reject">最近错误：${esc(backup.lastError)}</span>` : ''}${(backup.lastSnapshots ?? []).length ? `<br><span class="mono-dim">${backup.lastSnapshots.map((snap) => `${esc(snap.prefix)} ${(snap.bytes / 1048576).toFixed(1)}MB`).join(' · ')}</span>` : ''}`
+        : '未开启（默认关）——在 lens.config.json 加 "backup": { "enabled": true, "intervalHours": 24, "keep": 7 } 即可，改完免重启生效。')
+    : '—';
+
   // 已连接编辑器 = live MCP 会话 + 近 24h 调用过的编辑器合并。JSON 响应模式无
   // 持久流，会话 10 分钟空闲即被剪枝——只看 live 会把挂着没调工具的常驻编辑器
   // （如空闲的 zcode）漏成"没有会话"，用户看到的名单必须是"接入过且活着"的。
