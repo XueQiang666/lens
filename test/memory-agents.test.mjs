@@ -1,0 +1,272 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { AGENT_EDITORS, createAgentsService, MCP_SERVER_KEY, RULES_START, RULES_END, HOOK_MARKER } from '../src/memory/agents.mjs';
+import { closeDatabase, openMemoryDatabase } from '../src/memory/db.mjs';
+import { createMemoryApiHandler } from '../src/memory/api.mjs';
+
+function makeHome() {
+  const dir = mkdtempSync(join(tmpdir(), 'lens-agents-'));
+  return {
+    dir,
+    cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+  };
+}
+
+function makeService({ dir, sessions = () => [], callHistory = () => [] } = {}) {
+  return createAgentsService({
+    homeDir: dir,
+    dataDir: join(dir, '.lens'),
+    defaultUrl: 'http://127.0.0.1:8787/mcp',
+    sessions,
+    callHistory,
+  });
+}
+
+const URL = 'http://127.0.0.1:8787/mcp';
+
+test('agents registry: six editors with stable home-relative paths, no write targets outside the registry', () => {
+  const ids = AGENT_EDITORS.map((editor) => editor.id);
+  assert.deepEqual(ids, ['zcode', 'claude', 'codex', 'qoder', 'codebuddy', 'dsh']);
+  for (const editor of AGENT_EDITORS) {
+    for (const key of ['mcp', 'rules', 'hook']) {
+      const target = editor[key];
+      if (!target) continue;
+      assert.ok(!target.file.includes('\\') && target.file.startsWith('.'), `${editor.id}.${key} uses a home-relative posix path`);
+    }
+  }
+  assert.ok(AGENT_EDITORS.every((editor) => editor.rules), 'every editor exposes a rules target');
+  assert.ok(AGENT_EDITORS.filter((editor) => editor.mcp).length >= 5, 'at least five editors have MCP targets');
+});
+
+test('agents service: zcode nested mcp.servers apply/remove round-trip preserves unrelated keys', () => {
+  const home = makeHome();
+  try {
+    const config = join(home.dir, '.zcode', 'cli', 'config.json');
+    mkdirSync(join(home.dir, '.zcode', 'cli'), { recursive: true });
+    writeFileSync(config, `${JSON.stringify({ mcp: { servers: { other: { url: 'http://127.0.0.1:9/mcp' } } } }, null, 2)}\n`, 'utf8');
+    const agents = makeService(home);
+    const applied = agents.applyConfig({ editor: 'zcode', target: 'mcp', action: 'apply', url: URL });
+    assert.ok(applied.ok && applied.status === 'applied' && applied.backup, 'apply reports backup');
+    const data = JSON.parse(readFileSync(config, 'utf8'));
+    assert.equal(data.mcp.servers[MCP_SERVER_KEY].url, URL);
+    assert.equal(data.mcp.servers[MCP_SERVER_KEY].type, 'http');
+    assert.equal(data.mcp.servers.other.url, 'http://127.0.0.1:9/mcp', 'unrelated server untouched');
+    assert.ok(existsSync(applied.backup), 'backup file exists');
+
+    // 幂等：同 URL 重复 apply 不写盘（备份不增长）
+    const backupsBefore = existsSync(applied.backup);
+    const again = agents.applyConfig({ editor: 'zcode', target: 'mcp', action: 'apply', url: URL });
+    assert.ok(again.ok && again.note && backupsBefore, 'repeat apply is a no-op');
+
+    const removed = agents.applyConfig({ editor: 'zcode', target: 'mcp', action: 'remove' });
+    assert.ok(removed.ok && removed.status === 'not-applied');
+    const after = JSON.parse(readFileSync(config, 'utf8'));
+    assert.equal(after.mcp.servers[MCP_SERVER_KEY], undefined);
+    assert.equal(after.mcp.servers.other.url, 'http://127.0.0.1:9/mcp', 'remove keeps unrelated keys');
+  } finally {
+    home.cleanup();
+  }
+});
+
+test('agents service: claude top-level mcpServers + rules markers + hooks apply/remove', () => {
+  const home = makeHome();
+  try {
+    const agents = makeService(home);
+    // ~/.claude.json 不存在 → apply 直接创建
+    const applied = agents.applyConfig({ editor: 'claude', target: 'mcp', action: 'apply', url: URL });
+    assert.ok(applied.ok && applied.status === 'applied' && !applied.backup, 'creating a missing file has no backup');
+    assert.equal(JSON.parse(readFileSync(join(home.dir, '.claude.json'), 'utf8')).mcpServers[MCP_SERVER_KEY].url, URL);
+
+    // 规则片段：marker 块写入 CLAUDE.md
+    const rulesApplied = agents.applyConfig({ editor: 'claude', target: 'rules', action: 'apply' });
+    assert.ok(rulesApplied.ok && rulesApplied.status === 'applied');
+    const md = readFileSync(join(home.dir, '.claude', 'CLAUDE.md'), 'utf8');
+    assert.ok(md.includes(RULES_START) && md.includes(RULES_END), 'marker block present');
+    assert.ok(md.includes('memory_search'), 'default snippet body present');
+    const list = agents.listEditors().find((editor) => editor.id === 'claude');
+    assert.equal(list.targets.rules.status, 'applied');
+
+    // hook：settings.json 不存在也直接创建
+    const hookApplied = agents.applyConfig({ editor: 'claude', target: 'hook', action: 'apply' });
+    assert.ok(hookApplied.ok && hookApplied.status === 'applied');
+    const settings = JSON.parse(readFileSync(join(home.dir, '.claude', 'settings.json'), 'utf8'));
+    assert.equal(settings.hooks.SessionStart.length, 1);
+    assert.ok(settings.hooks.SessionStart[0].hooks[0].command.includes(HOOK_MARKER));
+    assert.equal(settings.hooks.SessionStart[0].hooks[0].type, 'command');
+
+    // hook 移除后 SessionStart 键清空（不留空壳，不碰其他键）
+    const hookRemoved = agents.applyConfig({ editor: 'claude', target: 'hook', action: 'remove' });
+    assert.ok(hookRemoved.ok && hookRemoved.status === 'not-applied');
+    const cleaned = JSON.parse(readFileSync(join(home.dir, '.claude', 'settings.json'), 'utf8'));
+    assert.equal(cleaned.hooks?.SessionStart, undefined);
+
+    // 规则片段移除：块消失，其余内容保留
+    writeFileSync(join(home.dir, '.claude', 'CLAUDE.md'), '# 我的规则\n\nkeep this\n', 'utf8');
+    agents.applyConfig({ editor: 'claude', target: 'rules', action: 'apply' });
+    const removedRules = agents.applyConfig({ editor: 'claude', target: 'rules', action: 'remove' });
+    assert.ok(removedRules.ok);
+    const mdAfter = readFileSync(join(home.dir, '.claude', 'CLAUDE.md'), 'utf8');
+    assert.ok(mdAfter.includes('# 我的规则') && mdAfter.includes('keep this'));
+    assert.ok(!mdAfter.includes(RULES_START), 'marker block removed');
+  } finally {
+    home.cleanup();
+  }
+});
+
+test('agents service: codex TOML section splice preserves foreign sections and rejects on replace', () => {
+  const home = makeHome();
+  try {
+    const toml = join(home.dir, '.codex', 'config.toml');
+    mkdirSync(join(home.dir, '.codex'), { recursive: true });
+    const original = [
+      'model = "gpt-5.6-luna"',
+      '',
+      '[mcp_servers.cua_repl]',
+      'command = "C:\\\\ChatGPT.exe"',
+      'enabled = false',
+      '',
+      '[desktop]',
+      'localeOverride = "zh-CN"',
+    ].join('\n');
+    writeFileSync(toml, original, 'utf8');
+    const agents = makeService(home);
+    const applied = agents.applyConfig({ editor: 'codex', target: 'mcp', action: 'apply', url: URL });
+    assert.ok(applied.ok && applied.status === 'applied');
+    const text = readFileSync(toml, 'utf8');
+    assert.ok(text.includes('[mcp_servers."lens-memory"]'), 'section header written');
+    assert.ok(text.includes(`url = "${URL}"`), 'url line written');
+    assert.ok(text.includes('[mcp_servers.cua_repl]') && text.includes('enabled = false'), 'foreign server section intact');
+    assert.ok(text.includes('[desktop]') && text.includes('localeOverride = "zh-CN"'), 'later sections intact');
+    assert.ok(text.includes('model = "gpt-5.6-luna"'), 'preamble intact');
+
+    // 换 URL：原节被替换而不是追加第二份
+    const second = agents.applyConfig({ editor: 'codex', target: 'mcp', action: 'apply', url: 'http://127.0.0.1:9999/mcp' });
+    assert.ok(second.ok);
+    const text2 = readFileSync(toml, 'utf8');
+    assert.equal((text2.match(/\[mcp_servers\."lens-memory"\]/g) ?? []).length, 1, 'exactly one section');
+    assert.ok(text2.includes('127.0.0.1:9999'), 'url replaced');
+
+    // 移除：其他表全部保留
+    const removed = agents.applyConfig({ editor: 'codex', target: 'mcp', action: 'remove' });
+    assert.ok(removed.ok && removed.status === 'not-applied');
+    const text3 = readFileSync(toml, 'utf8');
+    assert.ok(!text3.includes('lens-memory'), 'section gone');
+    assert.ok(text3.includes('[mcp_servers.cua_repl]') && text3.includes('[desktop]'), 'foreign sections survive removal');
+  } finally {
+    home.cleanup();
+  }
+});
+
+test('agents service: parse-error config refuses writes, custom content lands, health merges sessions/history', () => {
+  const home = makeHome();
+  try {
+    const config = join(home.dir, '.codebuddy', 'mcp.json');
+    mkdirSync(join(home.dir, '.codebuddy'), { recursive: true });
+    writeFileSync(config, '{ not json !!!', 'utf8');
+    const agents = makeService(home);
+    const rejected = agents.applyConfig({ editor: 'codebuddy', target: 'mcp', action: 'apply', url: URL });
+    assert.ok(!rejected.ok && rejected.error.includes('解析失败'), 'parse-error refuses the write');
+    assert.equal(readFileSync(config, 'utf8'), '{ not json !!!', 'broken file untouched');
+    const status = agents.listEditors().find((editor) => editor.id === 'codebuddy');
+    assert.equal(status.targets.mcp.status, 'parse-error');
+
+    // 自定义片段内容与自定义 hook 命令透传
+    const custom = agents.applyConfig({ editor: 'qoder', target: 'rules', action: 'apply', content: '# 自定义记忆规则' });
+    assert.ok(custom.ok);
+    assert.ok(readFileSync(join(home.dir, '.qoder', 'AGENTS.md'), 'utf8').includes('# 自定义记忆规则'));
+
+    // 健康度：配置 applied + 活跃会话 → online；只有历史调用 → configured
+    const agentsWithLive = createAgentsService({
+      homeDir: home.dir,
+      dataDir: join(home.dir, '.lens'),
+      sessions: () => [{ client: 'zcode', connectedAt: '2026-11-22T01:38:18.000Z', lastSeenAt: '2026-11-22T01:38:18.000Z', idleSeconds: 5 }],
+      callHistory: () => [{ client: 'codebuddy', lastCallAt: '2026-11-21T10:00:00.000Z' }],
+    });
+    const zcodeHome = join(home.dir, '.zcode', 'cli');
+    mkdirSync(zcodeHome, { recursive: true });
+    agentsWithLive.applyConfig({ editor: 'zcode', target: 'mcp', action: 'apply', url: URL });
+    const editors = agentsWithLive.listEditors();
+    const zcode = editors.find((editor) => editor.id === 'zcode');
+    const codebuddy = editors.find((editor) => editor.id === 'codebuddy');
+    const dsh = editors.find((editor) => editor.id === 'dsh');
+    assert.equal(zcode.health, 'online', 'live session wins');
+    assert.ok(zcode.session && zcode.session.client === 'zcode');
+    assert.equal(codebuddy.health, 'unconfigured', 'parse-error file is not applied');
+    assert.ok(codebuddy.lastCallAt, 'history timestamp surfaces');
+    assert.equal(dsh.health, 'unconfigured');
+    // dsh 没有 mcp/hook 目标
+    assert.equal(dsh.targets.mcp, undefined);
+    assert.equal(dsh.targets.hook, undefined);
+    assert.ok(dsh.targets.rules, 'dsh keeps its rules target');
+  } finally {
+    home.cleanup();
+  }
+});
+
+test('agents service: unknown editor/target/action rejected, url validated', () => {
+  const home = makeHome();
+  try {
+    const agents = makeService(home);
+    assert.ok(!agents.applyConfig({ editor: 'vscode', target: 'mcp', action: 'apply', url: URL }).ok, 'unknown editor');
+    assert.ok(!agents.applyConfig({ editor: 'zcode', target: 'plugin', action: 'apply' }).ok, 'unknown target');
+    assert.ok(!agents.applyConfig({ editor: 'zcode', target: 'mcp', action: 'reboot' }).ok, 'unknown action');
+    assert.ok(!agents.applyConfig({ editor: 'zcode', target: 'mcp', action: 'apply', url: 'not a url' }).ok, 'bad url');
+    assert.ok(!agents.applyConfig({ editor: 'zcode', target: 'mcp', action: 'apply', url: 'ftp://x/y' }).ok, 'bad protocol');
+    // dsh 没有 mcp 目标
+    assert.ok(!agents.applyConfig({ editor: 'dsh', target: 'mcp', action: 'apply', url: URL }).ok, 'missing target rejected');
+  } finally {
+    home.cleanup();
+  }
+});
+
+test('agents api: GET /api/memory/agents + POST apply through the http router', async () => {
+  const home = makeHome();
+  const db = openMemoryDatabase(join(home.dir, 'memory.db'));
+  const agents = makeService(home);
+  const handler = createMemoryApiHandler({
+    db,
+    config: { retrieval: { topK: 8, rrfK: 60, decayHalfLifeDays: 30, projectBoost: 1.5, contextBudget: 1500 }, embedding: null },
+    configPath: join(home.dir, 'lens.config.json'),
+    dataDir: join(home.dir, '.lens'),
+    memoryDbPath: join(home.dir, 'memory.db'),
+    agents,
+  });
+  const server = createServer((req, res) => handler(req, res));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const listed = await (await fetch(`${base}/api/memory/agents`)).json();
+    assert.ok(listed.ok && Array.isArray(listed.editors) && listed.editors.length === 6);
+    assert.ok(listed.defaults.url.includes('/mcp'), 'defaults.url exposed');
+    assert.ok(listed.defaults.rules.includes('memory_search'), 'default rules snippet exposed');
+    assert.ok(listed.defaults.hookCommand.includes(HOOK_MARKER), 'default hook command exposed');
+    assert.ok(listed.names && listed.names.mcp === 'MCP 注册');
+
+    const apply = await fetch(`${base}/api/memory/agents/apply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ editor: 'qoder', target: 'mcp', action: 'apply', url: URL }),
+    });
+    assert.equal(apply.status, 200);
+    const applyBody = await apply.json();
+    assert.ok(applyBody.ok && applyBody.status === 'applied');
+    assert.ok(existsSync(join(home.dir, '.qoder', 'mcp.json')), 'config file created by apply');
+
+    const bad = await fetch(`${base}/api/memory/agents/apply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ editor: 'nope', target: 'mcp', action: 'apply' }),
+    });
+    assert.equal(bad.status, 400, 'unknown editor is a 400');
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    closeDatabase(db);
+    home.cleanup();
+  }
+});

@@ -207,6 +207,18 @@ query → embedding → 向量 Top-K → FTS Top-K → RRF 融合 → 过滤（s
   5. `verify:m34` 全绿。
 - 备注：自动调参不做，候选阈值只报告。
 
+### M35 编辑器接入页（智能体，2026-11-22 追加卡）
+
+- 泳道：记忆中心；本卡为卡外追加（用户 2026-11-22 点单：新增智能体菜单管理编辑器接入），不占 M30-M34 排期。
+- 范围：`memory.html` 第七个导航项“智能体”；`src/memory/agents.mjs` 编辑器注册表（zcode / claude / codex / qoder / codebuddy / dsh，路径全部主目录相对、注册表外路径不可写）；三件套的可视化编辑与一键写入/移除——MCP 注册（mcpServers 片段：zcode 嵌套 `mcp.servers`、claude 顶层 `mcpServers`、qoder/codebuddy 通用 JSON、codex TOML 文本节切片不引解析器）、项目规则片段（marker 块 `<!-- lens-memory:start|end -->`）、SessionStart hook（claude settings.json，按命令标记只动 lens 自己的组）；写入前自动备份到 `~/.lens/backups/editor-configs/`、tmp+rename 原子替换、JSON 解析失败拒绝写入；健康度三级判定（配置已写入 + /mcp 活跃会话 + memory_mcp_call 历史调用）；API `GET /api/memory/agents` 与 `POST /api/memory/agents/apply`。
+- 验收标准：
+  1. 各格式往返：apply → 状态 applied，remove → not-applied，同内容重复 apply 是 no-op 且不产生新备份；
+  2. 无关键保全：zcode/claude JSON 其他键、codex 其余 TOML 表、规则文件非块内容、用户其他 hook 组全部原样；
+  3. 坏配置防御：JSON 解析失败拒绝写入并显式报错，源文件零改动；
+  4. 注入面：编辑器/目标/动作白名单校验，未知 id 400；页面侧应用/移除走 IPC 桥（零直连），移除二次确认；
+  5. 真机对账：listEditors 对本机状态判定与人工核对一致（zcode applied、其余未接入）。
+- 落地修订（代理自行拍板，用户未否决）：dsh 只保留规则目标（其 MCP 配置形态未实证，不猜路径）；qoder 的 `~/.qoder/mcp.json` 按 README“通用 JSON”口径落，文件不存在时 apply 直接创建；健康度不做主动探测（页面自身经 serve 通信已证活，编辑器侧以会话清单 + 调用历史为准）；Qoder/Claude 等“配置已写但编辑器未重启”阶段由页面说明文案提示。
+
 ## 六、风险与重启触发器
 
 | 风险 | 处置 |

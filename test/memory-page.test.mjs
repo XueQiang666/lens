@@ -5,12 +5,12 @@ import { test } from 'node:test';
 
 const renderer = join(import.meta.dirname, '..', 'desktop', 'renderer');
 
-test('memory page: six views, six nav items, domain switcher, no usage filter semantics', () => {
+test('memory page: seven views, seven nav items, domain switcher, no usage filter semantics', () => {
   const html = readFileSync(join(renderer, 'memory.html'), 'utf8');
-  for (const view of ['search', 'overview', 'maintenance', 'calls', 'settings', 'service']) {
+  for (const view of ['search', 'overview', 'maintenance', 'calls', 'agents', 'settings', 'service']) {
     assert.ok(html.includes(`id="mview-${view}"`), `view ${view} present`);
   }
-  assert.equal(html.match(/class="nav-item/g)?.length, 6, 'exactly six nav items');
+  assert.equal(html.match(/class="nav-item/g)?.length, 7, 'exactly seven nav items');
   assert.ok(html.includes('href="dashboard.html"') && html.includes('href="memory.html"'), 'domain switcher links both domains');
   assert.ok(html.includes('http-equiv="Content-Security-Policy"'), 'CSP meta present');
   assert.ok(!html.includes('echarts'), 'no chart vendor in the memory domain');
@@ -23,6 +23,8 @@ test('memory page: six views, six nav items, domain switcher, no usage filter se
   // 服务状态视图：状态卡 + 重启按钮 + 已连接编辑器清单
   assert.ok(html.includes('id="svc-state"') && html.includes('id="svc-restart"') && html.includes('id="svc-restart-note"'), 'service view has status + restart containers');
   assert.ok(html.includes('id="svc-clients"'), 'service view lists the connected editors');
+  // 智能体视图：编辑器清单容器 + 刷新按钮
+  assert.ok(html.includes('id="agents-list"') && html.includes('id="ag-refresh"'), 'agents view has the editor list container and refresh');
 });
 
 test('memory page: js is bridge-only (zero direct connections) with confirm guards', () => {
@@ -36,6 +38,9 @@ test('memory page: js is bridge-only (zero direct connections) with confirm guar
   assert.ok(deleteGuard, 'delete asks for confirmation');
   assert.ok(js.includes('confirm(`确认导入'), 'import asks for confirmation');
   assert.ok(js.includes('confirm(`确认重启'), 'service restart asks for confirmation');
+  assert.ok(js.includes("call('/api/memory/agents'"), 'agents view reads the agents API through the bridge');
+  assert.ok(js.includes('agentApply'), 'agents apply/remove wired');
+  assert.ok(/confirm\(`从 \$\{file\} 移除/.test(js), 'agents removal asks for confirmation');
   assert.ok(js.includes('window.lens?.restartServe'), 'restart goes through the main-process serve-control IPC');
   assert.ok(js.includes("call('/health'") || js.includes('call("/health"'), 'service view reads /health through the bridge');
   assert.ok(js.includes('runSearch();'), 'search-first: the page opens on the search view');

@@ -39,6 +39,7 @@ import { openMemoryDatabase, closeDatabase as closeMemoryDatabase } from './memo
 import { createEmbeddingWorker } from './memory/embed.mjs';
 import { createMemoryMcpHandler } from './memory/mcp.mjs';
 import { createMemoryApiHandler } from './memory/api.mjs';
+import { createAgentsService } from './memory/agents.mjs';
 import { memoryHealthSummary, callAnalytics, evalCandidates, feedbackReport, memoryStats } from './memory/report.mjs';
 import {
   deleteMemory,
@@ -790,6 +791,19 @@ async function commandServe(flags) {
       dataDir: config.dataDir,
       memoryDbPath: memoryDbPath,
       onWrite: (payload) => server.broadcastMemory(payload),
+      // 智能体页：编辑器接入面（配置写入 + 会话/调用历史对回健康度）
+      agents: createAgentsService({
+        dataDir: config.dataDir,
+        defaultUrl: `http://127.0.0.1:${port}/mcp`,
+        sessions: () => memoryMcpHandler.sessionList?.() ?? [],
+        callHistory: () => {
+          try {
+            return memoryDb.prepare('SELECT client, MAX(created_at) AS lastCallAt FROM memory_mcp_call GROUP BY client').all();
+          } catch {
+            return [];
+          }
+        },
+      }),
     }),
   });
   const actualPort = await server.listen();

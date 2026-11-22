@@ -439,6 +439,102 @@ async function restartService() {
   await loadService();
 }
 
+// ---------- 智能体（编辑器接入三件套：mcpServers / 项目规则 / hook） ----------
+
+const AGENT_TARGET_NAMES = { mcp: 'MCP 注册', rules: '项目规则', hook: '会话 Hook' };
+const AGENT_HEALTH_TEXT = { online: '在线', configured: '已接入', unconfigured: '未接入' };
+const AGENT_STATUS_TEXT = { applied: '已应用', 'not-applied': '未应用', 'missing-file': '文件未创建', 'parse-error': '解析失败' };
+
+function agentTargetHtml(editorId, key, target, defaults) {
+  let control = '';
+  let field = '';
+  if (key === 'mcp') {
+    field = 'url';
+    control = `<label class="target-field">URL <input class="target-input" data-field="url" type="text" value="${esc(target.url ?? defaults.url ?? '')}"></label>`;
+  } else if (key === 'rules') {
+    field = 'content';
+    control = `<textarea class="target-textarea" data-field="content" rows="6" spellcheck="false">${esc(target.content ?? defaults.rules ?? '')}</textarea>`;
+  } else {
+    field = 'command';
+    control = `<label class="target-field">命令 <input class="target-input mono" data-field="command" type="text" value="${esc(target.command ?? defaults.hookCommand ?? '')}"></label>`;
+  }
+  return `
+    <div class="agent-target" data-editor="${esc(editorId)}" data-target="${esc(key)}">
+      <div class="target-head">
+        <span class="target-name">${esc(AGENT_TARGET_NAMES[key] ?? key)}</span>
+        <span class="status-pill ${esc(target.status)}">${esc(AGENT_STATUS_TEXT[target.status] ?? target.status)}</span>
+        <span class="target-file">${esc(target.file)}</span>
+        ${target.status === 'parse-error' ? `<span class="status-pill parse-error" title="${esc(target.error ?? '')}">写入已拒绝</span>` : ''}
+      </div>
+      ${control}
+      <div class="btn-row">
+        <button class="btn primary" data-act="apply">应用</button>
+        <button class="btn danger" data-act="remove">移除</button>
+        <span class="check-result target-result"></span>
+      </div>
+    </div>`;
+}
+
+function agentCardHtml(editor, defaults) {
+  const session = editor.session;
+  const sessionInfo = session
+    ? `连接于 ${esc(fmtTime(session.connectedAt))} · 空闲 ${esc(fmtDuration(session.idleSeconds))}`
+    : editor.lastCallAt ? `最近调用 ${esc(fmtTime(editor.lastCallAt))}` : '无会话记录';
+  const targets = Object.entries(editor.targets ?? {})
+    .map(([key, target]) => agentTargetHtml(editor.id, key, target, defaults))
+    .join('');
+  return `
+    <div class="agent-card" data-editor="${esc(editor.id)}">
+      <div class="agent-head">
+        <span class="agent-name">${esc(editor.name)}</span>
+        <span class="health-pill ${esc(editor.health)}">${esc(AGENT_HEALTH_TEXT[editor.health] ?? editor.health)}</span>
+        <span class="agent-session">${sessionInfo}</span>
+      </div>
+      ${targets}
+    </div>`;
+}
+
+async function loadAgents() {
+  const result = await call('/api/memory/agents');
+  const data = result.json;
+  if (!data?.ok) {
+    $('agents-list').innerHTML = `<div class="empty-hint">加载失败：${esc(data?.error ?? result.error ?? '')}</div>`;
+    return;
+  }
+  const editors = data.editors ?? [];
+  const defaults = data.defaults ?? {};
+  $('ag-total').textContent = String(editors.length);
+  $('ag-configured').textContent = String(editors.filter((entry) => entry.health !== 'unconfigured').length);
+  $('ag-online').textContent = String(editors.filter((entry) => entry.health === 'online').length);
+  $('ag-pending').textContent = String(editors.filter((entry) => entry.health === 'unconfigured').length);
+  $('agents-list').innerHTML = editors.length
+    ? editors.map((entry) => agentCardHtml(entry, defaults)).join('')
+    : '<div class="empty-hint">没有可接入的编辑器。</div>';
+}
+
+async function agentApply(card, act) {
+  const editor = card.dataset.editor;
+  const target = card.dataset.target;
+  const field = card.querySelector('[data-field]');
+  const body = { editor, target, action: act };
+  if (act === 'apply' && field) body[field.dataset.field] = field.value;
+  const verdict = card.querySelector('.target-result');
+  verdict.className = 'check-result';
+  verdict.textContent = act === 'apply' ? '写入中…' : '移除中…';
+  const result = await call('/api/memory/agents/apply', { method: 'POST', body });
+  const payload = result.json ?? {};
+  if (!payload.ok) {
+    verdict.className = 'check-result bad';
+    verdict.textContent = `失败：${payload.error ?? result.error ?? ''}`;
+    return;
+  }
+  if (payload.note) {
+    verdict.className = 'check-result';
+    verdict.textContent = payload.note;
+  }
+  await loadAgents();
+}
+
 // ---------- 视图切换与 SSE ----------
 
 function switchView(view) {
@@ -448,6 +544,7 @@ function switchView(view) {
   if (view === 'overview') loadOverview();
   if (view === 'maintenance') loadMaintenance();
   if (view === 'calls') loadCalls();
+  if (view === 'agents') loadAgents();
   if (view === 'settings') loadSettings();
   if (view === 'service') loadService();
 }
@@ -461,6 +558,19 @@ $('backup-btn').addEventListener('click', doBackup);
 $('export-btn').addEventListener('click', doExport);
 $('svc-restart').addEventListener('click', restartService);
 $('svc-refresh').addEventListener('click', loadService);
+$('ag-refresh').addEventListener('click', loadAgents);
+$('agents-list').addEventListener('click', (event) => {
+  const btn = event.target.closest('[data-act]');
+  if (!btn) return;
+  const card = btn.closest('.agent-target');
+  if (!card) return;
+  if (btn.dataset.act === 'remove') {
+    const file = card.querySelector('.target-file')?.textContent ?? '';
+    const name = AGENT_TARGET_NAMES[card.dataset.target] ?? card.dataset.target;
+    if (!confirm(`从 ${file} 移除记忆中心的${name}配置？（只删除 lens 写入的块；写入过的文件此前都有自动备份）`)) return;
+  }
+  agentApply(card, btn.dataset.act);
+});
 $('import-file').addEventListener('change', (event) => {
   const file = event.target.files?.[0];
   if (file) doImport(file);

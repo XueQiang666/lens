@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.67 — 2026-11-22
+
+记忆中心新增第七个导航项“智能体”：编辑器接入页，把三件套（mcpServers 注册、项目规则片段、SessionStart hook）从手工贴配置变成页面内一键写入/移除，并给出每个编辑器的接入健康度。
+
+- **编辑器注册表**（`src/memory/agents.mjs`）：ZCode / Claude Code / Codex CLI / Qoder / CodeBuddy / DSH 六行清单，路径全部主目录相对且强制解析进主目录（注册表外路径不可写，无目录穿越面）。DSH 只保留规则目标（MCP 配置形态未实证，不猜路径）。
+- **三件套读写原语**：MCP 注册按编辑器形态分路——zcode 嵌套 `mcp.servers`、claude 顶层 `mcpServers`（条目带 type:http）、qoder/codebuddy 通用 `{url}` JSON、codex TOML 文本节切片（不引 TOML 解析器，换 URL 是替换不是追加）；规则片段走 marker 块（`<!-- lens-memory:start|end -->`）；hook 按 `lens memory recall` 命令标记只动 lens 自己的 SessionStart 组。同内容重复 apply 是 no-op；remove 不留空壳键。
+- **写入安全**：每次实际写盘前自动备份到 `~/.lens/backups/editor-configs/<editor>-<file>.<ts>.bak`；tmp+rename 原子替换；既有配置 JSON 解析失败一律拒绝写入并显式报错（源文件零改动）。
+- **健康度三级判定**：配置已写入（applied）/ /mcp 活跃会话（sessionList 按 clientInfo 名对回编辑器）/ `memory_mcp_call` 历史调用（最近调用时间透出）；在线 > 已接入 > 未接入，页面顶部四卡汇总。
+- **API 与装配**：`GET /api/memory/agents`（清单 + 默认片段，默认 URL 取请求 Host）与 `POST /api/memory/agents/apply`（apply/remove，参数白名单校验，未知编辑器/目标/动作 400）；cli.mjs serve 装配注入会话与调用历史。
+- **页面**：智能体视图——每编辑器一张卡（健康徽标 + 会话信息 + 三个目标块：状态徽标、配置文件路径、可编辑的 URL/规则正文/hook 命令、应用/移除按钮）；移除二次确认；解析失败显式标“写入已拒绝”；刷新清单按钮。CSP 与桥约束不变（零直连）。
+- **验收**：npm test 405 项全绿（新增 memory-agents 七项：往返/无关键保全/坏配置防御/白名单/API 路由 + 页面守护七视图）；真机 listEditors 与人工核对一致（zcode applied、其余未接入）。
+
+# Changelog
+
 ## 0.1.66 — 2026-11-22
 
 服务状态页新增"已连接编辑器（MCP 会话）"清单：谁连着、何时连的、最近活动、活跃/空闲状态。

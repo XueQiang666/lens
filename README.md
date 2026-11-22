@@ -240,6 +240,8 @@ claude mcp add --transport http lens-memory http://127.0.0.1:8787/mcp
 
 hook 在会话开局自动注入相关记忆（token 预算内），不依赖模型主动调用。工具数量克制（7 个）+ 描述写触发场景，避免客户端把工具折叠成延迟加载；调用分析页持续观测调用率（M34）。
 
+**一键接入（智能体页）**：三件套不用手工贴——记忆中心“智能体”页按编辑器（ZCode / Claude Code / Codex CLI / Qoder / CodeBuddy / DSH）管理上述片段：页面内直接编辑 mcpServers URL、规则正文与 hook 命令，点“应用”写入对应配置文件（写入前自动备份到 `~/.lens/backups/editor-configs/`），“移除”只删除 lens 自己写的块；健康度按 配置已写入 / 活跃 MCP 会话 / 历史调用 三级展示。配置写入后重启对应编辑器生效。
+
 **嵌入（检索的语义腿）**：默认本地 Ollama（`http://localhost:11434/v1`，模型 `bge-m3`）；远程 provider 会把记忆正文发给第三方服务，密钥只走环境变量（`remoteKeyEnv`）。`lens serve` 启动时扫 `pending` 自动补向量。
 
 ## 文档

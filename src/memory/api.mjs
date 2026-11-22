@@ -12,6 +12,7 @@ import { searchHybrid } from './search.mjs';
 import { callAnalytics, evalCandidates, feedbackReport, memoryStats } from './report.mjs';
 import { memoryConfig, saveMemoryConfig } from './config.mjs';
 import { embedTexts, resolveEmbeddingConfig } from './embed.mjs';
+import { TARGET_NAMES } from './agents.mjs';
 
 function metaGet(db, key) {
   return db.prepare('SELECT value FROM memory_meta WHERE key = ?').get(key)?.value ?? null;
@@ -148,7 +149,7 @@ function backupMemory({ dbPath, backupsDir, now = new Date() }) {
   return { ok: true, path: target, bytes: statSync(target).size, integrity };
 }
 
-export function createMemoryApiHandler({ db, config, configPath = null, dataDir = null, memoryDbPath = null, onWrite = null } = {}) {
+export function createMemoryApiHandler({ db, config, configPath = null, dataDir = null, memoryDbPath = null, onWrite = null, agents = null } = {}) {
   const retrieval = config?.retrieval ?? {};
 
   async function handleApiMemory(req, res, url) {
@@ -309,6 +310,30 @@ export function createMemoryApiHandler({ db, config, configPath = null, dataDir 
         retrieval: merged.retrieval,
         runtime: { model: metaGet(db, 'embedding_model'), dim: metaGet(db, 'embedding_dim') ? Number(metaGet(db, 'embedding_dim')) : null },
       });
+    }
+
+    // 智能体页：编辑器接入清单（配置状态 + 活跃会话 + 历史调用）与三件套写入
+    if (req.method === 'GET' && pathname === '/api/memory/agents') {
+      if (!agents) return sendJson(res, { ok: false, error: 'agents service not wired' }, 501);
+      const host = String(req.headers.host ?? '127.0.0.1');
+      return sendJson(res, {
+        ok: true,
+        editors: agents.listEditors(),
+        defaults: {
+          url: agents.defaultUrl ?? `http://${host}/mcp`,
+          rules: agents.defaultRules,
+          hookCommand: agents.defaultHookCommand,
+        },
+        names: TARGET_NAMES,
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/memory/agents/apply') {
+      if (!agents) return sendJson(res, { ok: false, error: 'agents service not wired' }, 501);
+      const body = await readJsonBody(req);
+      if (!body) return sendJson(res, { ok: false, error: 'bad json' }, 400);
+      const result = agents.applyConfig(body);
+      return sendJson(res, result, result.ok ? 200 : 400);
     }
 
     return sendJson(res, { error: 'not found' }, 404);

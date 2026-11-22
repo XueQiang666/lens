@@ -1,0 +1,390 @@
+// 智能体页的编辑器接入面：把记忆中心三件套（mcpServers 注册、项目规则片段、
+// SessionStart hook）写进/移出各编辑器的本机配置文件。路径全部来自本模块的
+// 注册表（不接受页面传路径，无目录穿越面）；每次实际写入前先备份到
+// <dataDir>/backups/editor-configs/，JSON/TOML/Markdown 都走原子替换
+// （tmp + rename），解析失败的既有配置一律拒绝写入而不是覆盖。
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+
+const MCP_SERVER_KEY = 'lens-memory';
+const RULES_START = '<!-- lens-memory:start -->';
+const RULES_END = '<!-- lens-memory:end -->';
+const HOOK_MARKER = 'lens memory recall';
+
+const DEFAULT_RULES = [
+  '## 记忆中心',
+  '',
+  '回答以下问题之前，先调用 lens-memory 的 memory_search 工具：',
+  '- “之前/上次/历史上我们是怎么做的”',
+  '- 决策原因、约定、口径（“为什么这么定”）',
+  '- 项目事实（部署方式、配置位置、负责人）',
+  '',
+  '需要记住长期有效的事实（决策、约定、偏好、项目事实）时，用 memory_save：',
+  '一条事实一次调用；标题写祈使句（如 “deploy: docker compose 单机”）；',
+  '正文带足够上下文能独立成立；不要存聊天记录、密钥、令牌。',
+].join('\n');
+
+const DEFAULT_HOOK_COMMAND = `${HOOK_MARKER} --project "$PWD" "本项目约定与历史决策" || true`;
+
+// 编辑器注册表：file 相对用户主目录。clients 是 MCP initialize
+// clientInfo.name 的预期取值（小写匹配），用于把 /mcp 活跃会话对回编辑器行。
+export const AGENT_EDITORS = [
+  {
+    id: 'zcode', name: 'ZCode', clients: ['zcode'],
+    mcp: { file: '.zcode/cli/config.json', format: 'zcode-json' },
+    rules: { file: '.zcode/AGENTS.md' },
+  },
+  {
+    id: 'claude', name: 'Claude Code', clients: ['claude-code', 'claude', 'claude-cli'],
+    mcp: { file: '.claude.json', format: 'claude-json' },
+    rules: { file: '.claude/CLAUDE.md' },
+    hook: { file: '.claude/settings.json', format: 'claude-hooks' },
+  },
+  {
+    id: 'codex', name: 'Codex CLI', clients: ['codex'],
+    mcp: { file: '.codex/config.toml', format: 'codex-toml' },
+    rules: { file: '.codex/AGENTS.md' },
+  },
+  {
+    id: 'qoder', name: 'Qoder', clients: ['qoder', 'qoder-cn'],
+    mcp: { file: '.qoder/mcp.json', format: 'generic-json' },
+    rules: { file: '.qoder/AGENTS.md' },
+  },
+  {
+    id: 'codebuddy', name: 'CodeBuddy', clients: ['codebuddy'],
+    mcp: { file: '.codebuddy/mcp.json', format: 'generic-json' },
+    rules: { file: '.codebuddy/AGENTS.md' },
+  },
+  {
+    id: 'dsh', name: 'DSH', clients: ['dsh'],
+    rules: { file: '.dsh/AGENTS.md' },
+  },
+];
+
+const TARGET_NAMES = { mcp: 'MCP 注册', rules: '项目规则', hook: '会话 Hook' };
+
+function resolveHome(path) {
+  if (path.startsWith('~')) return join(homedir(), path.slice(1));
+  return resolve(path);
+}
+
+function stampNow() {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+
+function atomicWrite(file, content) {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = join(dirname(file), `.lens-agents-tmp-${process.pid}`);
+  writeFileSync(tmp, content, 'utf8');
+  renameSync(tmp, file);
+}
+
+function backupFile(dataDir, editorId, file) {
+  if (!existsSync(file)) return null;
+  const dir = join(dataDir, 'backups', 'editor-configs');
+  mkdirSync(dir, { recursive: true });
+  const base = file.split(/[\\/]/).pop();
+  const target = join(dir, `${editorId}-${base}.${stampNow()}.bak`);
+  copyFileSync(file, target);
+  return target;
+}
+
+// 尾部空白收敛成单个换行（TOML/Markdown 切片后统一走这里）
+function withFinalNewline(text) {
+  return `${text.replace(/\s+$/, '')}\n`;
+}
+
+// ---------- JSON 配置（zcode / claude / 通用 mcpServers） ----------
+
+function readJson(file) {
+  if (!existsSync(file)) return { exists: false, data: {} };
+  const raw = readFileSync(file, 'utf8');
+  try {
+    return { exists: true, data: raw.trim() ? JSON.parse(raw) : {} };
+  } catch (error) {
+    return { exists: true, data: null, error: String(error?.message ?? error) };
+  }
+}
+
+function readMcpUrlFromJson(data, format) {
+  try {
+    if (format === 'zcode-json') return data?.mcp?.servers?.[MCP_SERVER_KEY]?.url ?? null;
+    return data?.mcpServers?.[MCP_SERVER_KEY]?.url ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeMcpJson({ data, format, action, url }) {
+  const ensureMap = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+  if (format === 'zcode-json') {
+    // zcode 的注册表嵌一层 mcp.servers（其余键原样保留）
+    data.mcp = ensureMap(data.mcp);
+    data.mcp.servers = ensureMap(data.mcp.servers);
+    if (action === 'apply') data.mcp.servers[MCP_SERVER_KEY] = { type: 'http', url };
+    else delete data.mcp.servers[MCP_SERVER_KEY];
+    return;
+  }
+  if (format === 'claude-json') {
+    // ~/.claude.json 的 mcpServers 在顶层；条目带 type（Claude Code 的 http 形态）
+    data.mcpServers = ensureMap(data.mcpServers);
+    if (action === 'apply') data.mcpServers[MCP_SERVER_KEY] = { type: 'http', url };
+    else delete data.mcpServers[MCP_SERVER_KEY];
+    return;
+  }
+  // 通用形态（Qoder / CodeBuddy 等）：{ mcpServers: { name: { url } } }，与 README 片段一致
+  data.mcpServers = ensureMap(data.mcpServers);
+  if (action === 'apply') data.mcpServers[MCP_SERVER_KEY] = { url };
+  else delete data.mcpServers[MCP_SERVER_KEY];
+}
+
+// ---------- TOML 配置（codex config.toml，文本节切片，不引 TOML 解析器） ----------
+
+const CODEX_HEADER = /^\[mcp_servers\."lens-memory"\]\s*$/;
+const TOML_ANY_HEADER = /^\[/;
+
+function codexSectionBounds(lines) {
+  let start = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (CODEX_HEADER.test(lines[i])) { start = i; break; }
+  }
+  if (start === -1) return null;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (TOML_ANY_HEADER.test(lines[i])) { end = i; break; }
+  }
+  return { start, end };
+}
+
+function readMcpUrlFromToml(lines) {
+  const bounds = codexSectionBounds(lines);
+  if (!bounds) return null;
+  for (let i = bounds.start + 1; i < bounds.end; i += 1) {
+    const match = lines[i].match(/^url\s*=\s*"([^"]+)"/);
+    if (match) return match[1];
+  }
+  return null;
+}
+
+function spliceCodexToml(raw, { action, url }) {
+  const lines = raw.split('\n');
+  const bounds = codexSectionBounds(lines);
+  if (action === 'remove') {
+    if (!bounds) return raw;
+    lines.splice(bounds.start, bounds.end - bounds.start);
+    return withFinalNewline(lines.join('\n'));
+  }
+  const section = [`[mcp_servers."${MCP_SERVER_KEY}"]`, `url = "${url}"`, ''];
+  if (bounds) {
+    lines.splice(bounds.start, bounds.end - bounds.start, ...section);
+    return withFinalNewline(lines.join('\n'));
+  }
+  // 追加到文末：与上一个表之间留一个空行
+  return `${withFinalNewline(lines.join('\n'))}\n${section.join('\n')}`;
+}
+
+// ---------- 项目规则片段（marker 块） ----------
+
+function rulesBounds(lines) {
+  const startIdx = lines.findIndex((line) => line.trim() === RULES_START);
+  if (startIdx === -1) return null;
+  let endIdx = startIdx;
+  for (let i = startIdx + 1; i < lines.length; i += 1) {
+    if (lines[i].trim() === RULES_END) { endIdx = i; break; }
+  }
+  return { startIdx, endIdx };
+}
+
+function spliceRules(raw, { action, content }) {
+  const lines = raw.split('\n');
+  const bounds = rulesBounds(lines);
+  if (!bounds) {
+    if (action === 'remove') return raw;
+    const trimmed = raw.replace(/\s+$/, '');
+    return `${trimmed ? `${trimmed}\n\n` : ''}${RULES_START}\n${content.trim()}\n${RULES_END}\n`;
+  }
+  if (action === 'remove') {
+    lines.splice(bounds.startIdx, bounds.endIdx - bounds.startIdx + 1);
+    return withFinalNewline(lines.join('\n'));
+  }
+  const block = [RULES_START, content.trim(), RULES_END];
+  lines.splice(bounds.startIdx, bounds.endIdx - bounds.startIdx + 1, ...block);
+  return withFinalNewline(lines.join('\n'));
+}
+
+function readRulesContent(raw) {
+  const bounds = rulesBounds(raw.split('\n'));
+  if (!bounds) return null;
+  return raw.split('\n').slice(bounds.startIdx + 1, bounds.endIdx).join('\n').trim() || null;
+}
+
+// ---------- Claude Code hooks（settings.json 的 SessionStart 组） ----------
+
+function readHookCommand(data) {
+  const groups = data?.hooks?.SessionStart;
+  if (!Array.isArray(groups)) return null;
+  for (const group of groups) {
+    for (const hook of group?.hooks ?? []) {
+      if (typeof hook?.command === 'string' && hook.command.includes(HOOK_MARKER)) return hook.command;
+    }
+  }
+  return null;
+}
+
+function writeClaudeHooks({ data, action, command }) {
+  if (data.hooks === undefined || data.hooks === null || typeof data.hooks !== 'object') data.hooks = {};
+  const groups = Array.isArray(data.hooks.SessionStart) ? data.hooks.SessionStart : [];
+  // 只动命令带本服务标记的组，用户的其余 hook（含 matcher 组）原样保留
+  const kept = groups.filter((group) => !(group?.hooks ?? []).some((hook) => typeof hook?.command === 'string' && hook.command.includes(HOOK_MARKER)));
+  if (action === 'apply') kept.push({ hooks: [{ type: 'command', command }] });
+  if (kept.length > 0) data.hooks.SessionStart = kept;
+  else delete data.hooks.SessionStart;
+  if (action === 'remove' && Object.keys(data.hooks).length === 0) delete data.hooks;
+}
+
+// ---------- 服务 ----------
+
+export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null, sessions = () => [], callHistory = () => [] } = {}) {
+  const home = homeDir ? resolve(homeDir) : homedir();
+  const backupsRoot = resolve(dataDir);
+
+  const editorPath = (editor, targetKey) => {
+    const target = editor[targetKey];
+    // 注册表路径强制解析进主目录，杜绝路径注入
+    return target ? join(home, target.file) : null;
+  };
+
+  function targetStatus(targetKey, editor) {
+    const file = editorPath(editor, targetKey);
+    if (!file) return null;
+    const spec = editor[targetKey];
+    const exists = existsSync(file);
+    if (!exists) {
+      if (targetKey === 'mcp') return { file, status: 'missing-file', url: null, exists: false };
+      if (targetKey === 'rules') return { file, status: 'missing-file', content: null, exists: false };
+      return { file, status: 'missing-file', command: null, exists: false };
+    }
+    if (targetKey === 'mcp') {
+      if (spec.format === 'codex-toml') {
+        const url = readMcpUrlFromToml(readFileSync(file, 'utf8').split('\n'));
+        return { file, status: url ? 'applied' : 'not-applied', url, exists: true };
+      }
+      const parsed = readJson(file);
+      if (parsed.error) return { file, status: 'parse-error', error: parsed.error, url: null, exists: true };
+      const url = readMcpUrlFromJson(parsed.data, spec.format);
+      return { file, status: url ? 'applied' : 'not-applied', url, exists: true };
+    }
+    if (targetKey === 'rules') {
+      const content = readRulesContent(readFileSync(file, 'utf8'));
+      return { file, status: content ? 'applied' : 'not-applied', content, exists: true };
+    }
+    const parsed = readJson(file);
+    if (parsed.error) return { file, status: 'parse-error', error: parsed.error, command: null, exists: true };
+    const command = readHookCommand(parsed.data);
+    return { file, status: command ? 'applied' : 'not-applied', command, exists: true };
+  }
+
+  function matchEditor(entry, editor) {
+    const client = String(entry?.client ?? '').toLowerCase();
+    return editor.clients.includes(client) || editor.clients.some((expected) => client.includes(expected));
+  }
+
+  function listEditors() {
+    const live = sessions();
+    const history = callHistory();
+    return AGENT_EDITORS.map((editor) => {
+      const targets = {};
+      for (const key of ['mcp', 'rules', 'hook']) {
+        const status = targetStatus(key, editor);
+        if (status) targets[key] = status;
+      }
+      const applied = Object.values(targets).some((target) => target.status === 'applied');
+      const session = live.find((entry) => matchEditor(entry, editor)) ?? null;
+      const lastCall = history.find((entry) => matchEditor(entry, editor)) ?? null;
+      return {
+        id: editor.id,
+        name: editor.name,
+        targets,
+        session,
+        lastCallAt: lastCall?.lastCallAt ?? null,
+        health: session ? 'online' : applied ? 'configured' : 'unconfigured',
+      };
+    });
+  }
+
+  function applyConfig({ editor: editorId, target, action, url = null, content = null, command = null } = {}) {
+    const editor = AGENT_EDITORS.find((entry) => entry.id === editorId);
+    if (!editor) return { ok: false, error: `unknown editor: ${editorId ?? '(missing)'}` };
+    if (!editor[target]) return { ok: false, error: `editor ${editorId} has no ${target} target` };
+    if (action !== 'apply' && action !== 'remove') return { ok: false, error: `unknown action: ${action ?? '(missing)'}` };
+    const file = editorPath(editor, target);
+    const spec = editor[target];
+
+    if (target === 'mcp') {
+      let targetUrl = null;
+      if (action === 'apply') {
+        const trimmed = String(url ?? '').trim();
+        let parsed;
+        try {
+          parsed = new URL(trimmed);
+        } catch {
+          return { ok: false, error: 'url 格式无效（需要 http/https URL）' };
+        }
+        if (!['http:', 'https:'].includes(parsed.protocol)) return { ok: false, error: 'url 协议必须是 http/https' };
+        targetUrl = trimmed;
+      }
+      if (spec.format === 'codex-toml') {
+        const raw = existsSync(file) ? readFileSync(file, 'utf8') : '';
+        const current = readMcpUrlFromToml(raw.split('\n'));
+        if (action === 'apply' ? current === targetUrl : current === null) {
+          return { ok: true, file, status: current ? 'applied' : 'not-applied', note: '目标状态已达成，未改动' };
+        }
+        const backup = backupFile(backupsRoot, editor.id, file);
+        atomicWrite(file, spliceCodexToml(raw, { action, url: targetUrl }));
+        return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
+      }
+      const parsed = readJson(file);
+      if (parsed.error) return { ok: false, error: `配置文件解析失败，拒绝写入（${parsed.error}）；请手工处理后重试` };
+      const current = readMcpUrlFromJson(parsed.data, spec.format);
+      if (action === 'apply' ? current === targetUrl : current === null) {
+        return { ok: true, file, status: current ? 'applied' : 'not-applied', note: '目标状态已达成，未改动' };
+      }
+      const backup = backupFile(backupsRoot, editor.id, file);
+      writeMcpJson({ data: parsed.data, format: spec.format, action, url: targetUrl });
+      atomicWrite(file, `${JSON.stringify(parsed.data, null, 2)}\n`);
+      return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
+    }
+
+    if (target === 'rules') {
+      const raw = existsSync(file) ? readFileSync(file, 'utf8') : '';
+      const current = readRulesContent(raw);
+      const body = action === 'apply' ? (String(content ?? '').trim() || DEFAULT_RULES) : null;
+      if (action === 'apply' ? current === body : current === null) {
+        return { ok: true, file, status: current ? 'applied' : 'not-applied', note: '目标状态已达成，未改动' };
+      }
+      const backup = backupFile(backupsRoot, editor.id, file);
+      atomicWrite(file, spliceRules(raw, { action, content: body ?? DEFAULT_RULES }));
+      return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
+    }
+
+    // hook（claude settings.json）
+    const parsed = readJson(file);
+    if (parsed.error) return { ok: false, error: `配置文件解析失败，拒绝写入（${parsed.error}）；请手工处理后重试` };
+    const current = readHookCommand(parsed.data);
+    const commandText = action === 'apply' ? (String(command ?? '').trim() || DEFAULT_HOOK_COMMAND) : null;
+    if (action === 'apply' ? current === commandText : current === null) {
+      return { ok: true, file, status: current ? 'applied' : 'not-applied', note: '目标状态已达成，未改动' };
+    }
+    const backup = backupFile(backupsRoot, editor.id, file);
+    writeClaudeHooks({ data: parsed.data, action, command: commandText });
+    atomicWrite(file, `${JSON.stringify(parsed.data, null, 2)}\n`);
+    return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
+  }
+
+  return { listEditors, applyConfig, defaultRules: DEFAULT_RULES, defaultHookCommand: DEFAULT_HOOK_COMMAND, defaultUrl };
+}
+
+export { MCP_SERVER_KEY, RULES_START, RULES_END, HOOK_MARKER, DEFAULT_RULES, DEFAULT_HOOK_COMMAND, TARGET_NAMES };
