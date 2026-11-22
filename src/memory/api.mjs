@@ -7,12 +7,13 @@ import { mkdirSync, readFileSync, writeFileSync, statSync, existsSync } from 'no
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 
-import { buildMemoryFilter, deleteMemory, getMemory, listMemory, restoreMemory, tagsForRows, updateMemory, archiveMemory, importMemory, exportMemory, runInTransaction } from './store.mjs';
+import { buildMemoryFilter, deleteMemory, getMemory, listMemory, restoreMemory, tagsForRows, updateMemory, archiveMemory, importMemory, exportMemory, runInTransaction, releaseCandidates } from './store.mjs';
 import { searchHybrid } from './search.mjs';
 import { callAnalytics, evalCandidates, feedbackReport, memoryStats } from './report.mjs';
 import { memoryConfig, saveMemoryConfig } from './config.mjs';
 import { embedTexts, resolveEmbeddingConfig } from './embed.mjs';
 import { TARGET_NAMES } from './agents.mjs';
+import { runMemoryCollect } from './collect.mjs';
 
 function metaGet(db, key) {
   return db.prepare('SELECT value FROM memory_meta WHERE key = ?').get(key)?.value ?? null;
@@ -281,6 +282,66 @@ export function createMemoryApiHandler({ db, config, configPath = null, dataDir 
           return sendJson(res, { ok: false, error: String(error?.message ?? error) }, 500);
         }
       }
+      // M37 候选处置：放行（trust 逐批可选）与拒绝（归档语义，不删数据）
+      if (pathname === '/api/memory/candidates/release') {
+        const body = await readJsonBody(req);
+        if (!body) return sendJson(res, { ok: false, error: 'bad json' }, 400);
+        const result = releaseCandidates(db, body.ids ?? [], { trust: body.trust ?? 'reported' });
+        if (result.ok) onWrite?.({ action: 'release', id: null });
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      if (pathname === '/api/memory/candidates/reject') {
+        const body = await readJsonBody(req);
+        if (!body) return sendJson(res, { ok: false, error: 'bad json' }, 400);
+        const ids = [...new Set((Array.isArray(body.ids) ? body.ids : [body.ids]).map((value) => Number(value)).filter(Number.isFinite))];
+        let rejected = 0;
+        for (const id of ids) {
+          const row = getMemory(db, id);
+          if (!row || row.status !== 'candidate') continue;
+          const result = archiveMemory(db, id);
+          if (result.ok) rejected += 1;
+        }
+        if (rejected > 0) onWrite?.({ action: 'reject', id: null });
+        return sendJson(res, { ok: true, rejected, requested: ids.length });
+      }
+      if (pathname === '/api/memory/collect/run') {
+        try {
+          const summary = await runMemoryCollect(db, config, { fetchImpl: globalThis.fetch });
+          if (summary.changed) onWrite?.({ action: 'collect', id: null });
+          return sendJson(res, { ok: true, ...summary });
+        } catch (error) {
+          return sendJson(res, { ok: false, error: String(error?.message ?? error) }, 500);
+        }
+      }
+    }
+
+    // M37：候选清单（维护页候选视图数据源）与采集器状态
+    if (req.method === 'GET' && pathname === '/api/memory/candidates') {
+      const rows = trimRows(db, listMemory(db, { status: 'candidate', limit: 200 }));
+      return sendJson(res, { rows, count: db.prepare("SELECT COUNT(*) AS n FROM memory_item WHERE status = 'candidate'").get().n });
+    }
+    if (req.method === 'GET' && pathname === '/api/memory/collect') {
+      const states = db.prepare('SELECT source, state_json, updated_at FROM memory_collect_state ORDER BY source').all().map((row) => {
+        let state = {};
+        try { state = JSON.parse(row.state_json); } catch { /* keep empty */ }
+        return {
+          source: row.source,
+          updatedAt: row.updated_at,
+          lastRunAt: state.lastRunAt ?? null,
+          lastError: state.lastError ?? null,
+          files: Object.keys(state.files ?? {}).length,
+          stats: state.stats ?? {},
+        };
+      });
+      return sendJson(res, {
+        config: {
+          enabled: config?.collect?.enabled ?? true,
+          intervalHours: config?.collect?.intervalHours ?? 24,
+          llmEnabled: config?.collect?.llmEnabled ?? true,
+          llmModel: config?.collect?.llmModel ?? null,
+        },
+        sources: states,
+      });
     }
 
     if (req.method === 'GET' && pathname === '/api/memory/overview') {

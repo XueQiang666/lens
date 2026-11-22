@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { closeDatabase, openMemoryDatabase } from '../src/memory/db.mjs';
+import { MEMORY_SCHEMA_VERSION, closeDatabase, openMemoryDatabase } from '../src/memory/db.mjs';
 import { archiveMemory, listMemoryAudit, restoreMemory } from '../src/memory/store.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
@@ -48,8 +48,8 @@ try {
   const tables = schemaDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map((r) => r.name);
   const ftsRow = schemaDb.prepare("SELECT sql FROM sqlite_master WHERE name='memory_fts'").get();
   check(
-    'A2 schema v1 with memory tables and trigram fts',
-    versionRow.v === 1
+    'A2 fresh schema carries memory tables and trigram fts (version tracks MEMORY_SCHEMA_VERSION)',
+    versionRow.v === MEMORY_SCHEMA_VERSION
       && ['memory_item', 'memory_tag', 'memory_audit', 'memory_mcp_call', 'memory_feedback', 'memory_fts'].every((t) => tables.includes(t))
       && /tokenize\s*=\s*'trigram'/.test(ftsRow.sql),
     `version=${versionRow.v}`,
@@ -58,7 +58,7 @@ try {
   const reopenDb = openMemoryDatabase(join(home, 'memory.db'));
   const reopenVersion = reopenDb.prepare('SELECT MAX(version) AS v FROM schema_version').get().v;
   closeDatabase(reopenDb);
-  check('A3 reopen is idempotent', reopenVersion === 1, `version=${reopenVersion}`);
+  check('A3 reopen is idempotent', reopenVersion === MEMORY_SCHEMA_VERSION, `version=${reopenVersion}`);
 
   const dupRun = cliJson(['memory', 'add', '--title', '标题可以不同', '--body', 'lens 记忆内核唯一正文', '--json'], env);
   check(

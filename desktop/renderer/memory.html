@@ -63,8 +63,20 @@
       <div class="panel"><h3>最近写入</h3><div id="recent-writes"></div></div>
     </section>
 
-    <!-- 维护：冲突 / 归档 / 审计 / 拦截 -->
+    <!-- 维护：候选 / 冲突 / 归档 / 审计 / 拦截 -->
     <section id="mview-maintenance" class="mview hidden">
+      <div class="panel">
+        <h3>待放行候选（会话自动沉淀；放行后才进检索与注入面）</h3>
+        <div class="btn-row">
+          <button class="btn" id="candidates-collect" title="立即跑一轮会话采集（默认每日一轮，serve worker 自动跑）">立即采集一轮</button>
+          <span id="collect-status" class="collect-status"></span>
+          <span class="flex-spacer"></span>
+          <select id="candidates-trust" title="放行时的信任级（自动条目建议 reported）"><option value="reported">trust: reported</option><option value="trusted">trust: trusted</option></select>
+          <button class="btn primary" id="candidates-release">放行所选</button>
+          <button class="btn danger" id="candidates-reject">拒绝所选</button>
+        </div>
+        <div id="candidates-list"><div class="empty-hint">暂无候选。</div></div>
+      </div>
       <div class="panel"><h3>冲突处置（保留 = 清标记；取代 = 归档对方）</h3><div id="conflict-list"></div></div>
       <div class="panel"><h3>归档区（恢复或彻底删除）</h3><div id="archived-list"></div></div>
       <div class="panel-row">

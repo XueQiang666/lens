@@ -1,14 +1,20 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
+import { DEFAULT_OLLAMA_URL, DEFAULT_RECAP_MODEL } from '../recap/llm.mjs';
+
 // The memory center keeps its own library under the lens data dir, separate
 // from the usage db (schema, backup and migration cycles are independent).
 // The embedding and retrieval blocks are consumed from M31 on; defined here
-// so the config surface is stable from day one.
+// so the config surface is stable from day one. The collect block (M37) drives
+// the session auto-capture worker: daily cadence, two extraction legs
+// (marker-line heuristic + local-LLM fact extraction), sources individually
+// switchable with optional root overrides (tests point these at temp dirs).
 export function memoryConfig(config) {
   const block = config.memory ?? {};
   const embedding = block.embedding ?? {};
   const retrieval = block.retrieval ?? {};
+  const collect = block.collect ?? {};
   return {
     dbPath: resolve(block.dbPath ?? join(config.dataDir, 'memory.db')),
     // A-8：调用分析 byDay 的本地日期口径跟着用量域的时区走
@@ -31,6 +37,16 @@ export function memoryConfig(config) {
       projectBoost: retrieval.projectBoost ?? 1.5,
       contextBudget: retrieval.contextBudget ?? 1500,
     },
+    collect: {
+      enabled: collect.enabled ?? true,
+      intervalHours: collect.intervalHours ?? 24,
+      llmEnabled: collect.llmEnabled ?? true,
+      llmBaseUrl: collect.llmBaseUrl ?? DEFAULT_OLLAMA_URL,
+      llmModel: collect.llmModel ?? DEFAULT_RECAP_MODEL,
+      llmTimeoutMs: collect.llmTimeoutMs ?? 120000,
+      maxMessagesPerRun: collect.maxMessagesPerRun ?? 20,
+      sources: collect.sources ?? {},
+    },
   };
 }
 
@@ -46,6 +62,7 @@ export function saveMemoryConfig(configPath, memoryPatch) {
     ...memoryPatch,
     embedding: { ...(current.embedding ?? {}), ...(memoryPatch.embedding ?? {}) },
     retrieval: { ...(current.retrieval ?? {}), ...(memoryPatch.retrieval ?? {}) },
+    collect: { ...(current.collect ?? {}), ...(memoryPatch.collect ?? {}) },
   };
   user.memory = merged;
   mkdirSync(dirname(path), { recursive: true });

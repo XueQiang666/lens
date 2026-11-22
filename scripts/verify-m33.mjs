@@ -140,12 +140,12 @@ try {
   const html = readFileSync(join(RENDERER, 'memory.html'), 'utf8');
   check('D1 renderer is bridge-only (no fetch, no hardcoded http)', js.includes('window.lens?.api') && !/fetch\(|http:\/\//.test(js), 'bridge api only');
   check('D2 destructive ops ask for confirmation', /confirm\(`删除记忆/.test(js) && js.includes('confirm(`确认导入'), 'delete + import guarded');
-  check('D3 five views present with the domain switcher', ['search', 'overview', 'maintenance', 'calls', 'settings'].every((view) => html.includes(`id="mview-${view}"`)) && html.includes('href="dashboard.html"'), 'five pages + switcher');
+  check('D3 seven views present with the shared shell (0.1.77 moved the domain switch into shell.js)', ['search', 'overview', 'maintenance', 'calls', 'service', 'agents', 'settings'].every((view) => html.includes(`id="mview-${view}"`)) && html.includes('data-domain="memory"') && html.includes('shell.js'), 'seven pages + shell wiring');
 
   // --- E. usage domain regression (eight views + guard suites green) ---
   const dash = readFileSync(join(RENDERER, 'dashboard.html'), 'utf8');
   const navCount = dash.match(/class="nav-item[" ]/g)?.length ?? 0;
-  check('E1 usage sidebar still exactly eight views', navCount === 8 && dash.includes('href="memory.html"'), `navItems=${navCount}`);
+  check('E1 usage sidebar still exactly eight views (domain link rides shell.js since 0.1.77)', navCount === 8 && dash.includes('data-domain="usage"') && dash.includes('shell.js'), `navItems=${navCount}`);
   const guard = await runTests('guards', ['test/views.test.mjs', 'test/dashboard.test.mjs', 'test/memory-page.test.mjs', 'test/bridge.test.mjs']);
   check('E2 usage + page guard suites green', guard.fail === 0 && guard.pass >= 20, `pass=${guard.pass} fail=${guard.fail}`);
 

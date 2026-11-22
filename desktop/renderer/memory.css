@@ -192,3 +192,20 @@ body {
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
   font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all;
 }
+
+/* M37 候选视图：待放行条目列表 + 展开正文 */
+.collect-status { color: var(--muted); font-size: 12px; }
+.flex-spacer { flex: 1; }
+.cand-row { display: flex; align-items: center; gap: 8px; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+.cand-check { flex: none; }
+.cand-main { display: flex; align-items: center; gap: 8px; flex: 1; cursor: pointer; min-width: 0; flex-wrap: wrap; }
+.cand-title { color: var(--text); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; }
+.cand-badge { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); }
+.cand-badge.src { color: var(--accent); }
+.cand-badge.proj { color: var(--cyan); }
+.cand-row .t { color: var(--muted); font-size: 11px; margin-left: auto; }
+.cand-body {
+  margin: 0 0 8px 26px; padding: 8px 10px; background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 8px;
+  font: 12px/1.6 var(--font-data); white-space: pre-wrap; word-break: break-word;
+}

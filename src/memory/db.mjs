@@ -6,9 +6,22 @@ import { closeDatabase } from '../db/index.mjs';
 // (starting at version 1), so usage-db migrations and memory migrations never
 // interfere. FTS5 trigram powers Chinese substring recall; two-character
 // queries (which trigram cannot index) fall back to LIKE in the store layer.
-export const MEMORY_SCHEMA_VERSION = 3;
+export const MEMORY_SCHEMA_VERSION = 4;
 
 export const memoryMigrations = [
+  {
+    version: 4,
+    name: 'memory-collect',
+    up(db) {
+      db.exec(`
+CREATE TABLE memory_collect_state (
+  source TEXT PRIMARY KEY,
+  state_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`);
+    },
+  },
   {
     version: 3,
     name: 'call-analytics',

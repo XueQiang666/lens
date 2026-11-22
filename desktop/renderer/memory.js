@@ -214,9 +214,11 @@ async function loadOverview() {
   if (!data) return;
   const conflictCount = data.conflicts ?? 0;
   const failed = data.embedding?.failed ?? 0;
+  const candidateCount = data.byStatus?.candidate ?? 0;
   $('overview-cards').innerHTML = `
     <div class="stat-card"><div class="s-value">${data.items.total}</div><div class="s-label">条目总数</div></div>
     <div class="stat-card"><div class="s-value">${data.items.weeklyNew}</div><div class="s-label">本周新增</div></div>
+    <div class="stat-card ${candidateCount ? 'warn' : ''}"><div class="s-value">${candidateCount}</div><div class="s-label">待放行候选</div></div>
     <div class="stat-card ${conflictCount ? 'warn' : ''}"><div class="s-value">${conflictCount}</div><div class="s-label">待处理冲突</div></div>
     <div class="stat-card ${failed ? 'bad' : ''}"><div class="s-value">${failed}</div><div class="s-label">嵌入失败</div></div>`;
   const temp = data.temperature ?? {};
@@ -249,7 +251,53 @@ async function loadOverview() {
 
 // ---------- 维护 ----------
 
+// M37 候选视图：自动沉淀条目（status=candidate，默认不进检索/注入面），人工
+// 批量放行（trust 逐批可选，默认 reported）或拒绝（归档，可恢复）。
+async function loadCandidates() {
+  const result = await call('/api/memory/candidates');
+  const data = result.json;
+  if (!data) return;
+  const rows = data.rows ?? [];
+  $('candidates-list').innerHTML = rows.length
+    ? rows.map((row) => `
+      <div class="cand-row">
+        <label class="cand-check"><input type="checkbox" class="cand-select" value="${row.id}"></label>
+        <span class="cand-main" data-cand="${row.id}" title="点击展开/收起正文">
+          <span class="cand-title">#${row.id} ${esc(row.title || '(无标题)')}</span>
+          <span class="cand-badge">${esc(row.kind)}</span>
+          <span class="cand-badge src">${esc(row.source)}</span>
+          ${row.project_key ? `<span class="cand-badge proj">${esc(row.project_key)}</span>` : ''}
+          <span class="t">${esc(fmtTime(row.updated_at))}</span>
+        </span>
+      </div>
+      <pre class="cand-body hidden" data-cand-body="${row.id}">${esc(row.body)}</pre>`).join('')
+    : '<div class="empty-hint">暂无候选——采集器每日自动跑一轮，也可点上方“立即采集一轮”。</div>';
+  $('candidates-list').querySelectorAll('[data-cand]').forEach((el) => el.addEventListener('click', () => {
+    document.querySelector(`[data-cand-body="${el.dataset.cand}"]`)?.classList.toggle('hidden');
+  }));
+}
+
+async function loadCollectStatus() {
+  const result = await call('/api/memory/collect');
+  const data = result.json;
+  if (!data) return;
+  const sources = (data.sources ?? []).map((row) => {
+    const stats = row.stats ?? {};
+    const flag = row.lastError ? ' <span class="reject">有错误</span>' : '';
+    return `${esc(row.source)}：${row.files} 文件 · 累计候选 ${stats.candidatesCreated ?? 0}${flag}`;
+  });
+  $('collect-status').innerHTML = `${data.config?.enabled ? `每日 ${esc(String(data.config.intervalHours ?? 24))}h` : '已停用'}${data.config?.llmEnabled ? ' · LLM 腿开' : ' · LLM 腿关'}${sources.length ? ` · ${sources.join(' · ')}` : ''}`;
+}
+
+function selectedCandidateIds() {
+  return [...document.querySelectorAll('#candidates-list .cand-select:checked')].map((box) => Number(box.value));
+}
+
 async function loadMaintenance() {
+  await Promise.all([loadCandidates(), loadCollectStatus(), loadMaintenanceRest()]);
+}
+
+async function loadMaintenanceRest() {
   const result = await call('/api/memory/maintenance');
   const data = result.json;
   if (!data) return;
@@ -658,6 +706,32 @@ $('export-btn').addEventListener('click', doExport);
 $('svc-restart').addEventListener('click', restartService);
 $('svc-refresh').addEventListener('click', loadService);
 $('ag-refresh').addEventListener('click', loadAgents);
+// M37 候选处置：放行（含 trust 选择）；拒绝是破坏性操作（归档），二次确认；
+// 手动采集按钮防重入（LLM 轮可能耗时数秒）。
+$('candidates-release').addEventListener('click', async () => {
+  const ids = selectedCandidateIds();
+  if (ids.length === 0) return;
+  const trust = $('candidates-trust').value || 'reported';
+  const result = await call('/api/memory/candidates/release', { method: 'POST', body: { ids, trust } });
+  if (result.json?.ok) loadMaintenance();
+});
+$('candidates-reject').addEventListener('click', async () => {
+  const ids = selectedCandidateIds();
+  if (ids.length === 0) return;
+  if (!confirm(`拒绝所选 ${ids.length} 条候选？（归档，可恢复；同文不会再次自动沉淀）`)) return;
+  const result = await call('/api/memory/candidates/reject', { method: 'POST', body: { ids } });
+  if (result.json?.ok) loadMaintenance();
+});
+$('candidates-collect').addEventListener('click', async () => {
+  const btn = $('candidates-collect');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  $('collect-status').textContent = '采集中…（本地 Ollama 判断，可能需要数秒）';
+  const result = await call('/api/memory/collect/run', { method: 'POST', body: {} });
+  btn.disabled = false;
+  if (!result.json?.ok) $('collect-status').textContent = `采集失败：${result.json?.error ?? result.error ?? ''}`;
+  await loadMaintenance();
+});
 $('agents-list').addEventListener('click', (event) => {
   const btn = event.target.closest('[data-act]');
   if (!btn) return;

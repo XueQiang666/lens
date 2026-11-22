@@ -81,10 +81,13 @@ function touchAccess(db, ids, now) {
   db.prepare(`UPDATE memory_item SET access_count = access_count + 1, last_access_at = ? WHERE id IN (${placeholders})`).run(now, ...ids);
 }
 
-function isDuplicateOfActive(db, hash, excludeId = null) {
+// 去重面 = 活跃 + 候选（M37）：候选条目参与同一 content_hash 唯一语义——重复采集
+// / 手写撞车都不能在候选层再开一行，放行后也不会出现"同文两行"。归档/软删不挡路
+// （既有语义：软删后重新写入新建行）。
+function isDuplicateOfOpen(db, hash, excludeId = null) {
   const row = excludeId === null
-    ? db.prepare("SELECT id FROM memory_item WHERE content_hash = ? AND status = 'active'").get(hash)
-    : db.prepare("SELECT id FROM memory_item WHERE content_hash = ? AND status = 'active' AND id != ?").get(hash, excludeId);
+    ? db.prepare("SELECT id FROM memory_item WHERE content_hash = ? AND status IN ('active', 'candidate')").get(hash)
+    : db.prepare("SELECT id FROM memory_item WHERE content_hash = ? AND status IN ('active', 'candidate') AND id != ?").get(hash, excludeId);
   return row ? Number(row.id) : null;
 }
 
@@ -136,7 +139,9 @@ function dedupedOutcome(db, { hash, source, threats, force, now, raced = false }
 
 // status/createdAt/updatedAt 由 importMemory（备份还原语义）传入：归档状态与
 // 原始时间戳原样带回，缺省时保持旧行为（active + 导入时刻）。手动路径不传。
-export function saveMemory(db, input = {}, { force = false, now = nowIso(), status = 'active', createdAt = null, updatedAt = null } = {}) {
+// embeddingStatus（M37）：候选条目传 'deferred'——嵌入 worker 只扫 pending，
+// 未放行的候选不做无用向量计算，放行时置回 pending。
+export function saveMemory(db, input = {}, { force = false, now = nowIso(), status = 'active', createdAt = null, updatedAt = null, embeddingStatus = 'pending' } = {}) {
   const kind = input.kind ?? 'note';
   const scope = input.scope ?? 'global';
   // 写入口统一归一化项目键：MCP/CLI/导入各路传入形态不一（原始路径、短名），
@@ -166,7 +171,7 @@ export function saveMemory(db, input = {}, { force = false, now = nowIso(), stat
 
   try {
     return runInTransaction(db, () => {
-      const duplicateId = isDuplicateOfActive(db, hash);
+      const duplicateId = isDuplicateOfOpen(db, hash);
       if (duplicateId !== null) {
         recordAudit(db, {
           action: 'save',
@@ -180,14 +185,14 @@ export function saveMemory(db, input = {}, { force = false, now = nowIso(), stat
       }
 
       // 归档导入是历史条目，不参与冲突标记（linkConflicts 会写到对侧活跃条目，
-      // 污染冲突视图）；只有活跃导入才扫描。
+      // 污染冲突视图）；候选与活跃导入都扫描。
       const conflictIds = status === 'archived' ? [] : findConflicts(db, { scope, projectKey, title, hash });
       const info = db.prepare(
-        'INSERT INTO memory_item(kind, scope, project_key, session_id, title, body, source, trust, content_hash, status, conflicted_with, pinned, created_at, updated_at, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO memory_item(kind, scope, project_key, session_id, title, body, source, trust, content_hash, status, conflicted_with, pinned, created_at, updated_at, tags, embedding_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(
         kind, scope, projectKey, sessionId, title, normalized, source, trust, hash,
         status, conflictIds.length ? JSON.stringify(conflictIds) : null, pinned,
-        createdAt ?? now, updatedAt ?? now, tags.join(' '),
+        createdAt ?? now, updatedAt ?? now, tags.join(' '), embeddingStatus,
       );
       const id = Number(info.lastInsertRowid);
       syncTags(db, id, tags);
@@ -285,7 +290,7 @@ export function updateMemory(db, id, patch = {}, { force = false, now = nowIso()
 
   return runInTransaction(db, () => {
     if (patch.body !== undefined) {
-      const duplicateId = isDuplicateOfActive(db, hash, row.id);
+      const duplicateId = isDuplicateOfOpen(db, hash, row.id);
       if (duplicateId !== null) {
         return { ok: false, error: 'update would duplicate an existing item', duplicateOf: duplicateId };
       }
@@ -356,7 +361,7 @@ export function restoreMemory(db, id, { now = nowIso() } = {}) {
   const row = db.prepare('SELECT * FROM memory_item WHERE id = ?').get(id);
   if (!row) return { ok: false, error: 'not found' };
   return runInTransaction(db, () => {
-    const duplicateId = isDuplicateOfActive(db, row.content_hash, id);
+    const duplicateId = isDuplicateOfOpen(db, row.content_hash, id);
     if (duplicateId !== null) {
       return { ok: false, error: 'an active item with the same content exists', duplicateOf: duplicateId };
     }
@@ -376,14 +381,49 @@ export function deleteMemory(db, id, { now = nowIso() } = {}) {
   });
 }
 
+// M37 候选放行：candidate → active（trust 逐条可选，默认 reported——07 卡信任模型：
+// 自动采集条目默认 reported，人工放行即人工确认动作本身，可在此一步升 trusted）。
+// 放行即开始参与检索/注入，embedding 置回 pending 交 worker 补向量。
+export function releaseCandidates(db, ids, { trust = 'reported', now = nowIso() } = {}) {
+  const list = [...new Set((Array.isArray(ids) ? ids : [ids]).map((value) => Number(value)).filter(Number.isFinite))];
+  if (list.length === 0) return { ok: false, error: 'no ids' };
+  if (trust !== 'reported' && trust !== 'trusted') return { ok: false, error: 'trust must be reported or trusted' };
+  return runInTransaction(db, () => {
+    const released = [];
+    const settled = [];
+    for (const id of list) {
+      const row = db.prepare("SELECT id, source, content_hash FROM memory_item WHERE id = ? AND status = 'candidate'").get(id);
+      if (!row) continue;
+      const duplicateId = isDuplicateOfOpen(db, row.content_hash, id);
+      if (duplicateId !== null) {
+        // 放行撞同文活跃条目：候选归档（不复活、不撞唯一索引），审计留去向
+        db.prepare("UPDATE memory_item SET status = 'archived', updated_at = ? WHERE id = ?").run(now, id);
+        recordAudit(db, { action: 'release', itemId: id, source: row.source, hash: row.content_hash, detail: { duplicateOf: duplicateId, settledAs: 'archived' }, now });
+        settled.push(id);
+        continue;
+      }
+      db.prepare("UPDATE memory_item SET status = 'active', trust = ?, embedding_status = 'pending', updated_at = ? WHERE id = ?").run(trust, now, id);
+      recordAudit(db, { action: 'release', itemId: id, source: row.source, hash: row.content_hash, detail: { trust }, now });
+      released.push(id);
+    }
+    return { ok: true, released, settled, requested: list.length };
+  });
+}
+
 function escapeLike(term) {
   return term.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 
 // Shared filter builder for search paths (status + scope/project/session/
 // kind/trust). Exported for the hybrid pipeline in search.mjs.
+// includeCandidates（M37）：默认排除候选（未放行条目不进检索/注入面），
+// 显式传入才可见——维护页之外没有消费方。
 export function buildMemoryFilter(filters = {}) {
-  const conditions = [filters.includeArchived ? "status IN ('active', 'archived')" : "status = 'active'"];
+  const conditions = [filters.includeArchived
+    ? "status IN ('active', 'archived')"
+    : filters.includeCandidates
+      ? "status IN ('active', 'candidate')"
+      : "status = 'active'"];
   const params = [];
   if (filters.scope) { conditions.push('scope = ?'); params.push(filters.scope); }
   if (filters.projectKey) {
@@ -432,7 +472,7 @@ export function searchLikeTop(db, terms, filter, limit) {
 
 export function searchMemory(db, query, {
   scope, projectKey, sessionId, kind, trust, limit = 20,
-  includeArchived = false,
+  includeArchived = false, includeCandidates = false,
 } = {}) {
   const raw = String(query ?? '').trim();
   if (!raw) return [];
@@ -440,7 +480,7 @@ export function searchMemory(db, query, {
   const terms = raw.split(/\s+/).filter(Boolean);
   const longTerms = terms.filter((term) => [...term].length >= 3);
   const shortTerms = terms.filter((term) => [...term].length < 3);
-  const filter = buildMemoryFilter({ scope, projectKey, sessionId, kind, trust, includeArchived });
+  const filter = buildMemoryFilter({ scope, projectKey, sessionId, kind, trust, includeArchived, includeCandidates });
 
   let rows;
   let via;

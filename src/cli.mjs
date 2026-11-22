@@ -38,6 +38,7 @@ import { resolveConfigPath } from './config.mjs';
 import { memoryConfig } from './memory/config.mjs';
 import { openMemoryDatabase, closeDatabase as closeMemoryDatabase } from './memory/db.mjs';
 import { createEmbeddingWorker } from './memory/embed.mjs';
+import { createCollectWorker, runMemoryCollect } from './memory/collect.mjs';
 import { createMemoryMcpHandler } from './memory/mcp.mjs';
 import { createMemoryApiHandler } from './memory/api.mjs';
 import { createAgentsService } from './memory/agents.mjs';
@@ -825,8 +826,14 @@ async function commandServe(flags) {
   const actualPort = await server.listen();
   collector.start();
   memoryWorker.start();
+  // M37 记忆自动沉淀 worker：默认每日一轮（memory.collect.*），候选走人工放行
+  const collectWorker = createCollectWorker(memoryDb, memory, {
+    onWrite: (payload) => server.broadcastMemory(payload),
+  });
+  collectWorker.start();
   output({ ok: true, port: actualPort, dbPath, memoryDb: memoryDbPath, endpoints: ['/events', '/snapshot', '/health', '/mcp', '/api/report', '/api/query', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
   const shutdown = async () => {
+    collectWorker.stop();
     memoryWorker.stop();
     collector.stop();
     // Let an in-flight tick finish before the shared connection closes.
@@ -878,7 +885,7 @@ function commandBackup(flags) {
   }
 }
 
-const MEMORY_SUBCOMMANDS = ['add', 'search', 'list', 'get', 'update', 'delete', 'recall', 'export', 'import', 'stats', 'eval'];
+const MEMORY_SUBCOMMANDS = ['add', 'search', 'list', 'get', 'update', 'delete', 'recall', 'export', 'import', 'stats', 'eval', 'collect'];
 
 async function withMemoryDb(flags, fn) {
   const config = loadConfig(flagString(flags, 'config'));
@@ -1057,6 +1064,12 @@ async function commandMemory(flags, positional) {
       output({ ...feedbackReport(db), candidates: evalCandidates(memory.retrieval) }, flags);
       return;
     }
+    if (sub === 'collect') {
+      // M37：手动跑一轮会话沉淀（serve 常驻 worker 的同款逻辑，--json 出计数）
+      const summary = await runMemoryCollect(db, memory, { fetchImpl: globalThis.fetch });
+      output({ ok: true, ...summary }, flags);
+      return;
+    }
     // import
     const file = flagString(flags, 'file');
     if (!file) {
@@ -1086,7 +1099,8 @@ Commands:
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
-  memory <sub>                  local memory library: add|search|list|get|update|delete|recall|export|import|stats|eval
+  memory <sub>                  local memory library: add|search|list|get|update|delete|recall|export|import|stats|eval|collect
+                                collect                       run one session auto-capture round now (serve worker runs it daily; candidates await manual release)
                                 add --title T --body B [--kind note --scope global|project|session --project K --session ID --source manual --trust trusted|reported|untrusted --tags a,b --pin --force]
                                 search <query> [--scope|--project|--session|--kind|--trust|--limit N --include-archived] (trigram FTS, 2-char terms fall back to LIKE)
                                 list [--status active|archived|all --tag T --limit N]; get <id>; update <id> [--title|--body|--tags|--trust --pin --unpin --force]; delete <id>
