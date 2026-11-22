@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.85 — 2026-11-22
+
+M40 安装版免系统 Node（09 卡第三阶段，轨 2）：把 M21 落地时的分发硬伤收掉——装了 Lens 不再要求 PATH 里有 Node ≥22.15，"双击安装即全功能"补成真命题。
+
+- **serve 托管换内置 runtime**：桌面"重启后台服务"默认 `ELECTRON_RUN_AS_NODE=1` + Electron 自带二进制拉起 serve（nodeBinary=process.execPath），`LENS_NODE` 显式指定系统 node 时优先；spawn env 并入 `LENS_RUNTIME_EXE` 供子面使用。verify:m40 A 组实证：剥离 PATH 的环境下内置 runtime 真起 serve 且 /health ok。
+- **hook 命令三级回退**（agents.mjs）：① 系统 node 在 PATH → `node "<entry>"`（现网零迁移）→ ② 缺失但 serve 由内置 runtime 拉起 → 写 `~/.lens/bin/lens-node.cmd|.sh` 垫片（内容 = ELECTRON_RUN_AS_NODE=1 + 内置 exe；cmd/PowerShell/POSIX shell 通吃），hook 命令指向垫片 → ③ 全局 lens bin（shebang 仍需 node，已知边界）。垫片真实执行一条 CLI 端到端实证（B3）。
+- **关于页**：运行环境行新增 serve 托管形态标注（内置 runtime / 系统 node（LENS_NODE））；README 环境要求同步更新。
+- **测试**：npm test 442/442（agents 现网形态零变化——系统 node 在场走第一级）；verify:m6/m20/m21 不回退；verify:m40 6 项全绿。
+- **注意**：桌面端重启后生效；已生成的 hook 命令不变（系统 node 在场时形态与历史一致），只有系统 node 缺失的新环境才写垫片。
+
 ## 0.1.84 — 2026-11-22
 
 M39 备份自动化（09 卡第三阶段，轨 2）：`~/.lens/` 双库唯一真相源的定时快照进 serve，默认关、配置热生效，消除"库被删掉历史全丢"的最大运维风险。
