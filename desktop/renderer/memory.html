@@ -45,7 +45,7 @@
       <div class="filter-row">
         <label>类型 <select id="f-kind"><option value="">全部</option><option value="relay">relay（接力棒）</option><option value="convention">convention（约定）</option><option value="decision">decision（决策）</option><option value="term">term（术语）</option><option value="lesson">lesson（教训）</option><option value="preference">preference（偏好）</option><option value="overview">overview（总述）</option><option value="tool">tool（工具）</option><option value="note">note</option><option value="fact">fact</option></select></label>
         <label>范围 <select id="f-scope"><option value="">全部</option><option value="global">global</option><option value="project">project</option><option value="session">session</option></select></label>
-        <label>项目 <input id="f-project" type="text" placeholder="project key"></label>
+        <label>项目 <input id="f-project" type="text" list="project-options" placeholder="全部项目（可输片段模糊过滤）"><datalist id="project-options"></datalist></label>
         <label>信任 <select id="f-trust"><option value="">全部</option><option value="trusted">trusted</option><option value="reported">reported</option><option value="untrusted">untrusted</option></select></label>
         <label>状态 <select id="f-status"><option value="">活跃</option><option value="1">含归档</option></select></label>
         <button id="chip-relay" class="btn" title="只看各项目的接力棒（kind=relay）">接力棒</button>

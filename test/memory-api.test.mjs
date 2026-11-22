@@ -108,16 +108,23 @@ test('memory api: overview aggregates status cards, temperature and embedding he
   try {
     saveMemory(api.db, { title: '甲', body: '总览聚合正文一', source: 'mcp' });
     saveMemory(api.db, { title: '乙', body: '总览聚合正文二' });
+    saveMemory(api.db, { title: '丙', body: '项目条目正文', scope: 'project', projectKey: 'd-workspace-lens' });
     archiveMemory(api.db, getMemory(api.db, 2).id);
     const overview = await api.get('/api/memory/overview');
-    assert.equal(overview.items.total, 2);
-    assert.equal(overview.items.byStatus.active, 1);
+    assert.equal(overview.items.total, 3);
+    assert.equal(overview.items.byStatus.active, 2);
     assert.equal(overview.items.byStatus.archived, 1);
-    assert.equal(overview.embedding.pending, 2);
+    assert.equal(overview.embedding.pending, 3);
     assert.ok(overview.temperature, 'temperature distribution present');
     assert.ok(Array.isArray(overview.recent), 'recent writes timeline present');
     assert.ok('conflicts' in overview);
     assert.ok(overview.embeddingMeta.model === null || typeof overview.embeddingMeta.model === 'string');
+    // 项目清单：活跃条目去重（归档的不算），供检索页项目下拉使用
+    assert.deepEqual(overview.projects, [{ key: 'd-workspace-lens', count: 1 }]);
+    // list 路由的 project_like 模糊过滤（手输片段也能命中）
+    const fuzzy = await api.get('/api/memory/list?project_like=len');
+    assert.equal(fuzzy.rows.length, 1);
+    assert.equal(fuzzy.rows[0].project_key, 'd-workspace-lens');
   } finally {
     await api.close();
   }

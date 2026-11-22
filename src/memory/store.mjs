@@ -205,7 +205,7 @@ export function getMemory(db, id) {
   return { ...row, tags: fetchTags(db, row.id) };
 }
 
-export function listMemory(db, { status = 'active', scope, projectKey, sessionId, source, kind, tag, limit = 50, offset = 0 } = {}) {
+export function listMemory(db, { status = 'active', scope, projectKey, projectLike, sessionId, source, kind, tag, limit = 50, offset = 0 } = {}) {
   const conditions = [];
   const params = [];
   if (status !== 'all') {
@@ -213,7 +213,15 @@ export function listMemory(db, { status = 'active', scope, projectKey, sessionId
     params.push(status);
   }
   if (scope) { conditions.push('scope = ?'); params.push(scope); }
-  if (projectKey) { conditions.push('project_key = ?'); params.push(memoryProjectKey(projectKey) ?? projectKey); }
+  // 项目模糊过滤（浏览模式）：手输片段（如 "len"）也能命中 d-workspace-lens。
+  // 模糊优先于精确键（互斥，同传按模糊走）——页面下拉选全名时两者等价。
+  if (projectLike) {
+    conditions.push("project_key LIKE '%' || ? || '%'");
+    params.push(escapeLike(String(projectLike).toLowerCase()));
+  } else if (projectKey) {
+    conditions.push('project_key = ?');
+    params.push(memoryProjectKey(projectKey) ?? projectKey);
+  }
   if (sessionId) { conditions.push('session_id = ?'); params.push(sessionId); }
   if (source) { conditions.push('source = ?'); params.push(source); }
   if (kind) { conditions.push('kind = ?'); params.push(kind); }

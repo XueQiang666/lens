@@ -72,3 +72,18 @@ test('memory list: raw path projectKey reaches the same rows as the normalized k
     assert.equal(rows[0].title, '项目约定');
   });
 });
+
+test('memory list: projectLike substring filter matches fragments of normalized keys', () => {
+  withDb((db) => {
+    saveMemory(db, { title: '甲项目条目', body: '甲正文', scope: 'project', projectKey: 'd-workspace-lens' });
+    saveMemory(db, { title: '乙项目条目', body: '乙正文', scope: 'project', projectKey: 'd-workspace-novel-selector' });
+    saveMemory(db, { title: '全局条目', body: '全局正文', scope: 'global' });
+    // 片段 "len" 命中 d-workspace-lens；LIKE 已转义，%/_ 不当通配
+    assert.equal(listMemory(db, { projectLike: 'len' }).length, 1);
+    assert.equal(listMemory(db, { projectLike: 'novel' }).length, 1);
+    assert.equal(listMemory(db, { projectLike: 'd-workspace-lens' }).length, 1);
+    assert.equal(listMemory(db, { projectLike: '不存在的片段' }).length, 0);
+    // 模糊优先于精确键：同传时按模糊走（页面浏览模式语义）
+    assert.equal(listMemory(db, { projectKey: 'd-workspace-novel-selector', projectLike: 'len' }).length, 1);
+  });
+});

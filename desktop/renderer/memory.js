@@ -9,6 +9,7 @@ const state = {
   view: 'search',
   lastSearch: [],
   selectedId: null,
+  projects: [],
 };
 
 function conn(on, text) {
@@ -43,15 +44,34 @@ function scoreText(row) {
 
 // ---------- 检索 ----------
 
+// 项目下拉候选：活跃条目按 project_key 去重（overview 附带），条数多的在前。
+// 过滤器手动改任意项都立即重查；文本片段走服务端 project_like 模糊匹配。
+async function loadProjectOptions() {
+  const result = await call('/api/memory/overview');
+  const projects = result.json?.projects ?? [];
+  state.projects = projects.map((p) => p.key);
+  $('project-options').innerHTML = projects
+    .map((p) => `<option value="${esc(p.key)}">${esc(p.key)}（${p.count}）</option>`)
+    .join('');
+}
+
 async function runSearch() {
   const q = $('search-input').value.trim();
+  const browse = !q;
   const params = new URLSearchParams();
   if (q) params.set('q', q);
   if ($('f-kind').value) params.set('kind', $('f-kind').value);
   if ($('f-scope').value) params.set('scope', $('f-scope').value);
-  if ($('f-project').value.trim()) params.set('project', $('f-project').value.trim());
+  // 项目片段模糊化：唯一命中的片段在检索模式解析回完整键（检索端是精确过滤）；
+  // 浏览模式直接走服务端 project_like 子串匹配。
+  const projectRaw = $('f-project').value.trim();
+  if (projectRaw) {
+    const fragment = projectRaw.toLowerCase();
+    const matches = state.projects.filter((key) => key.toLowerCase().includes(fragment));
+    if (browse) params.set('project_like', projectRaw);
+    else params.set('project', matches.length === 1 ? matches[0] : projectRaw);
+  }
   if ($('f-trust').value) params.set('trust', $('f-trust').value);
-  const browse = !q;
   let result;
   if (browse) {
     // 浏览模式：空查询 = 最新记忆清单（置顶在前），接力棒与全库内容由此可看——
@@ -88,6 +108,10 @@ async function runSearch() {
   list.querySelectorAll('.result-card').forEach((card) => {
     card.addEventListener('click', () => showDetail(Number(card.dataset.id)));
   });
+  // 过滤变化后旧选中项不在新列表里：详情面板回到占位提示，别再挂着上一轮的条目
+  if (state.selectedId !== null && !rows.some((row) => row.id === state.selectedId)) {
+    $('search-detail').innerHTML = '<div class="empty-hint">左侧选中条目后，这里展开正文、来源与操作。</div>';
+  }
 }
 
 async function showDetail(id) {
@@ -566,6 +590,17 @@ $('chip-relay').addEventListener('click', () => {
   $('f-kind').value = 'relay';
   runSearch();
 });
+// 过滤器变更即重查：下拉选择/状态切换立即生效，项目文本防抖 300ms 合并连续输入
+for (const id of ['f-kind', 'f-scope', 'f-trust', 'f-status']) $(id).addEventListener('change', runSearch);
+let projectDebounce = null;
+$('f-project').addEventListener('input', () => {
+  clearTimeout(projectDebounce);
+  projectDebounce = setTimeout(runSearch, 300);
+});
+$('f-project').addEventListener('change', () => {
+  clearTimeout(projectDebounce);
+  runSearch();
+});
 $('set-provider').addEventListener('change', toggleProviderFields);
 $('embed-check').addEventListener('click', checkEmbedding);
 $('settings-save').addEventListener('click', saveSettings);
@@ -596,7 +631,7 @@ if (onServerFrame) {
   onServerFrame((frame) => {
     if (frame?.event !== 'memory-changed') return;
     conn(true, 'serve 已连接');
-    if (state.view === 'search') runSearch();
+    if (state.view === 'search') { loadProjectOptions(); runSearch(); }
     else if (state.view === 'overview') loadOverview();
     else if (state.view === 'maintenance') loadMaintenance();
     else if (state.view === 'calls') loadCalls();
@@ -605,4 +640,5 @@ if (onServerFrame) {
 }
 
 // 开场：浏览优先——空查询走 list 展示最新记忆与接力棒，输入关键词才切混合检索
+loadProjectOptions();
 runSearch();

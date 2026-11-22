@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.73 — 2026-11-22
+
+检索页项目过滤器升级：下拉候选 + 片段模糊匹配。
+
+- **后端**：`listMemory` 新增 `projectLike`（`project_key LIKE %片段%`，转义注入安全；模糊优先于精确键，同传互斥按模糊走），`/api/memory/list` 读 `project_like` 参数；`/api/memory/overview` 附带 `projects` 去重清单（活跃条目按 project_key 分组计数，条数多在前）。
+- **前端**：项目过滤改 datalist 下拉（Chromium 原生子串过滤，选项带条目数），手输片段（"len"）走服务端模糊命中 `d-workspace-lens`；类型/范围/信任/状态变更即重查，项目文本防抖 300ms；过滤变化后旧选中项不在新列表时详情面板回到占位提示；记忆变更 SSE 帧同步刷新项目清单。
+- **测试**：store 级 projectLike 五态断言（片段/全名/不命中/模糊优先/转义）+ API 级 overview.projects 与 list?project_like 断言；npm test 412/412。
+- **注意**：project_like 与 overview.projects 是 serve 侧新路由行为，常驻 serve 需重启到 0.1.73 才生效（已重启换血）。
+
 ## 0.1.72 — 2026-11-22
 
 修复 0.1.71 浏览模式“重启后仍看不到内容”：`runSearch` 改写时删掉了 `const list = $('search-list')` 声明，空查询分支引用未声明标识符——在 `await call()` 之后异步抛 `ReferenceError`，连接灯已绿但 DOM 原地不动（用户截图即此状态）。补回声明；`node --check` 查不出未声明引用，新增 DOM 桩冒烟脚本（`.keep-memory/local/memory-page-smoke.mjs`，不入库）在 Node 里真跑渲染路径：浏览模式 7 张接力棒卡片、kind 徽标、检索端点切换、空态文案全部断言通过。

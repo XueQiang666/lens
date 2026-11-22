@@ -174,6 +174,7 @@ export function createMemoryApiHandler({ db, config, configPath = null, dataDir 
         status: query.get('status') ?? 'active',
         scope: query.get('scope') || undefined,
         projectKey: query.get('project') || undefined,
+        projectLike: query.get('project_like') || undefined,
         kind: query.get('kind') || undefined,
         source: query.get('source') || undefined,
         tag: query.get('tag') || undefined,
@@ -271,7 +272,11 @@ export function createMemoryApiHandler({ db, config, configPath = null, dataDir 
       const stats = memoryStats(db);
       const embeddingMeta = { model: metaGet(db, 'embedding_model'), dim: metaGet(db, 'embedding_dim') ? Number(metaGet(db, 'embedding_dim')) : null };
       const recent = trimRows(db, db.prepare("SELECT * FROM memory_item WHERE status != 'deleted' ORDER BY updated_at DESC LIMIT 10").all());
-      return sendJson(res, { ...stats, temperature: temperatureDistribution(db), embeddingMeta, recent });
+      // 项目清单（检索页项目下拉的数据源）：活跃条目按 project_key 去重，条数多的在前
+      const projects = db.prepare(
+        "SELECT project_key AS key, COUNT(*) AS count FROM memory_item WHERE status = 'active' AND project_key IS NOT NULL GROUP BY project_key ORDER BY count DESC, key",
+      ).all();
+      return sendJson(res, { ...stats, temperature: temperatureDistribution(db), embeddingMeta, recent, projects });
     }
 
     if (req.method === 'GET' && pathname === '/api/memory/maintenance') {
