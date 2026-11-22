@@ -66,6 +66,7 @@ async function runSearch() {
   const rows = result.json?.rows ?? [];
   state.lastSearch = rows;
   state.selectedId = null;
+  const list = $('search-list');
   if (rows.length === 0) {
     list.innerHTML = `<div class="empty-hint">${browse ? '库中没有匹配过滤的记忆。放宽过滤或输入关键词检索。' : '没有命中的记忆。试试更短的查询，或放宽过滤。'}</div>`;
     $('search-detail').innerHTML = '<div class="empty-hint">左侧选中条目后，这里展开正文、来源与操作。</div>';

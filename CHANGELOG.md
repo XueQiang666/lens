@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.72 — 2026-11-22
+
+修复 0.1.71 浏览模式“重启后仍看不到内容”：`runSearch` 改写时删掉了 `const list = $('search-list')` 声明，空查询分支引用未声明标识符——在 `await call()` 之后异步抛 `ReferenceError`，连接灯已绿但 DOM 原地不动（用户截图即此状态）。补回声明；`node --check` 查不出未声明引用，新增 DOM 桩冒烟脚本（`.keep-memory/local/memory-page-smoke.mjs`，不入库）在 Node 里真跑渲染路径：浏览模式 7 张接力棒卡片、kind 徽标、检索端点切换、空态文案全部断言通过。
+
 ## 0.1.71 — 2026-11-22
 
 记忆中心页补内容浏览面：修复“页面只有调用记录，看不到记忆内容”。
