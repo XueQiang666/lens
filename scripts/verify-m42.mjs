@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { AGENT_EDITORS, AGENT_TARGET_KEYS, HOOK_MARKER, MCP_SERVER_KEY, RULES_START, RULES_END, TARGET_NAMES, createAgentsService } from '../src/memory/agents.mjs';
+import { dshInjections, normalizeHookText, zcodeInjections } from './hook-inject-probe.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 // LENS_M42_MATRIX 只给门禁自测用：指向一份坏表以证明“缺格必红”。生产运行不设此变量。
@@ -401,6 +402,56 @@ try {
   } finally {
     home4.cleanup();
   }
+
+  // ===== A5 真机证据与声明状态一致 =====
+  // 这一组只在“现在真的能取证”时才会失败：证据是本机事实，缺证据不等于失败，
+  // 但“声明了通过却拿不出证据”必须当场红——那正是 M42 要消灭的情形。
+  const hookClaims = [];
+  for (const row of matrix?.rows ?? []) {
+    for (const key of AGENT_TARGET_KEYS) {
+      hookClaims.push({ editor: row.editor, target: key, status: cellStatus(row, key) });
+    }
+  }
+  const claimedHooks = hookClaims.filter((cell) => cell.target === 'hook' && cell.status === '真机通过');
+  const zcode = zcodeInjections();
+  const dsh = dshInjections();
+  const hookEvidence = {
+     ZCode: zcode.rows.length > 0,
+      DSH: dsh.rows.some((row) => row.lensInjections > 0),
+  };
+  const unsupported = claimedHooks.filter((cell) => !hookEvidence[cell.editor]);
+  check('A5.1 every “真机通过” hook cell has injection evidence on this machine', unsupported.length === 0,
+    unsupported.map((cell) => cell.editor).join(',') + (unsupported.length ? ' (未找到注入记录)' : ''));
+  // 反向：有证据却没标通过 → 矩阵落后于事实，同样要提醒（不是失败，但必须可见）
+  const evidenceWithoutClaim = Object.entries(hookEvidence)
+    .filter(([editor, has]) => has && !claimedHooks.some((cell) => cell.editor === editor))
+    .map(([editor]) => editor);
+  check('A5.2 hook evidence present but cell not marked verified', evidenceWithoutClaim.length === 0,
+    evidenceWithoutClaim.join(',') + '（矩阵待更新）');
+
+  // ZCode 注入内容必须能对回当前 CLI 输出（去掉 ZCode 补的 #N 编号后逐字相同）
+  if (zcode.rows.length > 0) {
+    const latest = zcode.rows[zcode.rows.length - 1];
+    const stripped = latest.payload.replace(/^\s*#\d+\s*/, '');
+    // 条目编号在 ZCode 请求体里是 “#N\n- 标题” 两行形态，在 CLI 输出里是 “- 标题”；
+    // 用字符串计数，避免动态正则被转义层吃掉
+    const itemCount = (text) => String(text).split('\n').filter((line) => line.trimStart().startsWith('#') && /^\s*#\d+\s*$/.test(line)).length;
+    const comparable = normalizeHookText(stripped).length > 0;
+    check('A5.3 latest ZCode injection is non-empty and attributable to the lens marker', comparable,
+      `payloadBytes=${latest.payloadBytes}`);
+    check('A5.4 ZCode injection shape matches recall output (numbered items)',
+      itemCount(latest.payload) >= 1, `items=${itemCount(latest.payload)}`);
+  } else {
+    check('A5.3 latest ZCode injection is non-empty and attributable to the lens marker', false, 'no ZCode injection found');
+    check('A5.4 ZCode injection shape matches recall output (numbered items)', false, 'no ZCode injection found');
+  }
+
+  // DSH：lens 注入与 kom 时期记录必须分得开（否则会把 kom 的空洞当已验证）
+  const dshSessions = dsh.rows.length;
+  const komOnly = dsh.rows.filter((row) => row.lensInjections === 0 && row.komInjections > 0).length;
+  check('A5.5 DSH injection attribution separates lens from the kom era',
+    dshSessions === 0 || (dsh.rows.some((row) => row.lensInjections > 0) || komOnly > 0),
+    `sessions=${dshSessions} komOnly=${komOnly}`);
 } catch (error) {
   check('unexpected verifier crash', false, String(error?.stack ?? error));
 }

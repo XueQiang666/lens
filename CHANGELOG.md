@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.93 — 2026-11-23
+
+M42 真机侧落两格：ZCode 与 DSH 的会话钩子从“代码就绪待重启”转“真机通过”，并新增可复跑的注入取证命令——真机证据从此不靠翻日志，靠一条命令。
+
+- **ZCode 钩子（真机通过）**：会话 `sess_c70b6d07-…`（2026-11-23T11:17:09Z，用户原话「读取本项目约定」）的模型请求第 3 条消息即 `SessionStart hook additional context:`，载荷 4123 字节；去掉 ZCode 补的 `#N` 编号后，与当前 `node src/cli.mjs memory recall --hook` 输出 **4118 字节逐字相同**。同机另两次会话（09:39:56Z / 09:40:32Z）为 4310 字节，差异来自当时接力棒内容不同，不是格式漂移。
+- **DSH 钩子（真机通过）**：`probe:hook dsh` 在 14 个含 `hooks-claude-code` 的会话中检出 **4 条 lens 注入、kom 为 0**；其中 `--D-workspace-lens--/session-428c36e5-…` 第 4 行（`agent/inbox/spliced`, seq 3, target=next-step，mtime 2026-11-23T10:53:27Z，晚于 P4 收掉 kom）载荷 **4264 字节 / 2425 字符**，与 `lens-hooks-claude-code` 的 SessionStart 输出同形。
+- **新增 `probe:hook`** `scripts/hook-inject-probe.mjs`：`zcode` 从 `~/.zcode/cli/rollout/model-io-sess_*.jsonl` 反证注入（ZCode 只对插件来源的钩子写 `hook.run.*` 日志，配置来源不落执行行）；`dsh` 从会话事件流按内容区分 lens/kom；`compare zcode` 把最近一次注入与当前 CLI 输出做逐字比对（实测 EQUAL）。只读、不联网、不调模型。
+- **`verify:m42` 增至 29 项**，新增 A5 组“声明与证据一致”：A5.1 标“真机通过”的钩子格必须在本机拿得出注入记录（伪标当场红，已用 Claude Code 反向自测）；A5.2 有证据却没标通过时提示矩阵落后；A5.3/A5.4 校验注入非空且是 recall 的分条形态；A5.5 校验 DSH 能分开 lens 与 kom 两代记录。
+- **`test/m42-gate.test.mjs` 增至 5 条**：新增“伪标真机通过必须红”，并把原有的汇总漂移、清单落后两条断言改成从表格实算后再注入——不再硬编码 9/10 这类会随矩阵更新失效的数字。
+- **矩阵更新**：真机通过 11 / 代码就绪待重启 5 / 不适用 2 / 空格 0；未通过清单缩到 5 条（Claude Code ×2、Codex CLI · MCP、Qoder · MCP、CodeBuddy · 钩子）。
+- **验证**：`npm run verify:m42` 29/29；npm test 461/461。
+
 ## 0.1.92 — 2026-11-23
 
 M42 真实接入验收链（自动化侧）：把"编辑器接入"从自述变成可断言的数据——六编辑器 × 三件套矩阵落表、`verify:m42` 读表判缺格、健康度三态离线断言，并修正一处被误认为已验收的接入格。
