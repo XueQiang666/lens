@@ -98,6 +98,18 @@ function buildCodeBuddyHookCommand(launcher) {
   return `${launcher} memory recall --hook --hook-format=claude --project-env CODEBUDDY_PROJECT_DIR --hook-marker "${HOOK_MARKER}" "本项目约定与历史决策"`;
 }
 
+// Claude Code 的 SessionStart 钩子：与 dsh 桥同一消费语义（读
+// hookSpecificOutput.additionalContext），项目目录用 $PWD。
+// 2026-11-23 修 D21：此前 claude 没有专属构造函数，落到了 DEFAULT_HOOK_COMMAND
+// ——那条命令是裸 `lens memory recall`，既依赖 PATH 上的 lens（本机实测
+// command not found），又缺 --hook / --hook-format / --hook-marker：跑不起来，
+// 且即便跑起来也只输出纯文本，Claude Code 读不到 hookSpecificOutput。
+// 尾部不用 bash 专属的 `|| true`（Claude Code 在 Windows 上可能经 cmd 执行，
+// 且失败本就应显式可见，不该被静默吞掉）。
+function buildClaudeHookCommand(launcher) {
+  return `${launcher} memory recall --hook --hook-format=claude --project "$PWD" --hook-marker "${HOOK_MARKER}" "本项目约定与历史决策"`;
+}
+
 // 编辑器注册表：file 相对用户主目录。clients 是 MCP initialize
 // clientInfo.name 的预期取值（小写匹配），用于把 /mcp 活跃会话对回编辑器行。
 // L-4（审计 2026-11-22）：target 合法性判断必须有白名单——原来的 truthy 检查
@@ -412,10 +424,12 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
   const zcodeHookDefault = buildZcodeHookCommand(launcher);
   const dshHookDefault = buildDshHookCommand(launcher);
   const codebuddyHookDefault = buildCodeBuddyHookCommand(launcher);
+  const claudeHookDefault = buildClaudeHookCommand(launcher);
   const editorDefaultHook = (editor) => {
     if (editor.hook?.format === 'zcode-hooks') return zcodeHookDefault;
     if (editor.hook?.format === 'dsh-hooks') return dshHookDefault;
     if (editor.hook?.format === 'codebuddy-hooks') return codebuddyHookDefault;
+    if (editor.hook?.format === 'claude-hooks') return claudeHookDefault;
     return DEFAULT_HOOK_COMMAND;
   };
   // dsh 钩子桥以 content-only bundle 交付：bundle 目录随 lens 仓库走

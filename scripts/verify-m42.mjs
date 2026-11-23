@@ -344,7 +344,17 @@ try {
         const hook = svc.applyConfig({ editor: editor.id, target: 'hook', action: 'apply' });
         const listed = svc.listEditors().find((row) => row.id === editor.id);
         const command = listed?.targets?.hook?.command ?? '';
-        if (!command.includes(HOOK_MARKER)) hookMissing.push(`${editor.id}(${hook.ok ? 'applied' : 'not-installed'})`);
+        // 只查 marker 还不够：坏命令里 marker 可能出现在**命令名**位置
+        // （`lens memory recall --project ...`），那种命令跑不起来也读不出 JSON。
+        // 三个参数必须同时在，才说明这是能产出钩子 JSON 的调用。
+        const missing = [];
+        if (!command.includes(`${HOOK_MARKER}`)) missing.push('marker');
+        if (!command.includes(' --hook ')) missing.push('--hook');
+        if (!command.includes('--hook-marker')) missing.push('--hook-marker');
+        // ZCode 消费自己的严格 JSON 形态（additionalContext），不需要 --hook-format；
+        // 其余编辑器按 Claude 语义消费，必须显式要求 claude 形态。
+        if (editor.id !== 'zcode' && !command.includes('--hook-format=claude')) missing.push('--hook-format=claude');
+        if (missing.length > 0) hookMissing.push(`${editor.id}(${hook.ok ? 'applied' : 'not-installed'};缺 ${missing.join('/')})`);
       }
     }
     check('A2c.1 every rules block carries both markers', rulesMissing.length === 0, rulesMissing.join(','));

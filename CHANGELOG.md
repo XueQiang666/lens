@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.98 — 2026-11-23
+
+修 D21：Claude Code 的钩子命令根本跑不起来——现在改成能跑、能产出 Claude Code 认的输出。
+
+- **问题**：`~/.claude/settings.json` 里的 SessionStart 命令是 `lens memory recall --project "$PWD" "本项目约定与历史决策" || true`。三重失效：① `lens` 不在 PATH（实测 `command not found`）；② 缺 `--hook` / `--hook-format` / `--hook-marker`，即便跑起来也只输出纯文本，Claude Code 读不到 `hookSpecificOutput.additionalContext`；③ 尾部 `|| true` 让失败完全静默。**表现就是"配置看起来写好了、其实从不生效"**。
+- **根因**：`editorDefaultHook()` 只给 zcode / dsh / codebuddy 三个 format 配了专属命令构造函数，claude 的 `claude-hooks` 没有分支，落到了 `DEFAULT_HOOK_COMMAND`（一条只写命令名、不带钩子参数的模板）。
+- **修法**：新增 `buildClaudeHookCommand(launcher)`，与 dsh 同语义（`--hook --hook-format=claude --project "$PWD" --hook-marker ...`），走**本机 CLI 入口**而非裸 `lens`，去掉 bash 专属的 `|| true`；`editorDefaultHook` 补 `claude-hooks` 分支。本机配置已重写（备份 `~/.lens/backups/editor-configs/claude-settings.json.20261123-213604.bak`）。
+- **顺带补上验收缺口**：`verify:m42` 的 A2c.2 原来只查命令里有没有 marker 字样——坏命令的 marker 恰好出现在**命令名**位置（`lens memory recall`），所以照样绿灯。现要求必须同时具备 `--hook`、`--hook-marker`，非 zcode 还必须有 `--hook-format=claude`。反向验证（撤掉 claude 分支）该组立即报 `claude(applied;缺 --hook/--hook-marker/--hook-format=claude)`。
+- **验证**：新命令实测产出 `{continue:true, hookSpecificOutput:{hookEventName:'SessionStart', additionalContext}}`，注入 4125 字节；`test/memory-agents.test.mjs` 新增 D21 用例（含反向必红）；zcode / dsh / codebuddy 三处回归全过；`verify:m42` 30/30。
+- **注意**：需重启 Claude Code 才生效。钩子格仍记"代码就绪待重启"——命令已能跑，但还没有真实会话消费它的证据。
+
 ## 0.1.97 — 2026-11-23
 
 服务状态页把「运行版本」单独成卡，并加一致性提示：版本不一致时标黄告诉你要重启。

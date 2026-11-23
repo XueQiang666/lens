@@ -445,3 +445,43 @@ test('agents service: codebuddy hook writes settings.json directly and preserves
     home.cleanup();
   }
 });
+
+test('agents service: claude hook command carries the full recall invocation (D21)', () => {
+  // 2026-11-23 修 D21：claude 此前没有专属构造函数，落到 DEFAULT_HOOK_COMMAND
+  // （裸 `lens memory recall --project "$PWD"`）——既依赖 PATH 上的 lens（本机
+  // 实测 command not found），又缺 --hook / --hook-format / --hook-marker，
+  // 即便跑起来也只输出纯文本，Claude Code 读不到 hookSpecificOutput。
+  const home = mkdtempSync(join(tmpdir(), 'lens-claude-hook-'));
+  try {
+    const svc = createAgentsService({
+      homeDir: home,
+      dataDir: join(home, '.lens'),
+      defaultUrl: URL,
+      cliEntry: join(process.cwd(), 'src', 'cli.mjs'),
+      nodeAvailable: true,
+      bundleDir: join(home, 'dsh-bundle'),
+      dshCli: null,
+    });
+    const claude = svc.listEditors().find((editor) => editor.id === 'claude');
+    const command = claude.targets.hook.defaultCommand;
+
+    // 1) 必须走本机 CLI 入口，不能是裸 lens（PATH 上没有它）
+    assert.ok(command.startsWith('node "'), `launches via the local CLI entry, got: ${command}`);
+    assert.ok(!command.startsWith('lens '), 'must not fall back to a bare lens command');
+    // 2) 三个必需参数
+    assert.ok(command.includes('--hook '), 'carries --hook (JSON hook output)');
+    assert.ok(command.includes('--hook-format=claude'), 'carries the claude output shape');
+    assert.ok(command.includes(`--hook-marker "${HOOK_MARKER}"`), 'carries the marker for scoped removal');
+    // 3) 项目目录
+    assert.ok(command.includes('"$PWD"'), 'project dir comes from the shell PWD');
+    // 4) 不夹带 bash 专属的 || true
+    assert.ok(!command.includes('|| true'), 'does not append a bash-only guard');
+    // 5) 写入后状态为 applied，且读回的命令与默认一致
+    const applied = svc.applyConfig({ editor: 'claude', target: 'hook', action: 'apply' });
+    assert.ok(applied.ok && applied.status === 'applied');
+    const after = svc.listEditors().find((editor) => editor.id === 'claude');
+    assert.equal(after.targets.hook.command, command, 'written command matches the default');
+  } finally {
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});

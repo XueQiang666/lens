@@ -97,6 +97,36 @@ function pruneStaleSessions() {
   4. `transport.close()` 后 `onsessionclosed` 不得再次触发 close（防递归删除）。
 - **实际落地（0.1.96）**：新增 `reapExpiredSessions()`（唯一真清理入口，close 前先判 `closed`，close 后兜底摘 Map 并计数）；`closeAllMcpSessions` 从空实现改为调用 `handler.closeSessionTransports()`（逐条 close，失败继续）；`transport.onclose` 里置 `session.closed = true` 并摘 Map，作为「关闭」的唯一真相。cli 侧接 `reapIntervalMs: 5 分钟`（`unref`），清理只在定时器里发生，GET 不触发。验收用 spy 包**服务端** transport 计数，断言只 close 一次、二次 reap 不重复。
 
+### D21 Claude Code 钩子命令不可执行（2026-11-23 修 M42 时发现，同批修复）
+
+- 泳道：记忆中心；严重度：高；0.5 人日（已落地）。
+- 快照证据（本机实测）：`~/.claude/settings.json` 里 SessionStart 命令是
+  `lens memory recall --project "$PWD" "本项目约定与历史决策" || true`。
+  实测 `lens: command not found`（PATH 上没有该命令）；且命令缺 `--hook`、
+  `--hook-format`、`--hook-marker` 三个参数——即便跑起来也只输出纯文本，
+  Claude Code 读不到 `hookSpecificOutput.additionalContext`。尾部 `|| true`
+  让失败完全静默。
+- 根因：`AGENT_EDITORS` 里 claude 的 `hook.format` 是 `claude-hooks`，但
+  `editorDefaultHook()` 只对 zcode / dsh / codebuddy 三个 format 给了专属
+  构造函数，claude 落到了 `DEFAULT_HOOK_COMMAND`——那条模板只有
+  `${HOOK_MARKER} --project "$PWD" ...`，既依赖 PATH 上的 `lens`，又不带钩子参数。
+- 修复：新增 `buildClaudeHookCommand(launcher)`，与 dsh 同语义（`--hook
+  --hook-format=claude --project "$PWD" --hook-marker ...`），走本机 CLI 入口
+  而非裸 `lens`，去掉 bash 专属的 `|| true`；`editorDefaultHook` 增加
+  `claude-hooks` 分支。已对本机 `~/.claude/settings.json` 重写（备份在
+  `~/.lens/backups/editor-configs/claude-settings.json.20261123-213604.bak`）。
+- 验收：`test/memory-agents.test.mjs` 新增 D21 用例——断言走本机 CLI 入口、
+  三个参数齐备、用 `$PWD`、不带 `|| true`、写入后读回一致；反向验证（撤掉
+  claude 分支）该用例必红，且报出正是那条坏命令。
+- **同时补上检查缺口**：`verify:m42` 的 A2c.2 此前只查命令里有没有 marker
+  字样——坏命令的 marker 出现在**命令名**位置（`lens memory recall`），照样
+  能通过。现改为必须同时具备 `--hook`、`--hook-marker`，非 zcode 还必须有
+  `--hook-format=claude`。反向验证时该组当场报
+  `claude(applied;缺 --hook/--hook-marker/--hook-format=claude)`。
+- 教训：这条缺陷与 D18 同型——都是「配置看起来写好了、其实从不生效」。区别
+  是 D18 卡在会话生命周期，D21 卡在命令本身能不能跑。M42 的 A 组验收本该
+  抓住它，是断言太宽放过了。
+
 ## 四、复算与调整
 
 - 工期：沿用 `docs/06` 公式（人日 ×(1+15%) 逐项四舍五入到分位后求和）；本族合计 1 人日 / 含缓冲 1.16。
