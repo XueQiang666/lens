@@ -19,7 +19,7 @@
 | Codex CLI | 代码就绪待重启 | 真机通过 | 不适用 | Codex CLI 无 SessionStart 钩子通道，注册表只有 mcp/rules 两个目标；MCP：`~/.codex/config.toml` 含 `[mcp_servers."lens-memory"]` 段，无调用记录；规则：`~/.codex/AGENTS.md` 1003 字节含 `lens-memory:start` 块 |
 | Qoder | 代码就绪待重启 | 真机通过 | 不适用 | Qoder 桌面端无 MCP 会话记录（`memory_mcp_call` 无 `qoder*` 行）；规则：`~/.qoder/AGENTS.md` 990 字节含 `lens-memory:start` 块；注册表无 hook 目标 |
 | CodeBuddy | 真机通过 | 真机通过 | 代码就绪待重启 | MCP：`memory_mcp_call` client=`Copilot` 行 26–40（2026-11-23T07:00:55Z…08:48:20Z，15 次；genie 自报 `clientInfo.name = Copilot`）；规则：`~/.codebuddy/rules/RULE.mdc` 1093 字节含 `lens-memory:start` 块；钩子：`~/.codebuddy/settings.json` 已写 `matcher: startup` 组，尚无该组产生的注入记录 |
-| DSH | 真机通过 | 真机通过 | 代码就绪待重启 | MCP：`memory_mcp_call` client=`dsh-mcp-client` 行 22–25（2026-11-23T05:52:45Z…06:21:36Z，4 次）；规则：会话 `~/.dsh/sessions/--C-Users-14520-Documents-deepseek-harness-default-workspace--/session-2665b7e4-…` 第 10 行（`user/message`，`source.kind = agent-instructions`）携带 989 字节 `lens-memory` 规则块；钩子：bundle 已 link 进 desktop profile 且 hook 文件已写入，但该通道在真实会话里尚无一次 lens 注入（现存 71 条 `hooks-claude-code` 注入全为 kom 时期记录，lens 为 0） |
+| DSH | 真机通过 | 真机通过 | 代码就绪待重启 | MCP：`memory_mcp_call` client=`dsh-mcp-client` 行 22–25（2026-11-23T05:52:45Z…06:21:36Z，4 次）+ 行 47–48（2026-11-23T09:57:37Z，2 次，serve 重启后新会话 connectedAt 09:55:17Z）；规则：会话 `~/.dsh/sessions/--C-Users-14520-Documents-deepseek-harness-default-workspace--/session-2665b7e4-…` 第 10 行（`user/message`，`source.kind = agent-instructions`）携带 989 字节 `lens-memory` 规则块；钩子：bundle `dsh-bundle/cordis.patch.yml` 已布线 `lens-hooks-claude-code` → `@deepseek-ai/dsh-hooks-claude-code`（configPath → `lens-hooks.json`），插件已装、hook 命令手工验证产出正确 Claude 格式注入，但重启后新会话的 SessionStart 注入落在被轮转的早段（`session.v4.jsonl.zstd` 仅存 seq≥170），真实会话尚无一次可观测 lens 注入 |
 
 ## 二、汇总（由 `verify:m42` 实算，不手填）
 
@@ -45,7 +45,7 @@
 | Codex CLI · MCP 注册 | 需要真机连一次 MCP | 用户：打开 Codex CLI → 确认能列出 `lens-memory` 工具 |
 | Qoder · MCP 注册 | 需要真机连一次 MCP | 用户：Qoder 里新开会话 → 确认 MCP 面板出现 `lens-memory` → 让它调一次 `memory_search` |
 | CodeBuddy · 会话钩子 | 重启后新会话是否真注入 | 用户：重启 CodeBuddy → 新会话发同一句 |
-| DSH · 会话钩子 | bundle 注入在真实会话尚未出现过一次（kom 时期记录不算） | 用户：重启 DeepSeek Harness → 新会话发同一句；随后核 `~/.dsh/sessions` 新会话是否出现 `hooks-claude-code` 且内容含「记忆中心」 |
+| DSH · 会话钩子 | 布线链已全通（bundle→插件→config→命令手工验证），但重启后新会话的 SessionStart 注入落在被轮转早段，真实会话尚无一次可观测 lens 注入 | 用户：重启 DeepSeek Harness → 新会话发同一句；随后核 `~/.dsh/sessions` 新会话是否出现 `hooks-claude-code` 且内容含「记忆中心」（注意会话早段会被轮转，需在轮转前核或另开全新会话） |
 
 ## 四、真机批次（用户动作，每批约 5 分钟）
 
