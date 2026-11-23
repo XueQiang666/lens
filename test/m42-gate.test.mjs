@@ -57,7 +57,7 @@ test('verify:m42 fails when a matrix cell loses its status (drift must be red)',
 test('verify:m42 fails when summary counts drift from the table', () => {
   const source = readFileSync(MATRIX, 'utf8');
   // 只改汇总数字、不动表格：必须被 A1.7 抓到
-  const broken = source.replace('| 真机通过 | 9 |', '| 真机通过 | 99 |');
+  const broken = source.replace('| 真机通过 | 10 |', '| 真机通过 | 99 |');
   assert.notEqual(broken, source, 'mutation must actually change the summary');
   const dir = mkdtempSync(join(tmpdir(), 'lens-m42-sum-'));
   const brokenPath = join(dir, 'matrix-summary.md');
@@ -73,7 +73,7 @@ test('verify:m42 fails when the pending-cell list falls behind the table', () =>
   // 删掉一条清单行：表里那格仍是“代码就绪待重启”，清单却不再提到它 → A1.9 必须红
   const broken = source
     .split('\n')
-    .filter((line) => !line.startsWith('| DSH · 会话钩子 |'))
+    .filter((line) => !line.startsWith('| ZCode · 会话钩子 |'))
     .join('\n');
   assert.notEqual(broken, source, 'mutation must actually remove the list row');
   const dir = mkdtempSync(join(tmpdir(), 'lens-m42-gap-'));
@@ -83,5 +83,5 @@ test('verify:m42 fails when the pending-cell list falls behind the table', () =>
   const result = runVerify(brokenPath);
   assert.notEqual(result.status, 0, 'a stale pending list must fail the gate');
   assert.match(result.stdout, /FAIL\s+A1\.9/, 'failure names the pending-list check');
-  assert.match(result.stdout, /DSH · 会话钩子/, 'failure names the missing cell');
+  assert.match(result.stdout, /ZCode · 会话钩子/, 'failure names the missing cell');
 });
