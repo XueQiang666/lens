@@ -561,7 +561,7 @@ async function loadService() {
   ];
   $('svc-clients').innerHTML = rosterRows.length
     ? `<table class="dist-table"><tr><td><b>编辑器</b></td><td><b>状态</b></td><td><b>说明</b></td></tr>${rosterRows.map((row) => `
-        <tr><td>${esc(row.client)}</td><td>${row.status}</td><td>${esc(row.detail)}</td></tr>`).join('')}</table>`
+        <tr><td>${esc(row.label ?? row.client)}</td><td>${row.status}</td><td>${esc(row.detail)}</td></tr>`).join('')}</table>`
     : '<div class="empty-hint">近 24 小时没有编辑器调用过记忆中心。接入方法见"智能体"页；接入后这里显示各编辑器的会话与最近活跃状态。</div>';
 }
 

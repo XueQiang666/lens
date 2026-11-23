@@ -42,7 +42,7 @@ import { createCollectWorker, runMemoryCollect } from './memory/collect.mjs';
 import { createBackupWorker } from './store/backup-worker.mjs';
 import { createMemoryMcpHandler } from './memory/mcp.mjs';
 import { createMemoryApiHandler } from './memory/api.mjs';
-import { createAgentsService } from './memory/agents.mjs';
+import { createAgentsService, AGENT_EDITORS } from './memory/agents.mjs';
 import { memoryHealthSummary, recentMcpClients, callAnalytics, evalCandidates, feedbackReport, memoryStats } from './memory/report.mjs';
 import {
   deleteMemory,
@@ -57,6 +57,14 @@ import {
 import { buildRecallContext } from './memory/recall.mjs';
 
 const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'status', 'serve', 'backup', 'memory', 'help'];
+
+// 名册显示名：clientInfo 名各家自起（dsh 报 dsh-mcp-client、CodeBuddy 的 genie 报
+// Copilot），对回编辑器注册表给页面人类可读名；对不上就显示原名。
+function editorLabelForClient(client) {
+  const name = String(client ?? '').toLowerCase();
+  const editor = AGENT_EDITORS.find((entry) => entry.clients.includes(name) || entry.clients.some((expected) => name.includes(expected)));
+  return editor ? editor.name : null;
+}
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -844,10 +852,10 @@ async function commandServe(flags) {
     memoryHealth: () => ({
       ...memoryHealthSummary(memoryDb),
       mcpSessions: memoryMcpHandler.sessionCount?.() ?? null,
-      mcpClients: memoryMcpHandler.sessionList?.() ?? null,
+      mcpClients: memoryMcpHandler.sessionList?.()?.map((row) => ({ ...row, label: editorLabelForClient(row.client) })) ?? null,
       // 名册补全：live 会话只有 10 分钟空闲窗，挂着没调工具的常驻编辑器会从
       // 名单消失——近 24h 调用审计回读一段，页面把两段合并展示
-      mcpRecent: recentMcpClients(memoryDb),
+      mcpRecent: recentMcpClients(memoryDb).map((row) => ({ ...row, label: editorLabelForClient(row.client) })),
     }),
     serviceInfo,
     // M39 定时备份状态进 /health（worker 在 listen 之后创建，闭包惰性取）
@@ -1072,11 +1080,15 @@ async function commandMemory(flags, positional) {
     }
     if (sub === 'recall') {
       const query = second ?? flagString(flags, 'q') ?? '';
+      // --project-env <NAME>：项目目录由宿主注入为环境变量（CodeBuddy 的 genie
+      // 就是这样做的）——命令里不带 shell 变量，避开 cmd/PowerShell 展开差异。
+      const projectEnv = flagString(flags, 'project-env');
+      const projectKey = flagString(flags, 'project') ?? (projectEnv ? process.env[projectEnv] : undefined);
       const result = await buildRecallContext(db, query, memory, {
         budget: flagString(flags, 'budget') ? Number(flagString(flags, 'budget')) : undefined,
         filters: {
           scope: flagString(flags, 'scope'),
-          projectKey: flagString(flags, 'project'),
+          projectKey,
           sessionId: flagString(flags, 'session'),
           kind: flagString(flags, 'kind'),
           trust: flagString(flags, 'trust'),

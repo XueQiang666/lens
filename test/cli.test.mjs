@@ -310,3 +310,32 @@ test('cli accepts --key=value flag form', () => {
     cleanup();
   }
 });
+
+test('cli memory recall --project-env reads the host-injected project directory', () => {
+  const { env, cleanup } = makeTempHome();
+  try {
+    // memory 子命令默认走数据目录下的独立 memory.db（与用量库 schema_version 不同源）
+    const add = runCli(['memory', 'add', '--json', '--project', 'lens', '--title', 'envprobe', '--body', 'envprobe 项目条目正文'], { env });
+    assert.equal(add.status, 0, add.stderr);
+
+    // CodeBuddy（genie）把项目目录以环境变量注入钩子进程；命令里不带 shell 变量
+    const out = runCli(
+      ['memory', 'recall', '--hook', '--hook-format=claude', '--project-env', 'CODEBUDDY_PROJECT_DIR', 'envprobe'],
+      { env: { ...env, CODEBUDDY_PROJECT_DIR: 'lens' } },
+    );
+    assert.equal(out.status, 0, out.stderr);
+    const payload = JSON.parse(out.stdout);
+    assert.equal(payload.continue, true);
+    assert.ok(payload.hookSpecificOutput.additionalContext.includes('envprobe'), 'env-provided project key reaches the filter');
+
+    // 变量缺失时退回全局检索，不崩、仍是 claude 形态
+    const missing = runCli(
+      ['memory', 'recall', '--hook', '--hook-format=claude', '--project-env', 'LENS_NO_SUCH_PROJECT_VAR', 'envprobe'],
+      { env },
+    );
+    assert.equal(missing.status, 0, missing.stderr);
+    assert.equal(JSON.parse(missing.stdout).continue, true);
+  } finally {
+    cleanup();
+  }
+});

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.91 — 2026-11-23
+
+CodeBuddy 桌面端接入修正：MCP、规则、钩子三件套全部对到真身位置；钩子改走 `settings.json` 直写（与 kom 同一通道），智能体页点"应用"即完成，无需插件市场。
+
+- **真身路径**：CodeBuddy 桌面端（genie 扩展）MCP 读 `AppData/Roaming/CodeBuddy CN/connectors/mcp.json`（`~/.codebuddy/mcp.json` 是 CLI 的，桌面端不读）；项目规则读 `~/.codebuddy/rules/RULE.mdc`（旧口径 `AGENTS.md` 桌面端不读）。两处均为 2026-11-23 真机实证。
+- **名册归因**：CodeBuddy 的 MCP initialize 自报 `clientInfo.name = "Copilot"`，注册表 clients 增加 `copilot`；名册行显示编辑器名（`label`）而不是自报串。
+- **钩子直写 settings.json**：`~/.codebuddy/settings.json` 顶层 `hooks.SessionStart` 就是生效通道（kom 的 SessionStart/SessionEnd 钩子在此，开场注入实证）；genie 扩展源码优先解析 `hookSpecificOutput.additionalContext`（日志实证"SessionStart hook provided additional context"）。应用 = 追加 `matcher: startup` 组（与 kom 样张同形），移除 = 只摘带 `lens memory recall` 标记的组，kom 等用户钩子原样保留。
+- **项目目录走环境变量**：genie 把项目根注入为环境变量 `CODEBUDDY_PROJECT_DIR`（源码实证），且命令里 `${...}` 在 Windows cmd 下不展开——recall 新增 `--project-env <NAME>` 由 CLI 直读环境变量，跨 shell 可靠；变量缺失时退回全局检索。
+- **曾评估的插件市场方案已放弃**：CodeBuddy 的本地市场登记要经插件面板、字段形态无公开样张，自动化风险高于直写配置；仓库内不再保留插件市场目录。
+- **验证**：npm test 456/456，覆盖 CodeBuddy apply/幂等/remove 与外来钩子保留、`--project-env` 端到端。
+- **注意**：需重启 serve（加载新逻辑）并重启 CodeBuddy（钩子在启动时读）后生效；若此前在插件面板装过 `lens-memory-hook@lens-marketplace` 实验插件，请卸载，避免双注入。
+
 ## 0.1.90 — 2026-11-23
 
 dsh 钩子接入修复与一键安装：SessionStart 钩子的两条根因（CLI 不认 `--hook-format=claude` 等号形式；dsh 只读沙箱里 recall 写库即崩）一并修掉；钩子改走 dsh 官方 content-only bundle 通道，记忆中心"应用"按钮一键完成安装。

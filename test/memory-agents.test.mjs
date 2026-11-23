@@ -39,7 +39,10 @@ test('agents registry: six editors with stable home-relative paths, no write tar
     for (const key of ['mcp', 'rules', 'hook']) {
       const target = editor[key];
       if (!target) continue;
-      assert.ok(!target.file.includes('\\') && target.file.startsWith('.'), `${editor.id}.${key} uses a home-relative posix path`);
+      // 注册表路径必须 home 相对、posix 分隔、不含穿越段（AppData 下也有合法目标，
+      // 例如 CodeBuddy 桌面端的 connectors/mcp.json，所以不强制点前缀）
+      assert.ok(!target.file.includes('\\'), `${editor.id}.${key} uses a home-relative posix path`);
+      assert.ok(!target.file.startsWith('/') && !target.file.includes('..'), `${editor.id}.${key} stays inside home`);
     }
   }
   assert.ok(AGENT_EDITORS.every((editor) => editor.rules), 'every editor exposes a rules target');
@@ -227,8 +230,8 @@ test('agents service: codex TOML section splice preserves foreign sections and r
 test('agents service: parse-error config refuses writes, custom content lands, health merges sessions/history', () => {
   const home = makeHome();
   try {
-    const config = join(home.dir, '.codebuddy', 'mcp.json');
-    mkdirSync(join(home.dir, '.codebuddy'), { recursive: true });
+    const config = join(home.dir, 'AppData', 'Roaming', 'CodeBuddy CN', 'connectors', 'mcp.json');
+    mkdirSync(join(home.dir, 'AppData', 'Roaming', 'CodeBuddy CN', 'connectors'), { recursive: true });
     writeFileSync(config, '{ not json !!!', 'utf8');
     const agents = makeService(home);
     const rejected = agents.applyConfig({ editor: 'codebuddy', target: 'mcp', action: 'apply', url: URL });
@@ -388,6 +391,56 @@ test('agents service: dsh hook ships as a content-only bundle installed via the 
     const after = svc.listEditors().find((editor) => editor.id === 'dsh');
     assert.equal(after.targets.hook.status, 'not-applied');
     assert.equal(after.targets.hook.bundle.installed, true);
+  } finally {
+    home.cleanup();
+  }
+});
+
+test('agents service: codebuddy hook writes settings.json directly and preserves foreign hooks', () => {
+  const home = makeHome();
+  try {
+    const svc = makeService({ dir: home.dir });
+    const settingsPath = join(home.dir, '.codebuddy', 'settings.json');
+    const komCommand = '"D:\\nodejs\\node.exe" "D:\\workspace\\keep-one-memory\\scripts\\kom.mjs" boot --format=plain';
+    mkdirSync(join(home.dir, '.codebuddy'), { recursive: true });
+    // 真机样张：kom 的 SessionStart（带 matcher）与 SessionEnd 组
+    writeFileSync(settingsPath, JSON.stringify({
+      enabledPlugins: { 'pptx@codebuddy-plugins-official': true },
+      hooks: {
+        SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: komCommand, timeout: 15 }] }],
+        SessionEnd: [{ hooks: [{ type: 'command', command: 'kom capture --entry=codebuddy --hook', timeout: 15 }] }],
+      },
+    }, null, 2));
+
+    // apply：直接写 settings.json，无需插件市场（一键完成）
+    const hook = svc.applyConfig({ editor: 'codebuddy', target: 'hook', action: 'apply' });
+    assert.equal(hook.ok, true);
+    assert.equal(hook.status, 'applied');
+    assert.ok(hook.note.includes('重启 CodeBuddy'));
+    const data = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    assert.equal(data.hooks.SessionStart.length, 2, 'kom group kept, lens group appended');
+    const lensGroup = data.hooks.SessionStart.find((group) => group.hooks.some((entry) => entry.command.includes(HOOK_MARKER)));
+    assert.equal(lensGroup.matcher, 'startup', 'group matches the host sample shape');
+    assert.equal(lensGroup.hooks[0].timeout, 60, 'vector path needs the headroom');
+    const command = lensGroup.hooks[0].command;
+    assert.ok(command.includes('--hook-format=claude'), 'codebuddy parses hookSpecificOutput.additionalContext');
+    assert.ok(command.includes('--project-env CODEBUDDY_PROJECT_DIR'), 'project dir read from the host-injected env var');
+    assert.deepEqual(data.hooks.SessionEnd[0].hooks[0].command, 'kom capture --entry=codebuddy --hook', 'SessionEnd untouched');
+    assert.equal(data.enabledPlugins['pptx@codebuddy-plugins-official'], true, 'other settings keys untouched');
+
+    // 幂等：同命令重复 apply 不写盘
+    const again = svc.applyConfig({ editor: 'codebuddy', target: 'hook', action: 'apply' });
+    assert.equal(again.note, '目标状态已达成，未改动');
+    assert.equal(JSON.parse(readFileSync(settingsPath, 'utf8')).hooks.SessionStart.length, 2);
+
+    // remove：只摘掉 lens 组，kom 组与其余配置留在原处
+    const removed = svc.applyConfig({ editor: 'codebuddy', target: 'hook', action: 'remove' });
+    assert.equal(removed.ok, true);
+    const after = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    assert.equal(after.hooks.SessionStart.length, 1);
+    assert.equal(after.hooks.SessionStart[0].hooks[0].command, komCommand);
+    const listed = svc.listEditors().find((editor) => editor.id === 'codebuddy');
+    assert.equal(listed.targets.hook.status, 'not-applied');
   } finally {
     home.cleanup();
   }

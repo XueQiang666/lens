@@ -90,6 +90,14 @@ function buildDshHookCommand(launcher) {
   return `${launcher} memory recall --hook --hook-format=claude --project "$PWD" --hook-marker "${HOOK_MARKER}" "本项目约定与历史决策"`;
 }
 
+// CodeBuddy 的钩子由 genie 在插件/用户钩子层执行：项目目录以环境变量
+// CODEBUDDY_PROJECT_DIR 注入（genie 源码实证），不是命令模板——`${...}` 在
+// Windows cmd 下不展开，所以命令不带变量，由 CLI 读环境变量（--project-env），
+// 跨 shell 可靠。输出按 Claude 语义消费。
+function buildCodeBuddyHookCommand(launcher) {
+  return `${launcher} memory recall --hook --hook-format=claude --project-env CODEBUDDY_PROJECT_DIR --hook-marker "${HOOK_MARKER}" "本项目约定与历史决策"`;
+}
+
 // 编辑器注册表：file 相对用户主目录。clients 是 MCP initialize
 // clientInfo.name 的预期取值（小写匹配），用于把 /mcp 活跃会话对回编辑器行。
 // L-4（审计 2026-11-22）：target 合法性判断必须有白名单——原来的 truthy 检查
@@ -123,9 +131,20 @@ export const AGENT_EDITORS = [
     rules: { file: '.qoder/AGENTS.md' },
   },
   {
-    id: 'codebuddy', name: 'CodeBuddy', clients: ['codebuddy'],
-    mcp: { file: '.codebuddy/mcp.json', format: 'generic-json' },
-    rules: { file: '.codebuddy/AGENTS.md' },
+    id: 'codebuddy', name: 'CodeBuddy', clients: ['codebuddy', 'copilot'],
+    // 桌面端（genie 扩展）的 MCP 管理器读 <userData>/connectors/mcp.json 与
+    // <workspace>/.mcp.json；~/.codebuddy/mcp.json 是 CLI 的位置，桌面端不读
+    // （2026-11-23 实证：写 ~/.codebuddy 后桌面端全程无连接，genie 扩展源码确认）。
+    // 它的 MCP initialize 自报 clientInfo.name = "Copilot"（genie 沿用上游脚手架名），
+    // 2026-11-23 真机名册实测。
+    mcp: { file: 'AppData/Roaming/CodeBuddy CN/connectors/mcp.json', format: 'generic-json' },
+    // 用户规则 = <home>/.codebuddy/rules/RULE.mdc（带 frontmatter 的 always-apply
+    // 规则文件）；旧口径 .codebuddy/AGENTS.md 桌面端不读（2026-11-23 真机实证）。
+    rules: { file: '.codebuddy/rules/RULE.mdc' },
+    // 钩子与 kom 同通道：CodeBuddy（genie）读 settings.json 顶层 hooks 段，
+    // 优先解析 hookSpecificOutput.additionalContext（2026-11-23 扩展源码实证）。
+    // 不需要插件市场——应用即写本文件，重启 CodeBuddy 生效。
+    hook: { file: '.codebuddy/settings.json', format: 'codebuddy-hooks' },
   },
   {
     id: 'dsh', name: 'DSH', clients: ['dsh'],
@@ -349,12 +368,16 @@ function readHookCommand(data, format) {
   return null;
 }
 
-function writeClaudeHooks({ data, action, command }) {
+function writeClaudeHooks({ data, action, command, matcher = null, timeout = null }) {
   if (data.hooks === undefined || data.hooks === null || typeof data.hooks !== 'object') data.hooks = {};
   const groups = Array.isArray(data.hooks.SessionStart) ? data.hooks.SessionStart : [];
   // 只动命令带本服务标记的组，用户的其余 hook（含 matcher 组）原样保留
   const kept = groups.filter((group) => !(group?.hooks ?? []).some((hook) => typeof hook?.command === 'string' && hook.command.includes(HOOK_MARKER)));
-  if (action === 'apply') kept.push({ hooks: [{ type: 'command', command }] });
+  if (action === 'apply') {
+    const entry = { type: 'command', command };
+    if (timeout) entry.timeout = timeout;
+    kept.push(matcher ? { matcher, hooks: [entry] } : { hooks: [entry] });
+  }
   if (kept.length > 0) data.hooks.SessionStart = kept;
   else delete data.hooks.SessionStart;
   if (action === 'remove' && Object.keys(data.hooks).length === 0) delete data.hooks;
@@ -388,9 +411,11 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
   const launcher = hookLauncherPrefix({ cliEntry, runtimeExe, home, nodeAvailable });
   const zcodeHookDefault = buildZcodeHookCommand(launcher);
   const dshHookDefault = buildDshHookCommand(launcher);
+  const codebuddyHookDefault = buildCodeBuddyHookCommand(launcher);
   const editorDefaultHook = (editor) => {
     if (editor.hook?.format === 'zcode-hooks') return zcodeHookDefault;
     if (editor.hook?.format === 'dsh-hooks') return dshHookDefault;
+    if (editor.hook?.format === 'codebuddy-hooks') return codebuddyHookDefault;
     return DEFAULT_HOOK_COMMAND;
   };
   // dsh 钩子桥以 content-only bundle 交付：bundle 目录随 lens 仓库走
@@ -602,9 +627,29 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
     }
     const backup = backupFile(backupsRoot, editor.id, file);
     if (spec.format === 'zcode-hooks') writeZcodeHooks({ data: parsed.data, action, command: commandText });
-    else writeClaudeHooks({ data: parsed.data, action, command: commandText });
+    // CodeBuddy 的 SessionStart 组带 matcher: startup 与 timeout: 60（与 kom 实测样张同形；
+    // 向量检索路径给到十秒级，留足余量）
+    else writeClaudeHooks({
+      data: parsed.data,
+      action,
+      command: commandText,
+      matcher: spec.format === 'codebuddy-hooks' ? 'startup' : null,
+      timeout: spec.format === 'codebuddy-hooks' ? 60 : null,
+    });
     atomicWrite(file, `${JSON.stringify(parsed.data, null, 2)}\n`);
-    return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
+    return {
+      ok: true,
+      file,
+      status: action === 'apply' ? 'applied' : 'not-applied',
+      backup,
+      ...(spec.format === 'codebuddy-hooks'
+        ? {
+          note: action === 'apply'
+            ? '钩子已写入。重启 CodeBuddy 后，新会话开场即注入记忆。'
+            : '钩子已移除；其余钩子（含 kom）原样保留。',
+        }
+        : {}),
+    };
   }
 
   return { listEditors, applyConfig, defaultRules: DEFAULT_RULES, defaultHookCommand: DEFAULT_HOOK_COMMAND, defaultUrl };
