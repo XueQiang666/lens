@@ -60,6 +60,7 @@ export async function buildRecallContext(db, query, memoryConfigValue, {
 } = {}, {
   fetchImpl = globalThis.fetch,
   embeddingConfig = memoryConfigValue.embedding,
+  touch = true,
 } = {}) {
   const retrieval = memoryConfigValue.retrieval ?? {};
   const budgetTokens = budget ?? retrieval.contextBudget ?? 1500;
@@ -73,6 +74,7 @@ export async function buildRecallContext(db, query, memoryConfigValue, {
   const result = await searchHybrid(db, query, retrieval, recallFilters, {
     fetchImpl,
     embeddingConfig,
+    touch,
   });
 
   const lines = [];

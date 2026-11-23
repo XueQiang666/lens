@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.90 — 2026-11-23
+
+dsh 钩子接入修复与一键安装：SessionStart 钩子的两条根因（CLI 不认 `--hook-format=claude` 等号形式；dsh 只读沙箱里 recall 写库即崩）一并修掉；钩子改走 dsh 官方 content-only bundle 通道，记忆中心"应用"按钮一键完成安装。
+
+- **只读 recall**：`searchHybrid` 新增 `touch` 开关（默认 true），`buildRecallContext` 透传；CLI `memory recall --hook` 传 `touch:false`——自动开场注入不再更新访问热度，更关键的是不再写库。根因实测：dsh 在只读沙箱执行钩子，`touchRows` 触发 `attempt to write a readonly database`，recall 崩溃、注入静默失败（探针日志同样因工作区外只读而"消失"，曾误判为钩子未触发）。
+- **等号参数**：`parseArgs` 支持 `--key=value`（与空格形式同口径）。此前 `--hook-format=claude` 被当成布尔 flag，钩子输出退化为 zcode 形态，dsh 桥读不到 `hookSpecificOutput.additionalContext`。
+- **官方 bundle 通道** `src/memory/dsh-bundle.mjs`：content-only bundle（manifest 声明 `dsh.bundle.patch`，patch insert 钩子桥行）经 `dsh plugin --profile desktop add` 安装——与 dsh 插件页同一 pnpm link 路径；安装位置探测覆盖非系统盘（本机装在 D 盘）；dsh CLI 缺失时返回插件页手动安装指引。
+- **智能体页**：dsh 的"钩子"目标改为 bundle 交付——应用 = 写钩子文件 + 刷新 bundle + 自动安装，结果提示"重启 DeepSeek Harness 生效"；移除 = bundle patch 置空（合法禁用层）。profile 的 `cordis.patch.yml` 不再写钩子行（只留 MCP client 行），两处配置不再各管一半。
+- **bundle 源入库** `dsh-bundle/`：manifest 与中英文案随仓库走；`cordis.patch.yml` 为机器生成（应用时写入本机 configPath），gitignore 不追踪。
+- **验证**：headless 沙箱内 recall 无错误、会话出现 `hooks-claude-code` 注入（869 字节、位于用户消息之前）；一键应用端到端 ok/installed/enabled 全真；npm test 454/454。
+- **注意**：需重启 serve（加载新 agents 逻辑）并重启 DeepSeek Harness（加载 bundle 与只读 recall）后生效。
+
 ## 0.1.89 — 2026-11-22
 
 桌面端多主题与侧栏收口：用量/记忆两域共用一套主题 token，四套配色可切换并持久化；同时恢复品牌旋转环、统一底部工具区。

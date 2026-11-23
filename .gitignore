@@ -19,3 +19,5 @@ lens.config.json
 .box-agent-scratch/
 .playwright-mcp/
 qa-*.png
+# dsh 安装态：agents 页"应用"写入本机绝对路径，基线由 apply 生成
+dsh-bundle/cordis.patch.yml

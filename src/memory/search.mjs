@@ -38,6 +38,11 @@ function rrfScore(position, rrfK) {
 export async function searchHybrid(db, query, retrieval, filters = {}, {
   fetchImpl = globalThis.fetch,
   embeddingConfig = null,
+  // Hook-driven recall runs inside editor sandboxes whose filesystem layer is
+  // read-only (dsh rejects SQLite writes with "attempt to write a readonly
+  // database"). Automatic session-start injection is not a user retrieval, so
+  // it must not bump access heat — read-only callers opt out of touchRows.
+  touch = true,
 } = {}) {
   const raw = String(query ?? '').trim();
   const topK = filters.limit ?? retrieval.topK ?? 8;
@@ -207,7 +212,7 @@ export async function searchHybrid(db, query, retrieval, filters = {}, {
     };
   });
 
-  touchRows(db, rows);
+  if (touch) touchRows(db, rows);
   return { rows, embedding: embeddingInfo, vectorPath, suppressed };
 }
 

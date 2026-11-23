@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -288,6 +288,24 @@ test('cli alerts lists history, sets thresholds and mutes with persistence', () 
     const persisted = JSON.parse(readFileSync(join(dir, 'lens.config.json'), 'utf8'));
     assert.equal(persisted.alerts.muted, true);
     assert.equal(persisted.alerts.requestTokens, 50);
+  } finally {
+    cleanup();
+  }
+});
+
+test('cli accepts --key=value flag form', () => {
+  // Generated hook commands (dsh) pass --hook-format=claude; the parser must
+  // read the equals form identically to the spaced form.
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    const equals = runCli(['init', '--json', `--db=${dbPath}`], { env });
+    assert.equal(equals.status, 0, equals.stderr);
+    assert.equal(JSON.parse(equals.stdout).ok, true);
+    assert.ok(existsSync(dbPath), 'equals-form value must reach --db');
+    const spacedPath = join(dir, 'spaced.db');
+    const spaced = runCli(['init', '--json', '--db', spacedPath], { env });
+    assert.equal(spaced.status, 0, spaced.stderr);
+    assert.ok(existsSync(spacedPath), 'spaced form unchanged');
   } finally {
     cleanup();
   }

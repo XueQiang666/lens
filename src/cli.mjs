@@ -66,6 +66,14 @@ function parseArgs(argv) {
   for (let index = 0; index < rest.length; index += 1) {
     const token = rest[index];
     if (token.startsWith('--')) {
+      // `--key=value` is accepted alongside `--key value`; generated hook
+      // commands (dsh) use the equals form and the parser must read the same
+      // shape the generators write.
+      const eq = token.indexOf('=');
+      if (eq !== -1) {
+        flags[token.slice(2, eq)] = token.slice(eq + 1);
+        continue;
+      }
       const key = token.slice(2);
       const next = rest[index + 1];
       if (next === undefined || next.startsWith('--')) {
@@ -1074,7 +1082,7 @@ async function commandMemory(flags, positional) {
           trust: flagString(flags, 'trust'),
           includeArchived: flags['include-archived'] === true,
         },
-      }, { fetchImpl: globalThis.fetch, embeddingConfig: memory.embedding });
+      }, { fetchImpl: globalThis.fetch, embeddingConfig: memory.embedding, touch: flags.hook !== true });
       if (flags.hook) {
         // 编辑器 SessionStart 钩子的消费形态（--hook-format 分路）：
         // zcode（默认）——严格 JSON 只认顶层 additionalContext，纯文本被判失败丢弃；

@@ -8,6 +8,8 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
+import { ensureBundleFiles, installDshBundle, readBundleStatus, resolveDshCli, DSH_BUNDLE_NAME } from './dsh-bundle.mjs';
+
 const MCP_SERVER_KEY = 'lens-memory';
 const RULES_START = '<!-- lens-memory:start -->';
 const RULES_END = '<!-- lens-memory:end -->';
@@ -222,16 +224,14 @@ const CORDIS_START = '# lens-memory:start';
 const CORDIS_END = '# lens-memory:end';
 
 // 本服务在 cordis 补丁层里是一个完整块：钩子桥插件行（configPath 指向本服务的
-// hooks JSON）+ MCP client 行（streamable-http）。块由注释标记界定，apply 原位
-// 替换、remove 整块摘除，用户其余补丁行不动。
-function buildDshCordisBlock(url, hookFile) {
+// dsh 的 MCP 注册：cordis 补丁块（streamable-http 的 MCP client 行）。块由注释
+// 标记界定，apply 原位替换、remove 整块摘除，用户其余补丁行不动。钩子桥不走
+// 这里——desktop profile 由 dsh 自己组合，钩子经 content-only bundle 安装
+// （见 dsh-bundle.mjs 与 hook 目标分支）。
+function buildDshCordisBlock(url) {
   return [
     CORDIS_START,
     '- insert:',
-    '    - id: lens-hooks-claude-code',
-    '      name: "@deepseek-ai/dsh-hooks-claude-code"',
-    '      config:',
-    `        configPath: "${hookFile.replaceAll('\\', '/')}"`,
     '    - id: lens-mcp-client',
     '      name: "@deepseek-ai/dsh-mcp-client"',
     '      config:',
@@ -242,11 +242,11 @@ function buildDshCordisBlock(url, hookFile) {
   ].join('\n');
 }
 
-function spliceDshCordis(raw, { action, url, hookFile }) {
+function spliceDshCordis(raw, { action, url }) {
   const pattern = new RegExp(`${CORDIS_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${CORDIS_END}\\n?`, 'g');
   const stripped = raw.replace(pattern, '').replace(/\n{3,}/g, '\n\n');
   if (action !== 'apply') return stripped;
-  const block = buildDshCordisBlock(url, hookFile);
+  const block = buildDshCordisBlock(url);
   return `${stripped.replace(/\s+$/, '')}\n\n${block}\n`;
 }
 
@@ -379,7 +379,7 @@ function writeZcodeHooks({ data, action, command }) {
 
 // ---------- 服务 ----------
 
-export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null, cliEntry = null, runtimeExe = null, nodeAvailable = null, sessions = () => [], callHistory = () => [] } = {}) {
+export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null, cliEntry = null, runtimeExe = null, nodeAvailable = null, sessions = () => [], callHistory = () => [], bundleDir = null, dshCli } = {}) {
   const home = homeDir ? resolve(homeDir) : homedir();
   const backupsRoot = resolve(dataDir);
   // zcode 默认命令带上本机 lens 入口与最优运行器（lens 未必在 PATH 上；系统
@@ -393,6 +393,10 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
     if (editor.hook?.format === 'dsh-hooks') return dshHookDefault;
     return DEFAULT_HOOK_COMMAND;
   };
+  // dsh 钩子桥以 content-only bundle 交付：bundle 目录随 lens 仓库走
+  // （src/../dsh-bundle），安装由 dsh CLI 完成。测试可注入目录与 CLI。
+  const resolvedBundleDir = bundleDir ?? (cliEntry ? join(dirname(cliEntry), '..', 'dsh-bundle') : null);
+  const resolvedDshCli = dshCli === undefined ? resolveDshCli() : dshCli;
 
   const editorPath = (editor, targetKey) => {
     const target = editor[targetKey];
@@ -436,6 +440,23 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
       const command = readHookCommand(parsed.data, spec.format);
       const applied = command !== null && parsed.data?.hooks?.enabled === true;
       return { file, status: applied ? 'applied' : 'not-applied', command, exists: true, defaultCommand: editorDefaultHook(editor) };
+    }
+    if (spec.format === 'dsh-hooks') {
+      // dsh 钩子由 bundle 安装承载：命令写进钩子文件还不够——bundle 必须已 link
+      // 进 desktop profile 且 patch 仍启用，重启后才会真的执行。
+      const command = readHookCommand(parsed.data, spec.format);
+      const bundle = resolvedBundleDir
+        ? readBundleStatus({ home, bundleDir: resolvedBundleDir, hookConfigPath: file })
+        : null;
+      const applied = command !== null && bundle?.installed === true && bundle.enabled === true;
+      return {
+        file: bundle?.patchFile ?? file,
+        status: applied ? 'applied' : 'not-applied',
+        command,
+        bundle,
+        exists: true,
+        defaultCommand: editorDefaultHook(editor),
+      };
     }
     const command = readHookCommand(parsed.data, spec.format);
     return { file, status: command ? 'applied' : 'not-applied', command, exists: true, defaultCommand: editorDefaultHook(editor) };
@@ -502,17 +523,14 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
         return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
       }
       if (spec.format === 'dsh-cordis') {
-        // cordis 补丁块 = 钩子桥插件行 + MCP client 行，一并管理；钩子文件路径取本
-        // 编辑器 hook 目标（dsh-cordis 依赖 hook 目标先存在，apply 前置校验）
-        const hookFilePath = editor.hook ? join(home, editor.hook.file) : null;
-        if (action === 'apply' && !hookFilePath) return { ok: false, error: 'dsh-cordis 需要 hook 目标提供 hooks 文件路径' };
+        // cordis 补丁块只承载 MCP client 行；钩子桥以 bundle 安装交付（见 hook 分支）
         const raw = existsSync(file) ? readFileSync(file, 'utf8') : '';
         const current = readMcpUrlFromCordis(raw);
         if (action === 'apply' ? current === targetUrl : current === null) {
           return { ok: true, file, status: current ? 'applied' : 'not-applied', note: '目标状态已达成，未改动' };
         }
         const backup = backupFile(backupsRoot, editor.id, file);
-        atomicWrite(file, spliceDshCordis(raw, { action, url: targetUrl, hookFile: hookFilePath }));
+        atomicWrite(file, spliceDshCordis(raw, { action, url: targetUrl }));
         return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
       }
       const parsed = readJson(file);
@@ -542,17 +560,37 @@ export function createAgentsService({ homeDir = null, dataDir, defaultUrl = null
     // hook（claude settings.json / zcode config.json / dsh 独占文件，按 format 分路）
     const commandText = action === 'apply' ? (String(command ?? '').trim() || editorDefaultHook(editor)) : null;
     if (spec.format === 'dsh-hooks') {
-      // 钩子文件是本服务独占的 Claude 组结构（桥插件按 configPath 整读），missing
-      // 视为空基座；沿用 writeClaudeHooks 的组过滤（只动带标记的组）落盘
-      const current = existsSync(file) ? readHookCommand(readJson(file).data ?? {}, spec.format) : null;
-      if (action === 'apply' ? current === commandText : current === null) {
-        return { ok: true, file, status: current ? 'applied' : 'not-applied', note: '目标状态已达成，未改动' };
-      }
-      const backup = backupFile(backupsRoot, editor.id, file);
+      // 钩子命令写本服务独占的 Claude 组结构文件（桥插件按 configPath 整读）；
+      // 同一次 apply 把 content-only bundle 刷成最新并交给 dsh CLI link 安装。
+      // dsh 启动时组合插件树、只读一次钩子配置，所以生效需要重启 DeepSeek Harness。
+      if (!resolvedBundleDir) return { ok: false, error: '无法推导 dsh bundle 目录（缺少 lens CLI 入口）' };
+      const backup = existsSync(file) ? backupFile(backupsRoot, editor.id, file) : null;
       const data = existsSync(file) ? (readJson(file).data ?? {}) : {};
       writeClaudeHooks({ data, action, command: commandText });
       atomicWrite(file, `${JSON.stringify(data, null, 2)}\n`);
-      return { ok: true, file, status: action === 'apply' ? 'applied' : 'not-applied', backup };
+      const changed = ensureBundleFiles({ bundleDir: resolvedBundleDir, hookConfigPath: file, enabled: action === 'apply' });
+      let install = null;
+      if (action === 'apply') {
+        install = resolvedDshCli
+          ? installDshBundle({ cli: resolvedDshCli, bundleDir: resolvedBundleDir })
+          : { ok: false, error: '未找到 DeepSeek Harness 桌面版（dsh CLI）' };
+      }
+      const bundle = readBundleStatus({ home, bundleDir: resolvedBundleDir, hookConfigPath: file });
+      const ok = action === 'apply' ? (install?.ok === true && bundle.installed && bundle.enabled) : true;
+      return {
+        ok,
+        file: bundle.patchFile,
+        status: action === 'apply' ? (ok ? 'applied' : 'not-applied') : 'not-applied',
+        backup,
+        changed,
+        install: install ? { ok: install.ok, error: install.error ?? null, tail: install.output ?? null } : null,
+        bundle,
+        note: action === 'apply'
+          ? (ok
+            ? '钩子与 bundle 已就绪：重启 DeepSeek Harness 后，新会话开场即注入记忆。'
+            : `bundle 已写入，但自动安装未完成：${install?.error ?? 'dsh CLI 安装失败'}。可在 dsh 插件页安装目录 ${resolvedBundleDir}。`)
+          : '钩子已停用（bundle patch 置空）；重启 DeepSeek Harness 后生效。',
+      };
     }
     const parsed = readJson(file);
     if (parsed.error) return { ok: false, error: `配置文件解析失败，拒绝写入（${parsed.error}）；请手工处理后重试` };

@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.89",
+  "version": "0.1.90",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",

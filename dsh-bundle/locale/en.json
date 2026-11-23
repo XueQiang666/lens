@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Lens memory center",
+    "description": "Injects lens memory-center project context at session start through a Claude Code style SessionStart hook."
+  }
+}
