@@ -18,10 +18,10 @@ function makeMemoryHome() {
   return { dir, dbPath: join(dir, 'memory.db'), cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
 }
 
-async function startMcpServer({ onWrite = null, usageDb = null, usageConfig = null } = {}) {
+async function startMcpServer({ onWrite = null, usageDb = null, usageConfig = null, reapAfterMs = null, reapIntervalMs = null } = {}) {
   const home = makeMemoryHome();
   const db = openMemoryDatabase(home.dbPath);
-  const handler = createMemoryMcpHandler({ db, config: { retrieval: { topK: 8, rrfK: 60, decayHalfLifeDays: 30, projectBoost: 1.5, contextBudget: 1500 }, embedding: null }, onWrite, usageDb, usageConfig });
+  const handler = createMemoryMcpHandler({ db, config: { retrieval: { topK: 8, rrfK: 60, decayHalfLifeDays: 30, projectBoost: 1.5, contextBudget: 1500 }, embedding: null }, onWrite, usageDb, usageConfig, reapAfterMs, reapIntervalMs });
   const httpServer = createServer((req, res) => handler(req, res));
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${httpServer.address().port}/mcp`;

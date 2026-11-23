@@ -431,24 +431,34 @@ function registerTools(server, { db, config, onWrite, state, usageDb = null, usa
   }
 }
 
-export function createMemoryMcpHandler({ db, config, onWrite = null, usageDb = null, usageConfig = null } = {}) {
+// reapAfterMs 只为验收可注入（默认 10 分钟）。它同时决定名册阈值，真清理窗口 = 6 倍。
+export function createMemoryMcpHandler({ db, config, onWrite = null, usageDb = null, usageConfig = null, reapAfterMs = null, reapIntervalMs = null } = {}) {
   const sessions = new Map();
 
   function buildSession() {
     const state = { client: 'unknown' };
     const server = new McpServer({ name: 'lens-memory', version: '0.1.0' }, { instructions: INSTRUCTIONS });
     registerTools(server, { db, config, onWrite, state, usageDb, usageConfig });
-    const transport = new StreamableHTTPServerTransport({
+    // markClosed 引用 transport，必须让 transport 先声明；两个回调都是延迟
+    // 调用（构造期只登记、不执行），因此先声明再赋值是安全的。
+    let session = null;
+    let transport = null;
+    const markClosed = () => {
+      if (session) session.closed = true;
+      const id = transport?.sessionId;
+      if (id) sessions.delete(id);
+    };
+    transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       enableJsonResponse: true,
       onsessioninitialized: (sessionId) => sessions.set(sessionId, session),
-      onsessionclosed: (sessionId) => sessions.delete(sessionId),
+      // 关闭凭证只认一个：SDK 的 onsessionclosed、transport.onclose，以及
+      // reap / shutdown 的主动 close 都从 markClosed() 收敛，避免
+      // 「两处删除逻辑各说各话」——那正是 D20 要消除的悬挂来源。
+      onsessionclosed: () => markClosed(),
     });
-    const session = { server, transport, state, connectedAt: Date.now(), lastSeenAt: Date.now() };
-    transport.onclose = () => {
-      const id = transport.sessionId;
-      if (id) sessions.delete(id);
-    };
+    session = { server, transport, state, connectedAt: Date.now(), lastSeenAt: Date.now(), stale: false, closed: false };
+    transport.onclose = () => { markClosed(); };
     server.onerror = () => {};
     session.connected = server.connect(transport);
     return session;
@@ -456,14 +466,52 @@ export function createMemoryMcpHandler({ db, config, onWrite = null, usageDb = n
 
   // Live session bookkeeping for the service status view. JSON response mode
   // has no persistent stream, so a client that vanishes without the spec
-  // DELETE never fires onclose — sessions carry lastSeenAt and idle entries
-  // age out here instead of inflating the numbers forever (best-effort).
-  const STALE_SESSION_MS = 10 * 60 * 1000;
-  function pruneStaleSessions() {
-    const now = Date.now();
-    for (const [id, session] of sessions) {
-      if (now - (session.lastSeenAt ?? 0) > STALE_SESSION_MS) sessions.delete(id);
+  // DELETE never fires onclose — idle entries are marked stale and hidden
+  // from the roster instead.
+  //
+  // D18/D19（2026-11-23）：这里刻意**只标记、不删除**。早前的实现是直接
+  // sessions.delete(id)，而这个函数还被挂在 sessionCount / sessionList 上——
+  // 也就是每次 GET /health 都顺手清理一遍，一个闲置 10 分钟的编辑器再调用
+  // 任何工具就拿到 404 session not found（SDK 表现为 Session terminated），
+  // 且失败的调用不进 memory_mcp_call，事后完全查不到。
+  // 现在名册整洁与会话存活解耦：标记只决定「是否出现在名册」，真清理交给
+  // 下面的低频定时器（那里才动 transport.close()），GET 不再改变任何状态。
+  const STALE_SESSION_MS = Number.isFinite(reapAfterMs) ? reapAfterMs : 10 * 60 * 1000;
+  // 真清理窗口比名册阈值宽得多：会话即便在名册里"消失"了，只要它在真清理
+  // 窗口内回来，仍然能在同一个 session id 上继续用（客户端零改动）。
+  const REAP_SESSION_MS = STALE_SESSION_MS * 6;
+
+  function isStale(session, now = Date.now()) {
+    return now - (session.lastSeenAt ?? 0) > STALE_SESSION_MS;
+  }
+
+  // 只读：标记过期条目，绝不删除（D19）
+  function markStaleSessions(now = Date.now()) {
+    for (const session of sessions.values()) {
+      if (session.stale) continue;
+      if (isStale(session, now)) session.stale = true;
     }
+  }
+
+  // 真清理：跨过宽窗口的会话才 close，并确保 close 只发生一次（D20）
+  async function reapExpiredSessions(now = Date.now()) {
+    let closed = 0;
+    for (const [, session] of [...sessions]) {
+      if (now - (session.lastSeenAt ?? 0) <= REAP_SESSION_MS) continue;
+      if (session.closed) continue;
+      try {
+        await session.transport.close();
+      } catch { /* close 失败也要把条目摘掉，否则名册永远留着死会话 */ }
+      // transport.close() 正常会触发 onclose（那里已置 closed 并摘 Map）；
+      // 若 close 抛错或 SDK 没回调，这里兜底补一次，保证既可计数又不悬挂。
+      if (!session.closed) {
+        session.closed = true;
+        const id = session.transport.sessionId;
+        if (id) sessions.delete(id);
+      }
+      closed += 1;
+    }
+    return closed;
   }
   const handler = async function handleMcp(req, res) {
     if (!validateMcpOrigin(req)) {
@@ -477,10 +525,13 @@ export function createMemoryMcpHandler({ db, config, onWrite = null, usageDb = n
         const sessionId = req.headers['mcp-session-id'];
         const session = sessionId ? sessions.get(sessionId) : null;
         if (!session) {
+          // 错误码 -32601 与 POST 分支的 -32000 不同源，不要合并（D18 快照证据注）
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32601, message: 'session not found' }, id: null }));
           return;
         }
+        session.stale = false;
+        session.lastSeenAt = Date.now();
         await session.transport.handleRequest(req, res);
         return;
       }
@@ -507,7 +558,12 @@ export function createMemoryMcpHandler({ db, config, onWrite = null, usageDb = n
 
       const sessionId = req.headers['mcp-session-id'];
       let session = sessionId ? sessions.get(sessionId) : null;
-      if (session) session.lastSeenAt = Date.now();
+      if (session) {
+        // D18：会话只要还在真清理窗口内，客户端回来就继续可用——这里清掉
+        // stale 标记并刷新活跃时间，客户端不需要任何重连逻辑。
+        session.stale = false;
+        session.lastSeenAt = Date.now();
+      }
       if (!session && isInitializeRequest(body)) {
         session = buildSession();
         await session.connected;
@@ -531,17 +587,22 @@ export function createMemoryMcpHandler({ db, config, onWrite = null, usageDb = n
       res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: String(error?.message ?? error) }, id: null }));
     }
   };
+  // D19：以下两个读数函数是 GET /health 的数据源，**只读**——只标记 stale，
+  // 绝不 delete，否则「看一眼健康面板」就等于「主动清理会话」。
+  // 语义写清（避免页面读数漂移）：sessionCount / sessionList 报的是
+  // 「名册内会话（未超空闲阈值）」；Map 的实际大小另见 sessionTotal。
   handler.sessionCount = () => {
-    pruneStaleSessions();
-    return sessions.size;
+    markStaleSessions();
+    return [...sessions.values()].filter((session) => !session.stale).length;
   };
+  handler.sessionTotal = () => sessions.size;
   // Per-editor connection roster for the service status view: identity from
-  // initialize clientInfo, connection age and last activity. Best-effort —
-  // vanished clients age out via the same 10-minute idle prune.
+  // initialize clientInfo, connection age and last activity.
   handler.sessionList = () => {
-    pruneStaleSessions();
+    markStaleSessions();
     const now = Date.now();
     return [...sessions.values()]
+      .filter((session) => !session.stale)
       .sort((a, b) => (a.connectedAt ?? 0) - (b.connectedAt ?? 0))
       .map((session) => ({
         client: session.state?.client ?? 'unknown',
@@ -551,11 +612,45 @@ export function createMemoryMcpHandler({ db, config, onWrite = null, usageDb = n
         idleSeconds: Math.round((now - (session.lastSeenAt ?? now)) / 1000),
       }));
   };
+  // D20：真清理的唯一入口。低频、只在定时器里跑，不在 GET 路径上。
+  // 清理前必须 close transport，否则会话对象与它的 McpServer 会一直悬挂。
+  handler.reapSessions = () => reapExpiredSessions();
+  // 验收用只读观测口：拿到 Map 里的服务端会话（含 transport），供 spy 计数。
+  // 不暴露给 /health 或任何网络面，只在同进程内被测试与 shutdown 使用。
+  handler.sessionTransports = () => [...sessions.values()].map((session) => ({
+    sessionId: session.transport.sessionId,
+    stale: session.stale,
+    closed: session.closed,
+    transport: session.transport,
+  }));
+  handler.closeSessionTransports = async () => {
+    let closed = 0;
+    for (const [, session] of [...sessions]) {
+      if (session.closed) continue;
+      try {
+        await session.transport.close();
+        closed += 1;
+      } catch { /* 关不掉也继续关下一条 */ }
+      if (!session.closed) {
+        session.closed = true;
+        const id = session.transport.sessionId;
+        if (id) sessions.delete(id);
+      }
+    }
+    return closed;
+  };
+  if (Number.isFinite(reapIntervalMs) && reapIntervalMs > 0) {
+    const timer = setInterval(() => { void reapExpiredSessions(); }, reapIntervalMs);
+    timer.unref?.();
+    handler.stopReaper = () => clearInterval(timer);
+  }
   return handler;
 }
 
-export function closeAllMcpSessions(handler) {
-  void handler;
-  // sessions self-close when the http server drops their connections; the
-  // transports clean up via onclose.
+export async function closeAllMcpSessions(handler) {
+  // D20：shutdown 时真正关掉每条会话的 transport。早前这里是空实现，靠
+  // http server 断连接兜底——服务优雅关闭时并不保证 onclose 会跑，会话
+  // 对象与它的 McpServer 就一直悬挂着。
+  if (!handler?.closeSessionTransports) return 0;
+  return handler.closeSessionTransports();
 }

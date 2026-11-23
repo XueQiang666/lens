@@ -806,6 +806,9 @@ async function commandServe(flags) {
     usageDb: db,
     usageConfig: config,
     onWrite: (payload) => server.broadcastMemory(payload),
+    // D18/D20：真清理只由这个定时器发起（名册阈值 10 分钟，真清理 60 分钟）。
+    // 刻意不挂在 /health 上——GET 必须是只读的。unref 让它不拖住进程退出。
+    reapIntervalMs: 5 * 60 * 1000,
   });
   const bootStartedAtMs = Date.now();
   const serviceInfo = () => ({

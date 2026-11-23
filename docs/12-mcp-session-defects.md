@@ -3,6 +3,8 @@
 > 来源：2026-11-23 修 M42 期间的真实故障——接力棒三次 `memory_update` 全部返回 `Session terminated`，库内 `updated_at` 停在 10:53:16Z 不动，`memory_mcp_call` 也无对应行。
 > 本文按 `docs/06` 的格式登记该缺陷族；不另立排期卡（量小，随下一批镜像进去即可）。
 > 基线：`99ae398` / 0.1.94；实测服务 `pid 11276` / `version 0.1.91` / `uptime 17007s`。数字随使用漂移，验收以同一时刻复算为准。
+>
+> **状态：D18 / D19 / D20 已修（0.1.96，2026-11-23）。** 实现按方案 A：`pruneStaleSessions` 拆成「只标记」的 `markStaleSessions`（GET 路径）与「真清理」的 `reapExpiredSessions`（低频定时器），请求侧命中即清 stale；`closeAllMcpSessions` 从空实现改为真关 transport。验收 `test/mcp-session-d18.test.mjs` 5 条全绿；`verify:m42` 30/30 不回退。
 
 ## 一、结论先行
 
@@ -55,18 +57,20 @@ function pruneStaleSessions() {
   | 5 | 该客户端审计行数 | `2`（成功调用才落库） |
 
   反证（伪造未知 session 直接调 `tools/call`）：`404 {"code":-32000,"message":"session not found"}`。
+  注意两条 404 分支错误码不同，实现/测试不得混同：`tools/call` 未知会话 → `-32000`（`:523`）；`DELETE` 未知会话 → `-32601`（`:481`）。
   真实故障复现：2026-11-23 三次 `memory_update` 落 `Session terminated`，库内 `updated_at` 停在 `10:53:16Z`，`memory_mcp_call` 从 id 53 直接跳到 54（中间无记录）。
 
 - 设计要点（三选一，建议 A，理由见下）：
-  - **A. 只标记不删，请求侧自动续期**：`sessions` 条目改带 `stale` 标记用于名册展示；`tools/call` 命中的会话若标 stale，先清标记再 `await session.transport.handleRequest`。名册整洁与会话存活解耦。
+  - **A. 只标记不删，请求侧自动续期**：`sessions` 条目类改带 `stale` 标记用于名册展示（**当前 `sessions` 条目无 `stale` 字段，`pruneStaleSessions` 是直接 `delete`**——方案 A 需把 `:465` 的 `sessions.delete(id)` 改为 `session.stale = true`，并给 `buildSession` 的 `session` 对象加 `stale: false` 初值）；`tools/call` 命中的会话若标 stale，先清标记（`session.stale = false`）再 `await session.transport.handleRequest`。名册整洁与会话存活解耦。
   - B. 删的时候让客户端知道：未知 session 返回 `404` 时带 `reset: true` 语义（或改用 MCP 的 `-32001` + 明确 message），由客户端重建。**成本转嫁给所有客户端**，本项目内 6 个编辑器各要改，不建议。
   - C. 阈内滚动续期：每次请求刷新 `lastSeenAt`（已如此），把阈拉到 60 分钟。治标不治本，长任务仍会踩。
   - 建议 **A**：改动只在本文件、名册语义不变、对客户端零要求。
 - 验收标准：
-  1. 构造空闲超阈会话（测试里把 `STALE_SESSION_MS` 注入为极小值），随后**同一 session id** 调 `memory_list` 必须成功，且 `memory_mcp_call` 落行；
+  1. 构造空闲超阈会话（测试里把 `STALE_SESSION_MS` 注入为极小值——**当前该值是 `src/memory/mcp.mjs:461` 的模块级 `const`，不可注入**；方案 A 实现时应改为构造参数或导出，否则本验收无法执行），随后**同一 session id** 调 `memory_list` 必须成功，且 `memory_mcp_call` 落行；
   2. 名册仍能显示「该会话已空闲 N 秒」而不误删；
   3. 客户端真 DELETE 时 `sessions` 条目消失（现有行为不回退）；
   4. `verify:m42` A3.3/A3.4（活跃会话 online、历史调用 configured）不回退。
+- **实际落地（0.1.96）**：`pruneStaleSessions` → `markStaleSessions`（只置 `session.stale`，不 delete）；`buildSession` 的 session 对象加 `stale:false` / `closed:false`；POST 与 DELETE 命中会话时先清 `stale` 再刷 `lastSeenAt`，客户端无需重连；新增 `sessionTotal()` 报 Map 实际大小，`sessionCount/sessionList` 报「名册内（未超阈）」会话数，读数语义已区分。阈值经 `reapAfterMs` 注入（默认仍 10 分钟），真清理窗口 = 6 倍。
 
 ### D19 `/health` 带写副作用：读健康面板会触发会话清理
 
@@ -78,6 +82,7 @@ function pruneStaleSessions() {
   1. 连续调 `/health` 20 次，`sessions.size` 与所有 session id 保持不变（新增单测）；
   2. 名册仍能隐藏超阈条目（展示语义不回退）；
   3. `verify:m42` A3 组全绿。
+- **实际落地（0.1.96）**：`sessionCount` / `sessionList` 只调 `markStaleSessions`，移除全部删除动作；验收用例连读 20 次后断言 `sessionTotal()` 与会话 id 集合均不变，且两个会话仍能 200 调通。
 
 ### D20 prune 只删 Map 不关 transport，会话对象与 server 悬挂
 
@@ -87,20 +92,22 @@ function pruneStaleSessions() {
 - 设计要点：删会话前 `await session.transport.close()`（或 `session.server.close()`），并确保 `onsessionclosed` 与 `transport.onclose` 不重复删除（现有两处都 `sessions.delete`，本身是幂等的，但要避免 close 触发递归）。
 - 验收标准：
   1. 单测：构造会话 → 强制清理 → 断言 `transport` 的 `onclose` 已触发一次（可用 spy）；
-  2. `DELETE` 路径不回退（`404 session not found` 语义保持）；
-  3. 无重复删除（同时挂 `onsessionclosed` 与 `onclose` 时不炸）。
+  2. `DELETE` 路径不回退（未知会话 `404 {"code":-32601,"message":"session not found"}` 语义保持，不得改变错误码，见 D18 快照证据注）；
+  3. 无重复删除（同时挂 `onsessionclosed` 与 `onclose` 时不炸）；
+  4. `transport.close()` 后 `onsessionclosed` 不得再次触发 close（防递归删除）。
+- **实际落地（0.1.96）**：新增 `reapExpiredSessions()`（唯一真清理入口，close 前先判 `closed`，close 后兜底摘 Map 并计数）；`closeAllMcpSessions` 从空实现改为调用 `handler.closeSessionTransports()`（逐条 close，失败继续）；`transport.onclose` 里置 `session.closed = true` 并摘 Map，作为「关闭」的唯一真相。cli 侧接 `reapIntervalMs: 5 分钟`（`unref`），清理只在定时器里发生，GET 不触发。验收用 spy 包**服务端** transport 计数，断言只 close 一次、二次 reap 不重复。
 
 ## 四、复算与调整
 
 - 工期：沿用 `docs/06` 公式（人日 ×(1+15%) 逐项四舍五入到分位后求和）；本族合计 1 人日 / 含缓冲 1.16。
-- 复现脚本：本轮在 `.box-agent-scratch/repro-session-prune.mjs`（临时，未入库）。若要长期保留，建议收进 `scripts/verify-m42.mjs` 的 A6 组或独立 `scripts/verify-d18.mjs`。
+- 复现脚本：本轮在 `.box-agent-scratch/repro-session-prune.mjs`（临时，未入库）。若要长期保留，建议**新增** `verify:m42` 的 A6 组（当前 `scripts/verify-m42.mjs` 止于 A5、无 A4/A6 组，需扩组）或独立 `scripts/verify-d18.mjs`。
 - 证据时效：E-D18 的实测发生在 `service.version=0.1.91`；修复应落在 0.1.95，验收时先确认服务重启到新版本（`/health.service.version`），否则测的是旧进程。
 - 风险登记：
-  - D18 方案 A 会把「看起来消失」的会话留在内存里——若某客户端真的永不回来，条目会积累。缓解：名册只展示阈内条目，内部 Map 用低频定时器（如 1 小时）做一次真清理并 close，**不在 GET 路径上做**。
+  - D18 方案 A 会把「看起来消失」的会话留在内存里——若某客户端真的永不回来，条目会积累。缓解：名册只展示阈内条目，内部 Map 用低频定时器（如 1 小时）做一次真清理并 close，**不在 GET 路径上做**；该定时器清理处正是 **D20 `transport.close()` 的落地位置**，两条缺陷在此收敛，实现时一并接线。
   - D19 改只读后，`/health` 的 `mcpSessions` 数字语义要写清（是「阈内会话数」还是「Map 大小」），避免页面读数再次漂移。
 
 ## 五、与 M42 的关系
 
 - 这三条**不阻塞** M42 收口：M42 验的是「配置是否真注入」，D18 影响的是「MCP 工具长会话可用性」，属不同链路。
-- 但 M42 的 A5 组取证脚本（`probe:hook`）与 `verify:m42` 都依赖 MCP 可用性，**修完 D18 前不要用它做长时段交叉验证**（会误判成注入失败）。
+- 但 M42 的 A5 组取证脚本（`probe:hook`）与 `verify:m42` 都依赖 MCP 可用性，**修完 D18 前不要用它做长时段交叉验证**（会误判成注入失败）。**这是施工顺序约束**：接力棒「下一步」须保留「M42 剩余 4 格 → 修 D18/D19/D20 → 补 Claude Code 钩子取证」的次序，勿在 D18 修复前跑长时窗交叉验证。
 - 建议顺序：M42 剩余 4 格真机批次 → D18/D19/D20 一并修（同文件，一次动完）→ 再回头补 M42 的 Claude Code 钩子取证通道。

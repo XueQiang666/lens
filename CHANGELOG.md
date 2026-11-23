@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.96 — 2026-11-23
+
+修 D18–D20：MCP 会话不再「空闲 10 分钟即删」。本版把名册整洁与会话存活拆成两件事，客户端零改动。
+
+- **D18（高）**：`pruneStaleSessions()` 拆成两个函数——GET 路径只调 `markStaleSessions()`（置 `stale` 标记，**不删**），真清理交给 `reapExpiredSessions()`；POST/DELETE 命中会话时先清 `stale` 再刷 `lastSeenAt`，所以「在名册里消失」的会话只要在真清理窗口（默认 6 倍阈值 = 60 分钟）内回来，**同一个 session id 照样能用**。这正是此前的故障点：闲置 10 分钟后工具全部 `Session terminated`。
+- **D19（中）**：`sessionCount` / `sessionList` 改为纯只读，不再触发任何删除——「看一眼健康面板」不再等于「主动清理会话」。读数语义同时写清：这两个是「名册内（未超阈）」会话数，`sessionTotal()` 才是 Map 实际大小，避免页面读数漂移。
+- **D20（低）**：`reapExpiredSessions()` 是唯一真清理入口，close 前判 `closed`、close 后兜底摘 Map；`transport.onclose` 里置 `closed` 并摘 Map，作为关闭的唯一真相。`closeAllMcpSessions` 从**空实现**（`void handler`）改为真关每条 transport。cli 接 `reapIntervalMs: 5 分钟` + `unref`，清理只在定时器里发生，GET 不触发。
+- **验收** `test/mcp-session-d18.test.mjs` 5 条：① 超阈后同一 session id 仍 200 且审计落行；② 连读 health 20 次后会话数与 id 集合不变、两会话仍可用；③ 真清理只 close 一次、二次 reap 不重复（spy 包的是**服务端** transport）；④ DELETE 仍能清理且未知会话保持 `-32601`（与 POST 的 `-32000` 不混同）；⑤ `closeAllMcpSessions` 关闭全部存活 transport。
+- **验证**：上述 5 条逐条全绿；`verify:m42` 30/30 不回退（A3.3/A3.4 活跃会话 online、历史调用 configured 保持）；新代码起的临时 serve 端到端 200。
+- **注意**：需重启 `lens serve` 才生效；旧进程（0.1.91）仍会按老逻辑清理会话。
+
 ## 0.1.95 — 2026-11-23
 
 缺陷登记（仅文档）：把修 M42 期间真实撞上的 MCP 长会话故障查清并落档为 D18–D20（`docs/12-mcp-session-defects.md`）。本版不动代码。
