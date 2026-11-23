@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.94 — 2026-11-23
+
+M42 第三格落地：CodeBuddy 的会话钩子转“真机通过”。这一格最难证——钩子在 genie 扩展里执行，日志和执行结果分居两处，必须两侧对上才算数。
+
+- **执行侧**：`AppData/Roaming/CodeBuddy CN/logs/20261123T200635/.../腾讯云代码助手.log` 显示 2026-11-23 20:07:21.869Z 新会话 `b23846fab70d4424b0a74741a13850ec` 启动时 `HookExecutor` 执行了**当前正确形态**的 lens 钩子（`--hook-format=claude --project-env CODEBUDDY_PROJECT_DIR`，此前 15:20 那次还是旧形态 `${CODEBUDDY_PROJECT_DIR}`），80ms 后报 `SessionStart hook provided additional context`，随即 `[[HookMiddleware]] Stored hook contexts on request for later injection`。
+- **内容侧**：该会话的 user 消息里，注入块位于 `<system_reminder>` 内、`<user_query>新会话</user_query>` **之前**（真正的开场注入位置），**4118 字节**；`probe:hook compare codebuddy` 把它与当前 CLI 输出逐字比对 → **EQUAL**。同一 reminder 里还并入了 superpowers 插件的注入，探针按 `<EXTREMELY_IMPORTANT>` 边界切开，不会把别人的内容算成 lens 的。
+- **新增 `probe:hook codebuddy`**：一侧读 `[HookExecutor]` 日志证明“执行了”，一侧读会话消息证明“内容进了请求”；两段必须同时成立（`verify:m42` A5.6 断言）。会话目录层级是 7 层，深度上限从 6 提到 9，否则会静默漏掉全部对话。
+- **`verify:m42` 增至 30 项**：A5 组把 CodeBuddy 纳入“声明与证据一致”检查；A5.2 当场指出“证据齐了但矩阵未更新”，避免又一次漏记。
+- **矩阵更新**：真机通过 12 / 代码就绪待重启 4 / 不适用 2 / 空格 0；未通过清单缩到 4 条（Claude Code ×2、Codex CLI · MCP、Qoder · MCP）。
+- **验证**：`npm run verify:m42` 30/30；npm test 461/461。
+
 ## 0.1.93 — 2026-11-23
 
 M42 真机侧落两格：ZCode 与 DSH 的会话钩子从“代码就绪待重启”转“真机通过”，并新增可复跑的注入取证命令——真机证据从此不靠翻日志，靠一条命令。

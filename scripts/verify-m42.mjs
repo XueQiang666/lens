@@ -16,7 +16,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { AGENT_EDITORS, AGENT_TARGET_KEYS, HOOK_MARKER, MCP_SERVER_KEY, RULES_START, RULES_END, TARGET_NAMES, createAgentsService } from '../src/memory/agents.mjs';
-import { dshInjections, normalizeHookText, zcodeInjections } from './hook-inject-probe.mjs';
+import { codebuddyInjections, dshInjections, normalizeHookText, zcodeInjections } from './hook-inject-probe.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 // LENS_M42_MATRIX 只给门禁自测用：指向一份坏表以证明“缺格必红”。生产运行不设此变量。
@@ -415,9 +415,12 @@ try {
   const claimedHooks = hookClaims.filter((cell) => cell.target === 'hook' && cell.status === '真机通过');
   const zcode = zcodeInjections();
   const dsh = dshInjections();
+  const codebuddy = codebuddyInjections();
   const hookEvidence = {
-     ZCode: zcode.rows.length > 0,
+      ZCode: zcode.rows.length > 0,
       DSH: dsh.rows.some((row) => row.lensInjections > 0),
+      // CodeBuddy 要两处都成立：HookExecutor 真的执行了，且会话消息里出现了注入块
+      CodeBuddy: codebuddy.conversations.length > 0 && codebuddy.runs.some((run) => run.executed > 0),
   };
   const unsupported = claimedHooks.filter((cell) => !hookEvidence[cell.editor]);
   check('A5.1 every “真机通过” hook cell has injection evidence on this machine', unsupported.length === 0,
@@ -449,6 +452,14 @@ try {
   // DSH：lens 注入与 kom 时期记录必须分得开（否则会把 kom 的空洞当已验证）
   const dshSessions = dsh.rows.length;
   const komOnly = dsh.rows.filter((row) => row.lensInjections === 0 && row.komInjections > 0).length;
+  // CodeBuddy 的两段证据：日志侧证明 HookExecutor 执行了，消息侧证明内容进了请求。
+  // 只有日志（执行了但没内容）或只有消息（内容来路不明）都不算通过。
+  const cbExecuted = codebuddy.runs.filter((run) => run.executed > 0).length;
+  const cbInjections = codebuddy.conversations.length;
+  check('A5.6 CodeBuddy evidence pairs executor log with an actual injected block',
+    cbInjections === 0 || (cbExecuted > 0 && cbInjections > 0),
+    `executedRuns=${cbExecuted} injectedConversations=${cbInjections}`);
+
   check('A5.5 DSH injection attribution separates lens from the kom era',
     dshSessions === 0 || (dsh.rows.some((row) => row.lensInjections > 0) || komOnly > 0),
     `sessions=${dshSessions} komOnly=${komOnly}`);

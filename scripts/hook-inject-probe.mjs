@@ -145,17 +145,27 @@ export function normalizeHookText(text) {
 }
 
 // 当前 CLI 的钩子输出：与编辑器执行的是同一条命令，只是 project 参数换成当前目录
-export function currentCliContext(query = '本项目约定与历史决策') {
+export function currentCliContext(query = '本项目约定与历史决策', { format = null, projectEnv = null } = {}) {
   const cli = join(ROOT, 'src', 'cli.mjs');
-  const run = spawnSync(process.execPath, [cli, 'memory', 'recall', '--hook', '--project', ROOT, '--hook-marker', 'lens memory recall', query], {
+  // --hook-format=claude 时输出 {continue, hookSpecificOutput.additionalContext}，
+  // 与 CodeBuddy / dsh 消费的形态一致；项目目录优先走环境变量形态，和写入的钩子命令同构。
+  const args = [cli, 'memory', 'recall', '--hook', '--hook-marker', 'lens memory recall'];
+  if (format) args.push(`--hook-format=${format}`);
+  if (projectEnv) args.push('--project-env', projectEnv);
+  else args.push('--project', ROOT);
+  args.push(query);
+  const run = spawnSync(process.execPath, args, {
     encoding: 'utf8',
     timeout: 120000,
     cwd: ROOT,
+    // --project-env 读的是进程环境；不复用编辑器现场，只给本仓库路径，保证可复算
+    env: projectEnv ? { ...process.env, [projectEnv]: ROOT } : process.env,
   });
   if (run.status !== 0) return { ok: false, error: String(run.stderr ?? '').slice(0, 400) };
   try {
     const parsed = JSON.parse(run.stdout);
-    return { ok: true, context: parsed.additionalContext ?? '', bytes: Buffer.byteLength(parsed.additionalContext ?? '', 'utf8') };
+    const context = parsed?.hookSpecificOutput?.additionalContext ?? parsed.additionalContext ?? '';
+    return { ok: true, context, bytes: Buffer.byteLength(context, 'utf8') };
   } catch (error) {
     return { ok: false, error: `output is not JSON: ${error?.message}` };
   }
@@ -213,16 +223,127 @@ function reportDsh() {
   return 0;
 }
 
+// CodeBuddy：钩子执行日志在 AppData/Roaming/CodeBuddy CN/logs/<启动戳>/window*/exthost/
+// Tencent-Cloud.coding-copilot/*.log（[HookExecutor] 行），注入内容则落在会话消息里：
+// AppData/Local/CodeBuddyExtension/Data/<uid>/CodeBuddyIDE/<uid>/history/<user>/<conv>/messages/
+// 的 user 消息，注入块包在 <system_reminder> 里、紧邻 <user_query>。
+// 两处都读，才能证明“执行了”且“内容真的是 lens 的”。
+export function codebuddyInjections() {
+  const logsRoot = join(homedir(), 'AppData', 'Roaming', 'CodeBuddy CN', 'logs');
+  const dataRoot = join(homedir(), 'AppData', 'Local', 'CodeBuddyExtension', 'Data');
+  const runs = [];
+  if (existsSync(logsRoot)) {
+    for (const stamp of readdirSync(logsRoot)) {
+      const dir = join(logsRoot, stamp);
+      let windows = [];
+      try { windows = readdirSync(dir).filter((name) => name.startsWith('window')); } catch { continue; }
+      for (const win of windows) {
+        const logDir = join(dir, win, 'exthost', 'Tencent-Cloud.coding-copilot');
+        if (!existsSync(logDir)) continue;
+        for (const name of readdirSync(logDir)) {
+          if (!name.endsWith('.log')) continue;
+          const text = readFileSync(join(logDir, name), 'utf8');
+          if (!text.includes('lens memory recall')) continue;
+          const executed = text.split('\n').filter((line) => line.includes('[HookExecutor]') && line.includes('lens memory recall'));
+          const contextLines = text.split('\n').filter((line) => line.includes('SessionStart hook provided additional context'));
+          runs.push({
+            stamp,
+            window: win,
+            file: join(logDir, name),
+            executed: executed.length,
+            executedAt: executed.map((line) => line.trim().slice(0, 23)),
+            contextProvided: contextLines.length,
+          });
+        }
+      }
+    }
+  }
+  // 会话消息：注入块以 <system_reminder> 开头、<EXTREMELY_IMPORTANT> 前结束（同一 reminder 里
+  // 还并入了 superpowers 插件的注入，必须切开，否则会把别人的内容算成 lens 的）
+  const conversations = [];
+  const walk = (dir, depth) => {
+    // 目录层级：Data/<uid>/CodeBuddyIDE/<uid>/history/<workspace>/<conversation>/messages/*.json
+    // 已经是 7 层，深度上限给到 9，否则会静默漏掉全部对话
+    if (depth > 9 || !existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full, depth + 1);
+      else if (entry.name.endsWith('.json')) {
+        let record;
+        try { record = JSON.parse(readFileSync(full, 'utf8')); } catch { continue; }
+        if (record?.role !== 'user' || typeof record.message !== 'string') continue;
+        let inner;
+        try { inner = JSON.parse(record.message); } catch { continue; }
+        const parts = Array.isArray(inner?.content) ? inner.content : [];
+        const text = parts.map((part) => part?.text ?? '').join('');
+        if (!text.includes('<system_reminder>')) continue;
+        const start = text.lastIndexOf('<system_reminder>') + '<system_reminder>'.length;
+        const cut = text.indexOf('<EXTREMELY_IMPORTANT>', start);
+        const end = text.indexOf('</system_reminder>', start);
+        const stop = cut > 0 && cut < (end > 0 ? end : text.length) ? cut : end;
+        if (stop < 0) continue;
+        const payload = text.slice(start, stop).replace(/^\n/, '').replace(/\n$/, '');
+        // lens 的 recall 载荷以“- 标题 [tag, tag]”开头；不是这个形态的（例如插件注入）跳过
+        if (!payload.trimStart().startsWith('- ')) continue;
+        conversations.push({
+          file: full,
+          createdAt: record.createdAt ?? null,
+          bytes: Buffer.byteLength(payload, 'utf8'),
+          chars: payload.length,
+          payload,
+        });
+      }
+    }
+  };
+  walk(dataRoot, 0);
+  conversations.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  return { logsRoot, dataRoot, runs, conversations };
+}
+
+function reportCodebuddy({ compare }) {
+  const { runs, conversations } = codebuddyInjections();
+  console.log('# CodeBuddy 钩子取证（logs + 会话消息）');
+  console.log(`HookExecutor 执行 lens 钩子的启动次数：${runs.length}；其中报出 additional context 的：${runs.filter((r) => r.contextProvided > 0).length}`);
+  for (const run of runs.slice(-4)) {
+    console.log(`  ${run.stamp}/${run.window}  executed=${run.executed} contextProvided=${run.contextProvided}  at ${run.executedAt.join(', ')}`);
+  }
+  console.log(`会话消息里带 lens 注入块的对话：${conversations.length}`);
+  for (const conv of conversations.slice(-3)) {
+    console.log(`  ${conv.createdAt}  bytes=${conv.bytes} chars=${conv.chars}`);
+    console.log(`    ${conv.file}`);
+  }
+  if (runs.length === 0 && conversations.length === 0) {
+    console.log('未找到 lens 钩子的执行或注入记录。该格不能标“真机通过”。');
+    return 1;
+  }
+  if (!compare) return 0;
+  const latest = conversations[conversations.length - 1];
+  if (!latest) {
+    console.log('compare 失败：没有可比的注入块');
+    return 1;
+  }
+  const cli = currentCliContext();
+  if (!cli.ok) {
+    console.log(`compare 失败：${cli.error}`);
+    return 1;
+  }
+  const equal = normalizeHookText(latest.payload) === normalizeHookText(cli.context);
+  console.log(`compare：注入 ${latest.bytes} 字节 vs 当前 CLI ${cli.bytes} 字节 → ${equal ? 'EQUAL' : 'DIFF'}`);
+  return equal ? 0 : 2;
+}
+
 export function main(argv = process.argv.slice(2)) {
 const [mode, arg] = argv;
 if (mode === 'zcode') return reportZcode({ compare: false });
 else if (mode === 'dsh') return reportDsh();
+else if (mode === 'codebuddy') return reportCodebuddy({ compare: false });
 else if (mode === 'compare') {
   if (arg === 'zcode') return reportZcode({ compare: true });
   else if (arg === 'dsh') return reportDsh();
-  else { console.log('compare 需要指明编辑器：zcode | dsh'); process.exit(2); }
+  else if (arg === 'codebuddy') return reportCodebuddy({ compare: true });
+  else { console.log('compare 需要指明编辑器：zcode | dsh | codebuddy'); return 2; }
 } else {
-  console.log('用法: node scripts/hook-inject-probe.mjs <zcode|dsh|compare> [zcode|dsh]');
+  console.log('用法: node scripts/hook-inject-probe.mjs <zcode|dsh|codebuddy|compare> [zcode|dsh|codebuddy]');
   return 2;
 }
 }

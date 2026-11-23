@@ -18,7 +18,7 @@
 | Claude Code | 代码就绪待重启 | 真机通过 | 代码就绪待重启 | MCP：`~/.claude.json` 已注册 `lens-memory`，但 `memory_mcp_call` 无 `claude*` 行（未连过）；规则：`~/.claude/CLAUDE.md` 1003 字节含 `lens-memory:start` 块；钩子：`~/.claude/settings.json` 已写入 SessionStart 组 |
 | Codex CLI | 代码就绪待重启 | 真机通过 | 不适用 | Codex CLI 无 SessionStart 钩子通道，注册表只有 mcp/rules 两个目标；MCP：`~/.codex/config.toml` 含 `[mcp_servers."lens-memory"]` 段，无调用记录；规则：`~/.codex/AGENTS.md` 1003 字节含 `lens-memory:start` 块 |
 | Qoder | 代码就绪待重启 | 真机通过 | 不适用 | Qoder 桌面端无 MCP 会话记录（`memory_mcp_call` 无 `qoder*` 行）；规则：`~/.qoder/AGENTS.md` 990 字节含 `lens-memory:start` 块；注册表无 hook 目标 |
-| CodeBuddy | 真机通过 | 真机通过 | 代码就绪待重启 | MCP：`memory_mcp_call` client=`Copilot` 行 26–40（2026-11-23T07:00:55Z…08:48:20Z，15 次；genie 自报 `clientInfo.name = Copilot`）；规则：`~/.codebuddy/rules/RULE.mdc` 1093 字节含 `lens-memory:start` 块；钩子：`~/.codebuddy/settings.json` 已写 `matcher: startup` 组，尚无该组产生的注入记录 |
+| CodeBuddy | 真机通过 | 真机通过 | 真机通过 | MCP：`memory_mcp_call` client=`Copilot` 行 26–40（2026-11-23T07:00:55Z…08:48:20Z，15 次；genie 自报 `clientInfo.name = Copilot`）；规则：`~/.codebuddy/rules/RULE.mdc` 1093 字节含 `lens-memory:start` 块；钩子：`probe:hook codebuddy` 两侧对齐——HookExecutor 4 次执行 lens 钩子（当前形态 `--project-env CODEBUDDY_PROJECT_DIR`，2026-11-23 20:07:21.869Z，80ms 后报 `SessionStart hook provided additional context` 并 `Stored hook contexts on request for later injection`），对话 `b23846fab70d4424b0a74741a13850ec` 的 user 消息在 `<system_reminder>` 内、`<user_query>新会话</user_query>` 之前带 4118 字节注入块，与 `probe:hook compare codebuddy` 的当前 CLI 输出逐字相同（EQUAL） |
 | DSH | 真机通过 | 真机通过 | 真机通过 | MCP：`memory_mcp_call` client=`dsh-mcp-client` 共 11 次（id 22–53，2026-11-23T05:52:45Z 起，最近一次随本轮回填）；规则：会话 `session-2665b7e4-…` 第 10 行（`user/message`，`source.kind = agent-instructions`）携带 989 字节 `lens-memory` 规则块；钩子：`probe:hook dsh` 在 14 个含 `hooks-claude-code` 的会话中检出 4 条 lens 注入、kom 为 0，其中 `--D-workspace-lens--/session-428c36e5-…` 第 4 行（`agent/inbox/spliced`, seq 3, target=next-step）载荷 4264 字节 / 2425 字符，与 `lens-hooks-claude-code` 的 SessionStart 输出同形 |
 
 ## 二、汇总（由 `verify:m42` 实算，不手填）
@@ -27,8 +27,8 @@
 
 | 状态 | 计数 |
 |---|---:|
-| 真机通过 | 11 |
-| 代码就绪待重启 | 5 |
+| 真机通过 | 12 |
+| 代码就绪待重启 | 4 |
 | 不适用 | 2 |
 | 空格 | 0 |
 | 格总数 | 18 |
@@ -43,14 +43,13 @@
 | Claude Code · 会话钩子 | 重启后新会话是否真注入 | 用户：同一会话发「读取本项目约定」→ 看开场是否带记忆块 |
 | Codex CLI · MCP 注册 | 需要真机连一次 MCP | 用户：打开 Codex CLI → 确认能列出 `lens-memory` 工具 |
 | Qoder · MCP 注册 | 需要真机连一次 MCP | 用户：Qoder 里新开会话 → 确认 MCP 面板出现 `lens-memory` → 让它调一次 `memory_search` |
-| CodeBuddy · 会话钩子 | 重启后新会话是否真注入 | 用户：重启 CodeBuddy → 新会话发同一句 |
 
 ## 四、真机批次（用户动作，每批约 5 分钟）
 
 | 批次 | 目标编辑器 | 步骤 | 落地后要核的证据 |
 |---|---|---|---|
 | 1 | ~~ZCode~~（已验 2026-11-23）+ Claude Code | 桌面「重启后台服务」→ 打开 Claude Code → 发「读取本项目约定」 | Claude Code：开场是否带记忆块；`memory_mcp_call` 新增 `claude*` 行。ZCode 侧已留证：`node scripts/hook-inject-probe.mjs compare zcode` → EQUAL |
-| 2 | CodeBuddy + DSH | 重启两个编辑器 → 各发同一句 | CodeBuddy：日志 `SessionStart hook provided additional context` 与注入字节；DSH：新会话首次出现 `hooks-claude-code` 且内容含「记忆中心」（DSH 已于 2026-11-23 真机通过，见矩阵行） |
+| 2 | ~~CodeBuddy~~（已验 2026-11-23）+ ~~DSH~~（已验 2026-11-23） | 无待办 | 两格均已留证：`probe:hook compare codebuddy` → EQUAL；`probe:hook dsh` → 4 条 lens 注入、kom 0 |
 | 3 | Qoder + Codex CLI | 打开两个编辑器 → Qoder 连 MCP、Codex 保持现有接入 | Qoder：`memory_mcp_call` 出现 `qoder*` 行；Codex：MCP 会话名册出现 `codex` |
 
 批次不足时相应格维持 `代码就绪待重启`，本卡记“部分通过”，不拦阶段 B 起跑（`docs/11` 连排纪律）。
@@ -58,7 +57,12 @@
 ## 五、复算命令
 
 ```bash
-npm run verify:m42
+npm run verify:m42                                  # 矩阵完整性 + 代码侧链路 + 健康度三态 + 声明与证据一致
+node scripts/hook-inject-probe.mjs zcode            # ZCode：从 model-io 请求体反证注入
+node scripts/hook-inject-probe.mjs compare zcode    # 注入内容 vs 当前 CLI（期望 EQUAL）
+node scripts/hook-inject-probe.mjs dsh              # DSH：按载荷形态区分 lens / kom
+node scripts/hook-inject-probe.mjs codebuddy        # CodeBuddy：HookExecutor 日志 + 会话注入块两侧对齐
+node scripts/hook-inject-probe.mjs compare codebuddy
 npm test -- test/memory-agents.test.mjs
 ```
 

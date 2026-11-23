@@ -41,13 +41,13 @@
 
 ### M42 真实接入验收链
 
-- 泳道：记忆中心；窗口 2026-11-24 → 2026-11-27（4 工作日，第 1 轨）；1.5 人日。**2026-11-23 自动化侧开工当日落地（0.1.92，24 项全绿）；同日 ZCode / DSH 会话钩子取得真机注入证据（0.1.93，29 项全绿）；真机侧其余 5 格待用户批次。**
+- 泳道：记忆中心；窗口 2026-11-24 → 2026-11-27（4 工作日，第 1 轨）；1.5 人日。**2026-11-23 自动化侧开工当日落地（0.1.92，24 项全绿）；同日 ZCode / DSH / CodeBuddy 会话钩子取得真机注入证据（0.1.93–0.1.94，30 项全绿）；真机侧其余 4 格待用户批次。**
 - 实际落地（自动化侧，A 组全绿）：
-  1. 矩阵权威表 `docs/editor-onboarding-matrix.md`：六编辑器 × 三件套 18 格，实算 真机通过 11 / 代码就绪待重启 5 / 不适用 2 / 空格 0。
-  2. `scripts/verify-m42.mjs`（`npm run verify:m42`，29 项）：A1 矩阵完整性（空格、非法态、"不适用"须与注册表一致、汇总计数与表格实算对账、证据列非空）；A2 代码侧链路（六编辑器×三目标逐个 apply → 落盘路径与注册表真身一致 → 重复 apply 幂等且字节不变 → remove 只摘自己块、外来 servers/规则/钩子保留）；A3 健康度三态（无配置 unconfigured / 有配置无会话 configured / 活跃会话 online，历史调用只算 configured）；A1.9 未通过清单与表内待验证格逐条对账。
+  1. 矩阵权威表 `docs/editor-onboarding-matrix.md`：六编辑器 × 三件套 18 格，实算 真机通过 12 / 代码就绪待重启 4 / 不适用 2 / 空格 0。
+  2. `scripts/verify-m42.mjs`（`npm run verify:m42`，30 项）：A1 矩阵完整性（空格、非法态、"不适用"须与注册表一致、汇总计数与表格实算对账、证据列非空）；A2 代码侧链路（六编辑器×三目标逐个 apply → 落盘路径与注册表真身一致 → 重复 apply 幂等且字节不变 → remove 只摘自己块、外来 servers/规则/钩子保留）；A3 健康度三态（无配置 unconfigured / 有配置无会话 configured / 活跃会话 online，历史调用只算 configured）；A1.9 未通过清单与表内待验证格逐条对账。
   3. 门禁自身红/绿双向验证 `test/m42-gate.test.mjs` 5 条：挖空一格必须红、手改汇总数字必须红、删掉一条未通过清单必须红、钩子格伪标真机通过必须红、正表必须全绿。负向自测的锚点全部改为“从表实算后再注入”，不硬编码计数与具体编辑器，矩阵更新后不会失效。
   4. 真机侧证据已按"能回原文"的要求取证：`memory_mcp_call` client=`zcode` 行 1–21、`Copilot`（CodeBuddy）行 26–40、`dsh-mcp-client` 11 次（id 22–53）；dsh 规则注入 989 字节取自会话 `session-2665b7e4-…` 第 10 行 `source.kind = agent-instructions`。
-  5. **纠偏一项（已闭环）**：dsh 钩子此前被认为"已验证"，实为 kom 时期记录——`~/.dsh/sessions` 现存 `hooks-claude-code` 注入中 lens 为 0 条，该格据实降为"代码就绪待重启"，未沿用 CHANGELOG 自述。**2026-11-23 重启后新会话 `session-428c36e5-…` 第 4 行（`agent/inbox/spliced`, seq 3, target=next-step）携带 4264 字节（2425 字符）注入，与 `lens-hooks-claude-code` SessionStart 输出同形；`probe:hook dsh` 全量复算 14 个含钩子事件会话，检出 4 条 lens 注入、kom 为 0。钩子格据此转"真机通过"。ZCode 侧同日取得 `sess_c70b6d07-…`（11:17:09Z，用户原话「读取本项目约定」）第 3 条消息即 `SessionStart hook additional context:`，载荷 4123 字节，去 `#N` 后与当前 CLI 输出 4118 字节逐字相同。**
+  5. **纠偏一项（已闭环）**：dsh 钩子此前被认为"已验证"，实为 kom 时期记录——`~/.dsh/sessions` 现存 `hooks-claude-code` 注入中 lens 为 0 条，该格据实降为"代码就绪待重启"，未沿用 CHANGELOG 自述。**2026-11-23 重启后新会话 `session-428c36e5-…` 第 4 行（`agent/inbox/spliced`, seq 3, target=next-step）携带 4264 字节（2425 字符）注入，与 `lens-hooks-claude-code` SessionStart 输出同形；`probe:hook dsh` 全量复算 14 个含钩子事件会话，检出 4 条 lens 注入、kom 为 0。钩子格据此转"真机通过"。ZCode 侧同日取得 `sess_c70b6d07-…`（11:17:09Z，用户原话「读取本项目约定」）第 3 条消息即 `SessionStart hook additional context:`，载荷 4123 字节，去 `#N` 后与当前 CLI 输出 4118 字节逐字相同。CodeBuddy 侧 2026-11-23 20:07:21 新会话 `b23846fab…` 的 HookExecutor 执行了当前形态的 lens 钩子（`--project-env CODEBUDDY_PROJECT_DIR`），80ms 后报 `SessionStart hook provided additional context` 并存入待注入上下文；该会话 user 消息在 `<system_reminder>` 内、`<user_query>` 之前带 4118 字节注入块，与 `probe:hook compare codebuddy` 的 CLI 输出逐字相同（EQUAL）。三格均据此转"真机通过"。**
 - 快照证据：`memory/agents.mjs` 六编辑器注册表（zcode / claude / codex / qoder / codebuddy / dsh）；CodeBuddy 真身路径（`AppData/Roaming/CodeBuddy CN/connectors/mcp.json`、`~/.codebuddy/rules/RULE.mdc`）与 `settings.json` 钩子通道为 2026-11-23 真机实证；dsh 走官方 content-only bundle（0.1.90）；两次发布均注明“需重启 serve 与编辑器才生效”；健康度三级（配置已写入 / 活跃 MCP 会话 / 历史调用）展示面已存在。
 - 范围与理由：代码侧的接入缺陷已修完（0.1.90 / 0.1.91），缺的是**证据闭环**——10 卡 §4.1 判定的“最大产品真实性风险”现在是“没人证明它真的注入了”。本卡只做验收与健康校验，不改接入实现；验收中发现阻断才就地修。
 - 设计要点：
