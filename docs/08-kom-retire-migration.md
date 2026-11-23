@@ -76,3 +76,35 @@
 9. **双备份**：全局层 `~/.lens/backups/kom-global-backup-20261122.tar.gz`；记忆库 `~/.lens/backups/memory-pre-kom-import-20261122.db`；规则块重应用自动备份 `~/.lens/backups/editor-configs/`。
 10. **dsh 三件套补全（0.1.74，P4 收尾时用户实证追加）**：用户提供 dsh 钩子桥插件（dsh-hooks-claude-code 按 configPath 读 Claude 格式 hooks JSON）与原生 MCP client（cordis.patch.yml insert 行、streamable-http）实证——M35“dsh 只保留规则目标”口径就此补全：`dsh-cordis` 文本节切片（钩子桥行 + MCP 行同块管理，正斜杠 POSIX 路径防 YAML 非法转义）+ `dsh-hooks` 独占文件；`lens memory recall` 增 `--hook-format=claude`（hookSpecificOutput 形态，kom boot 同形态实测注入成立）。
 11. **P4 漏项补记**：dsh 的 kom 钩子残留（cordis.patch.yml 的 kom-hooks-claude-code insert 行 + 两份 kom-hooks.json）在 P4 盘点时漏网（当时只扫了 AGENTS.md/CLAUDE.md/QWEN.md 指令文件）——本次接线时一并清除（备份 `~/.lens/backups/kom-retire-20261122/dsh-*.bak`）。教训：退役盘点要按“钩子/接线面”扫，不能只扫指令文件。
+12. **项目层 .keep-memory 冻结（2026-11-23，用户令）**：目录新增 `FROZEN.md`（冻结声明 + 替代通道表 + 只读规则），`open-loops.md` 顶部加冻结标记；此后 log / open-loops / INDEX 一律停写，记忆、决策与接力棒全走 lens-memory MCP（relay 只 update）。据此收敛 P4 gate 第二条件「任何指令不再引用 kom」：文件内残留的 kom 时代措辞保留原文供追溯，但已声明不生效——执行任何收尾动作前先读这一行，不要顺着旧措辞写盘。触发本次冻结的直接证据：2026-11-23 复审收尾时仍按旧路径写了 open-loops 焦点与当日 log，且与 `memory_save` 构成同事实双写（违反同卡风险表「P2–P4 禁止双写」）。
+13. **keep-one-memory skill 停用（2026-11-23，用户令）**：该 skill 由 magpie 投递给 12 个 agent（claude / codebuddy / codex / dsh / kimi / mimocode / pi / qoder / qoder-cn / workbuddy / workbuddy-ai / zcode），源目录 `D:\workspace\keep-one-memory`，入口是 `~/.codebuddy/skills/keep-one-memory` 之类指向 magpie library 的 junction。停用走管理器正规入口、不删链接：`magpie library skill agents keep-one-memory none` → `~/.config/magpie/library.json` 的 `agents` 置空、`applied` 整块消失；实测 `.codebuddy` / `.claude` / `.codex` / `.qoder-cn` / `.zcode` / `.dsh` / `.agents` / `.workbuddy` / `.kimi` / `.mimocode` 下均无残留。源仓库未删未改，库内条目保留（`magpie library skill rm keep-one-memory` 才是连库删除，会进 magpie 备份）。恢复：`magpie library skill agents keep-one-memory <a,b…>`。
+14. **AGENTS.md kom 块与钩子清理（2026-11-23，用户令）**：按卡原口径应清 8 处 AGENTS.md，实测只剩 2 处仍带 kom 块——`~/.kimi-code/AGENTS.md` 与 `D:\workspace\new-books\AGENTS.md`；其余 6 处（claude / codex / dsh / zcode / qoder / qoder-cn 的 AGENTS.md）此前已被 lens 规则块覆盖。**真正漏网的是钩子面**（第 11 条教训第二次复现）：复扫配置后发现 7 个文件仍挂 kom 钩子——`~/.codebuddy/settings.json`、`~/.qoder/settings.json`、`~/.qoder-cn/settings.json`、`~/.workbuddy/settings.json`、`~/.workbuddy-ai/settings.json`（均为 SessionStart `kom boot` + SessionEnd `kom capture`）、`~/.kimi-code/config.toml`（同）、`~/.trae-cn/hooks.json`（SessionStart boot）。全部移除；CodeBuddy 只删 kom 组，其 lens recall 组原样保留；6 个 JSON 改后逐个过 `ConvertFrom-Json` 校验。备份 `~/.lens/backups/kom-retire-20261123/*.bak`（9 个文件）。终扫口径：16 个编辑器根下的 AGENTS.md / CLAUDE.md / QWEN.md / settings.json / hooks.json / config.toml / cordis.patch.yml / mcp.json，排除 plugins / skills / cache / storages / artifacts / sessions / user-data → `kom = 0`。生效条件：各编辑器重启（SessionStart 在启动时读取）。
+
+## 八、反向校验：lens 并非在所有维度优于 kom（2026-11-23）
+
+> 起因：迁移完成后用户反问“lens mcp 就一定比 kom 好么”。结论：不是替换关系，是**写面与读面的分工**——lens 在几个维度确实弱于 kom，且两者腐坏方式不同。本节留在卡里，防止后续只讲单边叙事。
+
+| 维度 | lens（memory.db + MCP） | kom（markdown + grep） | 谁更强 |
+|---|---|---|---|
+| 关键词精确定位 | 混合检索 R@8 91.2%，但词中断形态仅 70%、两字词靠 LIKE 兜底 | grep 子串几乎必然命中，但没有排序与摘要 | **kom**（“我记得那句话”场景） |
+| 语义模糊回忆 | 向量腿贡献 +26pp（纯关键词 64.7% → 混合 91.2%） | 需要人先想起关键词 | **lens** |
+| 人读与 diff | `memory export` 只出 JSON（`store.mjs:522`），进 git 不可读 | 纯 markdown，天然可读、可 diff、可 review | **kom** |
+| 抗腐坏 | 依赖 serve + sqlite + embedding 服务；db 坏了只能靠快照回滚 | 纯文本，服务全挂也能 grep | **kom** |
+| 结构化 | kind / scope / trust / tags / pin / 审计 / 去重 / 冲突 | 无 | **lens** |
+| 自动注入 | hook recall 按 project 过滤 + token 预算 + pinned relay 保底 | kom boot 同形态注入 | 平 |
+| 跨编辑器共享 | 一库 12 客户端读写同一 memory.db | `~/.keep-one-memory` + junction，也是共享 | 平 |
+| 备份 | M39 双库定时快照（lens.db + memory.db） | 全局层非 git 仓库，只能整目录 zip | **lens** |
+| 维护成本 | worker 自动采集，但 M37 首跑 0 候选，产量未证明 | 靠人手写，不写就腐化（2026-11-23 前 open-loops 堆积数十条过期条目即证据） | 各有各的腐坏 |
+| 双轨并存 | 两套路径行为分叉（2026-11-23 复审收尾误按 kom 路径写盘并与 memory_save 双写） | 同上 | 并存时两边都差 |
+
+**退回判据（触发即重新评估，不是永久结论）：**
+
+1. 候选放行率连续 2 周 < 30%，或周产量长期为 0——抽取质量不足以支撑“自动生长”（与 M48 门槛同口径）。
+2. 真实查询落空在中高频出现（需真实反馈样本；34 条标注集不构成判据）。
+3. serve 无法常驻（权限或机器约束）——注入面与检索面同时失效，退回文件 + grep 更稳。
+
+**补强项（成本低，直接拿回 kom 的优点）：**
+
+- `lens memory export --format md`：按 kind / 项目分组落人读 markdown，周频进 git——把可读与可 diff 拿回来，不恢复手工维护。归 M45 门禁还是单列小卡，待拍板。
+
+**口径：** “退役 kom” 退的是**双轨写入与手工维护**，不是纯文本可读性。lens 若长期没有人读快照，等于用抗腐坏换结构化——这笔交易尚未结清，不应在文档里写成一边倒。
