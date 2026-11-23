@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { loadBuildInfo } from '../desktop/app-info.mjs';
+import { getAppInfo, loadBuildInfo } from '../desktop/app-info.mjs';
 import { compareVersions, normalizeFeedUrl, parseManifest, checkForUpdate } from '../desktop/update-check.mjs';
 import { DEFAULT_SETTINGS } from '../desktop/settings.mjs';
 
@@ -154,4 +154,27 @@ test('update settings default off and the About page exposes the provenance', ()
   const preload = read('desktop/preload.cjs');
   assert.match(preload, /invoke\('check-update'\)/);
   assert.doesNotMatch(read('desktop/renderer/dashboard.js'), /fetch\(|XMLHttpRequest|EventSource/);
+});
+
+test('version consistency: sourceVersion follows package.json even when build-info is stale', () => {
+  // serve 的版本号来自 package.json（PACKAGE_VERSION），所以「运行版本 vs 磁盘」
+  // 必须比 package.json。build-info.json 是打包那一刻烘进去的，dev 检出里常年
+  // 滞后（本机停在 0.1.84 而 package.json 已 0.1.96），拿它比会报假警。
+  const dir = mkdtempSync(join(tmpdir(), 'lens-appinfo-'));
+  try {
+    mkdirSync(join(dir, 'desktop'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: '0.1.96' }));
+    writeFileSync(join(dir, 'desktop', 'build-info.json'), JSON.stringify({ version: '0.1.84', commit: 'f99a7df' }));
+    const info = getAppInfo({ root: dir, packaged: false });
+    assert.equal(info.version, '0.1.84', 'release identity keeps the baked version (about page semantics unchanged)');
+    assert.equal(info.sourceVersion, '0.1.96', 'consistency probe reads package.json');
+    // 没有 build-info 时两者应一致
+    const bare = mkdtempSync(join(tmpdir(), 'lens-appinfo-bare-'));
+    writeFileSync(join(bare, 'package.json'), JSON.stringify({ version: '0.1.96' }));
+    const bareInfo = getAppInfo({ root: bare, packaged: false });
+    assert.equal(bareInfo.sourceVersion, '0.1.96');
+    assert.equal(bareInfo.version, '0.1.96');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -29,6 +29,9 @@ test('memory page: seven views, six nav items, footer settings, domain switcher,
   assert.ok(html.includes('id="svc-clients"'), 'service view lists the connected editors');
   // 智能体视图：编辑器清单容器 + 刷新按钮
   assert.ok(html.includes('id="agents-list"') && html.includes('id="ag-refresh"'), 'agents view has the editor list container and refresh');
+  // 服务状态：运行版本单独成卡（不再挤在 uptime 副标题里）
+  assert.ok(html.includes('id="svc-version"') && html.includes('id="svc-version-label"') && html.includes('id="svc-version-card"'),
+    'service view exposes a dedicated running-version card');
 });
 
 test('memory page: js is bridge-only (zero direct connections) with confirm guards', () => {
@@ -49,6 +52,21 @@ test('memory page: js is bridge-only (zero direct connections) with confirm guar
   assert.ok(js.includes("call('/health'") || js.includes('call("/health"'), 'service view reads /health through the bridge');
   assert.ok(js.includes('runSearch();'), 'search-first: the page opens on the search view');
   assert.ok(js.includes('mcpRecent'), 'service roster merges recent-call editors (live-only list misses idle editors)');
+  // 版本一致性：运行版本来自 /health.service.version，磁盘版本来自主进程 app-info；
+  // 不一致必须标黄提示重启（否则「改了代码以为生效、其实还在跑旧进程」）
+  assert.ok(js.includes('renderVersionConsistency'), 'version consistency helper wired into loadService');
+  assert.match(js, /window\.lens\?\.getAppInfo/, 'disk version comes from the main-process app-info IPC');
+  // 比对口径必须是 package.json（与 serve 的 PACKAGE_VERSION 同源），
+  // 不能用 build-info.json——那是打包时烘进去的，dev 检出里常年滞后
+  assert.ok(js.includes('sourceVersion'), 'disk version uses sourceVersion (package.json), not the baked build-info');
+  // 不一致分支：实现是「=== 相同则 return，之后的路径即不一致」，故按顺序检查
+  const equalIdx = js.indexOf('diskVersion === runningVersion');
+  const warnIdx = js.indexOf("card.classList.add('warn')", equalIdx);
+  assert.ok(equalIdx >= 0 && warnIdx > equalIdx, 'mismatch marks the card as a warning');
+  assert.ok(js.includes('需重启服务'), 'mismatch tells the user to restart');
+  // uptime 副标题不再重复版本号（版本有独立卡片）
+  assert.ok(js.indexOf('已运行 · PID ${service.pid ?? ') >= 0 && !js.includes('已运行 · PID ${service.pid ?? \'—\'} · v'),
+    'uptime subtitle no longer duplicates the version');
   assert.ok(js.includes('failedItems'), 'failed embeddings are named, not just counted');
   // 库内时间戳是 UTC ISO，页面展示必须换本机时区——raw slice 会把 UTC 当本地时间
   assert.match(js, /function fmtTime\(ts\) \{[\s\S]*?new Date\(ts\)/, 'fmtTime converts UTC ISO to local wall clock');

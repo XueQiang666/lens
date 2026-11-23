@@ -42,8 +42,14 @@ export function loadBuildInfo(root = ROOT, { packaged = false } = {}) {
 
 export function getAppInfo({ root = ROOT, packaged = false, electron = null, node = null, serveRuntime = null } = {}) {
   const info = loadBuildInfo(root, { packaged });
+  // serve 的版本号来自 package.json（src/cli.mjs 的 PACKAGE_VERSION），所以
+  // 「运行版本 vs 磁盘版本」的一致性比对也必须用 package.json——build-info.json
+  // 是打包那一刻烘进去的，dev 检出里常年滞后（本机就停在 0.1.84），拿它比会
+  // 报假警。这里单独给一个字段，不改 version 的既有语义（关于页仍显示发布标识）。
+  const pkgVersion = (readJson(join(root, 'package.json')) ?? {}).version;
   return {
     ...info,
+    sourceVersion: pkgVersion ? String(pkgVersion) : null,
     packaged: Boolean(packaged),
     electron: electron ?? null,
     node: node ?? null,

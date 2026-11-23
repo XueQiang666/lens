@@ -504,6 +504,39 @@ function fmtDuration(seconds) {
   return `${total}秒`;
 }
 
+// 运行版本 vs 磁盘版本的一致性提示。
+// - 磁盘版本来自主进程 `window.lens.getAppInfo()`（打包态读 build-info.json，
+//   dev 态回退 package.json）；取不到就只显示运行版本，不做判断，绝不猜。
+// - 只比对 version 串：打包态 build-info 里可能还是上一个 tag，这正是要暴露的。
+async function renderVersionConsistency(runningVersion) {
+  const card = $('svc-version-card');
+  const label = $('svc-version-label');
+  card.classList.remove('warn', 'bad');
+  if (!runningVersion) {
+    label.textContent = '运行版本';
+    return;
+  }
+  let diskVersion = null;
+  try {
+    const info = await window.lens?.getAppInfo?.();
+    // 优先 sourceVersion（package.json，与 serve 的版本来源一致）；
+    // 老版本主进程可能没有该字段，退回 version 仍可工作。
+    const candidate = info?.sourceVersion ?? info?.version ?? null;
+    diskVersion = candidate ? String(candidate) : null;
+  } catch { /* 非 Electron 环境（或 IPC 未就绪）：保持静默降级 */ }
+  if (!diskVersion) {
+    label.textContent = `运行版本 · 磁盘 ${'未知'}`;
+    return;
+  }
+  if (diskVersion === runningVersion) {
+    label.textContent = `运行版本 · 与磁盘一致（${diskVersion}）`;
+    return;
+  }
+  // 不一致 = 进程启动后代码/版本变过，当前跑的还是旧逻辑
+  card.classList.add('warn');
+  label.textContent = `运行版本 · 磁盘已 ${diskVersion} → 需重启服务`;
+}
+
 async function loadService() {
   const result = await call('/health');
   const data = result.json;
@@ -514,8 +547,16 @@ async function loadService() {
   stateCard.textContent = online ? '运行中' : '未响应';
   stateCard.parentElement.classList.toggle('warn', !online);
   $('svc-state-label').textContent = online ? `插件服务（lens serve）· boot ${data.bootId ?? '—'}` : '插件服务（lens serve）· 无响应';
+
+  // 运行版本单独一张卡：serve 的版本是**进程启动时**读进的 package.json，
+  // 改代码后不重启它不会变。所以这里同时取磁盘上的版本比对——不一致就标黄，
+  // 提示重启，避免「以为改动生效了、其实还在跑旧进程」（D18 修复就踩过这个）。
+  const runningVersion = online && service ? (service.version ?? null) : null;
+  $('svc-version').textContent = runningVersion ? `v${runningVersion}` : '—';
+  await renderVersionConsistency(runningVersion);
+
   $('svc-uptime').textContent = online && service ? fmtDuration(service.uptimeSeconds) : '—';
-  $('svc-uptime-label').textContent = online && service ? `已运行 · PID ${service.pid ?? '—'} · v${service.version ?? '—'}` : '已运行 · PID / 版本';
+  $('svc-uptime-label').textContent = online && service ? `已运行 · PID ${service.pid ?? '—'}` : '已运行 · PID';
   $('svc-conn').textContent = online ? `${data.clients ?? 0} / ${memory?.mcpSessions ?? 0}` : '—';
   $('svc-embed').textContent = online ? `${memory?.pendingEmbeddings ?? 0} / ${memory?.failedEmbeddings ?? 0}` : '—';
   const failedNames = (memory?.failedItems ?? []).map((row) => `#${row.id} ${row.title}`).join('、');
