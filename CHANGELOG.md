@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.95 — 2026-11-23
+
+缺陷登记（仅文档）：把修 M42 期间真实撞上的 MCP 长会话故障查清并落档为 D18–D20（`docs/12-mcp-session-defects.md`）。本版不动代码。
+
+- **故障现象**：接力棒三次 `memory_update` 全部返回 `Session terminated`，库内 `updated_at` 停在 10:53:16Z，`memory_mcp_call` 从 id 53 直接跳到 54——失败的调用**根本没到服务端**。
+- **根因（三处叠加）**：`src/memory/mcp.mjs:461-466` 的 `pruneStaleSessions()` 对空闲超 10 分钟的会话执行 `sessions.delete(id)`（真删，不是标记）；它被挂在 `sessionCount` / `sessionList`（`:534`/`:542`），也就是**每次 `/health` 都跑一遍**；未知 session 的 `tools/call` 直接 `404 session not found`（`:523`），客户端没有重建路径。
+- **实测（E-D18，真实服务）**：`initialize` → 会话内 `memory_list` 200；`GET /health` 后同会话再调仍 200（**未超阈不误杀**，prune 的阈值判断本身是准的）；伪造未知 session 调 `tools/call` → `404 session not found`。另核实 `sessions` 只有三处删除路径（`onsessionclosed`、`transport.onclose`、`prune`），而 prune **不调 `transport.close()`**，故在途会话对象悬挂（D20，仅结构判定，未做内存压测）。
+- **登记**：D18（高，0.5 人日）/ D19（中，0.25）/ D20（低，0.25），合计 1 人日 / 含缓冲 1.16；建议方案 A「只标记不删、请求侧自动续期」——名册整洁与会话存活解耦，改动只在本文件，对六个编辑器零要求。`docs/06` 总表已补编号续接指针，`docs/11` 已补缺陷指针并写明「修完前不要用 `probe:hook` / `verify:m42` 做长时段交叉验证」。
+- **验证**：本版无代码改动，`npm test` 461/461 沿用上一版基线；`verify:m42` 30/30 不回退。
+
 ## 0.1.94 — 2026-11-23
 
 M42 第三格落地：CodeBuddy 的会话钩子转“真机通过”。这一格最难证——钩子在 genie 扩展里执行，日志和执行结果分居两处，必须两侧对上才算数。
