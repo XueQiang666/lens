@@ -161,10 +161,13 @@ test('overview merges daily/hourly trend and fills the lower row with heatmap an
     assert.ok(html.includes(`id="${id}"`), `overview must contain ${id}`);
   }
   assert.ok(!html.includes('id="ov-daily-chart"') && !html.includes('id="ov-hourly-chart"'), 'old split trend charts must be removed');
+  const cardsAt = html.indexOf('id="ov-token-cards"');
+  const metricAt = html.indexOf('id="ov-trend-metric"');
+  const panelAt = html.indexOf('<div class="panel-row">', metricAt);
   const titleAt = html.indexOf('id="ov-trend-title"');
-  const switchAt = html.indexOf('id="ov-trend-metric"');
   const chartAt = html.indexOf('id="ov-trend-chart"');
-  assert.ok(titleAt >= 0 && switchAt > titleAt && chartAt > switchAt, 'overview metric switch must sit on its own row above the chart');
+  assert.ok(cardsAt >= 0 && metricAt > cardsAt && panelAt > metricAt && titleAt > panelAt && chartAt > titleAt, 'overview metric switch must sit on its own row above both chart panels');
+  assert.ok(html.includes('class="overview-metric-row"'), 'overview metric row must be a standalone full-width row');
   assert.ok(js.includes("api(`/api/report?kind=heatmap&${q}`)"), 'overview must load the filtered heatmap');
   assert.ok(js.includes("renderHeatmapGrid(heatmap"), 'overview must render the shared heatmap grid');
   assert.ok(js.includes('renderRecentRequests'), 'overview must render recent requests');

@@ -129,13 +129,16 @@
           </div>
           <div id="ov-cards" class="cards"></div>
           <div id="ov-token-cards" class="cards token-cards"></div>
+          <div class="overview-metric-row" id="ov-trend-metric">
+            <span class="metric-row-label">统计口径</span>
+            <div class="metric-switch">
+              <button class="metric-btn active" data-ovmetric="requests">请求数</button>
+              <button class="metric-btn" data-ovmetric="total_tokens">总 token</button>
+            </div>
+          </div>
           <div class="panel-row">
             <div class="panel grow">
               <div class="panel-title"><span id="ov-trend-title">每日请求数</span> <span class="panel-sub" id="ov-trend-sub"></span></div>
-              <div class="metric-switch" id="ov-trend-metric">
-                <button class="metric-btn active" data-ovmetric="requests">请求数</button>
-                <button class="metric-btn" data-ovmetric="total_tokens">总 token</button>
-              </div>
               <div id="ov-trend-chart" class="chart"></div>
             </div>
             <div class="panel">

@@ -366,6 +366,9 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
   box-shadow: 0 0 10px rgba(var(--interactive-rgb), 0.12);
 }
 .metric-switch { display: flex; gap: 6px; margin-bottom: 11px; flex-wrap: wrap; }
+.overview-metric-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -2px 0 10px; }
+.overview-metric-row .metric-switch { margin-bottom: 0; }
+.metric-row-label { color: var(--muted); font-size: 12px; }
 #dist-dims { margin-bottom: 0; }
 
 /* ---------- 合并视图的页内页签 ---------- */
