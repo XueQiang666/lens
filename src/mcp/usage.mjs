@@ -98,7 +98,7 @@ function registerTools(server, { usageDb, usageConfig }) {
     const flags = mapUsageFlags(args);
     const report = buildReport(usageDb, { kind: args.kind ?? 'source', flags, config: usageConfig });
     const payload = { ...report };
-    if (args.with_dimensions) payload.dimensions = listDimensions(usageDb);
+    if (args.with_dimensions) payload.dimensions = listDimensions(usageDb, usageConfig);
     return jsonResult(payload);
   });
 

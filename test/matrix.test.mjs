@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { buildQuery, buildReport } from '../src/report/engine.mjs';
 import { loadCatalog } from '../src/pricing/catalog.mjs';
-import { seedCatalog } from '../src/pricing/store.mjs';
+import { seedCatalog, upsertPriceRow } from '../src/pricing/store.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 const CONFIG = { timezone: 'Asia/Shanghai' };
@@ -12,10 +12,10 @@ const CONFIG = { timezone: 'Asia/Shanghai' };
 function insertEvent(db, row) {
   db.prepare(
     `INSERT INTO usage_event
-       (source, event_id, project_key, project_path, model_raw, model_display, ts_utc, ts_local_day,
+       (source, event_id, project_key, project_path, model_raw, model_display, provider, ts_utc, ts_local_day,
         input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, total_tokens,
         token_quality, credits, credit_unit, session_id, ingested_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?, '2026-11-19T13:00:00.000Z')`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?, '2026-11-19T13:00:00.000Z')`,
   ).run(
     row.source,
     row.eventId,
@@ -23,6 +23,7 @@ function insertEvent(db, row) {
     row.projectPath ?? null,
     row.modelRaw ?? null,
     row.modelDisplay ?? null,
+    row.provider ?? null,
     row.ts,
     row.ts.slice(0, 10),
     row.input ?? 0,
@@ -200,6 +201,78 @@ test('D14 short-name merge also dedups sessions across the merged keys', () => {
     const gamma = matrix.rows.find((row) => row.project_key === 'd-workspace-gamma');
     assert.equal(gamma.requests, 2);
     assert.equal(gamma.sessions, 1, 'merged keys dedup the shared session');
+  } finally {
+    cleanup();
+  }
+});
+
+test('matrix uses the same actual-model identity and channel prices as cost', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    insertEvent(db, { source: 'raccoon', eventId: 'mc1', projectKey: 'd-workspace-model', provider: 'Qoder CN', modelRaw: 'sn-qwen-max', modelDisplay: 'sn-qwen-max', ts: '2026-11-19T02:00:00.000Z', input: 1_000_000, output: 0 });
+    insertEvent(db, { source: 'qoder', eventId: 'mc2', projectKey: 'd-workspace-model', provider: 'Qoder CN', modelRaw: 'qmodel_latest_preview', modelDisplay: 'qmodel_latest_preview', ts: '2026-11-19T03:00:00.000Z', input: 1_000_000, output: 0 });
+    upsertPriceRow(db, {
+      modelKey: 'qwen/qwen-max', source: 'raccoon', provider: 'qoder cn', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 2, output: 8,
+      version: 'manual-raccoon', fetchedAt: '2026-11-20T00:00:00.000Z', confidence: 'official',
+    });
+    upsertPriceRow(db, {
+      modelKey: 'qwen/qwen-max', source: 'qoder', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 4, output: 12,
+      version: 'manual-qoder', fetchedAt: '2026-11-20T00:00:00.000Z', confidence: 'official',
+    });
+    const config = {
+      timezone: 'Asia/Shanghai',
+      modelMappings: [
+        { source: 'raccoon', raw: 'sn-qwen-max', model: 'qwen/qwen-max', name: 'Qwen-Max' },
+        { source: 'qoder', raw: 'qmodel_latest_preview', model: 'qwen/qwen-max', name: 'Qwen-Max' },
+      ],
+    };
+
+    const matrix = buildReport(db, { kind: 'matrix', flags: {}, config });
+    const cost = buildReport(db, { kind: 'cost', flags: {}, config });
+    const row = matrix.rows.find((entry) => entry.project_key === 'd-workspace-model');
+    assert.equal(row.estimated_amount, 6);
+    assert.equal(row.unpriced_tokens, 0);
+    assert.equal(matrix.summary.estimatedAmount, cost.summary.estimatedAmount);
+  } finally {
+    cleanup();
+  }
+});
+
+test('matrix keeps mixed currencies separate at cell, project and summary levels', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    insertEvent(db, { source: 'raccoon', eventId: 'cur1', projectKey: 'd-workspace-currency', modelRaw: 'shared', modelDisplay: 'shared', ts: '2026-11-19T02:00:00.000Z', input: 1_000_000 });
+    insertEvent(db, { source: 'qoder', eventId: 'cur2', projectKey: 'd-workspace-currency', modelRaw: 'shared', modelDisplay: 'shared', ts: '2026-11-19T03:00:00.000Z', input: 1_000_000 });
+    upsertPriceRow(db, {
+      modelKey: 'vendor/model', source: 'raccoon', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 2, output: 8,
+      version: 'manual-raccoon', fetchedAt: '2026-11-20T00:00:00.000Z', confidence: 'official',
+    });
+    upsertPriceRow(db, {
+      modelKey: 'vendor/model', source: 'qoder', isManual: true,
+      currency: 'USD', unit: '1M tokens', input: 5, output: 8,
+      version: 'manual-qoder', fetchedAt: '2026-11-20T00:00:00.000Z', confidence: 'assumed',
+    });
+    const config = {
+      timezone: 'Asia/Shanghai',
+      modelMappings: [
+        { source: 'raccoon', raw: 'shared', model: 'vendor/model', name: 'Model' },
+        { source: 'qoder', raw: 'shared', model: 'vendor/model', name: 'Model' },
+      ],
+    };
+    const report = buildReport(db, { kind: 'matrix', flags: {}, config });
+    const row = report.rows.find((entry) => entry.project_key === 'd-workspace-currency');
+    assert.equal(row.estimated_amount, null);
+    assert.deepEqual(row.estimated_amounts_by_currency, { CNY: 2, USD: 5 });
+    assert.equal(row.by_source.raccoon.estimated_amount, 2);
+    assert.equal(row.by_source.qoder.estimated_amount, 5);
+    assert.equal(row.by_source.raccoon.amountsByCurrency, undefined);
+    assert.equal(report.summary.estimatedAmount, null);
+    assert.deepEqual(report.summary.estimatedAmountsByCurrency, { CNY: 2, USD: 5 });
+    assert.equal(report.summary.officialAmount, 2);
+    assert.equal(report.summary.assumedAmount, 5);
   } finally {
     cleanup();
   }

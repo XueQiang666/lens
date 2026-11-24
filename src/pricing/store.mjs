@@ -1,10 +1,7 @@
 // Persistence for price rows. One row per model per price version; every known
 // alias of that model (adapter raw ids, provider-prefixed names, display names)
 // lives in aliases_json, so matching stays exact instead of fuzzy.
-export function normalizePriceKey(value) {
-  const text = String(value ?? '').trim().toLowerCase();
-  return text || null;
-}
+import { normalizeModelKey } from './model-identity.mjs';
 
 export function parseAliases(row) {
   if (!row?.aliases_json) return [];
@@ -16,38 +13,85 @@ export function parseAliases(row) {
   }
 }
 
-// Latest row per model_key wins: fetched_at first, then insertion order. Version
-// strings are kept for display, never used for sorting (a re-fetch of the same
-// list under a new version must supersede the old row).
+// Latest row per model/channel wins, except a manual row always outranks a
+// catalog row in the same scope. Version strings remain provenance, not sort
+// keys, so re-fetching the same list still supersedes the previous snapshot.
 export function effectivePrices(db) {
   const rows = db.prepare('SELECT * FROM model_price ORDER BY fetched_at DESC, id DESC').all();
-  const byKey = new Map();
-  for (const row of rows) if (!byKey.has(row.model_key)) byKey.set(row.model_key, row);
-  return byKey;
+  const byScope = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify([
+      normalizeModelKey(row.model_key),
+      normalizeModelKey(row.source),
+      normalizeModelKey(row.provider),
+    ]);
+    const existing = byScope.get(key);
+    if (!existing || Number(row.is_manual) > Number(existing.is_manual)) byScope.set(key, row);
+  }
+  return byScope;
 }
 
 export function buildPriceIndex(priceRows) {
-  const index = new Map();
-  for (const row of priceRows.values()) {
-    const canonical = normalizePriceKey(row.model_key);
-    if (canonical) index.set(canonical, row);
-    for (const alias of parseAliases(row)) {
-      const key = normalizePriceKey(alias);
-      if (key && !index.has(key)) index.set(key, row);
+  const rows = priceRows instanceof Map ? priceRows.values() : priceRows;
+  return [...rows].map((row) => {
+    const keys = new Set();
+    for (const value of [row.model_key, ...parseAliases(row)]) {
+      const key = normalizeModelKey(value);
+      if (key) keys.add(key);
     }
-  }
-  return index;
+    return { row, keys };
+  });
 }
 
-// Exact alias match only: raw id first, then display name. No prefix stripping
-// or fuzzy similarity — a wrong price silently attached to the wrong model is
-// worse than an explicit "未定价".
-export function resolvePrice(index, { modelRaw = null, modelDisplay = null } = {}) {
-  for (const candidate of [modelRaw, modelDisplay]) {
-    const key = normalizePriceKey(candidate);
-    if (key && index.has(key)) return index.get(key);
+function scopeMatches(row, { source = null, provider = null } = {}) {
+  const wantedSource = normalizeModelKey(source);
+  const wantedProvider = normalizeModelKey(provider);
+  if (row.source && normalizeModelKey(row.source) !== wantedSource) return false;
+  if (row.provider && normalizeModelKey(row.provider) !== wantedProvider) return false;
+  return true;
+}
+
+function scopeRank(row) {
+  return (row.source ? 2 : 0) + (row.provider ? 1 : 0);
+}
+
+function isNewer(candidate, current) {
+  if (!current) return true;
+  const fetched = String(candidate.fetched_at ?? '').localeCompare(String(current.fetched_at ?? ''));
+  if (fetched !== 0) return fetched > 0;
+  return Number(candidate.id) > Number(current.id);
+}
+
+// Exact, case-insensitive matches only. A mapped canonical model is preferred
+// as a name, while source/provider specificity decides which channel rate applies.
+// Manual priority is evaluated before scope and recency so automatic refreshes
+// can never silently replace a user correction.
+export function resolvePrice(index, identity = {}) {
+  const names = identity.matched
+    ? [identity.modelKey]
+    : [identity.modelKey, identity.modelRaw, identity.modelDisplay];
+  const normalizedNames = names.map(normalizeModelKey).filter(Boolean);
+  let selected = null;
+  let selectedRank = null;
+  for (const entry of index) {
+    const { row } = entry;
+    if (!scopeMatches(row, identity)) continue;
+    const nameRank = normalizedNames.findIndex((name) => entry.keys.has(name));
+    if (nameRank === -1) continue;
+    const rank = [
+      Number(row.is_manual) ? 1 : 0,
+      scopeRank(row),
+      -nameRank,
+    ];
+    if (!selectedRank || rank[0] > selectedRank[0]
+      || (rank[0] === selectedRank[0] && rank[1] > selectedRank[1])
+      || (rank[0] === selectedRank[0] && rank[1] === selectedRank[1] && rank[2] > selectedRank[2])
+      || (rank[0] === selectedRank[0] && rank[1] === selectedRank[1] && rank[2] === selectedRank[2] && isNewer(row, selected))) {
+      selected = row;
+      selectedRank = rank;
+    }
   }
-  return null;
+  return selected;
 }
 
 function basePrices(entry) {
@@ -75,15 +119,22 @@ function peakRuleJson(entry) {
 }
 
 export function upsertPriceRow(db, row) {
+  const modelKey = normalizeModelKey(row.modelKey);
+  if (!modelKey) throw new Error('modelKey is required');
+  if (row.unit !== '1M tokens') throw new Error('unit must be 1M tokens');
+  const source = normalizeModelKey(row.source) ?? '';
+  const provider = normalizeModelKey(row.provider) ?? '';
   const existing = db
-    .prepare('SELECT id FROM model_price WHERE model_key = ? AND version = ?')
-    .get(row.modelKey, row.version);
+    .prepare('SELECT id, is_manual FROM model_price WHERE model_key = ? AND version = ? AND source = ? AND provider = ?')
+    .get(modelKey, row.version, source, provider);
+  if (existing?.is_manual && !row.isManual) return 'skipped-manual';
   db.prepare(
     `INSERT INTO model_price
-       (model_key, currency, unit, input_price, output_price, cache_read_price, cache_write_price,
+       (model_key, source, provider, is_manual, currency, unit, input_price, output_price, cache_read_price, cache_write_price,
         reasoning_price, peak_rule_json, version, source_url, fetched_at, confidence, note, aliases_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(model_key, version) DO UPDATE SET
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(model_key, version, source, provider) DO UPDATE SET
+       is_manual = excluded.is_manual,
        currency = excluded.currency,
        unit = excluded.unit,
        input_price = excluded.input_price,
@@ -98,7 +149,10 @@ export function upsertPriceRow(db, row) {
        note = excluded.note,
        aliases_json = excluded.aliases_json`,
   ).run(
-    row.modelKey,
+    modelKey,
+    source,
+    provider,
+    row.isManual ? 1 : 0,
     row.currency,
     row.unit,
     row.input,
@@ -117,11 +171,24 @@ export function upsertPriceRow(db, row) {
   return existing ? 'updated' : 'inserted';
 }
 
+export function deleteManualPrice(db, { modelKey, source = '', provider = '', version } = {}) {
+  const result = db.prepare(
+    `DELETE FROM model_price
+     WHERE model_key = ? AND source = ? AND provider = ? AND version = ? AND is_manual = 1`,
+  ).run(
+    normalizeModelKey(modelKey),
+    normalizeModelKey(source) ?? '',
+    normalizeModelKey(provider) ?? '',
+    String(version ?? ''),
+  );
+  return Number(result.changes) || 0;
+}
+
 // Seeding is idempotent: re-running the same catalog rewrites the same rows in
 // place (same model_key + version), so counts never inflate and stale prices
 // stay inspectable until a new version supersedes them.
 export function seedCatalog(db, catalog) {
-  const counts = { inserted: 0, updated: 0 };
+  const counts = { inserted: 0, updated: 0, skippedManual: 0 };
   for (const entry of catalog.models) {
     const base = basePrices(entry);
     const result = upsertPriceRow(db, {
@@ -141,7 +208,8 @@ export function seedCatalog(db, catalog) {
       note: entry.note ?? null,
       aliasesJson: JSON.stringify((entry.keys ?? []).filter((key) => key !== entry.key)),
     });
-    counts[result] += 1;
+    if (result === 'inserted' || result === 'updated') counts[result] += 1;
+    else if (result === 'skipped-manual') counts.skippedManual += 1;
   }
   return { version: catalog.version, currency: catalog.currency, unit: catalog.unit, models: catalog.models.length, ...counts };
 }
@@ -150,6 +218,9 @@ export function latestPriceSummary(db) {
   const rows = [...effectivePrices(db).values()];
   return rows.map((row) => ({
     modelKey: row.model_key,
+    source: row.source,
+    provider: row.provider,
+    isManual: Boolean(row.is_manual),
     currency: row.currency,
     unit: row.unit,
     input: row.input_price,

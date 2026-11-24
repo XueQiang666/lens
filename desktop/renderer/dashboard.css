@@ -550,6 +550,31 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
   font-family: var(--font-data); font-size: 11px; color: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
+.pricing-section { padding: 14px 2px 4px; }
+.pricing-section + .pricing-section { margin-top: 14px; border-top: 1px solid var(--line); }
+.pricing-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 10px; }
+.pricing-head .set-desc { max-width: 720px; }
+.pricing-form {
+  margin-top: 12px; padding: 14px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+}
+.pricing-form-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 12px; }
+.pricing-form-grid label { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.pricing-form-grid label > span { font-size: 10px; color: var(--muted); letter-spacing: 0.04em; }
+.pricing-form-grid label.wide { grid-column: span 4; }
+.pricing-form-grid input, .pricing-form-grid select { width: 100%; min-width: 0; }
+.pricing-form-grid input[type="number"] {
+  height: 32px; padding: 0 9px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--surface); color: var(--text); font-family: var(--font-data); font-size: 12px;
+}
+.pricing-form-grid input[type="number"]:hover { border-color: var(--line-strong); }
+.pricing-form-grid input[type="number"]:focus-visible { outline: none; border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(var(--interactive-rgb), 0.15); }
+.pricing-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.pricing-actions .panel-sub { margin-right: auto; }
+#pricing-status { margin-left: auto; }
+#pricing-status:empty { display: none; }
 .kv-grid {
   display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 9px 18px;
   font-size: 12px; align-items: baseline;
@@ -578,6 +603,9 @@ body[data-theme="blueprint"] .hero-value { filter: drop-shadow(0 8px 20px rgba(v
   .hero-value { font-size: 36px; }
   .comp-row { grid-template-columns: 84px 1fr 64px; }
   .col-grid { grid-template-columns: 1fr; }
+  .pricing-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pricing-form-grid label.wide { grid-column: span 2; }
+  .pricing-head { flex-direction: column; gap: 8px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

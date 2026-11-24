@@ -14,7 +14,7 @@ test('cli init creates the database and reports schema', () => {
 
     const payload = JSON.parse(result.stdout);
     assert.equal(payload.ok, true);
-    assert.equal(payload.schemaVersion, 8);
+    assert.equal(payload.schemaVersion, 9);
     assert.ok(payload.tables.includes('usage_event'));
     assert.ok(payload.indexes.some((index) => index.name === 'idx_event_source_ts'));
   } finally {
@@ -157,12 +157,12 @@ test('cli report --out writes csv with watermark comments and parseable rows', (
     const text = readFileSync(out, 'utf8');
     const lines = text.split('\n');
     assert.ok(lines[0].startsWith('# lens export'), 'csv carries a watermark comment header');
-    assert.ok(lines[0].includes('generated=') && lines[0].includes('schema=8') && lines[0].includes('dataThrough='));
+    assert.ok(lines[0].includes('generated=') && lines[0].includes('schema=9') && lines[0].includes('dataThrough='));
     assert.ok(lines[1].startsWith('# caliber') && lines[1].includes('estimatedRatio='));
     const body = lines.filter((l) => l && !l.startsWith('#'));
     assert.ok(body[0].startsWith('source,requests'));
     assert.ok(body[1].startsWith('fixture,10'));
-    assert.equal(ack.watermark.schemaVersion, 8);
+    assert.equal(ack.watermark.schemaVersion, 9);
     assert.equal(ack.watermark.dataThrough, '2026-11-18T00:09:00.000Z');
   } finally {
     cleanup();
@@ -229,7 +229,7 @@ test('cli digest --json summarizes the ISO week with per-source tokens and top p
     assert.equal(digest.topProjects.length, 1);
     assert.equal(digest.topProjects[0].requests, 10);
     assert.equal(digest.watermark.dataThrough, '2026-11-18T00:09:00.000Z');
-    assert.equal(digest.watermark.schemaVersion, 8);
+    assert.equal(digest.watermark.schemaVersion, 9);
   } finally {
     cleanup();
   }
@@ -288,6 +288,45 @@ test('cli alerts lists history, sets thresholds and mutes with persistence', () 
     const persisted = JSON.parse(readFileSync(join(dir, 'lens.config.json'), 'utf8'));
     assert.equal(persisted.alerts.muted, true);
     assert.equal(persisted.alerts.requestTokens, 50);
+  } finally {
+    cleanup();
+  }
+});
+
+test('cli price set stores manual channel-scoped prices', () => {
+  const { dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    const first = runCli([
+      'price', 'set', 'qwen-max', '--input', '2', '--output', '8', '--version', 'manual-channel',
+      '--source', 'raccoon', '--provider', 'Qoder CN', '--json', '--db', dbPath,
+    ], { env });
+    assert.equal(first.status, 0, first.stderr);
+    const payload = JSON.parse(first.stdout);
+    assert.equal(payload.source, 'raccoon');
+    assert.equal(payload.provider, 'qoder cn');
+    assert.equal(payload.isManual, true);
+
+    const second = runCli([
+      'price', 'set', 'qwen-max', '--input', '3', '--output', '9', '--version', 'manual-channel',
+      '--source', 'qoder', '--currency', 'USD', '--json', '--db', dbPath,
+    ], { env });
+    assert.equal(second.status, 0, second.stderr);
+
+    const db = openDatabase(dbPath);
+    const rows = JSON.parse(JSON.stringify(db.prepare("SELECT source, provider, is_manual FROM model_price WHERE model_key = 'qwen-max' ORDER BY source").all()));
+    closeDatabase(db);
+    assert.deepEqual(rows, [
+      { source: 'qoder', provider: '', is_manual: 1 },
+      { source: 'raccoon', provider: 'qoder cn', is_manual: 1 },
+    ]);
+
+    const listed = JSON.parse(runCli(['price', 'list', '--json', '--db', dbPath], { env }).stdout);
+    assert.equal(listed.prices.filter((row) => row.modelKey === 'qwen-max').length, 2);
+    assert.equal(listed.currency, null);
+    assert.deepEqual(listed.currencies, ['CNY', 'USD']);
+    assert.equal(listed.unit, '1M tokens');
+    assert.match(listed.note, /单位见每行 unit/);
   } finally {
     cleanup();
   }

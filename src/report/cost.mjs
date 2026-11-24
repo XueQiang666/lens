@@ -6,7 +6,8 @@
 import { effectivePrices, buildPriceIndex, resolvePrice } from '../pricing/store.mjs';
 import { timezoneOffsetModifier } from '../pricing/peak.mjs';
 import { costForBucket, priceDisplay } from '../pricing/cost.mjs';
-import { canonicalModelName, modelAliasMap } from './model-alias.mjs';
+import { normalizeModelKey, resolveModelIdentity, modelIdentityRules } from '../pricing/model-identity.mjs';
+import { addAmount, amountsObject, currencySet as currenciesOf, mergeAmounts, round4, singleCurrencyAmount } from '../pricing/amounts.mjs';
 
 const TOKEN_FIELDS = [
   'input_tokens',
@@ -16,10 +17,6 @@ const TOKEN_FIELDS = [
   'reasoning_tokens',
   'total_tokens',
 ];
-
-function round4(value) {
-  return Math.round(value * 10000) / 10000;
-}
 
 export function buildCostReport(db, { clause, params, range, config, flags = {} }) {
   const priceRows = effectivePrices(db);
@@ -36,6 +33,7 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
               model_raw,
               model_display,
               source,
+              provider,
               COALESCE(credit_unit, '') AS credit_unit,
               CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
               CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
@@ -48,42 +46,51 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
               COALESCE(SUM(total_tokens), 0) AS total_tokens,
               COALESCE(SUM(credits), 0) AS credits
        FROM usage_event ${clause}
-       GROUP BY 1, 2, 3, 4, 5, 6, 7`,
+       GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`,
     )
     .all(modifier, modifier, ...params);
 
   const byModel = new Map();
   const missingFields = new Set();
   const creditsBySource = {};
-  const aliases = modelAliasMap(config);
+  const identityRules = modelIdentityRules(config);
 
   for (const group of groups) {
-    // Alias fold first: the canonical name drives the row identity, while price
-    // resolution keeps raw precedence — a variant whose raw id matches a price
-    // entry on its own is priced by that hard evidence, not by the mapping.
-    const canonical = aliases.size
-      ? canonicalModelName(aliases, { modelDisplay: group.model_display, modelRaw: group.model_raw, fallback: null })
-      : null;
-    const price = resolvePrice(index, { modelRaw: group.model_raw, modelDisplay: canonical ?? group.model_display });
-    const key = price ? `priced:${price.model_key}` : `unpriced:${canonical ?? group.model_name}`;
+    const identity = resolveModelIdentity(config, {
+      source: group.source,
+      provider: group.provider,
+      modelRaw: group.model_raw,
+      modelDisplay: group.model_display,
+    });
+    const price = resolvePrice(index, identity);
+    const key = `model:${normalizeModelKey(identity.modelKey) ?? group.model_name}`;
     let agg = byModel.get(key);
     if (!agg) {
       agg = {
-        model: canonical ?? group.model_name,
-        model_key: price?.model_key ?? null,
+        model: identity.display ?? group.model_name,
+        model_key: price?.model_key ?? (identity.matched ? identity.modelKey : null),
         sources: new Set(),
+        unpriced_sources: new Set(),
         requests: 0,
+        priced_requests: 0,
+        unpriced_requests: 0,
         input_tokens: 0,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
         output_tokens: 0,
         reasoning_tokens: 0,
         total_tokens: 0,
+        priced_tokens: 0,
+        unpriced_tokens: 0,
         credits: 0,
         credit_units: new Set(),
-        estimated_amount: 0,
+        currencies: new Set(),
+        amountsByCurrency: new Map(),
+        officialByCurrency: new Map(),
+        assumedByCurrency: new Map(),
         priced: Boolean(price),
         price: null,
+        priceVariants: new Map(),
         periods: { peak_tokens: 0, offpeak_tokens: 0, peak_amount: 0, offpeak_amount: 0 },
         price_version: price?.version ?? null,
         price_fetched_at: price?.fetched_at ?? null,
@@ -100,9 +107,29 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
     agg.credits += Number(group.credits) || 0;
     if (group.credits) creditsBySource[group.source] = round4((creditsBySource[group.source] ?? 0) + Number(group.credits));
     if (group.credit_unit) agg.credit_units.add(group.credit_unit);
-
+    if (price) {
+      agg.priced = true;
+      agg.priced_requests += Number(group.requests) || 0;
+      agg.priced_tokens += Number(group.total_tokens) || 0;
+    } else {
+      agg.unpriced_requests += Number(group.requests) || 0;
+      agg.unpriced_tokens += Number(group.total_tokens) || 0;
+      agg.unpriced_sources.add(group.source);
+    }
     if (!price) continue;
 
+    const display = priceDisplay(price, { peakSplit: Boolean(offsetModifier) });
+    const variantKey = JSON.stringify([price.model_key, price.version, price.source, price.provider, price.currency]);
+    if (!agg.priceVariants.has(variantKey)) agg.priceVariants.set(variantKey, display);
+    if (!agg.price) {
+      agg.price = display;
+      agg.model_key = price.model_key ?? agg.model_key;
+      agg.price_version = price.version;
+      agg.price_fetched_at = price.fetched_at;
+      agg.price_source_url = price.source_url;
+      agg.price_confidence = price.confidence ?? 'official';
+      agg.price_currency = price.currency;
+    }
     const cost = costForBucket({
       price,
       bucket: {
@@ -117,7 +144,11 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
       peakSplit: Boolean(offsetModifier),
     });
     for (const label of cost.missing) missingFields.add(label);
-    agg.estimated_amount += cost.amount;
+    agg.currencies.add(price.currency);
+    addAmount(agg.amountsByCurrency, price.currency, cost.amount);
+    const confidence = price.confidence ?? 'official';
+    const confidenceAmounts = confidence === 'assumed' ? agg.assumedByCurrency : agg.officialByCurrency;
+    addAmount(confidenceAmounts, price.currency, cost.amount);
     if (cost.period === 'peak') {
       agg.periods.peak_tokens += Number(group.total_tokens) || 0;
       agg.periods.peak_amount += cost.amount;
@@ -125,23 +156,42 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
       agg.periods.offpeak_tokens += Number(group.total_tokens) || 0;
       agg.periods.offpeak_amount += cost.amount;
     }
-    if (!agg.price) agg.price = priceDisplay(price, { peakSplit: Boolean(offsetModifier) });
   }
 
   const limit = Number(flagString(flags, 'limit') ?? 200);
   const rows = [...byModel.values()]
-    .map((row) => ({
-      ...row,
-      sources: [...row.sources].sort(),
-      credit_units: [...row.credit_units].sort(),
-      estimated_amount: row.priced ? round4(row.estimated_amount) : null,
-      periods: {
-        peak_tokens: row.periods.peak_tokens,
-        offpeak_tokens: row.periods.offpeak_tokens,
-        peak_amount: row.priced ? round4(row.periods.peak_amount) : 0,
-        offpeak_amount: row.priced ? round4(row.periods.offpeak_amount) : 0,
-      },
-    }))
+    .map((row) => {
+      const {
+        priceVariants,
+        currencies: rowCurrencies,
+        amountsByCurrency,
+        officialByCurrency,
+        assumedByCurrency,
+        unpriced_sources,
+        ...rest
+      } = row;
+      return {
+        ...rest,
+        sources: [...row.sources].sort(),
+        credit_units: [...row.credit_units].sort(),
+        currencies: [...rowCurrencies].sort(),
+        priced_tokens: row.priced_tokens,
+        unpriced_tokens: row.unpriced_tokens,
+        priced_requests: row.priced_requests,
+        unpriced_requests: row.unpriced_requests,
+        partial: row.unpriced_requests > 0,
+        estimated_amount: singleCurrencyAmount(rowCurrencies, amountsByCurrency, null),
+        estimated_amounts_by_currency: amountsObject(amountsByCurrency),
+        price_mixed: priceVariants.size > 1,
+        price_variants: [...priceVariants.values()],
+        periods: {
+          peak_tokens: row.periods.peak_tokens,
+          offpeak_tokens: row.periods.offpeak_tokens,
+          peak_amount: row.priced && rowCurrencies.size === 1 ? round4(row.periods.peak_amount) : row.priced ? null : 0,
+          offpeak_amount: row.priced && rowCurrencies.size === 1 ? round4(row.periods.offpeak_amount) : row.priced ? null : 0,
+        },
+      };
+    })
     .sort((a, b) => {
       if (a.priced !== b.priced) return a.priced ? -1 : 1;
       if (a.priced) return (b.estimated_amount ?? 0) - (a.estimated_amount ?? 0);
@@ -150,24 +200,30 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
     .slice(0, limit);
 
   const all = [...byModel.values()];
-  const pricedRows = all.filter((row) => row.priced);
-  const unpricedRows = all.filter((row) => !row.priced);
+  const pricedRows = all.filter((row) => row.priced_requests > 0);
+  const unpricedRows = all.filter((row) => row.unpriced_requests > 0);
   const totalTokens = all.reduce((sum, row) => sum + row.total_tokens, 0);
-  const pricedTokens = pricedRows.reduce((sum, row) => sum + row.total_tokens, 0);
+  const pricedTokens = pricedRows.reduce((sum, row) => sum + row.priced_tokens, 0);
+  const unpricedTokens = unpricedRows.reduce((sum, row) => sum + row.unpriced_tokens, 0);
   const totalRequests = all.reduce((sum, row) => sum + row.requests, 0);
-  const pricedRequests = pricedRows.reduce((sum, row) => sum + row.requests, 0);
+  const pricedRequests = pricedRows.reduce((sum, row) => sum + row.priced_requests, 0);
+  const unpricedRequests = unpricedRows.reduce((sum, row) => sum + row.unpriced_requests, 0);
 
-  const amountOf = (confidence) =>
-    round4(pricedRows.filter((row) => (row.price?.confidence ?? 'official') === confidence).reduce((sum, row) => sum + row.estimated_amount, 0));
-
-  const currencies = [...new Set(pricedRows.map((row) => row.price?.currency).filter(Boolean))];
-  const versions = [...new Set(pricedRows.map((row) => row.price?.version).filter(Boolean))];
-  const sources = [...new Set(pricedRows.map((row) => row.price?.source_url).filter(Boolean))];
-  const fetchedAt = pricedRows
-    .map((row) => row.price?.fetched_at)
-    .filter(Boolean)
-    .sort()
-    .at(-1) ?? null;
+  const currencySet = new Set();
+  const amountsByCurrency = new Map();
+  const officialByCurrency = new Map();
+  const assumedByCurrency = new Map();
+  for (const row of pricedRows) {
+    for (const currency of row.currencies) currencySet.add(currency);
+    mergeAmounts(amountsByCurrency, row.amountsByCurrency);
+    mergeAmounts(officialByCurrency, row.officialByCurrency);
+    mergeAmounts(assumedByCurrency, row.assumedByCurrency);
+  }
+  const currencies = [...currencySet].sort();
+  const variants = pricedRows.flatMap((row) => [...row.priceVariants.values()]);
+  const versions = [...new Set(variants.map((price) => price.version).filter(Boolean))];
+  const sources = [...new Set(variants.map((price) => price.source_url).filter(Boolean))];
+  const fetchedAt = variants.map((price) => price.fetched_at).filter(Boolean).sort().at(-1) ?? null;
 
   return {
     kind: 'cost',
@@ -176,33 +232,36 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
     unpriced: unpricedRows
       .map((row) => ({
         model: row.model,
-        requests: row.requests,
-        total_tokens: row.total_tokens,
-        sources: [...row.sources].sort(),
+        requests: row.unpriced_requests,
+        total_tokens: row.unpriced_tokens,
+        sources: [...row.unpriced_sources].sort(),
       }))
       .sort((a, b) => b.total_tokens - a.total_tokens),
     summary: {
-      // 口径随行：别名生效时数字是被折叠过的，得让看的人知道。
       currency: currencies.length === 1 ? currencies[0] : null,
       currencies,
       priceVersions: versions,
       priceFetchedAt: fetchedAt,
       priceSources: sources,
-      estimatedAmount: round4(pricedRows.reduce((sum, row) => sum + row.estimated_amount, 0)),
-      officialAmount: amountOf('official'),
-      assumedAmount: amountOf('assumed'),
+      estimatedAmount: singleCurrencyAmount(currencySet, amountsByCurrency),
+      estimatedAmountsByCurrency: amountsObject(amountsByCurrency),
+      officialAmount: singleCurrencyAmount(currenciesOf(officialByCurrency), officialByCurrency),
+      assumedAmount: singleCurrencyAmount(currenciesOf(assumedByCurrency), assumedByCurrency),
+      officialAmountsByCurrency: amountsObject(officialByCurrency),
+      assumedAmountsByCurrency: amountsObject(assumedByCurrency),
       realCredits: round4(all.reduce((sum, row) => sum + row.credits, 0)),
       creditsBySource,
       totalRequests,
       pricedRequests,
-      unpricedRequests: totalRequests - pricedRequests,
+      unpricedRequests,
+      unpricedTokens,
       unpricedModels: unpricedRows.length,
       pricedTokenRatio: totalTokens ? pricedTokens / totalTokens : null,
-      peakSplit: Boolean(offsetModifier) && pricedRows.some((row) => row.price?.peak_priced),
+      peakSplit: Boolean(offsetModifier) && variants.some((price) => price.peak_priced),
       missingPriceFields: [...missingFields],
       crossCurrencySum: null,
-      note: '估算金额按价目表计并标“估”；真实积分只在有记录的来源（Qoder 系）单列，不折算成金额；跨源 token 不直接加总；未定价模型不参与金额合计'
-        + (aliases.size ? `；模型别名 ${aliases.size} 条生效（同名行是折叠后的口径）` : ''),
+      note: '估算金额按价目表计并标“估”；真实积分只在有记录的来源（Qoder 系）单列，不折算成金额；跨源 token 不直接加总；未定价 token 不参与金额合计；跨币种不提供单一合计'
+        + (identityRules.length ? `；模型映射 ${identityRules.length} 条生效（同名行是折叠后的口径）` : ''),
     },
   };
 }

@@ -176,8 +176,13 @@ function commandPrice(flags, positional) {
       const confidence = flagString(flags, 'confidence') ?? 'official';
       if (!['official', 'assumed'].includes(confidence)) throw new Error('--confidence must be official|assumed');
       const aliases = flagString(flags, 'aliases');
+      const source = (flagString(flags, 'source') ?? '').trim().toLowerCase();
+      const provider = (flagString(flags, 'provider') ?? '').trim().toLowerCase();
       const action = upsertPriceRow(db, {
         modelKey,
+        source,
+        provider,
+        isManual: true,
         currency: flagString(flags, 'currency') ?? 'CNY',
         unit: flagString(flags, 'unit') ?? '1M tokens',
         input: inputPrice,
@@ -193,18 +198,22 @@ function commandPrice(flags, positional) {
         note: flagString(flags, 'note') ?? null,
         aliasesJson: aliases ? JSON.stringify(aliases.split(',').map((alias) => alias.trim()).filter(Boolean)) : null,
       });
-      output({ ok: true, action, modelKey, version, input: inputPrice, output: outputPrice, currency: flagString(flags, 'currency') ?? 'CNY' }, flags);
+      output({ ok: true, action, modelKey, source, provider, isManual: true, version, input: inputPrice, output: outputPrice, currency: flagString(flags, 'currency') ?? 'CNY' }, flags);
       return;
     }
     const prices = latestPriceSummary(db);
     const versions = [...new Set(prices.map((p) => p.version))];
+    const currencies = [...new Set(prices.map((p) => p.currency).filter(Boolean))].sort();
+    const units = [...new Set(prices.map((p) => p.unit).filter(Boolean))].sort();
     output(
       {
         count: prices.length,
-        currency: prices[0]?.currency ?? null,
-        unit: prices[0]?.unit ?? null,
+        currency: currencies.length === 1 ? currencies[0] : null,
+        currencies,
+        unit: units.length === 1 ? units[0] : null,
+        units,
         versions,
-        note: prices.length ? '每模型取最近一次抓取的价目版本；amount = 元/百万 token' : 'model_price 为空：先运行 lens price seed 载入内置价目表',
+        note: prices.length ? '每模型×渠道取有效价目版本；手动价优先于自动价目；amount = 单价 × token 用量（单位见每行 unit）' : 'model_price 为空：先运行 lens price seed 载入内置价目表',
         prices,
       },
       flags,
@@ -368,6 +377,12 @@ function watermarkQuote(meta) {
   return `> lens export · generated=${meta.generatedAt} · window=${w.label}${span} · dataThrough=${meta.dataThrough ?? '—'} · schema=${meta.schemaVersion}\n> caliber：recorded ${meta.quality.recorded} / estimated ${meta.quality.estimated} / mixed ${meta.quality.mixed} · estimatedRatio=${meta.estimatedRatio ?? '—'} · ${meta.note}`;
 }
 
+function formatMoney(value, currency, amounts = {}) {
+  if (value != null) return `${value}${currency ? ` ${currency}` : ''}`;
+  const parts = Object.entries(amounts).map(([code, amount]) => `${amount} ${code}`);
+  return parts.length ? parts.join(' / ') : '—';
+}
+
 function renderReportMd(data) {
   if (data.kind === 'matrix') {
     const s = data.summary;
@@ -379,7 +394,7 @@ function renderReportMd(data) {
         flat[source] = cell && cell.total_tokens ? `${cell.total_tokens} (${cell.requests})` : '';
       }
       flat.total_tokens = row.total_tokens;
-      flat.estimated_amount = row.estimated_amount;
+      flat.estimated_amount = formatMoney(row.estimated_amount, row.currencies?.length === 1 ? row.currencies[0] : null, row.estimated_amounts_by_currency);
       flat.credits = row.credits;
       flat.unpriced_tokens = row.unpriced_tokens;
       return flat;
@@ -387,7 +402,7 @@ function renderReportMd(data) {
     const lines = [
       '# report matrix',
       '',
-      `> 项目 × 来源 · 项目 ${s.projects} · 请求 ${s.totalRequests} · 估算金额 ${s.estimatedAmount} ${s.currency ?? ''}（official ${s.officialAmount} / assumed ${s.assumedAmount}）· 真实积分 ${s.credits}（不折算金额）`,
+      `> 项目 × 来源 · 项目 ${s.projects} · 请求 ${s.totalRequests} · 估算金额 ${formatMoney(s.estimatedAmount, s.currency, s.estimatedAmountsByCurrency)}（official ${formatMoney(s.officialAmount, s.currency, s.officialAmountsByCurrency)} / assumed ${formatMoney(s.assumedAmount, s.currency, s.assumedAmountsByCurrency)}）· 真实积分 ${s.credits}（不折算金额）`,
       `> 价格版本 ${s.priceVersions.join(', ') || '—'} · 抓取 ${s.priceFetchedAt ?? '—'} · 币种 ${(s.currencies ?? []).join('/') || '—'} · 未定价模型 ${s.unpricedModels}`,
       `> ${s.note}`,
       '',
@@ -410,8 +425,8 @@ function renderReportMd(data) {
       cache_read_tokens: row.cache_read_tokens,
       output_tokens: row.output_tokens,
       credits: row.credits,
-      estimated_amount: row.estimated_amount ?? '',
-      currency: row.price?.currency ?? '',
+      estimated_amount: row.priced ? `${formatMoney(row.estimated_amount, row.currencies?.length === 1 ? row.currencies[0] : null, row.estimated_amounts_by_currency)}${row.partial ? '（部分定价）' : ''}` : '',
+      currency: (row.currencies ?? []).join('|'),
       price_version: row.price?.version ?? '',
       confidence: row.price?.confidence ?? '未定价',
     }));
@@ -424,7 +439,7 @@ function renderReportMd(data) {
     const lines = [
       `# report cost`,
       '',
-      `> 估算金额合计 ${s.estimatedAmount} ${s.currency ?? ''}（official ${s.officialAmount} / assumed ${s.assumedAmount}）· 真实积分 ${s.realCredits}（不折算金额）`,
+      `> 估算金额合计 ${formatMoney(s.estimatedAmount, s.currency, s.estimatedAmountsByCurrency)}（official ${formatMoney(s.officialAmount, s.currency, s.officialAmountsByCurrency)} / assumed ${formatMoney(s.assumedAmount, s.currency, s.assumedAmountsByCurrency)}）· 真实积分 ${s.realCredits}（不折算金额）`,
       `> 价格版本 ${s.priceVersions.join(', ') || '—'} · 抓取 ${s.priceFetchedAt ?? '—'} · 币种 ${s.currencies.join('/') || '—'} · 未定价模型 ${s.unpricedModels}`,
       `> 价格来源 ${s.priceSources.join(' ; ') || '—'}`,
       `> ${s.note}`,
@@ -445,9 +460,9 @@ function renderReportMd(data) {
       month: row.month + (row.partial ? '（进行中）' : ''),
       requests: row.requests,
       total_tokens: row.total_tokens,
-      estimated_amount: row.estimated_amount || '',
-      official_amount: row.official_amount || '',
-      assumed_amount: row.assumed_amount || '',
+      estimated_amount: formatMoney(row.estimated_amount, row.currency, row.estimated_amounts_by_currency),
+      official_amount: formatMoney(row.official_amount, row.currency, row.official_amounts_by_currency),
+      assumed_amount: formatMoney(row.assumed_amount, row.currency, row.assumed_amounts_by_currency),
       credits: row.credits || '',
       priced_token_ratio: row.priced_token_ratio == null ? '' : (row.priced_token_ratio * 100).toFixed(1) + '%',
     }));
@@ -455,14 +470,14 @@ function renderReportMd(data) {
       year: row.year,
       requests: row.requests,
       total_tokens: row.total_tokens,
-      estimated_amount: row.estimated_amount || '',
+      estimated_amount: formatMoney(row.estimated_amount, row.currency, row.estimated_amounts_by_currency),
       credits: row.credits || '',
       priced_token_ratio: row.priced_token_ratio == null ? '' : (row.priced_token_ratio * 100).toFixed(1) + '%',
     }));
     const lines = [
       `# report billing`,
       '',
-      `> 预测本月 ${p.projected ?? '—'} ${p.currency ?? ''}（按当月节奏）· 按上月节奏 ${p.projectedByLastMonth ?? '—'} · 本月至今 ${p.monthToDate} · 上月同期 ${p.lastMonthSamePeriod ?? '—'} · 环比 ${p.momRatio == null ? '—' : (p.momRatio >= 0 ? '+' : '') + (p.momRatio * 100).toFixed(1) + '%'}`,
+      `> 预测本月 ${formatMoney(p.projected, p.currency, p.projectedAmountsByCurrency)}（按当月节奏）· 按上月节奏 ${formatMoney(p.projectedByLastMonth, p.currency, p.projectedByLastMonthAmountsByCurrency)} · 本月至今 ${formatMoney(p.monthToDate, p.currency, p.monthToDateAmountsByCurrency)} · 上月同期 ${formatMoney(p.lastMonthSamePeriod, p.currency, p.lastMonthSamePeriodAmountsByCurrency)} · 环比 ${p.momRatio == null ? '—' : (p.momRatio >= 0 ? '+' : '') + (p.momRatio * 100).toFixed(1) + '%'}`,
       `> ${s.note}`,
       `> ${p.note}`,
       '',

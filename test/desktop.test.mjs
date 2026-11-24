@@ -9,6 +9,30 @@ import { makeTempHome } from './helpers.mjs';
 
 const desktopDir = fileURLToPath(new URL('../desktop', import.meta.url));
 
+test('dashboard footer appearance panel exposes four themes and three letter-free lens animations', () => {
+  const shellJs = readFileSync(join(desktopDir, 'renderer', 'shell.js'), 'utf8');
+  const shellCss = readFileSync(join(desktopDir, 'renderer', 'shell.css'), 'utf8');
+  assert.ok(shellJs.includes("themeLauncher.id = 'open-theme'"), 'footer must carry the appearance launcher');
+  assert.ok(shellJs.includes("themePanel.id = 'theme-panel'"), 'appearance panel must exist');
+  assert.ok(!shellJs.includes("themeSwitch.id = 'theme-switch'"), 'old top theme switch must be removed');
+  assert.ok(!shellJs.includes('M7.6 15.6V8.4'), 'brand mark must not render the central M');
+  for (const theme of ['void', 'abyss', 'ember', 'blueprint']) {
+    assert.ok(shellJs.includes(`id: '${theme}'`), `missing theme ${theme}`);
+  }
+  for (const animation of ['prism', 'orbit', 'aperture']) {
+    assert.ok(shellJs.includes(`id: '${animation}'`), `missing animation ${animation}`);
+    assert.ok(shellJs.includes(`brand-mode-${animation}`), `missing brand mode ${animation}`);
+  }
+  assert.ok(shellJs.includes("saveChoice('lens-theme', theme)"), 'theme choice must persist');
+  assert.ok(shellJs.includes("saveChoice('lens-brand-animation', animation)"), 'animation choice must persist');
+  assert.ok(shellJs.includes('setAnimation:'), 'renderer API must expose animation selection');
+  for (const keyframe of ['brand-spin', 'brand-spin-reverse', 'brand-aperture-turn', 'brand-core-pulse']) {
+    assert.ok(shellCss.includes(`@keyframes ${keyframe}`), `missing ${keyframe}`);
+  }
+  assert.match(shellCss, /\.brand\[data-brand-animation="prism"\]\s+\.brand-mode-prism/);
+  assert.match(shellCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.brand\s+\*[^{]*\{[^}]*animation:\s*none\s*!important;/s, 'reduced-motion users must still be able to disable every brand animation');
+});
+
 test('desktop settings default autostart off and persist across reload', () => {
   const { dir, cleanup } = makeTempHome();
   const prev = process.env.LENS_HOME;

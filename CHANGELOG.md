@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.105 — 2026-11-24
+
+新增实际模型身份解析与渠道定价，成本、账单、项目矩阵和模型筛选共用同一口径。
+
+- **模型身份**：`modelMappings` 支持按 `source` / `provider` / `raw` / `display` 精确映射到稳定 `model`，保留原始采集名；兼容旧 `modelAliases`。映射只做大小写不敏感的精确匹配，不剥离前缀、不模糊挂价。
+- **渠道价目**：`model_price` 升至 schema v9，价目身份加入 `source` / `provider` / `is_manual`；`price set` 新增 `--source` / `--provider`，手工价优先于自动价目，目录刷新不能覆盖手工价。v8 旧价目全部保留，只有精确匹配内置目录快照的行视为自动价，其余旧价保守视为手工价。
+- **报表口径**：同一实际模型跨编辑器合并为一行，各渠道独立取价；部分渠道无价时单列未定价请求与 token。金额按币种与 official / assumed 分别累计，跨币种不提供单一合计；真实积分仍不折算，cache / reasoning 子集不重复计费。
+- **配置与命令**：设置页新增“模型与定价”区，可新增、修改、删除模型映射与手工渠道价，保存后立即生效；`lens.config.json` 仍可配置 `modelMappings`。手工价示例 `lens price set qwen/qwen-max --source raccoon --provider "Qoder CN" --currency CNY --input 2 --output 8 --version manual-2026-11-24`。定价单位固定为 `1M tokens`，避免静默错价；新增写接口校验 Host/Origin 与 JSON Content-Type，拒绝跨源网页提交。`price list` 同时报告币种与单位集合，不再假定全部是元/百万 token。
+- **外观与动效**：左上角透镜移除中央 M，提供“棱镜扫描 / 双轨环绕 / 光圈呼吸”三套 SVG + CSS 动画；左下角新增“主题”按钮，弹窗集中四套配色与三套动画，选择写入 `localStorage` 并在刷新后保留。保留 `prefers-reduced-motion` 静态回退，弹窗支持点击外部与 Escape 关闭。
+- **验证**：新增身份优先级、旧价迁移、手工价保护、部分渠道定价、跨币种、配置 API 与跨源写接口回归；外观契约覆盖四主题、三动画、无中央字母、持久化与减弱动态兼容。`npm test` 364/364，`verify:m6` 通过，`verify:m16` 9/9，`verify:m17` 10/10，`verify:m20` 9/9。真实 Electron 验证设置页映射/定价增删改与持久化、主题弹窗位置、动画切换和刷新后记忆，页面无横向溢出、无运行异常。本轮不增加自动抓价。
+
 ## 0.1.104 — 2026-11-24
 
 推送闸门修复 DSH 步骤覆盖账，并清理验收脚本的过期口径与夹具隔离。

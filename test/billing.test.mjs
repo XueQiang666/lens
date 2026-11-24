@@ -6,20 +6,21 @@ import { test } from 'node:test';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { buildBillingReport } from '../src/report/billing.mjs';
 import { loadCatalog } from '../src/pricing/catalog.mjs';
-import { seedCatalog } from '../src/pricing/store.mjs';
+import { seedCatalog, upsertPriceRow } from '../src/pricing/store.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 function insertEvent(db, row) {
   db.prepare(
     `INSERT INTO usage_event
-       (source, event_id, model_raw, model_display, ts_utc, ts_local_day, input_tokens, cache_read_tokens,
+       (source, event_id, model_raw, model_display, provider, ts_utc, ts_local_day, input_tokens, cache_read_tokens,
         cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, token_quality, credits, credit_unit, ingested_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)`,
   ).run(
     row.source,
     row.eventId,
     row.modelRaw ?? null,
     row.modelDisplay ?? null,
+    row.provider ?? null,
     row.ts,
     row.ts.slice(0, 10),
     row.input ?? 0,
@@ -110,6 +111,76 @@ test('model aliases fold into billing pricing; unmapped variants stay unpriced',
     assert.equal(without.months[0].estimated_amount, 0, 'unmapped variant contributes no estimate');
     assert.ok(withAlias.months[0].estimated_amount > 0, 'aliased variant inherits the canonical price');
     assert.equal(without.months[0].total_tokens, withAlias.months[0].total_tokens, 'tokens are identical either way');
+  } finally {
+    cleanup();
+  }
+});
+
+test('billing prices mapped models through their exact editor channel', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    insertEvent(db, { source: 'raccoon', eventId: 'bc1', provider: 'Qoder CN', modelRaw: 'sn-qwen-max', modelDisplay: 'sn-qwen-max', ts: '2026-01-05T06:00:00.000Z', input: 1_000_000, output: 0 });
+    insertEvent(db, { source: 'qoder', eventId: 'bc2', provider: 'Qoder CN', modelRaw: 'qmodel_latest_preview', modelDisplay: 'qmodel_latest_preview', ts: '2026-01-06T06:00:00.000Z', input: 1_000_000, output: 0 });
+    upsertPriceRow(db, {
+      modelKey: 'qwen/qwen-max', source: 'raccoon', provider: 'qoder cn', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 2, output: 8,
+      version: 'manual-raccoon', fetchedAt: '2026-11-20T00:00:00.000Z', confidence: 'official',
+    });
+    upsertPriceRow(db, {
+      modelKey: 'qwen/qwen-max', source: 'qoder', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 4, output: 12,
+      version: 'manual-qoder', fetchedAt: '2026-11-20T00:00:00.000Z', confidence: 'official',
+    });
+    const config = {
+      ...TZ,
+      modelMappings: [
+        { source: 'raccoon', raw: 'sn-qwen-max', model: 'qwen/qwen-max', name: 'Qwen-Max' },
+        { source: 'qoder', raw: 'qmodel_latest_preview', model: 'qwen/qwen-max', name: 'Qwen-Max' },
+      ],
+    };
+    const report = buildBillingReport(db, { clause: '', params: [], range: { label: 'all' }, config, now: NOW });
+    assert.equal(report.months[0].estimated_amount, 6);
+    assert.equal(report.months[0].priced_token_ratio, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('billing keeps mixed currencies separate in months, years and projections', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    insertEvent(db, { source: 'raccoon', eventId: 'cur1', modelRaw: 'shared', modelDisplay: 'shared', ts: '2026-01-05T06:00:00.000Z', input: 1_000_000 });
+    insertEvent(db, { source: 'qoder', eventId: 'cur2', modelRaw: 'shared', modelDisplay: 'shared', ts: '2026-01-06T06:00:00.000Z', input: 1_000_000 });
+    upsertPriceRow(db, {
+      modelKey: 'vendor/model', source: 'raccoon', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 2, output: 8,
+      version: 'manual-raccoon', fetchedAt: '2026-11-20T00:00:00.000Z', confidence: 'official',
+    });
+    upsertPriceRow(db, {
+      modelKey: 'vendor/model', source: 'qoder', isManual: true,
+      currency: 'USD', unit: '1M tokens', input: 5, output: 8,
+      version: 'manual-qoder', fetchedAt: '2026-11-20T00:00:00.000Z', confidence: 'assumed',
+    });
+    const config = {
+      ...TZ,
+      modelMappings: [
+        { source: 'raccoon', raw: 'shared', model: 'vendor/model', name: 'Model' },
+        { source: 'qoder', raw: 'shared', model: 'vendor/model', name: 'Model' },
+      ],
+    };
+    const report = buildBillingReport(db, { clause: '', params: [], range: { label: 'all' }, config, now: NOW });
+    assert.equal(report.months[0].estimated_amount, null);
+    assert.deepEqual(report.months[0].estimated_amounts_by_currency, { CNY: 2, USD: 5 });
+    assert.equal(report.months[0].official_amount, 2);
+    assert.equal(report.months[0].assumed_amount, 5);
+    assert.equal(report.months[0].amountsByCurrency, undefined);
+    assert.equal(report.years[0].estimated_amount, null);
+    assert.deepEqual(report.years[0].estimated_amounts_by_currency, { CNY: 2, USD: 5 });
+    assert.equal(report.projection.monthToDate, null);
+    assert.equal(report.projection.projected, null);
+    assert.deepEqual(report.projection.monthToDateAmountsByCurrency, { CNY: 2, USD: 5 });
+    assert.deepEqual(report.projection.projectedAmountsByCurrency, { CNY: 4.1333, USD: 10.3333 });
+    assert.equal(report.summary.currency, null);
   } finally {
     cleanup();
   }

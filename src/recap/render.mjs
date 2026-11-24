@@ -37,6 +37,12 @@ function fmtInt(value) {
   return Number(value ?? 0).toLocaleString('en-US');
 }
 
+function moneyText(value, currency, amounts = {}) {
+  if (value != null) return `${currency || ''} ${Math.round(value)}`.trim();
+  const parts = Object.entries(amounts).map(([code, amount]) => `${code} ${Math.round(amount)}`);
+  return parts.length ? parts.join(' / ') : '—';
+}
+
 export function renderRecapMd({
   days, since, until, generatedAt, timezone = 'Asia/Shanghai',
   sessions, projects, files, todos, totals, cost,
@@ -63,7 +69,10 @@ export function renderRecapMd({
   lines.push(`- 项目 ${projects.length} 个：${projects.slice(0, 8).map((p) => p.project).join('、')}${projects.length > 8 ? ' 等' : ''}`);
   if (cost?.summary) {
     const s = cost.summary;
-    lines.push(`- 全源成本（lens report cost ${days}d）：估算 ¥${Math.round(s.estimatedAmount)}（official ${Math.round(s.officialAmount)} / assumed ${Math.round(s.assumedAmount)}）；真实积分 ${Number(s.realCredits).toFixed(1)}；请求 ${s.totalRequests}；已定价 token 覆盖 ${(s.pricedTokenRatio * 100).toFixed(1)}%`);
+    const amount = moneyText(s.estimatedAmount, s.currency, s.estimatedAmountsByCurrency);
+    const official = moneyText(s.officialAmount, s.currency, s.officialAmountsByCurrency);
+    const assumed = moneyText(s.assumedAmount, s.currency, s.assumedAmountsByCurrency);
+    lines.push(`- 全源成本（lens report cost ${days}d）：估算 ${amount}（official ${official} / assumed ${assumed}）；真实积分 ${Number(s.realCredits).toFixed(1)}；请求 ${s.totalRequests}；已定价 token 覆盖 ${(s.pricedTokenRatio * 100).toFixed(1)}%`);
   }
   lines.push(`- Qoder 会话面 token ${fmtInt(totals.tokens)}（仅库内 qoder 系可关联部分）`, '');
 

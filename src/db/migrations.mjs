@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 8;
+export const CURRENT_SCHEMA_VERSION = 9;
 
 export const migrations = [
   {
@@ -275,6 +275,55 @@ CREATE TABLE recap_skill (
   last_used_at TEXT,
   updated_at TEXT NOT NULL
 );
+`);
+    },
+  },
+  {
+    version: 9,
+    name: 'model-price-channel-scope',
+    // One actual model can be sold through several editor/provider channels at
+    // different rates. Scope is part of price identity; manual rows are marked
+    // so a later catalog refresh cannot silently replace a user correction.
+    // v8 had no origin flag; only the exact bundled snapshot is known automatic.
+    up(db) {
+      db.exec(`
+ALTER TABLE model_price RENAME TO model_price_v8;
+CREATE TABLE model_price (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  model_key TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL DEFAULT '',
+  is_manual INTEGER NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'CNY',
+  unit TEXT NOT NULL DEFAULT '1M tokens',
+  input_price REAL,
+  output_price REAL,
+  cache_read_price REAL,
+  cache_write_price REAL,
+  reasoning_price REAL,
+  peak_rule_json TEXT,
+  version TEXT,
+  source_url TEXT,
+  fetched_at TEXT NOT NULL,
+  confidence TEXT,
+  note TEXT,
+  aliases_json TEXT,
+  UNIQUE(model_key, version, source, provider)
+);
+INSERT INTO model_price
+  (id, model_key, source, provider, is_manual, currency, unit, input_price, output_price,
+   cache_read_price, cache_write_price, reasoning_price, peak_rule_json, version,
+   source_url, fetched_at, confidence, note, aliases_json)
+SELECT id, model_key, '', '',
+       CASE WHEN version = '2026.09.24'
+                 AND fetched_at = '2026-09-23T10:00:00+08:00'
+                 AND source_url LIKE 'https://%'
+            THEN 0 ELSE 1 END,
+       currency, unit, input_price, output_price, cache_read_price, cache_write_price, reasoning_price,
+       peak_rule_json, version, source_url, fetched_at, confidence, note, aliases_json
+  FROM model_price_v8;
+DROP TABLE model_price_v8;
+CREATE INDEX idx_model_price_scope ON model_price(source, provider, model_key);
 `);
     },
   },

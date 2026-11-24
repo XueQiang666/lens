@@ -65,7 +65,7 @@ test('About panel unwraps the snapshot bridge envelope', async () => {
       getAppInfo: async () => ({ version: '0.1.104', commit: 'abc1234', builtAt: '2026-11-24T06:00:00.000Z', packaged: true, electron: '45.3.4', node: '24.22.1' }),
       api: async (path) => {
         assert.equal(path, '/snapshot');
-        return { ok: true, status: 200, json: { dataThrough: '2026-11-20T05:00:00.000Z', schemaVersion: 8 } };
+        return { ok: true, status: 200, json: { dataThrough: '2026-11-20T05:00:00.000Z', schemaVersion: 9 } };
       },
     },
   };
@@ -73,7 +73,7 @@ test('About panel unwraps the snapshot bridge envelope', async () => {
   await new AsyncFunction('window', '$', `${source}\nreturn loadAboutPanel();`)(window, $);
   assert.equal($('app-version').textContent, '0.1.104');
   assert.equal($('app-commit').textContent, 'abc1234');
-  assert.equal($('app-snapshot').textContent, '数据截至 2026-11-20 05:00:00 UTC · schema v8');
+  assert.equal($('app-snapshot').textContent, '数据截至 2026-11-20 05:00:00 UTC · schema v9');
 });
 
 test('caliber view exposes calibration factors, deviation intervals and unknown-deviation markers', () => {
@@ -107,6 +107,39 @@ test('collectors management view exposes per-source switches wired to the toggle
   assert.ok(css.includes('.card.cpu-warn .v'), 'CPU warning tone is styled');
   assert.ok(css.includes('.switch.on'));
   assert.ok(css.includes('.mgr-card'));
+});
+
+test('settings exposes a working model-mapping and channel-pricing editor', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const css = readFileSync(join(desktopDir, 'renderer', 'dashboard.css'), 'utf8');
+  for (const id of ['mapping-table', 'mapping-form', 'mapping-model', 'price-table', 'price-form', 'price-model', 'price-source', 'price-provider', 'price-currency', 'price-version']) {
+    assert.ok(html.includes(`id="${id}"`), `missing pricing control ${id}`);
+  }
+  for (const endpoint of ['/api/pricing', '/api/model-mappings', '/api/prices', '/api/prices/delete']) {
+    assert.ok(js.includes(endpoint), `settings must use ${endpoint}`);
+  }
+  assert.ok(js.includes('function renderPricingTables'));
+  assert.ok(js.includes('function wirePricing'));
+  assert.ok(js.includes('data-mapping-delete'));
+  assert.ok(js.includes('data-price-delete'));
+  assert.ok(css.includes('.pricing-form-grid'));
+
+  const source = js.match(/function renderPricingTables\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(source);
+  const cells = { 'mapping-table': {}, 'price-table': {} };
+  const $ = (id) => cells[id];
+  const table = (el, columns, rows) => { el.html = rows.map((row) => columns.map((column) => column.render(row))).flat().join('|'); };
+  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+  const pricingData = {
+    mappings: [{ source: '<script>', raw: 'shared', model: 'vendor/model', name: 'Model' }],
+    prices: [{ modelKey: 'vendor/model', source: 'raccoon', provider: '', currency: 'CNY', input: 2, output: 8, unit: '1M tokens', version: 'manual-ui', isManual: true }],
+  };
+  new Function('pricingData', 'table', '$', 'esc', `${source}\nrenderPricingTables();`)(pricingData, table, $, esc);
+  assert.ok(!cells['mapping-table'].html.includes('<script>'));
+  assert.ok(cells['mapping-table'].html.includes('&lt;script&gt;'));
+  assert.ok(cells['mapping-table'].html.includes('data-mapping-edit="0"'));
+  assert.ok(cells['price-table'].html.includes('data-price-delete="0"'));
 });
 
 test('main window is a normal focusable window and the shell stays decoupled from the collector', () => {

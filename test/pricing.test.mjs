@@ -114,6 +114,22 @@ test('exact alias resolution covers raw ids, provider prefixes and display names
   }
 });
 
+test('an explicit model mapping never falls back to another models raw alias price', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    const index = buildPriceIndex(effectivePrices(db));
+    const price = resolvePrice(index, {
+      modelKey: 'vendor/model-a',
+      modelRaw: 'dfmodel',
+      modelDisplay: 'DeepSeek-V4-Flash',
+      matched: true,
+    });
+    assert.equal(price, null);
+  } finally {
+    cleanup();
+  }
+});
+
 test('peak periods follow the Beijing weekday windows', () => {
   const { db, cleanup } = seededDb();
   try {
@@ -237,6 +253,71 @@ test('a manual price set supersedes the effective row but keeps the old version'
     assert.equal(versions.length, 1);
     const index = buildPriceIndex(effectivePrices(db));
     assert.equal(resolvePrice(index, { modelRaw: 'qmodel_latest' }).model_key, 'qwen3.7-max');
+  } finally {
+    cleanup();
+  }
+});
+
+test('catalog seeding cannot overwrite a manual row with the same version', () => {
+  const { db, catalog, cleanup } = seededDb();
+  try {
+    upsertPriceRow(db, {
+      modelKey: 'deepseek-v4.1-flash', source: '', provider: '', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 99, output: 199,
+      version: catalog.version, fetchedAt: '2026-11-24T00:00:00.000Z', confidence: 'official',
+    });
+    const result = seedCatalog(db, catalog);
+    const row = db.prepare("SELECT * FROM model_price WHERE model_key = 'deepseek-v4.1-flash' AND source = '' AND provider = ''").get();
+    assert.equal(row.input_price, 99);
+    assert.equal(row.is_manual, 1);
+    assert.equal(result.skippedManual, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('channel prices resolve by scope and manual rows outrank newer catalog rows', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    upsertPriceRow(db, {
+      modelKey: 'deepseek-v4.1-flash', source: 'raccoon', provider: '', isManual: false,
+      currency: 'CNY', unit: '1M tokens', input: 3, output: 9,
+      version: 'channel-1', fetchedAt: '2026-11-21T00:00:00.000Z', confidence: 'official',
+    });
+    upsertPriceRow(db, {
+      modelKey: 'deepseek-v4.1-flash', source: 'qoder', provider: '', isManual: false,
+      currency: 'CNY', unit: '1M tokens', input: 4, output: 12,
+      version: 'channel-1', fetchedAt: '2026-11-21T00:00:00.000Z', confidence: 'official',
+    });
+    upsertPriceRow(db, {
+      modelKey: 'deepseek-v4.1-flash', source: '', provider: '', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 7, output: 21,
+      version: 'manual-old', fetchedAt: '2026-11-20T00:00:00.000Z', confidence: 'official',
+    });
+    upsertPriceRow(db, {
+      modelKey: 'deepseek-v4.1-flash', source: 'raccoon', provider: 'Qoder CN', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 11, output: 33,
+      version: 'manual-channel', fetchedAt: '2026-11-19T00:00:00.000Z', confidence: 'official',
+    });
+
+    const index = buildPriceIndex(effectivePrices(db));
+    const scoped = resolvePrice(index, {
+      modelKey: 'deepseek-v4.1-flash', modelRaw: 'dfmodel', source: 'raccoon', provider: 'qoder cn',
+    });
+    assert.equal(scoped.input_price, 11, 'the exact manual channel wins despite the oldest timestamp');
+    assert.equal(scoped.source, 'raccoon');
+    assert.equal(scoped.provider, 'qoder cn');
+    assert.equal(scoped.is_manual, 1);
+
+    const globalManual = resolvePrice(index, {
+      modelKey: 'deepseek-v4.1-flash', modelRaw: 'dfmodel', source: 'qoder', provider: 'Qoder CN',
+    });
+    assert.equal(globalManual.input_price, 7, 'a global manual price outranks a newer channel catalog price');
+    assert.equal(globalManual.source, '', 'the global manual row is not rewritten as a qoder channel row');
+
+    const summary = latestPriceSummary(db).filter((row) => row.modelKey === 'deepseek-v4.1-flash');
+    assert.ok(summary.some((row) => row.source === 'raccoon' && row.provider === ''));
+    assert.ok(summary.some((row) => row.source === 'qoder' && row.provider === ''));
   } finally {
     cleanup();
   }

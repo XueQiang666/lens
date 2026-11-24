@@ -555,6 +555,74 @@
           </div>
 
           <div class="panel">
+            <div class="panel-title">模型与定价 <span class="panel-sub">实际模型合并 · 渠道价 · 手工优先</span>
+              <span id="pricing-status" class="panel-sub" role="status"></span>
+            </div>
+            <datalist id="pricing-sources"></datalist>
+            <datalist id="pricing-models"></datalist>
+
+            <div class="pricing-section">
+              <div class="pricing-head">
+                <div>
+                  <div class="set-name">模型映射</div>
+                  <div class="set-desc">把不同编辑器的原始模型名归并到同一个实际模型；只做精确匹配，不猜测。</div>
+                </div>
+                <button id="mapping-add" class="ghost-btn" type="button">新增映射</button>
+              </div>
+              <div id="mapping-table" class="table-wrap compact"></div>
+              <form id="mapping-form" class="pricing-form hidden">
+                <div class="pricing-form-grid">
+                  <label><span>来源 source</span><input id="mapping-source" type="text" list="pricing-sources" placeholder="留空＝全部来源" maxlength="200" /></label>
+                  <label><span>供应商 provider</span><input id="mapping-provider" type="text" placeholder="留空＝全部供应商" maxlength="200" /></label>
+                  <label><span>原始名 raw</span><input id="mapping-raw" type="text" placeholder="与显示名至少填一个" maxlength="200" /></label>
+                  <label><span>显示名 display</span><input id="mapping-display" type="text" placeholder="与原始名至少填一个" maxlength="200" /></label>
+                  <label><span>实际模型 ID</span><input id="mapping-model" type="text" placeholder="如 qwen/qwen-max" maxlength="200" required /></label>
+                  <label><span>页面显示名</span><input id="mapping-name" type="text" placeholder="留空＝实际模型 ID" maxlength="200" /></label>
+                </div>
+                <div class="pricing-actions">
+                  <span class="panel-sub">来源与供应商留空时为全局规则；更具体的规则优先。</span>
+                  <button class="ghost-btn" type="button" data-pricing-cancel="mapping">取消</button>
+                  <button class="ghost-btn active" type="submit">保存映射</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="pricing-section">
+              <div class="pricing-head">
+                <div>
+                  <div class="set-name">渠道定价</div>
+                  <div class="set-desc">为实际模型 × 来源 × 供应商设置手工价；保存后立即参与成本统计。</div>
+                </div>
+                <button id="price-add" class="ghost-btn" type="button">新增定价</button>
+              </div>
+              <div id="price-table" class="table-wrap compact"></div>
+              <form id="price-form" class="pricing-form hidden">
+                <div class="pricing-form-grid">
+                  <label><span>实际模型 ID</span><input id="price-model" type="text" list="pricing-models" placeholder="如 qwen/qwen-max" maxlength="200" required /></label>
+                  <label><span>来源 source</span><input id="price-source" type="text" list="pricing-sources" placeholder="留空＝全部来源" maxlength="200" /></label>
+                  <label><span>供应商 provider</span><input id="price-provider" type="text" placeholder="留空＝全部供应商" maxlength="200" /></label>
+                  <label><span>币种</span><input id="price-currency" type="text" value="CNY" maxlength="3" required /></label>
+                  <label><span>计价单位</span><input id="price-unit" type="text" value="1M tokens" maxlength="200" readonly title="当前成本公式按每百万 token 计价" required /></label>
+                  <label><span>版本</span><input id="price-version" type="text" placeholder="manual-2026-11-24" maxlength="200" required /></label>
+                  <label><span>输入单价</span><input id="price-input" type="number" min="0" step="any" required /></label>
+                  <label><span>输出单价</span><input id="price-output" type="number" min="0" step="any" required /></label>
+                  <label><span>缓存读单价</span><input id="price-cache-read" type="number" min="0" step="any" /></label>
+                  <label><span>缓存写单价</span><input id="price-cache-write" type="number" min="0" step="any" /></label>
+                  <label><span>推理单价</span><input id="price-reasoning" type="number" min="0" step="any" /></label>
+                  <label><span>可信度</span><select id="price-confidence"><option value="official">official</option><option value="assumed">assumed</option></select></label>
+                  <label class="wide"><span>备注</span><input id="price-note" type="text" placeholder="可选；说明价格来源或假设" maxlength="200" /></label>
+                </div>
+                <div class="pricing-actions">
+                  <span class="panel-sub">手工价优先于自动价目；删除手工价后恢复目录价。</span>
+                  <button class="ghost-btn" type="button" data-pricing-cancel="price">取消</button>
+                  <button class="ghost-btn active" type="submit">保存定价</button>
+                </div>
+              </form>
+            </div>
+            <div class="caliber-note">映射写入 lens.config.json，定价写入本机用量库；二者保存后立即生效，无需重启。真实积分仍单列，不折算金额。</div>
+          </div>
+
+          <div class="panel">
             <div class="panel-title">更新检查 <span class="panel-sub">默认关闭 · 只在手动检查时联网</span></div>
             <div class="set-rows">
               <div class="set-row">

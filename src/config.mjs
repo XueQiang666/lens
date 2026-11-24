@@ -32,12 +32,10 @@ export function defaultConfig() {
   return {
     dataDir: home,
     timezone: 'Asia/Shanghai',
-    // Cost-view name folding: editors report one model under many strings
-    // (provider prefixes, channel suffixes). Keys are matched case-insensitively
-    // against model_display / model_raw; values are the canonical display name.
-    // Mapping asserts same model, same price — a variant mapped onto a priced
-    // canonical inherits its price row (see src/report/model-alias.mjs).
+    // Legacy display-name folding remains supported. New mappings can scope an
+    // exact raw/display name to an editor/provider and carry a stable model ID.
     modelAliases: {},
+    modelMappings: [],
     realtime: { port: 8787, activeIntervalMs: 1000, idleIntervalMs: 5000 },
     // recap only talks to a loopback Ollama; the model name is machine-local.
     recap: {
@@ -114,6 +112,17 @@ export function saveRealtimeConfig(explicitPath, patch) {
   const path = resolveConfigPath(explicitPath);
   const user = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
   user.realtime = { ...(user.realtime ?? {}), ...patch };
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = join(dirname(path), `.lens.config.tmp-${process.pid}`);
+  writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, 'utf8');
+  renameSync(tmp, path);
+  return path;
+}
+
+export function saveModelMappings(explicitPath, mappings) {
+  const path = resolveConfigPath(explicitPath);
+  const user = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+  user.modelMappings = mappings;
   mkdirSync(dirname(path), { recursive: true });
   const tmp = join(dirname(path), `.lens.config.tmp-${process.pid}`);
   writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, 'utf8');

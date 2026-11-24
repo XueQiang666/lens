@@ -32,6 +32,9 @@ export function priceDisplay(price, { peakSplit = true } = {}) {
     fetched_at: price.fetched_at,
     source_url: price.source_url,
     confidence: price.confidence ?? 'official',
+    is_manual: Boolean(price.is_manual),
+    source: price.source || null,
+    provider: price.provider || null,
     note: price.note ?? null,
   };
 }

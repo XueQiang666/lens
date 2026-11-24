@@ -9,7 +9,7 @@ import { summarize, ratio, weekStart, monthKey } from './stats.mjs';
 import { buildCostReport } from './cost.mjs';
 import { buildBillingReport } from './billing.mjs';
 import { buildMatrixReport } from './matrix.mjs';
-import { modelAliasMap, rawModelNamesFor } from './model-alias.mjs';
+import { buildModelFilter, normalizeModelKey, resolveModelIdentity } from '../pricing/model-identity.mjs';
 import { parseRange, localDayKey } from '../time.mjs';
 
 function flagString(flags, key) {
@@ -40,18 +40,9 @@ export function buildFilters(flags, config, db = null) {
 
   const model = flagString(flags, 'model');
   if (model) {
-    // Same drill-down contract as the project filter below: a displayed
-    // (canonical) name must land on every raw spelling the alias map folds
-    // onto it, not just rows that happened to store the clean string.
-    const spellings = rawModelNamesFor(modelAliasMap(config), model);
-    if (spellings.length > 1) {
-      const placeholders = spellings.map(() => '?').join(', ');
-      where.push(`(model_display IN (${placeholders}) OR model_raw IN (${placeholders}))`);
-      params.push(...spellings, ...spellings);
-    } else {
-      where.push('(model_display = ? OR model_raw = ?)');
-      params.push(model, model);
-    }
+    const filter = buildModelFilter(config, model, { source, provider: flagString(flags, 'provider'), db });
+    where.push(filter.sql);
+    params.push(...filter.params);
   }
 
   const project = flagString(flags, 'project');
@@ -820,16 +811,34 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
   return { kind, range, rows, summary };
 }
 
-export function listDimensions(db) {
+export function listDimensions(db, config = {}) {
   const sources = db.prepare('SELECT DISTINCT source FROM usage_event ORDER BY source').all().map((r) => r.source);
-  const models = db
+  const modelRows = db
     .prepare(
-      `SELECT model_display, model_raw, COUNT(*) AS requests
+      `SELECT source, provider, model_display, model_raw, COUNT(*) AS requests
        FROM usage_event
-       GROUP BY model_display, model_raw
-       ORDER BY requests DESC`,
+       GROUP BY source, provider, model_display, model_raw`,
     )
     .all();
+  const byModel = new Map();
+  for (const row of modelRows) {
+    const identity = resolveModelIdentity(config, {
+      source: row.source,
+      provider: row.provider,
+      modelRaw: row.model_raw,
+      modelDisplay: row.model_display,
+    });
+    const key = normalizeModelKey(identity.modelKey) ?? normalizeModelKey(identity.display) ?? '(未知)';
+    const acc = byModel.get(key) ?? {
+      model_display: identity.display ?? '(未知)',
+      model_raw: identity.raw,
+      model_key: identity.modelKey,
+      requests: 0,
+    };
+    acc.requests += Number(row.requests) || 0;
+    byModel.set(key, acc);
+  }
+  const models = [...byModel.values()].sort((a, b) => b.requests - a.requests || String(a.model_display).localeCompare(String(b.model_display)));
   // Project options carry the normalized key (the same reading buildFilters
   // resolves back to raw keys), so the filter shows one row per repo even when
   // sources spell it differently. Unassigned rows have no key to filter on.

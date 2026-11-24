@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 import { closeDatabase, listIndexes, listTables, openDatabase, schemaVersion } from '../src/db/index.mjs';
 import { migrations } from '../src/db/migrations.mjs';
+import { upsertPriceRow } from '../src/pricing/store.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 const EXPECTED_TABLES = [
@@ -27,6 +29,7 @@ const EXPECTED_INDEXES = [
   'idx_ingest_source_time',
   'idx_alert_ts',
   'idx_alert_kind_source',
+  'idx_model_price_scope',
 ];
 
 test('migrations create the full schema', () => {
@@ -38,7 +41,7 @@ test('migrations create the full schema', () => {
 
     for (const table of EXPECTED_TABLES) assert.ok(tables.includes(table), `missing table ${table}`);
     for (const index of EXPECTED_INDEXES) assert.ok(indexes.includes(index), `missing index ${index}`);
-    assert.equal(schemaVersion(db), 8);
+    assert.equal(schemaVersion(db), 9);
 
     const unique = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
@@ -56,8 +59,8 @@ test('migrations are idempotent across reopens', () => {
   closeDatabase(first);
   const second = openDatabase(dbPath);
   try {
-    assert.equal(schemaVersion(second), 8);
-    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 8);
+    assert.equal(schemaVersion(second), 9);
+    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 9);
   } finally {
     closeDatabase(second);
     cleanup();
@@ -81,9 +84,66 @@ test('model_price carries reasoning price and provenance columns', () => {
   const db = openDatabase(dbPath);
   try {
     const columns = db.prepare('PRAGMA table_info(model_price)').all().map((c) => c.name);
-    for (const col of ['reasoning_price', 'confidence', 'note', 'aliases_json']) {
+    for (const col of ['reasoning_price', 'confidence', 'note', 'aliases_json', 'source', 'provider', 'is_manual']) {
       assert.ok(columns.includes(col), `missing column ${col}`);
     }
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('migration v9 preserves old prices and allows channel-scoped versions', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`);
+    for (const migration of migrations.filter((entry) => entry.version <= 8)) {
+      migration.up(db);
+      db.prepare('INSERT INTO schema_version(version, name, applied_at) VALUES (?, ?, ?)').run(
+        migration.version,
+        migration.name,
+        '2026-11-24T00:00:00.000Z',
+      );
+    }
+    db.prepare(
+      `INSERT INTO model_price
+        (model_key, currency, unit, input_price, output_price, version, fetched_at, confidence, aliases_json)
+       VALUES ('qwen-max', 'CNY', '1M tokens', 2, 8, 'manual-v8', '2026-11-20T00:00:00.000Z', 'official', '["qmodel_latest"]')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO model_price
+        (model_key, currency, unit, input_price, output_price, version, fetched_at, source_url)
+       VALUES ('owner-model', 'USD', '1M tokens', 3, 9, 'owner-v2', '2026-11-20T00:00:00.000Z', NULL)`,
+    ).run();
+    db.prepare(
+      `INSERT INTO model_price
+        (model_key, currency, unit, input_price, output_price, version, fetched_at, source_url)
+       VALUES ('deepseek-v4.1-flash', 'CNY', '1M tokens', 1, 4, '2026.09.24', '2026-09-23T10:00:00+08:00', 'https://api-docs.deepseek.com/zh-cn/quick_start/pricing')`,
+    ).run();
+
+    migrations.find((entry) => entry.version === 9).up(db);
+
+    const preserved = db.prepare("SELECT * FROM model_price WHERE model_key = 'qwen-max'").get();
+    assert.equal(preserved.input_price, 2);
+    assert.equal(preserved.output_price, 8);
+    assert.equal(preserved.source, '');
+    assert.equal(preserved.provider, '');
+    assert.equal(preserved.is_manual, 1);
+    assert.deepEqual(JSON.parse(preserved.aliases_json), ['qmodel_latest']);
+    assert.equal(db.prepare("SELECT is_manual FROM model_price WHERE model_key = 'owner-model'").get().is_manual, 1);
+    assert.equal(db.prepare("SELECT is_manual FROM model_price WHERE model_key = 'deepseek-v4.1-flash'").get().is_manual, 0);
+    assert.equal(upsertPriceRow(db, {
+      modelKey: 'owner-model', version: 'owner-v2', currency: 'USD', unit: '1M tokens',
+      input: 7, output: 7, fetchedAt: '2026-11-21T00:00:00.000Z',
+    }), 'skipped-manual');
+
+    db.prepare(
+      `INSERT INTO model_price
+        (model_key, source, provider, currency, unit, input_price, output_price, version, fetched_at)
+       VALUES ('qwen-max', 'raccoon', '', 'CNY', '1M tokens', 3, 9, 'v8', '2026-11-21T00:00:00.000Z')`,
+    ).run();
+    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM model_price WHERE model_key = 'qwen-max'").get().c, 2);
   } finally {
     closeDatabase(db);
     cleanup();

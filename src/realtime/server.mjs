@@ -8,7 +8,8 @@ import os from 'node:os';
 
 import { closeDatabase, openDatabase } from '../db/index.mjs';
 import { getAdapter } from '../adapters/index.mjs';
-import { saveSourceEnabled, saveAlertsConfig, saveRealtimeConfig } from '../config.mjs';
+import { saveSourceEnabled, saveAlertsConfig, saveRealtimeConfig, saveModelMappings } from '../config.mjs';
+import { latestPriceSummary, upsertPriceRow, deleteManualPrice } from '../pricing/store.mjs';
 import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
 import { ALERT_DEFAULTS, alertThresholds } from '../alerts/rules.mjs';
 import { listAlerts } from '../store/alerts.mjs';
@@ -189,7 +190,16 @@ export function createRealtimeServer({
         return cachedJson(url, res, () => buildRecapReport(db, { days, config }));
       }
       if (url.pathname === '/api/query') return cachedJson(url, res, () => buildQuery(db, { flags, config }));
-      if (url.pathname === '/api/dimensions') return cachedJson(url, res, () => listDimensions(db));
+      if (url.pathname === '/api/dimensions') return cachedJson(url, res, () => listDimensions(db, config));
+      if (url.pathname === '/api/pricing') {
+        return sendJson(res, {
+          mappings: config.modelMappings ?? [],
+          prices: latestPriceSummary(db),
+          sources: Object.keys(config.sources ?? {}).sort(),
+          models: listDimensions(db, config).models.slice(0, 300),
+          configPath,
+        });
+      }
       if (url.pathname === '/api/alerts') {
         return sendJson(res, {
           muted: config.alerts?.muted === true,
@@ -222,13 +232,13 @@ export function createRealtimeServer({
 
   // D17-5: cap the body while streaming, not after 'end' — a malicious or
   // broken client must not make the server buffer an unbounded payload first.
-  function readBody(req, res, onParsed) {
+  function readBody(req, res, onParsed, maxBytes = 4096) {
     let body = '';
     let aborted = false;
     req.on('data', (chunk) => {
       if (aborted) return;
       body += chunk;
-      if (body.length > 4096) {
+      if (body.length > maxBytes) {
         aborted = true;
         // Respond first, then stop reading; destroying the socket immediately
         // can reset the connection before the 413 reaches the client.
@@ -247,9 +257,139 @@ export function createRealtimeServer({
     });
   }
 
-  // POST /api/collectors {source, enabled} is the only mutation on this
-  // loopback-bound surface: source ids are whitelisted against the registry,
-  // the flag flips in-memory config (next collector tick obeys it) and persists.
+  function trustedPricingMutation(req) {
+    const expectedHost = `127.0.0.1:${server.address()?.port ?? port}`;
+    if (req.headers.host !== expectedHost) return false;
+    if (req.headers.origin && req.headers.origin !== `http://${expectedHost}`) return false;
+    return req.headers['sec-fetch-site'] !== 'cross-site';
+  }
+
+  function handlePricingMutation(req, res, handler) {
+    if (!trustedPricingMutation(req)) return sendJson(res, { error: 'untrusted origin' }, 403);
+    const contentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (contentType !== 'application/json') return sendJson(res, { error: 'application/json required' }, 415);
+    return handler(req, res);
+  }
+
+  function mappingText(value, label, required = false) {
+    if (value === undefined || value === null || value === '') {
+      if (required) throw new Error(`${label} is required`);
+      return null;
+    }
+    if (typeof value !== 'string' || value.trim().length > 200) throw new Error(`${label} must be a short string`);
+    return value.trim();
+  }
+
+  function normalizeMappings(value) {
+    if (!Array.isArray(value) || value.length > 200) throw new Error('mappings must be an array of at most 200 entries');
+    return value.map((entry, index) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error(`mappings[${index}] must be an object`);
+      const mapping = {};
+      for (const field of ['source', 'provider', 'raw', 'display', 'name']) {
+        const text = mappingText(entry[field], field);
+        if (text) mapping[field] = text;
+      }
+      const model = mappingText(entry.model, 'model', true);
+      if (!mapping.raw && !mapping.display) throw new Error(`mappings[${index}] needs raw or display`);
+      return { ...mapping, model };
+    });
+  }
+
+  function handleModelMappings(req, res) {
+    readBody(req, res, (payload) => {
+      try {
+        const mappings = normalizeMappings(payload.mappings);
+        const path = saveModelMappings(configPath, mappings);
+        config.modelMappings = mappings;
+        version.bump();
+        results.clear();
+        return sendJson(res, { ok: true, mappings, configPath: path });
+      } catch (error) {
+        return sendJson(res, { error: String(error?.message ?? error) }, 400);
+      }
+    }, 64 * 1024);
+  }
+
+  function priceNumber(value, label, required = false) {
+    if (value === undefined || value === null || value === '') {
+      if (required) throw new Error(`${label} is required`);
+      return null;
+    }
+    const number = Number(value);
+    if (!Number.isFinite(number) || number < 0) throw new Error(`${label} must be a non-negative number`);
+    return number;
+  }
+
+  function handlePriceSave(req, res) {
+    readBody(req, res, (payload) => {
+      let row;
+      try {
+        const modelKey = mappingText(payload.modelKey, 'modelKey', true);
+        const priceVersion = mappingText(payload.version, 'version', true);
+        const currency = mappingText(payload.currency, 'currency', true)?.toUpperCase();
+        const unit = mappingText(payload.unit, 'unit', true);
+        const confidence = mappingText(payload.confidence, 'confidence') ?? 'official';
+        if (!/^[A-Z]{3}$/.test(currency)) throw new Error('currency must be a 3-letter code');
+        if (unit !== '1M tokens') throw new Error('unit must be 1M tokens');
+        if (!['official', 'assumed'].includes(confidence)) throw new Error('confidence must be official|assumed');
+        row = {
+          modelKey,
+          source: mappingText(payload.source, 'source'),
+          provider: mappingText(payload.provider, 'provider'),
+          currency,
+          unit,
+          input: priceNumber(payload.input, 'input', true),
+          output: priceNumber(payload.output, 'output', true),
+          cacheRead: priceNumber(payload.cacheRead, 'cacheRead'),
+          cacheWrite: priceNumber(payload.cacheWrite, 'cacheWrite'),
+          reasoning: priceNumber(payload.reasoning, 'reasoning'),
+          version: priceVersion,
+          fetchedAt: new Date().toISOString(),
+          confidence,
+          note: mappingText(payload.note, 'note'),
+          isManual: true,
+        };
+      } catch (error) {
+        return sendJson(res, { error: String(error?.message ?? error) }, 400);
+      }
+      try {
+        const action = upsertPriceRow(db, row);
+        version.bump();
+        results.clear();
+        return sendJson(res, { ok: true, action, price: latestPriceSummary(db).find((item) =>
+          item.modelKey === row.modelKey.toLowerCase()
+          && item.source === (row.source ?? '').toLowerCase()
+          && item.provider === (row.provider ?? '').toLowerCase()
+          && item.version === row.version) });
+      } catch (error) {
+        return sendJson(res, { error: String(error?.message ?? error) }, 500);
+      }
+    });
+  }
+
+  function handlePriceDelete(req, res) {
+    readBody(req, res, (payload) => {
+      try {
+        const modelKey = mappingText(payload.modelKey, 'modelKey', true);
+        const priceVersion = mappingText(payload.version, 'version', true);
+        const deleted = deleteManualPrice(db, {
+          modelKey,
+          source: mappingText(payload.source, 'source'),
+          provider: mappingText(payload.provider, 'provider'),
+          version: priceVersion,
+        });
+        if (!deleted) return sendJson(res, { error: 'manual price not found' }, 404);
+        version.bump();
+        results.clear();
+        return sendJson(res, { ok: true, deleted });
+      } catch (error) {
+        return sendJson(res, { error: String(error?.message ?? error) }, 400);
+      }
+    });
+  }
+
+  // Collector, model-mapping, price and alert mutations all stay on this
+  // loopback-bound surface; source ids are checked against the registry.
   function handleCollectorToggle(req, res) {
     readBody(req, res, (payload) => {
       const source = typeof payload.source === 'string' ? payload.source : null;
@@ -321,6 +461,9 @@ export function createRealtimeServer({
       });
     }
     if (url.pathname.startsWith('/api/')) {
+      if (req.method === 'POST' && url.pathname === '/api/model-mappings') return handlePricingMutation(req, res, handleModelMappings);
+      if (req.method === 'POST' && url.pathname === '/api/prices') return handlePricingMutation(req, res, handlePriceSave);
+      if (req.method === 'POST' && url.pathname === '/api/prices/delete') return handlePricingMutation(req, res, handlePriceDelete);
       if (req.method === 'POST' && url.pathname === '/api/collectors') return handleCollectorToggle(req, res);
       if (req.method === 'POST' && url.pathname === '/api/collectors/interval') return handleCollectorInterval(req, res);
       if (req.method === 'POST' && url.pathname === '/api/alerts/mute') return handleAlertMute(req, res);

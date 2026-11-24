@@ -2068,6 +2068,219 @@ function wireSettings() {
   });
 }
 
+let pricingWired = false;
+let pricingData = { mappings: [], prices: [], sources: [], models: [] };
+let mappingEditIndex = -1;
+let priceEditIndex = -1;
+
+function setPricingStatus(text) {
+  $('pricing-status').textContent = text;
+}
+
+async function pricingWrite(path, body) {
+  const response = await window.lens.api(path, { method: 'POST', body });
+  if (!response?.ok) throw new Error(response?.json?.error ?? response?.error ?? `HTTP ${response?.status}`);
+  return response.json;
+}
+
+function manualPriceVersion() {
+  return 'manual-' + new Date().toISOString().slice(0, 10);
+}
+
+function renderPricingTables() {
+  const mappingRows = pricingData.mappings.map((mapping, index) => ({ ...mapping, _index: index }));
+  const priceRows = pricingData.prices.map((price, index) => ({ ...price, _index: index }));
+  table($('mapping-table'), [
+    { title: '来源', render: (row) => esc(row.source || '全部') },
+    { title: '供应商', render: (row) => esc(row.provider || '全部') },
+    { title: '原始名', render: (row) => esc(row.raw || '—') },
+    { title: '显示名', render: (row) => esc(row.display || '—') },
+    { title: '实际模型', render: (row) => esc(row.model) },
+    { title: '页面显示', render: (row) => esc(row.name || row.model) },
+    { title: '操作', render: (row) => `<button class="ghost-btn" type="button" data-mapping-edit="${Number(row._index)}">修改</button> <button class="ghost-btn" type="button" data-mapping-delete="${Number(row._index)}">删除</button>` },
+  ], mappingRows, { emptyText: '还没有模型映射，编辑器原始名会各自成行' });
+
+  table($('price-table'), [
+    { title: '实际模型', render: (row) => esc(row.modelKey) },
+    { title: '渠道', render: (row) => `${esc(row.source || '全部')} / ${esc(row.provider || '全部')}` },
+    { title: '币种', render: (row) => esc(row.currency) },
+    { title: '输入 / 输出', render: (row) => `${esc(String(row.input))} / ${esc(String(row.output))} ${esc(row.unit)}` },
+    { title: '版本', render: (row) => esc(row.version || '—') },
+    { title: '来源', render: (row) => row.isManual ? '<span class="tag est">手工</span>' : '<span class="tag off">目录</span>' },
+    { title: '操作', render: (row) => `<button class="ghost-btn" type="button" data-price-edit="${Number(row._index)}">改价</button>${row.isManual ? ` <button class="ghost-btn" type="button" data-price-delete="${Number(row._index)}">删除</button>` : ''}` },
+  ], priceRows, { emptyText: '还没有价目，可运行 price seed 或直接新增手工价' });
+}
+
+async function loadPricingPanel() {
+  const data = await api('/api/pricing');
+  pricingData = {
+    mappings: Array.isArray(data.mappings) ? data.mappings : [],
+    prices: Array.isArray(data.prices) ? data.prices : [],
+    sources: Array.isArray(data.sources) ? data.sources : [],
+    models: Array.isArray(data.models) ? data.models : [],
+  };
+  $('pricing-sources').innerHTML = pricingData.sources.map((source) => `<option value="${esc(source)}"></option>`).join('');
+  const modelOptions = new Map();
+  for (const model of pricingData.models) {
+    const key = model.model_key || model.model_display || model.model_raw;
+    if (key && !modelOptions.has(key)) modelOptions.set(key, model.model_display || key);
+  }
+  $('pricing-models').innerHTML = [...modelOptions].map(([key, label]) => `<option value="${esc(key)}">${esc(label)}</option>`).join('');
+  renderPricingTables();
+  const mappingCount = pricingData.mappings.length;
+  const priceCount = pricingData.prices.length;
+  setPricingStatus(`${mappingCount} 条映射 · ${priceCount} 条有效价目`);
+}
+
+function openMappingForm(index = -1) {
+  mappingEditIndex = index;
+  const row = index >= 0 ? pricingData.mappings[index] : {};
+  for (const [id, key] of [['source', 'source'], ['provider', 'provider'], ['raw', 'raw'], ['display', 'display'], ['model', 'model'], ['name', 'name']]) {
+    $('mapping-' + id).value = row[key] ?? '';
+  }
+  $('mapping-form').classList.remove('hidden');
+  $('mapping-raw').focus();
+}
+
+function closeMappingForm() {
+  mappingEditIndex = -1;
+  $('mapping-form').classList.add('hidden');
+  $('mapping-form').reset();
+}
+
+function openPriceForm(index = -1) {
+  priceEditIndex = index;
+  const row = index >= 0 ? pricingData.prices[index] : {};
+  const values = {
+    model: row.modelKey ?? '',
+    source: row.source ?? '',
+    provider: row.provider ?? '',
+    currency: row.currency ?? 'CNY',
+    unit: row.unit ?? '1M tokens',
+    version: row.isManual ? row.version ?? manualPriceVersion() : manualPriceVersion(),
+    input: row.input ?? '',
+    output: row.output ?? '',
+    'cache-read': row.cacheRead ?? '',
+    'cache-write': row.cacheWrite ?? '',
+    reasoning: row.reasoning ?? '',
+    confidence: row.confidence ?? 'official',
+    note: row.note ?? '',
+  };
+  for (const [id, value] of Object.entries(values)) $('price-' + id).value = value;
+  $('price-form').classList.remove('hidden');
+  $('price-model').focus();
+}
+
+function closePriceForm() {
+  priceEditIndex = -1;
+  $('price-form').classList.add('hidden');
+  $('price-form').reset();
+}
+
+function wirePricing() {
+  if (pricingWired) return;
+  pricingWired = true;
+  $('mapping-add').addEventListener('click', () => openMappingForm());
+  $('price-add').addEventListener('click', () => openPriceForm());
+  document.querySelectorAll('[data-pricing-cancel]').forEach((button) => {
+    button.addEventListener('click', () => {
+      if (button.dataset.pricingCancel === 'mapping') closeMappingForm();
+      else closePriceForm();
+    });
+  });
+  $('mapping-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const mapping = {};
+    for (const key of ['source', 'provider', 'raw', 'display', 'name', 'model']) {
+      const value = $('mapping-' + key).value.trim();
+      if (value) mapping[key] = value;
+    }
+    if (!mapping.raw && !mapping.display) return setPricingStatus('原始名与显示名至少填一个');
+    if (!mapping.model) return setPricingStatus('请填写实际模型 ID');
+    const mappings = pricingData.mappings.slice();
+    if (mappingEditIndex >= 0) mappings[mappingEditIndex] = mapping;
+    else mappings.push(mapping);
+    try {
+      await pricingWrite('/api/model-mappings', { mappings });
+      closeMappingForm();
+      await loadPricingPanel();
+      state.dimSig.model = null;
+      state.dimSig.source = null;
+      await loadDimensions();
+      setPricingStatus('模型映射已保存并立即生效');
+    } catch (error) {
+      setPricingStatus('保存失败：' + String(error?.message ?? error));
+    }
+  });
+  $('price-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const numberValue = (id) => $('price-' + id).value === '' ? null : Number($('price-' + id).value);
+    const price = {
+      modelKey: $('price-model').value.trim(),
+      source: $('price-source').value.trim(),
+      provider: $('price-provider').value.trim(),
+      currency: $('price-currency').value.trim().toUpperCase(),
+      unit: $('price-unit').value.trim(),
+      version: $('price-version').value.trim(),
+      input: numberValue('input'),
+      output: numberValue('output'),
+      cacheRead: numberValue('cache-read'),
+      cacheWrite: numberValue('cache-write'),
+      reasoning: numberValue('reasoning'),
+      confidence: $('price-confidence').value,
+      note: $('price-note').value.trim(),
+    };
+    if (!price.modelKey || !price.currency || !price.unit || !price.version) return setPricingStatus('请填写模型、币种、单位与版本');
+    if (!Number.isFinite(price.input) || !Number.isFinite(price.output) || price.input < 0 || price.output < 0) return setPricingStatus('输入与输出单价必须是非负数字');
+    try {
+      await pricingWrite('/api/prices', price);
+      closePriceForm();
+      await loadPricingPanel();
+      setPricingStatus('手工定价已保存并立即生效');
+    } catch (error) {
+      setPricingStatus('保存失败：' + String(error?.message ?? error));
+    }
+  });
+  $('mapping-table').addEventListener('click', async (event) => {
+    const edit = event.target.closest('[data-mapping-edit]');
+    const remove = event.target.closest('[data-mapping-delete]');
+    if (edit) return openMappingForm(Number(edit.dataset.mappingEdit));
+    if (!remove) return;
+    const index = Number(remove.dataset.mappingDelete);
+    const row = pricingData.mappings[index];
+    if (!row || !window.confirm('删除这条模型映射？原始用量数据不会改动。')) return;
+    try {
+      await pricingWrite('/api/model-mappings', { mappings: pricingData.mappings.filter((_item, at) => at !== index) });
+      closeMappingForm();
+      await loadPricingPanel();
+      state.dimSig.model = null;
+      state.dimSig.source = null;
+      await loadDimensions();
+      setPricingStatus('模型映射已删除');
+    } catch (error) {
+      setPricingStatus('删除失败：' + String(error?.message ?? error));
+    }
+  });
+  $('price-table').addEventListener('click', async (event) => {
+    const edit = event.target.closest('[data-price-edit]');
+    const remove = event.target.closest('[data-price-delete]');
+    if (edit) return openPriceForm(Number(edit.dataset.priceEdit));
+    if (!remove) return;
+    const row = pricingData.prices[Number(remove.dataset.priceDelete)];
+    if (!row?.isManual || !window.confirm('删除这条手工价？删除后将恢复自动目录价或显示未定价。')) return;
+    try {
+      await pricingWrite('/api/prices/delete', {
+        modelKey: row.modelKey, source: row.source, provider: row.provider, version: row.version,
+      });
+      closePriceForm();
+      await loadPricingPanel();
+      setPricingStatus('手工定价已删除');
+    } catch (error) {
+      setPricingStatus('删除失败：' + String(error?.message ?? error));
+    }
+  });
+}
+
 async function renderSettings() {
   const settings = await window.lens.getSettings();
   $('autostart').checked = settings.autostart === true;
@@ -2083,6 +2296,12 @@ async function renderSettings() {
   renderUpdatePanel();
   if (updatePanel.updateCheck !== true) setUpdatePanel('未开启：不发起网络请求');
   wireSettings();
+  wirePricing();
+  try {
+    await loadPricingPanel();
+  } catch (error) {
+    setPricingStatus('读取配置失败：' + String(error?.message ?? error));
+  }
 }
 
 function toggleRuns(btn) {

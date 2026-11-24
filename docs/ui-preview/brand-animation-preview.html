@@ -1,0 +1,652 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lens · 品牌透镜动效预览</title>
+  <style>
+    @font-face {
+      font-family: "Space Grotesk";
+      src: url("../../desktop/renderer/vendor/fonts/SpaceGrotesk-var.woff2") format("woff2");
+      font-weight: 300 700;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "JetBrains Mono";
+      src: url("../../desktop/renderer/vendor/fonts/JetBrainsMono-var.woff2") format("woff2");
+      font-weight: 100 800;
+      font-display: swap;
+    }
+    :root {
+      color-scheme: dark;
+      --page: #05070d;
+      --page-2: #0a0e18;
+      --text: #edf2fb;
+      --muted: #8994aa;
+      --line: rgba(151, 170, 205, 0.16);
+      --display: "Space Grotesk", "Microsoft YaHei", sans-serif;
+      --mono: "JetBrains Mono", "Microsoft YaHei", monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 18% 12%, rgba(74, 112, 178, 0.13), transparent 34%),
+        radial-gradient(circle at 82% 80%, rgba(93, 62, 142, 0.10), transparent 32%),
+        var(--page);
+      font-family: var(--display);
+    }
+    button { font: inherit; }
+    .page {
+      width: min(1320px, calc(100% - 48px));
+      margin: 0 auto;
+      padding: 42px 0 54px;
+    }
+    .topline {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 34px;
+    }
+    .wordmark {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+    .wordmark-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #6fd6ff;
+      box-shadow: 0 0 18px rgba(111, 214, 255, 0.8);
+    }
+    .topline-note {
+      color: var(--muted);
+      font: 10px var(--mono);
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+    .intro {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 56px;
+      align-items: end;
+      margin-bottom: 30px;
+    }
+    .eyebrow {
+      margin-bottom: 12px;
+      color: #6fd6ff;
+      font: 10px var(--mono);
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(34px, 5vw, 62px);
+      font-weight: 520;
+      letter-spacing: -0.045em;
+      line-height: 1.05;
+    }
+    .intro-copy {
+      margin: 0 0 4px;
+      color: #aab5c8;
+      font-size: 14px;
+      line-height: 1.9;
+    }
+    .control-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      padding: 14px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: rgba(11, 16, 27, 0.74);
+      box-shadow: 0 18px 70px rgba(0, 0, 0, 0.24);
+      backdrop-filter: blur(18px);
+    }
+    .variant-tabs,
+    .toolbar,
+    .theme-dots {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .variant-tab,
+    .tool-btn,
+    .theme-dot {
+      border: 1px solid var(--line);
+      color: #aab5c8;
+      background: rgba(255, 255, 255, 0.025);
+      cursor: pointer;
+      transition: border-color 180ms ease, color 180ms ease, background 180ms ease, transform 180ms ease;
+    }
+    .variant-tab:hover,
+    .tool-btn:hover,
+    .theme-dot:hover { transform: translateY(-1px); color: #fff; border-color: rgba(111, 214, 255, 0.42); }
+    .variant-tab {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 40px;
+      padding: 0 15px;
+      border-radius: 10px;
+      font-size: 12px;
+    }
+    .variant-tab span {
+      color: #65718a;
+      font: 10px var(--mono);
+    }
+    .variant-tab.active {
+      color: #f4f8ff;
+      border-color: rgba(111, 214, 255, 0.48);
+      background: rgba(111, 214, 255, 0.10);
+      box-shadow: inset 0 0 0 1px rgba(111, 214, 255, 0.05), 0 0 24px rgba(111, 214, 255, 0.06);
+    }
+    .variant-tab.active span { color: #6fd6ff; }
+    .recommended {
+      padding: 3px 6px;
+      border-radius: 4px;
+      color: #09121b;
+      background: #6fd6ff;
+      font: 9px var(--mono);
+      letter-spacing: 0.04em;
+    }
+    .toolbar { margin-left: auto; }
+    .tool-btn {
+      min-height: 36px;
+      padding: 0 12px;
+      border-radius: 9px;
+      font-size: 11px;
+    }
+    .tool-btn[aria-pressed="true"] {
+      color: #dff8ff;
+      border-color: rgba(111, 214, 255, 0.35);
+      background: rgba(111, 214, 255, 0.08);
+    }
+    .theme-dots { padding-left: 10px; border-left: 1px solid var(--line); }
+    .theme-dot {
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border-radius: 50%;
+      box-shadow: inset 0 0 0 3px #0a0e18;
+    }
+    .theme-dot[data-theme="void"] { background: linear-gradient(135deg, #b18cff, #6fd6ff 48%, #ffd97a); }
+    .theme-dot[data-theme="abyss"] { background: linear-gradient(135deg, #8da2ff, #57e6d3 48%, #ffca6b); }
+    .theme-dot[data-theme="ember"] { background: linear-gradient(135deg, #d98cff, #ff9a76 48%, #ffc857); }
+    .theme-dot[data-theme="blueprint"] { background: linear-gradient(135deg, #6d4aff, #1f6feb 48%, #c2571a); }
+    .theme-dot.active { outline: 1px solid rgba(255,255,255,0.8); outline-offset: 3px; }
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 310px;
+      gap: 18px;
+      margin-top: 18px;
+    }
+    .stage {
+      --bg: #070a12;
+      --panel: #0d1120;
+      --text-dim: #b6bdd0;
+      --muted: #8b93a7;
+      --line: rgba(150, 165, 200, 0.13);
+      --spec-a: #b18cff;
+      --spec-b: #6fd6ff;
+      --spec-c: #63d3a6;
+      --spec-d: #ffd97a;
+      --interactive-rgb: 111, 214, 255;
+      position: relative;
+      display: grid;
+      place-items: center;
+      min-height: 500px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      color: var(--text-dim);
+      background:
+        linear-gradient(rgba(150, 165, 200, 0.045) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(150, 165, 200, 0.045) 1px, transparent 1px),
+        radial-gradient(circle at 50% 48%, rgba(var(--interactive-rgb), 0.11), transparent 30%),
+        var(--bg);
+      background-size: 32px 32px, 32px 32px, auto, auto;
+      transition: background-color 300ms ease;
+    }
+    .stage::before,
+    .stage::after {
+      content: "";
+      position: absolute;
+      width: 340px;
+      height: 340px;
+      border: 1px solid rgba(var(--interactive-rgb), 0.10);
+      border-radius: 50%;
+      pointer-events: none;
+    }
+    .stage::after { width: 460px; height: 460px; border-style: dashed; opacity: 0.45; }
+    .stage[data-theme="abyss"] {
+      --bg: #030e12; --panel: #06171b; --text-dim: #aecbc9; --muted: #7fa4a4;
+      --line: rgba(140, 210, 205, 0.13); --spec-a: #8da2ff; --spec-b: #57e6d3;
+      --spec-c: #68e6b4; --spec-d: #ffca6b; --interactive-rgb: 87, 230, 209;
+    }
+    .stage[data-theme="ember"] {
+      --bg: #120a08; --panel: #1a100c; --text-dim: #d6bdb3; --muted: #aa9086;
+      --line: rgba(225, 170, 150, 0.13); --spec-a: #d98cff; --spec-b: #ff9a76;
+      --spec-c: #7ee0c0; --spec-d: #ffc857; --interactive-rgb: 255, 154, 118;
+    }
+    .stage[data-theme="blueprint"] {
+      --bg: #e9eff8; --panel: #fbfcff; --text-dim: #334963; --muted: #4f647f;
+      --line: rgba(28, 52, 88, 0.14); --spec-a: #6d4aff; --spec-b: #1f6feb;
+      --spec-c: #0f8f7f; --spec-d: #c2571a; --interactive-rgb: 31, 111, 235;
+      background:
+        linear-gradient(rgba(28, 52, 88, 0.06) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(28, 52, 88, 0.06) 1px, transparent 1px),
+        radial-gradient(circle at 50% 48%, rgba(31, 111, 235, 0.10), transparent 30%),
+        var(--bg);
+      background-size: 32px 32px, 32px 32px, auto, auto;
+    }
+    .stage-label {
+      position: absolute;
+      top: 22px;
+      left: 24px;
+      z-index: 2;
+      font: 10px var(--mono);
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      opacity: 0.68;
+    }
+    .stage-index {
+      position: absolute;
+      right: 24px;
+      bottom: 20px;
+      color: var(--muted);
+      font: 10px var(--mono);
+      letter-spacing: 0.12em;
+    }
+    .brand-mark {
+      position: relative;
+      z-index: 1;
+      width: 196px;
+      height: 196px;
+      filter: drop-shadow(0 0 22px rgba(var(--interactive-rgb), 0.23));
+    }
+    .brand-mark svg { display: block; width: 100%; height: 100%; overflow: visible; }
+    .spec-a { stop-color: var(--spec-a); }
+    .spec-b { stop-color: var(--spec-b); }
+    .spec-c { stop-color: var(--spec-c); }
+    .spec-d { stop-color: var(--spec-d); }
+    .core-fill { stop-color: var(--spec-b); stop-opacity: 0.34; }
+    .core-edge { stop-color: var(--spec-a); stop-opacity: 0.08; }
+    .rotor,
+    .scanner,
+    .orbit,
+    .aperture {
+      transform-box: view-box;
+      transform-origin: 24px 24px;
+    }
+    .rotor-outer { animation: spin 18s linear infinite; }
+    .rotor-inner { animation: spin-reverse 11s linear infinite; }
+    .scanner { animation: spin 5.8s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+    .orbit-a { animation: spin 13s linear infinite; }
+    .orbit-b { animation: spin-reverse 8.5s linear infinite; }
+    .aperture { animation: aperture-turn 14s cubic-bezier(0.65, 0, 0.35, 1) infinite; }
+    .core-pulse { animation: core-pulse 3.8s ease-in-out infinite; transform-origin: 24px 24px; }
+    .glint { animation: glint 4.6s ease-in-out infinite; }
+    [data-variant="orbit"] .scanner { display: none; }
+    [data-variant="aperture"] .scanner { display: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes spin-reverse { to { transform: rotate(-360deg); } }
+    @keyframes aperture-turn {
+      0% { transform: rotate(0deg) scale(0.96); }
+      50% { transform: rotate(180deg) scale(1.04); }
+      100% { transform: rotate(360deg) scale(0.96); }
+    }
+    @keyframes core-pulse {
+      0%, 100% { opacity: 0.72; transform: scale(0.92); }
+      50% { opacity: 1; transform: scale(1.08); }
+    }
+    @keyframes glint {
+      0%, 100% { opacity: 0.28; }
+      45%, 60% { opacity: 0.95; }
+    }
+    body.paused .brand-mark *,
+    body.reduce-motion .brand-mark * { animation-play-state: paused !important; }
+    .spec-panel {
+      display: flex;
+      flex-direction: column;
+      min-height: 500px;
+      padding: 26px;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background: rgba(11, 16, 27, 0.78);
+    }
+    .spec-number {
+      color: #6fd6ff;
+      font: 11px var(--mono);
+      letter-spacing: 0.14em;
+    }
+    .spec-panel h2 {
+      margin: 18px 0 10px;
+      font-size: 28px;
+      font-weight: 520;
+      letter-spacing: -0.03em;
+    }
+    .spec-desc {
+      margin: 0;
+      color: #96a2b7;
+      font-size: 13px;
+      line-height: 1.9;
+    }
+    .spec-list {
+      display: grid;
+      gap: 0;
+      margin: 26px 0 0;
+      padding: 0;
+      list-style: none;
+      border-top: 1px solid var(--line);
+    }
+    .spec-list li {
+      display: grid;
+      grid-template-columns: 74px 1fr;
+      gap: 12px;
+      padding: 13px 0;
+      border-bottom: 1px solid var(--line);
+      font-size: 11px;
+      line-height: 1.6;
+    }
+    .spec-list span { color: #6f7b91; font-family: var(--mono); }
+    .spec-list strong { color: #c8d2e3; font-weight: 450; }
+    .spec-note {
+      margin-top: auto;
+      padding-top: 24px;
+      color: #6f7b91;
+      font: 10px/1.8 var(--mono);
+    }
+    .real-size {
+      margin-top: 18px;
+      padding: 22px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: rgba(11, 16, 27, 0.62);
+    }
+    .section-head {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 18px;
+    }
+    .section-head h2 { margin: 0; font-size: 17px; font-weight: 520; }
+    .section-head p { margin: 0; color: #6f7b91; font: 10px var(--mono); }
+    .sidebar-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .mini-sidebar {
+      --bg: #070a12; --panel: #0d1120; --text: #e9edf6; --muted: #8b93a7;
+      --line: rgba(150, 165, 200, 0.13); --spec-a: #b18cff; --spec-b: #6fd6ff;
+      --spec-c: #63d3a6; --spec-d: #ffd97a; --interactive-rgb: 111, 214, 255;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 76px;
+      padding: 16px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--panel);
+    }
+    .mini-sidebar[data-theme="abyss"] {
+      --bg: #030e12; --panel: #06171b; --text: #e8f7f4; --muted: #7fa4a4;
+      --line: rgba(140, 210, 205, 0.13); --spec-a: #8da2ff; --spec-b: #57e6d3;
+      --spec-c: #68e6b4; --spec-d: #ffca6b; --interactive-rgb: 87, 230, 209;
+    }
+    .mini-sidebar[data-theme="ember"] {
+      --bg: #120a08; --panel: #1a100c; --text: #f8eee9; --muted: #aa9086;
+      --line: rgba(225, 170, 150, 0.13); --spec-a: #d98cff; --spec-b: #ff9a76;
+      --spec-c: #7ee0c0; --spec-d: #ffc857; --interactive-rgb: 255, 154, 118;
+    }
+    .mini-sidebar[data-theme="blueprint"] {
+      --bg: #e9eff8; --panel: #fbfcff; --text: #142238; --muted: #4f647f;
+      --line: rgba(28, 52, 88, 0.14); --spec-a: #6d4aff; --spec-b: #1f6feb;
+      --spec-c: #0f8f7f; --spec-d: #c2571a; --interactive-rgb: 31, 111, 235;
+    }
+    .mini-brand { width: 24px; height: 24px; flex: none; filter: drop-shadow(0 0 6px rgba(var(--interactive-rgb), 0.30)); }
+    .mini-brand svg { width: 100%; height: 100%; }
+    .mini-name { display: flex; flex-direction: column; gap: 3px; color: var(--text); }
+    .mini-name strong { font-size: 17px; line-height: 1; font-weight: 650; letter-spacing: 0.03em; }
+    .mini-name span { color: var(--muted); font-size: 9px; letter-spacing: 0.16em; }
+    .theme-caption { margin-top: 9px; color: var(--muted); font: 9px var(--mono); letter-spacing: 0.12em; }
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 20px;
+      margin-top: 22px;
+      color: #5f6b81;
+      font: 10px/1.8 var(--mono);
+    }
+    @media (max-width: 980px) {
+      .intro { grid-template-columns: 1fr; gap: 18px; }
+      .workspace { grid-template-columns: 1fr; }
+      .spec-panel { min-height: auto; }
+      .spec-note { margin-top: 20px; }
+      .control-bar { align-items: flex-start; flex-direction: column; }
+      .toolbar { width: 100%; margin-left: 0; }
+      .sidebar-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 620px) {
+      .page { width: min(100% - 28px, 1320px); padding-top: 24px; }
+      .topline-note { display: none; }
+      .variant-tabs { width: 100%; flex-direction: column; align-items: stretch; }
+      .variant-tab { justify-content: space-between; }
+      .recommended { display: none; }
+      .toolbar { flex-wrap: wrap; }
+      .stage { min-height: 400px; }
+      .brand-mark { width: 156px; height: 156px; }
+      .sidebar-grid { grid-template-columns: 1fr; }
+      .footer { flex-direction: column; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .brand-mark * { animation-play-state: paused !important; }
+      button { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="topline">
+      <div class="wordmark"><span class="wordmark-dot"></span>Lens / Motion Study</div>
+      <div class="topline-note">Optical core · Brand exploration 01</div>
+    </header>
+
+    <section class="intro">
+      <div>
+        <div class="eyebrow">去掉字母，让光本身成为标志</div>
+        <h1>光学观测核心</h1>
+      </div>
+      <p class="intro-copy">中央不再放 M。用双层光谱环、反向刻度与缓慢扫描构成透镜；24px 实际尺寸下仍清晰，放大后能看到细节。</p>
+    </section>
+
+    <section class="control-bar" aria-label="动效预览控制">
+      <div class="variant-tabs" role="tablist" aria-label="动画方案">
+        <button class="variant-tab active" type="button" data-variant="prism" role="tab" aria-selected="true"><span>01</span>棱镜扫描 <b class="recommended">推荐</b></button>
+        <button class="variant-tab" type="button" data-variant="orbit" role="tab" aria-selected="false"><span>02</span>双轨环绕</button>
+        <button class="variant-tab" type="button" data-variant="aperture" role="tab" aria-selected="false"><span>03</span>光圈呼吸</button>
+      </div>
+      <div class="toolbar">
+        <button class="tool-btn" id="pause-btn" type="button" aria-pressed="false">暂停动效</button>
+        <button class="tool-btn" id="reduce-btn" type="button" aria-pressed="false">静态模式</button>
+        <div class="theme-dots" aria-label="主题">
+          <button class="theme-dot active" type="button" data-theme="void" title="深空" aria-label="深空"></button>
+          <button class="theme-dot" type="button" data-theme="abyss" title="深海" aria-label="深海"></button>
+          <button class="theme-dot" type="button" data-theme="ember" title="熔岩" aria-label="熔岩"></button>
+          <button class="theme-dot" type="button" data-theme="blueprint" title="蓝图" aria-label="蓝图"></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="workspace">
+      <div class="stage" id="stage" data-theme="void" data-variant="prism">
+        <div class="stage-label">Live optical core / 196px</div>
+        <div class="brand-mark" id="brand-mark" aria-hidden="true"></div>
+        <div class="stage-index" id="stage-index">01 — PRISM SCAN</div>
+      </div>
+      <aside class="spec-panel">
+        <div class="spec-number" id="spec-number">01 / PRISM SCAN</div>
+        <h2 id="spec-title">棱镜扫描</h2>
+        <p class="spec-desc" id="spec-desc">外环缓慢巡航，内环反向校准，扫描扇形每 5.8 秒掠过玻璃核心。运动有主次，不会变成一直打转的加载图标。</p>
+        <ul class="spec-list">
+          <li><span>中央</span><strong id="spec-core">玻璃透镜 + 高光，无字母</strong></li>
+          <li><span>外环</span><strong id="spec-outer">分段光谱环 · 18s</strong></li>
+          <li><span>内环</span><strong id="spec-inner">反向刻度环 · 11s</strong></li>
+          <li><span>氛围</span><strong id="spec-glow">核心呼吸 + 扫描微光</strong></li>
+        </ul>
+        <div class="spec-note">全部使用 SVG + CSS transform / opacity。<br />不引入 Canvas、不增加渲染进程网络请求。</div>
+      </aside>
+    </section>
+
+    <section class="real-size">
+      <div class="section-head">
+        <h2>实际侧栏尺寸 · 24px</h2>
+        <p>四主题同方案对照 / 1:1</p>
+      </div>
+      <div class="sidebar-grid">
+        <div class="mini-sidebar" data-theme="void"><div class="mini-brand" data-brand></div><div class="mini-name"><strong>lens</strong><span>用量分析</span></div><div class="theme-caption">VOID</div></div>
+        <div class="mini-sidebar" data-theme="abyss"><div class="mini-brand" data-brand></div><div class="mini-name"><strong>lens</strong><span>用量分析</span></div><div class="theme-caption">ABYSS</div></div>
+        <div class="mini-sidebar" data-theme="ember"><div class="mini-brand" data-brand></div><div class="mini-name"><strong>lens</strong><span>用量分析</span></div><div class="theme-caption">EMBER</div></div>
+        <div class="mini-sidebar" data-theme="blueprint"><div class="mini-brand" data-brand></div><div class="mini-name"><strong>lens</strong><span>用量分析</span></div><div class="theme-caption">BLUEPRINT</div></div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>确认方案后再替换 desktop/renderer/shell.js 与 shell.css</span>
+      <span>保留 prefers-reduced-motion 静态回退</span>
+    </footer>
+  </main>
+
+  <script>
+    const variants = {
+      prism: {
+        index: '01 — PRISM SCAN',
+        number: '01 / PRISM SCAN',
+        title: '棱镜扫描',
+        desc: '外环缓慢巡航，内环反向校准，扫描扇形每 5.8 秒掠过玻璃核心。运动有主次，不会变成一直打转的加载图标。',
+        core: '玻璃透镜 + 高光，无字母',
+        outer: '分段光谱环 · 18s',
+        inner: '反向刻度环 · 11s',
+        glow: '核心呼吸 + 扫描微光',
+      },
+      orbit: {
+        index: '02 — DUAL ORBIT',
+        number: '02 / DUAL ORBIT',
+        title: '双轨环绕',
+        desc: '两条不同速度的弧形轨道围绕透镜核心交错运行，像一台微型光学陀螺仪。科技感更强，但运动面积也更饱满。',
+        core: '玻璃透镜 + 高光，无字母',
+        outer: '外轨弧环 · 13s',
+        inner: '内轨反向 · 8.5s',
+        glow: '双轨道交点微光',
+      },
+      aperture: {
+        index: '03 — APERTURE PULSE',
+        number: '03 / APERTURE PULSE',
+        title: '光圈呼吸',
+        desc: '六瓣光圈缓慢开合，刻度外环提供稳定巡航。更像相机镜头，视觉最安静，适合长期挂在侧栏。',
+        core: '六瓣玻璃光圈，无字母',
+        outer: '刻度巡航环 · 18s',
+        inner: '六瓣开合 · 14s',
+        glow: '光圈呼吸 + 边缘高光',
+      },
+    };
+
+    function markup(variant, uid) {
+      const defs = `
+        <defs>
+          <linearGradient id="spectrum-${uid}" x1="5" y1="5" x2="43" y2="43" gradientUnits="userSpaceOnUse">
+            <stop class="spec-a" offset="0"/><stop class="spec-b" offset=".38"/>
+            <stop class="spec-c" offset=".68"/><stop class="spec-d" offset="1"/>
+          </linearGradient>
+          <radialGradient id="glass-${uid}" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(20 19) rotate(48) scale(12)">
+            <stop class="core-fill" offset="0"/><stop class="spec-b" offset=".58" stop-opacity=".08"/><stop class="core-edge" offset="1"/>
+          </radialGradient>
+          <linearGradient id="scan-${uid}" x1="24" y1="24" x2="24" y2="5" gradientUnits="userSpaceOnUse">
+            <stop class="spec-b" offset="0" stop-opacity=".02"/><stop class="spec-b" offset="1" stop-opacity=".34"/>
+          </linearGradient>
+        </defs>`;
+      const common = `
+        <circle cx="24" cy="24" r="22" fill="none" stroke="url(#spectrum-${uid})" stroke-width=".55" opacity=".18"/>
+        <circle cx="24" cy="24" r="19.4" fill="none" stroke="url(#spectrum-${uid})" stroke-width=".45" opacity=".28" stroke-dasharray="1 3"/>
+        <circle class="core-pulse" cx="24" cy="24" r="8.2" fill="url(#glass-${uid})" stroke="url(#spectrum-${uid})" stroke-width=".8"/>
+        <circle cx="24" cy="24" r="2.1" fill="url(#spectrum-${uid})" opacity=".92"/>
+        <circle class="glint" cx="21.1" cy="20.6" r="1.25" fill="#fff" opacity=".6"/>`;
+      if (variant === 'orbit') {
+        return `<svg viewBox="0 0 48 48" fill="none">${defs}${common}
+          <g class="orbit orbit-a"><ellipse cx="24" cy="24" rx="19" ry="12.5" transform="rotate(38 24 24)" stroke="url(#spectrum-${uid})" stroke-width="1.05" stroke-dasharray="24 9 4 10"/><circle cx="40.2" cy="12.2" r="1.45" fill="url(#spectrum-${uid})"/></g>
+          <g class="orbit orbit-b"><ellipse cx="24" cy="24" rx="17" ry="10.2" transform="rotate(-42 24 24)" stroke="url(#spectrum-${uid})" stroke-width=".8" stroke-dasharray="16 8 3 9" opacity=".78"/><circle cx="8.7" cy="34.7" r="1.1" fill="url(#spectrum-${uid})"/></g>
+        </svg>`;
+      }
+      if (variant === 'aperture') {
+        return `<svg viewBox="0 0 48 48" fill="none">${defs}${common}
+          <g class="rotor rotor-outer"><circle cx="24" cy="24" r="18" stroke="url(#spectrum-${uid})" stroke-width="1" stroke-dasharray="22 7 3 7"/><path d="M24 4.8v3.2M43.2 24h-3.2M24 43.2V40M4.8 24h3.2" stroke="url(#spectrum-${uid})" stroke-width="1.1"/></g>
+          <g class="aperture"><path d="M24 14.5 31.7 18.1 31.7 25.5 24 29.1 16.3 25.5 16.3 18.1Z" fill="url(#glass-${uid})" stroke="url(#spectrum-${uid})" stroke-width=".85"/><path d="M24 14.5v5.2l7.7 3.6M31.7 25.5 24 22.3v6.8M24 29.1l-7.7-3.6M16.3 18.1 24 21.7" stroke="url(#spectrum-${uid})" stroke-width=".55" opacity=".7"/></g>
+        </svg>`;
+      }
+      return `<svg viewBox="0 0 48 48" fill="none">${defs}${common}
+        <g class="rotor rotor-outer"><circle cx="24" cy="24" r="18" stroke="url(#spectrum-${uid})" stroke-width="1.15" stroke-linecap="round" stroke-dasharray="29 12 4 12"/><circle cx="24" cy="6" r="1.35" fill="url(#spectrum-${uid})"/><path d="M24 3.4v2.2M44.6 24h-2.2M24 44.6v-2.2M3.4 24h2.2" stroke="url(#spectrum-${uid})" stroke-width=".8" opacity=".72"/></g>
+        <g class="rotor rotor-inner"><circle cx="24" cy="24" r="13.2" stroke="url(#spectrum-${uid})" stroke-width=".75" stroke-linecap="round" stroke-dasharray="16 6 2 6" opacity=".88"/><circle cx="24" cy="10.8" r=".85" fill="url(#spectrum-${uid})"/></g>
+        <g class="scanner"><path d="M24 24 24 6.2A17.8 17.8 0 0 1 36.6 13.1Z" fill="url(#scan-${uid})"/><line x1="24" y1="24" x2="24" y2="7" stroke="url(#spectrum-${uid})" stroke-width=".65" opacity=".75"/></g>
+      </svg>`;
+    }
+
+    const stage = document.getElementById('stage');
+    const brandMark = document.getElementById('brand-mark');
+    const miniBrands = [...document.querySelectorAll('[data-brand]')];
+    let currentVariant = 'prism';
+
+    function renderVariant(variant) {
+      currentVariant = variant;
+      stage.dataset.variant = variant;
+      brandMark.innerHTML = markup(variant, 'stage');
+      miniBrands.forEach((node, index) => { node.innerHTML = markup(variant, `mini-${index}`); });
+      const spec = variants[variant];
+      document.getElementById('stage-index').textContent = spec.index;
+      document.getElementById('spec-number').textContent = spec.number;
+      document.getElementById('spec-title').textContent = spec.title;
+      document.getElementById('spec-desc').textContent = spec.desc;
+      document.getElementById('spec-core').textContent = spec.core;
+      document.getElementById('spec-outer').textContent = spec.outer;
+      document.getElementById('spec-inner').textContent = spec.inner;
+      document.getElementById('spec-glow').textContent = spec.glow;
+      document.querySelectorAll('.variant-tab').forEach((button) => {
+        const active = button.dataset.variant === variant;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-selected', String(active));
+      });
+    }
+
+    document.querySelectorAll('.variant-tab').forEach((button) => {
+      button.addEventListener('click', () => renderVariant(button.dataset.variant));
+    });
+    document.querySelectorAll('.theme-dot').forEach((button) => {
+      button.addEventListener('click', () => {
+        stage.dataset.theme = button.dataset.theme;
+        document.querySelectorAll('.theme-dot').forEach((dot) => dot.classList.toggle('active', dot === button));
+      });
+    });
+    document.getElementById('pause-btn').addEventListener('click', (event) => {
+      const paused = document.body.classList.toggle('paused');
+      event.currentTarget.setAttribute('aria-pressed', String(paused));
+      event.currentTarget.textContent = paused ? '继续动效' : '暂停动效';
+    });
+    document.getElementById('reduce-btn').addEventListener('click', (event) => {
+      const reduced = document.body.classList.toggle('reduce-motion');
+      event.currentTarget.setAttribute('aria-pressed', String(reduced));
+      event.currentTarget.textContent = reduced ? '开启动效' : '静态模式';
+    });
+    renderVariant('prism');
+  </script>
+</body>
+</html>
