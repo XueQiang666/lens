@@ -1,13 +1,13 @@
 // M39 备份自动化：serve 内置定时快照 worker。默认关（enabled=false），显式开启
-// 后按 memory.backup.intervalHours（默认 24）对 lens.db 与 memory.db 双库各出一份
-// VACUUM INTO 快照，保留策略沿用 backup 的 keep（默认 7，只删自家前缀文件）。
+// 后按 backup.intervalHours（默认 24）对 lens.db 出一份 VACUUM INTO 快照，
+// 保留策略沿用 backup 的 keep（默认 7，只删自家前缀文件）。
 //
 // 心跳每 60s 重新读一次配置文件——开关/间隔/保留数改完即生效，无需重启 serve。
 // 状态经 status() 暴露给 /health（服务状态页展示最近快照时间与错误）。
 import { loadConfig } from '../config.mjs';
-import { MEMORY_BACKUP_PATTERN, runBackup } from './backup.mjs';
+import { runBackup } from './backup.mjs';
 
-export function createBackupWorker({ configPath, usageDbPath, memoryDbPath, dataDir, onState = null } = {}) {
+export function createBackupWorker({ configPath, usageDbPath, dataDir, onState = null } = {}) {
   let timer = null;
   let bootTimer = null;
   let running = false;
@@ -44,23 +44,17 @@ export function createBackupWorker({ configPath, usageDbPath, memoryDbPath, data
       const backupsDir = `${(dataDir ?? '.').replaceAll('\\', '/')}/backups`;
       const snapshots = [];
       const errors = [];
-      for (const target of [
-        { prefix: 'lens', dbPath: usageDbPath, countQuery: 'usage_event' },
-        { prefix: 'memory', dbPath: memoryDbPath, countQuery: null, pattern: MEMORY_BACKUP_PATTERN },
-      ]) {
-        if (!target.dbPath) continue;
-        try {
-          const result = runBackup({
-            dbPath: target.dbPath,
-            backupsDir,
-            keep: cfg.keep,
-            prefix: target.prefix,
-            countQuery: target.countQuery,
-          });
-          snapshots.push({ prefix: target.prefix, path: result.path, bytes: result.bytes, integrity: result.integrity, kept: result.kept });
-        } catch (error) {
-          errors.push(`${target.prefix}: ${String(error?.message ?? error).slice(0, 160)}`);
-        }
+      try {
+        const result = runBackup({
+          dbPath: usageDbPath,
+          backupsDir,
+          keep: cfg.keep,
+          prefix: 'lens',
+          countQuery: 'usage_event',
+        });
+        snapshots.push({ prefix: 'lens', path: result.path, bytes: result.bytes, integrity: result.integrity, kept: result.kept });
+      } catch (error) {
+        errors.push(`lens: ${String(error?.message ?? error).slice(0, 160)}`);
       }
       lastRunAt = Date.now();
       state.lastRunAt = new Date().toISOString();

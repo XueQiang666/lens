@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.1.100 — 2026-11-24
+
+移除记忆中心（C 档彻底删除），保留用量 MCP。
+
+- **删除范围**：`src/memory/` 16 个模块（约 3,979 行）、桌面记忆页 3 文件（1,272 行）、10 个记忆测试 + M42 gate、10 个 verify/probe/kom-import 脚本、记忆计划/评估/接入矩阵文档、`dsh-bundle` 本地 bundle；`sqlite-vec` 依赖与 asarUnpack 同步移除。
+- **用量 MCP 抽离**：`src/mcp/usage.mjs`（377 行）只提供 `usage_report` / `usage_query` 两个只读工具，URL 仍为 `http://127.0.0.1:8787/mcp`；完整保留 D18–D22 会话语义（空闲只标记、60 分钟真清理、close 只一次、404 `data.reset/retryable/nextAction`）与 `/health.mcp` 观测口。
+- **服务与桌面**：serve 不再建记忆库、嵌入 worker、采集 worker、记忆 API 或智能体配置服务；定时备份只备份 `lens.db`；桌面壳单域（只用「用量分析」），删除 `body[data-domain="memory"]` 主题块与记忆页。
+- **编辑器清理**：六个编辑器的记忆规则块与 SessionStart hook 全部移除；MCP server key 由 `lens-memory` 改名 `lens-usage`（URL 不变）；dsh 的 `@local/lens-memory-bundle` 已卸载。原配置备份在 `~/.lens/backups/editor-configs/`。
+- **数据**：删除前已归档到 `D:\workspace\lens-archive\2026-11-24-memory-removal\`（SQLite 快照、JSON 全量导出、`memories.md`、原文 patch 与编辑器配置备份），随后删除 `~/.lens/memory.db`。
+- **验证**：`npm test` 340/340；`verify:m38` 10/10、`verify:m39` 5/5；`node --check` 三入口通过。
+
+## 0.1.99 — 2026-11-23
+
+修 D22：重启 `lens serve` 后，编辑器拿旧 session id 一直报 `Session terminated`——现在这件事可查、可引导、可自愈确认。
+
+- **问题（真实现场）**：用户重启服务让 D18–D21 生效后，第一句反馈是「我明明重启了，怎么还是报错」。查证结论：重启**确实生效**（`0.1.98` / 新 pid / 新 `startedAt`），失败另有原因——**会话表只在 serve 进程内存里**，一重启全部失效；客户端手里的旧 id 发 `tools/call` 得到 `404 session not found`，官方 SDK 把它表现为 `Session terminated`。SDK 只在显式 `terminateSession()` 里清 id，**收到 404 不会清**，所以客户端不会自己恢复。
+- **和 D18 不是一回事**：D18 是「会话还在 Map 里、被 prune 误删」（已修，只标记不删）；D22 是「会话根本不在表里了（进程换过了）」。同一句报错，两条路径。
+- **为什么以前查不出来**：失败的调用**完全不进 `memory_mcp_call`**——审计只包在工具 handler 内层，被 404 挡在工具分发之前。旧文档据此记成「根本没到服务端」，其实到了、只是没留痕。
+- **修法（三处，只补可观测与可引导，不改协议行为）**：
+  1. **404/400 自带语义**：错误体加 `data.reset` / `retryable` / `nextAction`（`reinitialize` / `initialize`），并明说常见成因是「服务重启，你手里的 session 已经没了」。
+  2. **被拒也留痕**：补一行审计，`tool` 记真实意图（`memory_list` / `memory_update` …）、`ok=0`、`detail.staleSessionId` 记旧 id 前 8 位。
+  3. **页面会说话**：`/health.memory.mcpSessionResets` 报本进程观测值（`observed` / `rejectedByClient` / `lastRejectedAt`）；状态页按「观测到拒绝 + 当前无 live 会话」提示「各编辑器需重连」，重启弹窗与完成文案同步写清。
+- **一个必须处理的副作用**：占位客户端名（`unknown-session` / `no-session`）会进审计，但**必须排除出名册**，否则页面会冒出一个根本不存在的「编辑器」。`recentMcpClients` 已加过滤，审计行本身照留。
+- **验证**：`test/mcp-session-d18.test.mjs` 新增 D22 两条（错误码不变、`reset` 语义、审计恰好一行且带旧 id 前缀、观测口计数、旧 id 重新 `initialize` 返回 `200`；以及占位名进不了名册）。**反向验证有效**：撤回三处补丁后十条断言当场转红，恢复后全绿。线上端到端（临时 serve 跑新代码）：旧 id → `404` 带 `reset`/`nextAction`；`observed` 随拒绝次数上涨；`mcpRecent` 不含占位名；旧 id 重新 `initialize` `200`。`server-guards` 5/5。
+- **注意**：需重启一次 `lens serve` 本版才上线；**下次重启后仍会清空会话**——这是内存态设计的必然结果，本版不持久化会话（代价远高于「重连一次」），只保证这件事一眼能看懂。
+- **顺带修掉的流程坑**：本轮编辑把三个源文件整体写成了 CRLF（diff 一度显示 1388 行噪音）。已统一转回 LF，最终 diff 只剩 151 行实质改动。
+
 ## 0.1.98 — 2026-11-23
 
 修 D21：Claude Code 的钩子命令根本跑不起来——现在改成能跑、能产出 Claude Code 认的输出。

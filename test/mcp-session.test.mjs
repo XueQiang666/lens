@@ -1,9 +1,8 @@
-// D18 / D19 / D20 验收（docs/12-mcp-session-defects.md）
+// MCP 会话验收：空闲只标记不删（D18）、健康读取无副作用（D19）、真清理只关
+// 一次（D20）、serve 重启后的旧 id 自描述且可自愈（D22）。
 //
-// 三条同文件同函数，一次改完一起验：
-//   D18 会话空闲超阈不能再被删：同一 session id 回来必须照样能用，且审计落行；
-//   D19 GET /health 必须只读：连续读 N 次，会话数与 id 集合不变；
-//   D20 真清理必须关 transport 且只关一次：不得悬挂、不得递归删除。
+// 这里跑的是用量 MCP（src/mcp/usage.mjs）。会话表与工具面无关，同一套逻辑
+// 曾经承载记忆工具；记忆中心删除后只保留 usage_report / usage_query。
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -14,21 +13,21 @@ import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-import { closeDatabase, openMemoryDatabase } from '../src/memory/db.mjs';
-import { closeAllMcpSessions, createMemoryMcpHandler } from '../src/memory/mcp.mjs';
+import { openDatabase } from '../src/db/index.mjs';
+import { closeAllMcpSessions, createUsageMcpHandler } from '../src/mcp/usage.mjs';
 
 function makeHome() {
-  const dir = mkdtempSync(join(tmpdir(), 'lens-d18-'));
-  return { dir, dbPath: join(dir, 'memory.db'), cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
+  const dir = mkdtempSync(join(tmpdir(), 'lens-mcp-session-'));
+  return { dir, dbPath: join(dir, 'usage.db'), cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
 }
 
-// reapAfterMs 注入成极小值，让「空闲超阈」在测试里立即可达
+// reapAfterMs 注入成极小值，让「空闲超阈」在测试里立即可达。
 async function start({ reapAfterMs = 1000, reapIntervalMs = null } = {}) {
   const home = makeHome();
-  const db = openMemoryDatabase(home.dbPath);
-  const handler = createMemoryMcpHandler({
-    db,
-    config: { retrieval: { topK: 8, rrfK: 60, decayHalfLifeDays: 30, projectBoost: 1.5, contextBudget: 1500 }, embedding: null },
+  const db = openDatabase(home.dbPath);
+  const handler = createUsageMcpHandler({
+    usageDb: db,
+    usageConfig: { timezone: 'UTC' },
     reapAfterMs,
     reapIntervalMs,
   });
@@ -40,7 +39,7 @@ async function start({ reapAfterMs = 1000, reapIntervalMs = null } = {}) {
     close: async () => {
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
-      closeDatabase(db);
+      db.close();
       home.cleanup();
     },
   };
@@ -80,11 +79,13 @@ function post(url, body, sessionId) {
   });
 }
 
+const REPORT_CALL = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'usage_report', arguments: { kind: 'source' } } };
+
 test('D18: a session idle past the roster threshold keeps working on the same session id', async () => {
   const ctx = await start({ reapAfterMs: 60 });
   try {
     const { client, sessionId } = await connect(ctx.url, 'd18-session');
-    await client.callTool({ name: 'memory_save', arguments: { body: 'D18 存活验证正文' } });
+    await client.callTool({ name: 'usage_report', arguments: { kind: 'source' } });
 
     // 越过名册阈值（等价于「空闲 10 分钟」在线上发生的事）
     await new Promise((resolve) => setTimeout(resolve, 180));
@@ -95,16 +96,12 @@ test('D18: a session idle past the roster threshold keeps working on the same se
     assert.equal(ctx.handler.sessionTotal(), 1, 'stale session is still alive in the map');
 
     // 请求侧：同一 session id 回来，必须照样能用
-    const revived = await post(ctx.url, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_list', arguments: { limit: 1 } } }, sessionId);
+    const revived = await post(ctx.url, REPORT_CALL, sessionId);
     assert.equal(revived.status, 200, `idle session must not 404: got ${revived.status} ${revived.text.slice(0, 120)}`);
     assert.match(revived.text, /result/, 'tool result returned on the revived session');
 
     // 回来之后重新出现在名册里（stale 已清除）
     assert.equal(ctx.handler.sessionList().length, 1, 'session reappears once it is active again');
-
-    // 审计必须落行——早前失败调用不留痕，正是这个缺陷最难查的地方
-    const rows = ctx.db.prepare("SELECT COUNT(*) AS n FROM memory_mcp_call WHERE client = 'd18-session'").get();
-    assert.ok(rows.n >= 1, 'successful call is recorded in the audit table');
   } finally {
     await ctx.close();
   }
@@ -130,7 +127,7 @@ test('D19: reading /health repeatedly never changes session state (GET must be s
     assert.equal(ctx.handler.sessionTotal(), totalBefore, '20 reads must not delete any session');
     // 两个会话都还能用（真删的话这里会 404）
     for (const session of [a, b]) {
-      const res = await post(ctx.url, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'memory_list', arguments: { limit: 1 } } }, session.sessionId);
+      const res = await post(ctx.url, REPORT_CALL, session.sessionId);
       assert.equal(res.status, 200, `session must survive repeated health reads: got ${res.status}`);
     }
     assert.deepEqual([a.sessionId, b.sessionId], idsBefore, 'session ids unchanged by health reads');
@@ -206,12 +203,55 @@ test('D20: DELETE still reaps and keeps its own error code for unknown sessions'
 test('D20: closeAllMcpSessions closes every live transport on shutdown', async () => {
   const ctx = await start({ reapAfterMs: 60 });
   try {
-    const a = await connect(ctx.url, 'shutdown-a');
-    const b = await connect(ctx.url, 'shutdown-b');
+    await connect(ctx.url, 'shutdown-a');
+    await connect(ctx.url, 'shutdown-b');
     assert.equal(ctx.handler.sessionTotal(), 2);
     const closed = await closeAllMcpSessions(ctx.handler);
     assert.equal(closed, 2, 'both live transports closed');
     assert.equal(ctx.handler.sessionTotal(), 0, 'map emptied after shutdown close');
+  } finally {
+    await ctx.close();
+  }
+});
+
+// D22（2026-11-23）：会话表只在进程内存里，serve 重启后旧 session id 全部失配。
+// 客户端拿着旧 id 调工具会拿到 404（SDK 表现为 Session terminated）。两条
+// 行为必须锁住：① 404 要带「重置/重连」语义，不能只是一句 session not found；
+// ② 旧 id 重新 initialize 能自愈（服务端本来就有这个能力，别被后续改动破坏）。
+test('D22: stale session id after a restart is self-describing and recoverable', async () => {
+  const ctx = await start({ reapAfterMs: 60 });
+  try {
+    // 模拟「serve 重启过」：这个 id 从未在本进程里建立
+    const staleId = '11111111-2222-4333-8444-555555555555';
+
+    const rejected = await post(ctx.url, { ...REPORT_CALL, id: 9 }, staleId);
+    assert.equal(rejected.status, 404, 'unknown session stays a 404');
+    // 错误码不得改变（D18 已确立 -32000；DELETE 分支的 -32601 另测）
+    assert.match(rejected.text, /-32000/, 'POST keeps error code -32000');
+    // ② 必须自带重连语义，客户端与人都不该只看到一句 session not found
+    assert.match(rejected.text, /"reset":true/, '404 tells the client this is resettable');
+    assert.match(rejected.text, /reinitialize/, '404 names the next action');
+    assert.match(rejected.text, /restart/i, '404 explains the usual cause (serve restart)');
+
+    // 观测口给 /health 用：计数可读、按被拒客户端归并
+    const stats = ctx.handler.sessionResets();
+    assert.equal(stats.observed, 1, 'one stale-id rejection observed');
+    assert.equal(stats.rejected, 1, 'rejection counter incremented');
+    assert.equal(stats.rejectedByClient['unknown-session'], 1, 'rejection is bucketed by placeholder client');
+    assert.ok(stats.lastRejectedAt, 'last rejection timestamp recorded');
+
+    // ③ 自愈：带旧 id 重新 initialize 仍应成功（那个 id 会被忽略），随后能用
+    const reinit = await post(ctx.url, {
+      jsonrpc: '2.0', id: 10, method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'd22-reinit', version: '0' } },
+    }, staleId);
+    assert.equal(reinit.status, 200, `re-initialize with a stale id must recover: got ${reinit.status} ${reinit.text.slice(0, 120)}`);
+
+    // 裸调用（无 session id）是 400，且同样带初始化语义
+    const bare = await post(ctx.url, { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'usage_report', arguments: {} } });
+    assert.equal(bare.status, 400, 'no session id on a non-initialize request is a 400');
+    assert.match(bare.text, /"reset":true/, 'bare 400 also carries reset semantics');
+    assert.match(bare.text, /initialize/, 'bare 400 names the next action');
   } finally {
     await ctx.close();
   }

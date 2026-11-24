@@ -1,5 +1,5 @@
 // M39 验收：备份自动化（09 卡）。serve 集成面断言：
-// ① 默认关零 IO ② 开启后启动补跑双库快照（integrity ok）③ 保留策略只删自家
+// ① 默认关零 IO ② 开启后启动补跑单库快照（integrity ok）③ 保留策略只删自家
 // ④ /health.backup 状态块。同秒不覆盖与 busy 兼容由 test/backup-worker.test.mjs 覆盖。
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -63,7 +63,7 @@ try {
   await shutdown(serveA.child);
   rmSync(homeA, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
-  // --- ②③④ 开启：keep=2 + 预置旧快照与无关文件 → 启动补跑双库、裁到 2、无关文件不碰 ---
+  // --- ②③④ 开启：keep=2 + 预置旧快照与无关文件 → 启动补跑单库、裁到 2、无关文件不碰 ---
   const homeB = mkdtempSync(join(tmpdir(), 'lens-m39-b-'));
   const backupsDir = join(homeB, 'backups');
   mkdirSync(backupsDir, { recursive: true });
@@ -78,9 +78,9 @@ try {
     healthB?.backup?.enabled === true && healthB.backup.intervalHours === 24 && healthB.backup.keep === 2 && Boolean(healthB.backup.lastRunAt),
     JSON.stringify(healthB?.backup ?? null));
   const names = existsSync(backupsDir) ? readdirSync(backupsDir) : [];
-  check('C3 boot round snapshots both dbs with integrity ok',
-    healthB?.backup?.lastSnapshots?.length === 2 && healthB.backup.lastSnapshots.every((snap) => snap.integrity === 'ok')
-    && names.some((n) => /^lens-\d{4}/.test(n)) && names.some((n) => /^memory-\d{4}/.test(n)),
+  check('C3 boot round snapshots the usage db with integrity ok',
+    healthB?.backup?.lastSnapshots?.length === 1 && healthB.backup.lastSnapshots.every((snap) => snap.integrity === 'ok')
+    && names.some((n) => /^lens-\d{4}/.test(n)),
     `snapshots=${JSON.stringify(healthB?.backup?.lastSnapshots ?? null)}`);
   check('C4 retention prunes lens snapshots to keep=2 and never touches unrelated files',
     names.filter((n) => /^lens-/.test(n)).length === 2 && names.includes('notes.txt'),

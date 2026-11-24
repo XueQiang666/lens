@@ -1,4 +1,4 @@
-// M39 备份自动化：worker 默认关、配置热生效、双库快照、保留策略只删自家、
+// M39 备份自动化：worker 默认关、配置热生效、单库快照、保留策略只删自家、
 // 同秒不覆盖、busy 兼容。临时库 + 真实 runBackup 路径。
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { openDatabase } from '../src/db/index.mjs';
-import { closeDatabase, openMemoryDatabase } from '../src/memory/db.mjs';
 import { createBackupWorker } from '../src/store/backup-worker.mjs';
 import { ingestSource } from '../src/store/ingest.mjs';
 import { fixtureAdapter } from '../src/adapters/fixture.mjs';
@@ -30,31 +29,28 @@ test('M39 backup worker: disabled by default — zero backup IO', async () => {
   const home = makeHome();
   const usageDb = openDatabase(join(home.dir, 'lens.db'));
   await ingestSource(usageDb, fixtureAdapter, {}, {});
-  const memoryDb = openMemoryDatabase(join(home.dir, 'memory.db'));
   let worker = null;
   try {
     writeConfig(home, null); // 无 backup 块 = 默认关
-    worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), memoryDbPath: join(home.dir, 'memory.db'), dataDir: home.dir });
+    worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), dataDir: home.dir });
     const result = await worker.runNow();
     assert.equal(result, null, 'disabled worker runs nothing');
     assert.equal(worker.status().enabled, false);
     assert.equal(existsSync(join(home.dir, 'backups')), false, 'no backups directory is created');
   } finally {
     worker?.stop?.();
-    closeDatabase(memoryDb);
     usageDb.close();
     home.cleanup();
   }
 });
 
-test('M39 backup worker: enabled via config snapshots both dbs, retention keeps its own prefix only, config re-read live', async () => {
+test('M39 backup worker: enabled via config snapshots the usage db, retention keeps its own prefix only, config re-read live', async () => {
   const home = makeHome();
   const usageDb = openDatabase(join(home.dir, 'lens.db'));
   await ingestSource(usageDb, fixtureAdapter, {}, {});
-  const memoryDb = openMemoryDatabase(join(home.dir, 'memory.db'));
   try {
     writeConfig(home, { enabled: true, intervalHours: 24, keep: 2 });
-    const worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), memoryDbPath: join(home.dir, 'memory.db'), dataDir: home.dir });
+    const worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), dataDir: home.dir });
     // 无关文件落在备份目录：保留策略绝不触碰
     const backupsDir = join(home.dir, 'backups');
     mkdirSync(backupsDir, { recursive: true });
@@ -65,13 +61,12 @@ test('M39 backup worker: enabled via config snapshots both dbs, retention keeps 
     }
     const result = await worker.runNow();
     assert.equal(result.ok, true, JSON.stringify(result));
-    assert.equal(result.snapshots.length, 2, 'both dbs snapshotted');
+    assert.equal(result.snapshots.length, 1, 'usage db snapshotted');
     const names = readdirSync(backupsDir);
     assert.ok(names.some((n) => /^lens-\d{4}-\d{2}-\d{2}-\d{6}.*\.db$/.test(n)), 'lens snapshot present');
-    assert.ok(names.some((n) => /^memory-\d{4}-\d{2}-\d{2}-\d{6}.*\.db$/.test(n)), 'memory snapshot present');
     assert.ok(names.includes('notes.txt'), 'unrelated file untouched');
     assert.equal(names.filter((n) => /^lens-/.test(n)).length, 2, 'lens retention pruned to keep=2');
-    assert.ok(result.snapshots.every((snap) => snap.integrity === 'ok'), 'both snapshots pass integrity check');
+    assert.ok(result.snapshots.every((snap) => snap.integrity === 'ok'), 'snapshot passes integrity check');
 
     // 配置热生效：关掉后 runNow 不再出快照
     writeConfig(home, { enabled: false });
@@ -80,7 +75,6 @@ test('M39 backup worker: enabled via config snapshots both dbs, retention keeps 
     assert.equal(worker.status().enabled, false);
     worker.stop();
   } finally {
-    closeDatabase(memoryDb);
     usageDb.close();
     home.cleanup();
   }
@@ -90,10 +84,9 @@ test('M39 backup worker: same-second snapshots get -N suffix, never clobber', as
   const home = makeHome();
   const usageDb = openDatabase(join(home.dir, 'lens.db'));
   await ingestSource(usageDb, fixtureAdapter, {}, {});
-  const memoryDb = openMemoryDatabase(join(home.dir, 'memory.db'));
   try {
     writeConfig(home, { enabled: true, keep: 7 });
-    const worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), memoryDbPath: join(home.dir, 'memory.db'), dataDir: home.dir });
+    const worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), dataDir: home.dir });
     const first = await worker.runNow();
     const second = await worker.runNow();
     assert.equal(second.ok, true, 'same-second second run succeeds');
@@ -103,7 +96,6 @@ test('M39 backup worker: same-second snapshots get -N suffix, never clobber', as
     assert.ok(first.snapshots[0].path !== second.snapshots[0].path, 'no clobber');
     worker.stop();
   } finally {
-    closeDatabase(memoryDb);
     usageDb.close();
     home.cleanup();
   }
@@ -113,10 +105,9 @@ test('M39 backup worker: snapshot survives a concurrent writer (busy_timeout, D1
   const home = makeHome();
   const usageDb = openDatabase(join(home.dir, 'lens.db'));
   await ingestSource(usageDb, fixtureAdapter, {}, {});
-  const memoryDb = openMemoryDatabase(join(home.dir, 'memory.db'));
   try {
     writeConfig(home, { enabled: true, keep: 7 });
-    const worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), memoryDbPath: join(home.dir, 'memory.db'), dataDir: home.dir });
+    const worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), dataDir: home.dir });
     // 另一连接持写事务 600ms：备份连接靠 busy_timeout=5000 等到锁释放
     const { DatabaseSync } = await import('node:sqlite');
     const writer = new DatabaseSync(join(home.dir, 'lens.db'));
@@ -131,7 +122,6 @@ test('M39 backup worker: snapshot survives a concurrent writer (busy_timeout, D1
     assert.equal(result.ok, true, 'backup waited out the writer lock instead of failing');
     worker.stop();
   } finally {
-    closeDatabase(memoryDb);
     usageDb.close();
     home.cleanup();
   }

@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.98",
+  "version": "0.1.100",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -45,17 +45,8 @@
     "verify:m21": "node scripts/verify-m21.mjs",
     "verify:m27": "node scripts/verify-m27.mjs",
     "verify:m28": "node scripts/verify-m28.mjs",
-    "verify:m30": "node scripts/verify-m30.mjs",
-    "verify:m31": "node scripts/verify-m31.mjs",
-    "verify:m32": "node scripts/verify-m32.mjs",
-    "verify:m33": "node scripts/verify-m33.mjs",
-    "verify:m34": "node scripts/verify-m34.mjs",
-    "verify:m37": "node scripts/verify-m37.mjs",
     "verify:m38": "node scripts/verify-m38.mjs",
-    "verify:m39": "node scripts/verify-m39.mjs",
-    "verify:m40": "node scripts/verify-m40.mjs",
-    "verify:m42": "node scripts/verify-m42.mjs",
-    "probe:hook": "node scripts/hook-inject-probe.mjs"
+    "verify:m39": "node scripts/verify-m39.mjs"
   },
   "build": {
     "appId": "com.lens.usage",
@@ -74,7 +65,6 @@
     "asarUnpack": [
       "src/**",
       "pricing/**",
-      "node_modules/sqlite-vec*/**",
       "node_modules/@modelcontextprotocol/**"
     ],
     "win": {
@@ -101,7 +91,6 @@
     "electron-builder": "^26.18.0"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "sqlite-vec": "^0.1.9"
+    "@modelcontextprotocol/sdk": "^1.32.2"
   }
 }

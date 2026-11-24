@@ -1,7 +1,6 @@
-/* 共享壳（两域侧边栏公共区域）：用量分析与记忆中心共用的设计系统 token、
-   侧边栏骨架（品牌 + 域切换 + 菜单项 + 脚注）、按域配色与全局深色滚动条。
-   页面 CSS 只保留各自内容区的样式，并在 shell.css 之后加载以便覆盖。
-   body[data-domain] 是唯一的域开关——换域即换配色。 */
+/* 共享壳：用量分析使用的设计系统 token、侧边栏骨架（品牌 + 菜单项 + 脚注）、
+   配色主题与全局深色滚动条。页面 CSS 只保留内容区样式，并在 shell.css 之后
+   加载以便覆盖。 */
 
 :root {
   --bg: #070a12;
@@ -32,8 +31,7 @@
   --scroll-thumb: #2a3352;
   --scroll-thumb-hover: #3a4468;
 
-  /* 主题层：--interactive 是交互色（用量=冰青，记忆=紫罗兰），
-     --accent 是数据高光（用量=琥珀，记忆=紫罗兰）。 */
+  /* 主题层：--interactive 是交互色（冰青），--accent 是数据高光（琥珀）。 */
   --interactive: #6fd6ff;
   --interactive-2: #9defff;
   --interactive-rgb: 111, 214, 255;
@@ -61,8 +59,8 @@
   --temp-archived: #4a5170;
 }
 
-/* 两种配色风格：用量=琥珀（观测仪面盘），记忆=紫罗兰（藏书目录）。
-   域 accent 只在这里定一次，页面内容里所有 var(--accent) 引用全部跟随。 */
+/* 用量域配色：琥珀（观测仪面盘）。accent 只在这里定一次，
+   页面内容里所有 var(--accent) 引用全部跟随。 */
 body[data-domain="usage"] {
   --interactive: #6fd6ff;
   --interactive-2: #9defff;
@@ -95,39 +93,6 @@ body[data-domain="usage"] {
   --temp-cold: #8b93a7;
   --temp-archived: #4a5170;
 }
-body[data-domain="memory"] {
-  --interactive: #b18cff;
-  --interactive-2: #d9c8ff;
-  --interactive-rgb: 177, 140, 255;
-  --interactive-dim: rgba(177, 140, 255, 0.13);
-  --interactive-line: rgba(177, 140, 255, 0.32);
-  --accent: #b18cff;
-  --accent-rgb: 177, 140, 255;
-  --accent-dim: rgba(177, 140, 255, 0.14);
-  --accent-line: rgba(177, 140, 255, 0.32);
-  --cyan: #b18cff;
-  --cyan-bright: #d9c8ff;
-  --cyan-dim: var(--interactive-dim);
-  --green: #7ce7d0;
-  --green-rgb: 124, 231, 208;
-  --violet: #b18cff;
-  --violet-rgb: 177, 140, 255;
-  --violet-2: #d9c8ff;
-  --warn: #f28b82;
-  --warn-rgb: 242, 139, 130;
-  --coral: #f28b82;
-  --est: #b18cff;
-  --spec-a: #b18cff;
-  --spec-b: #6fd6ff;
-  --spec-c: #63d3a6;
-  --spec-d: #ffd97a;
-  --spectrum: linear-gradient(100deg, var(--spec-a), var(--spec-b) 38%, var(--spec-c) 68%, var(--spec-d));
-  --temp-hot: #f2b558;
-  --temp-warm: #b18cff;
-  --temp-cold: #8b93a7;
-  --temp-archived: #4a5170;
-}
-
 /* ---------- 主题：深海 / 熔岩 / 蓝图 ---------- */
 
 body[data-theme="abyss"] {
@@ -187,27 +152,6 @@ body[data-theme="abyss"][data-domain="usage"] {
   --temp-hot: #ffca6b;
   --temp-warm: #57e6d3;
 }
-body[data-theme="abyss"][data-domain="memory"] {
-  --interactive: #8da2ff;
-  --interactive-2: #d7deff;
-  --interactive-rgb: 141, 162, 255;
-  --interactive-dim: rgba(141, 162, 255, 0.11);
-  --interactive-line: rgba(141, 162, 255, 0.34);
-  --accent: #8da2ff;
-  --accent-rgb: 141, 162, 255;
-  --accent-dim: rgba(141, 162, 255, 0.12);
-  --accent-line: rgba(141, 162, 255, 0.34);
-  --cyan: #8da2ff;
-  --cyan-bright: #d7deff;
-  --cyan-dim: var(--interactive-dim);
-  --green: #68e6b4;
-  --green-rgb: 104, 230, 180;
-  --violet: #8da2ff;
-  --est: #8da2ff;
-  --temp-hot: #ffca6b;
-  --temp-warm: #8da2ff;
-}
-
 body[data-theme="ember"] {
   --bg: #120a08;
   --panel: #1a100c;
@@ -265,27 +209,6 @@ body[data-theme="ember"][data-domain="usage"] {
   --temp-hot: #ffc857;
   --temp-warm: #ff9a76;
 }
-body[data-theme="ember"][data-domain="memory"] {
-  --interactive: #d98cff;
-  --interactive-2: #efc9ff;
-  --interactive-rgb: 217, 140, 255;
-  --interactive-dim: rgba(217, 140, 255, 0.11);
-  --interactive-line: rgba(217, 140, 255, 0.36);
-  --accent: #d98cff;
-  --accent-rgb: 217, 140, 255;
-  --accent-dim: rgba(217, 140, 255, 0.12);
-  --accent-line: rgba(217, 140, 255, 0.36);
-  --cyan: #d98cff;
-  --cyan-bright: #efc9ff;
-  --cyan-dim: var(--interactive-dim);
-  --green: #7ee0c0;
-  --green-rgb: 126, 224, 192;
-  --violet: #d98cff;
-  --est: #d98cff;
-  --temp-hot: #ffc857;
-  --temp-warm: #d98cff;
-}
-
 body[data-theme="blueprint"] {
   --bg: #e9eff8;
   --panel: #fbfcff;
@@ -343,33 +266,12 @@ body[data-theme="blueprint"][data-domain="usage"] {
   --temp-hot: #c2571a;
   --temp-warm: #1f6feb;
 }
-body[data-theme="blueprint"][data-domain="memory"] {
-  --interactive: #6d4aff;
-  --interactive-2: #4a2bc4;
-  --interactive-rgb: 109, 74, 255;
-  --interactive-dim: rgba(109, 74, 255, 0.10);
-  --interactive-line: rgba(109, 74, 255, 0.30);
-  --accent: #6d4aff;
-  --accent-rgb: 109, 74, 255;
-  --accent-dim: rgba(109, 74, 255, 0.10);
-  --accent-line: rgba(109, 74, 255, 0.30);
-  --cyan: #6d4aff;
-  --cyan-bright: #4a2bc4;
-  --cyan-dim: var(--interactive-dim);
-  --green: #0f8f7f;
-  --green-rgb: 15, 143, 127;
-  --violet: #6d4aff;
-  --est: #6d4aff;
-  --temp-hot: #c2571a;
-  --temp-warm: #6d4aff;
-}
-
 html, body { margin: 0; height: 100%; }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
-/* 品牌字体（本地内置，OFL 许可证同目录，无远程加载）——两域共用：
+/* 品牌字体（本地内置，OFL 许可证同目录，无远程加载）：
    Space Grotesk = 品牌/大数字，JetBrains Mono = 表格与数据数字；
-   中文一律回退系统微软雅黑。此前只在 dashboard.css 声明，记忆页从未吃到。 */
+   中文一律回退系统微软雅黑。 */
 @font-face {
   font-family: "Space Grotesk";
   src: url("vendor/fonts/SpaceGrotesk-var.woff2") format("woff2");
@@ -432,22 +334,8 @@ html, body { margin: 0; height: 100%; }
 .brand-sub { display: block; font-size: 10px; font-weight: 400; color: var(--muted); letter-spacing: 0.22em; margin-top: 4px; }
 
 nav { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; }
-/* 域切换：id 选择器压过上面的裸 nav 规则——否则 column + flex:1 会把两个链接
-   竖着拉开占满侧栏剩余高度（0.1.64 现场修过的布局坑，壳里继续防）。 */
-#domain-switch {
-  display: flex; flex-direction: row; flex: none; overflow: visible;
-  gap: 6px; padding: 6px; margin-bottom: 12px;
-  border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2);
-}
-.domain-link {
-  flex: 1; text-align: center; padding: 4px 0; border-radius: 6px;
-  color: var(--muted); text-decoration: none; font-size: 12px;
-  transition: background 160ms var(--ease), color 160ms var(--ease);
-}
-/* 活动域 tab 用本域交互色——换域即换色的入口之一 */
-.domain-link.active { background: var(--interactive-dim); color: var(--interactive); }
 
-/* 主题选择：两列色板，切换 body[data-theme]，两域一起换。 */
+/* 主题选择：两列色板，切换 body[data-theme]。 */
 .theme-label {
   padding: 0 6px 5px;
   font: 9px var(--font-data);
@@ -538,7 +426,7 @@ nav { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y:
 .side-action:hover svg { opacity: 0.95; }
 .side-action.active { background: var(--interactive-dim); border-color: var(--interactive-line); color: var(--interactive); }
 
-/* 窄窗折叠为图标模式：两域一致 */
+/* 窄窗折叠为图标模式 */
 @media (max-width: 900px) {
   #sidebar { width: 64px; min-width: 64px; padding: 16px 8px 14px; }
   .brand-name-wrap, .nav-item span { display: none; }
@@ -556,6 +444,6 @@ nav { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y:
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nav-item, .nav-item svg, .domain-link, .side-action, .side-action svg { transition: none !important; }
+  .nav-item, .nav-item svg, .side-action, .side-action svg { transition: none !important; }
   .brand-ring { animation: none; }
 }

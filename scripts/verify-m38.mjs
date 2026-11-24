@@ -88,8 +88,7 @@ try {
     for (let i = 0; i < 50 && !transport.sessionId; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
 
     const tools = (await client.listTools()).tools.map((tool) => tool.name).sort();
-    check('D1 tool face is 11 (memory 9 + usage 2) on the wired serve', JSON.stringify(tools) === JSON.stringify([
-      'memory_context', 'memory_delete', 'memory_feedback', 'memory_get', 'memory_list', 'memory_save', 'memory_search', 'memory_stats', 'memory_update',
+    check('D1 tool face is exactly usage_report + usage_query', JSON.stringify(tools) === JSON.stringify([
       'usage_query', 'usage_report',
     ]), `tools=${tools.join(',')}`);
 
@@ -98,14 +97,6 @@ try {
     check('D2 MCP usage_report rows === CLI report rows', JSON.stringify(mcpReport.rows) === JSON.stringify(cliReport.rows), 'MCP vs CLI drift');
     const mcpQuery = payload(await client.callTool({ name: 'usage_query', arguments: { range: 'all', limit: 5 } }));
     check('D3 MCP usage_query rows === CLI query rows', JSON.stringify((mcpQuery.rows ?? []).slice(0, 5)) === JSON.stringify((cliQuery.rows ?? []).slice(0, 5)), 'MCP vs CLI drift');
-
-    // 审计：usage 调用逐条落库（入参记录、出参 kind+行数+样本）
-    const memoryDb = openDatabase(join(home, 'memory.db'), { readOnly: true });
-    const auditRows = memoryDb.prepare("SELECT tool, detail FROM memory_mcp_call WHERE tool LIKE 'usage_%' ORDER BY id").all();
-    const reportDetail = auditRows.find((row) => row.tool === 'usage_report')?.detail;
-    check('D4 usage tool calls audited with input + output sample', auditRows.length >= 2 && reportDetail
-      && JSON.parse(reportDetail).input.kind === 'source' && Array.isArray(JSON.parse(reportDetail).output.sample), `rows=${auditRows.length}`);
-    memoryDb.close();
 
     await client.close();
   }

@@ -180,9 +180,9 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 | 首字、输出速率、响应时长、token、积分分列 | 把积分折算成金额 |
 | 增量、幂等、可重复刷新 | 修改任何客户端的数据文件 |
 
-## 记忆中心（M30 起，各编辑器共享的本地记忆库）
+## 用量 MCP（serve 内置，只读）
 
-`lens serve` 在 `http://127.0.0.1:8787/mcp` 挂 MCP Streamable HTTP 服务（仅绑回环，校验 Origin/Host）。工具面 9 个：`memory_save / memory_search / memory_context / memory_get / memory_update / memory_delete / memory_list / memory_stats / memory_feedback`；写入带注入扫描，调用逐条审计（不记检索词原文），检索结果可按 queryId 回评（只读质量报告：`lens memory eval`）。记忆库独立于用量库：`~/.lens/memory.db`。
+`lens serve` 在 `http://127.0.0.1:8787/mcp` 挂 MCP Streamable HTTP 服务（仅绑回环，校验 Origin/Host）。工具面只有两个只读工具：`usage_report`（按项目 / 模型 / 编辑器 / 时间段汇总 token、成本、时延）与 `usage_query`（下钻到单条请求明细）。两者与 `/api/report`、`/api/query`、CLI `report` / `query` 共用同一报表引擎，参数与数字同口径。
 
 **编辑器接入（mcpServers 片段，URL 固定）**：
 
@@ -191,7 +191,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 ```json
 {
   "mcpServers": {
-    "lens-memory": {
+    "lens-usage": {
       "url": "http://127.0.0.1:8787/mcp"
     }
   }
@@ -201,48 +201,10 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 Claude Code（终端执行）：
 
 ```bash
-claude mcp add --transport http lens-memory http://127.0.0.1:8787/mcp
+claude mcp add --transport http lens-usage http://127.0.0.1:8787/mcp
 ```
 
-**项目规则片段**（贴进项目 AGENTS.md / CLAUDE.md，三件套之二）：
-
-```markdown
-## 记忆中心
-
-回答以下问题之前，先调用 lens-memory 的 memory_search 工具：
-- “之前/上次/历史上我们是怎么做的”
-- 决策原因、约定、口径（“为什么这么定”）
-- 项目事实（部署方式、配置位置、负责人）
-
-需要记住长期有效的事实（决策、约定、偏好、项目事实）时，用 memory_save：
-一条事实一次调用；标题写祈使句（如 “deploy: docker compose 单机”）；
-正文带足够上下文能独立成立；不要存聊天记录、密钥、令牌。
-```
-
-**宿主注入兜底（三件套之三，SessionStart hook，Claude Code 为例）**——`~/.claude/settings.json`：
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "lens memory recall --project \"$PWD\" \"本项目约定与历史决策\" || true"
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-hook 在会话开局自动注入相关记忆（token 预算内），不依赖模型主动调用。工具数量克制（7 个）+ 描述写触发场景，避免客户端把工具折叠成延迟加载；调用分析页持续观测调用率（M34）。
-
-**一键接入（智能体页）**：三件套不用手工贴——记忆中心“智能体”页按编辑器（ZCode / Claude Code / Codex CLI / Qoder / CodeBuddy / DSH）管理上述片段：页面内直接编辑 mcpServers URL、规则正文与 hook 命令，点“应用”写入对应配置文件（写入前自动备份到 `~/.lens/backups/editor-configs/`），“移除”只删除 lens 自己写的块；健康度按 配置已写入 / 活跃 MCP 会话 / 历史调用 三级展示。配置写入后重启对应编辑器生效。
-
-**嵌入（检索的语义腿）**：默认本地 Ollama（`http://localhost:11434/v1`，模型 `bge-m3`）；远程 provider 会把记忆正文发给第三方服务，密钥只走环境变量（`remoteKeyEnv`）。`lens serve` 启动时扫 `pending` 自动补向量。
+服务只读，不写任何客户端数据；数字带来源口径（recorded / estimated），跨来源 token 不相加。
 
 ## 文档
 

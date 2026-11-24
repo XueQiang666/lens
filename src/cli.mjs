@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -35,36 +34,10 @@ import { DEFAULT_OLLAMA_URL, DEFAULT_RECAP_MODEL, buildPolishMessages, buildPoli
 import { collectRecap } from './recap/store.mjs';
 import { queryRecap, assertRecapDays } from './recap/query.mjs';
 import { resolveConfigPath } from './config.mjs';
-import { memoryConfig } from './memory/config.mjs';
-import { openMemoryDatabase, closeDatabase as closeMemoryDatabase } from './memory/db.mjs';
-import { createEmbeddingWorker } from './memory/embed.mjs';
-import { createCollectWorker, runMemoryCollect } from './memory/collect.mjs';
 import { createBackupWorker } from './store/backup-worker.mjs';
-import { createMemoryMcpHandler } from './memory/mcp.mjs';
-import { createMemoryApiHandler } from './memory/api.mjs';
-import { createAgentsService, AGENT_EDITORS } from './memory/agents.mjs';
-import { memoryHealthSummary, recentMcpClients, callAnalytics, evalCandidates, feedbackReport, memoryStats } from './memory/report.mjs';
-import {
-  deleteMemory,
-  exportMemory,
-  getMemory,
-  importMemory,
-  listMemory,
-  saveMemory,
-  searchMemory,
-  updateMemory,
-} from './memory/store.mjs';
-import { buildRecallContext } from './memory/recall.mjs';
+import { createUsageMcpHandler, closeAllMcpSessions } from './mcp/usage.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'status', 'serve', 'backup', 'memory', 'help'];
-
-// 名册显示名：clientInfo 名各家自起（dsh 报 dsh-mcp-client、CodeBuddy 的 genie 报
-// Copilot），对回编辑器注册表给页面人类可读名；对不上就显示原名。
-function editorLabelForClient(client) {
-  const name = String(client ?? '').toLowerCase();
-  const editor = AGENT_EDITORS.find((entry) => entry.clients.includes(name) || entry.clients.some((expected) => name.includes(expected)));
-  return editor ? editor.name : null;
-}
+const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'status', 'serve', 'backup', 'help'];
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -791,21 +764,11 @@ async function commandServe(flags) {
   // not look like external writes; PRAGMA data_version then only moves for
   // another process (CLI ingest, price set), which forces a snapshot reload.
   const db = openDatabase(dbPath);
-  // The memory library is a second, independent connection: /mcp, the embed
-  // worker and /health all read it; its schema/migrations are separate.
-  const memory = memoryConfig(config);
-  const memoryDbPath = flagString(flags, 'memory-db') ? resolve(flagString(flags, 'memory-db')) : memory.dbPath;
-  mkdirSync(dirname(memoryDbPath), { recursive: true });
-  const memoryDb = openMemoryDatabase(memoryDbPath);
-  const memoryWorker = createEmbeddingWorker(memoryDb, memory.embedding, { intervalMs: 5000 });
-  // 服务状态视图：进程块 + 活跃 MCP 会话数（best-effort，transports 关闭自清）
-  const memoryMcpHandler = createMemoryMcpHandler({
-    db: memoryDb,
-    config: memory,
-    // M38 用量工具面：usage_report/usage_query 与 /api/report、CLI 同引擎同参同值
+  // MCP surface: usage_report / usage_query, read-only, over the same usage
+  // database as /api/report and the CLI. Session bookkeeping lives in-process.
+  const usageMcpHandler = createUsageMcpHandler({
     usageDb: db,
     usageConfig: config,
-    onWrite: (payload) => server.broadcastMemory(payload),
     // D18/D20：真清理只由这个定时器发起（名册阈值 10 分钟，真清理 60 分钟）。
     // 刻意不挂在 /health 上——GET 必须是只读的。unref 让它不拖住进程退出。
     reapIntervalMs: 5 * 60 * 1000,
@@ -851,73 +814,36 @@ async function commandServe(flags) {
     snapshotState,
     dataVersion,
     cache,
-    memoryMcp: memoryMcpHandler,
-    memoryHealth: () => ({
-      ...memoryHealthSummary(memoryDb),
-      mcpSessions: memoryMcpHandler.sessionCount?.() ?? null,
-      mcpClients: memoryMcpHandler.sessionList?.()?.map((row) => ({ ...row, label: editorLabelForClient(row.client) })) ?? null,
-      // 名册补全：live 会话只有 10 分钟空闲窗，挂着没调工具的常驻编辑器会从
-      // 名单消失——近 24h 调用审计回读一段，页面把两段合并展示
-      mcpRecent: recentMcpClients(memoryDb).map((row) => ({ ...row, label: editorLabelForClient(row.client) })),
+    usageMcp: usageMcpHandler,
+    mcpStatus: () => ({
+      sessions: usageMcpHandler.sessionCount?.() ?? null,
+      sessionTotal: usageMcpHandler.sessionTotal?.() ?? null,
+      sessionResets: usageMcpHandler.sessionResets?.() ?? null,
     }),
     serviceInfo,
     // M39 定时备份状态进 /health（worker 在 listen 之后创建，闭包惰性取）
     backupStatus: () => backupWorker?.status() ?? null,
-    memoryApi: createMemoryApiHandler({
-      db: memoryDb,
-      config: memory,
-      configPath: resolveConfigPath(flagString(flags, 'config')),
-      dataDir: config.dataDir,
-      memoryDbPath: memoryDbPath,
-      onWrite: (payload) => server.broadcastMemory(payload),
-      // 智能体页：编辑器接入面（配置写入 + 会话/调用历史对回健康度）
-      agents: createAgentsService({
-        dataDir: config.dataDir,
-        defaultUrl: `http://127.0.0.1:${port}/mcp`,
-        // 本机 lens 入口：zcode 钩子默认命令用它起进程（lens 未必在 PATH 上）
-        cliEntry: fileURLToPath(import.meta.url),
-        // M40：hook 运行器垫片需要内置 runtime 路径（serve-control 注入）
-        runtimeExe: process.env.LENS_RUNTIME_EXE ?? null,
-        sessions: () => memoryMcpHandler.sessionList?.() ?? [],
-        callHistory: () => {
-          try {
-            return memoryDb.prepare('SELECT client, MAX(created_at) AS lastCallAt FROM memory_mcp_call GROUP BY client').all();
-          } catch {
-            return [];
-          }
-        },
-      }),
-    }),
   });
   const actualPort = await server.listen();
   collector.start();
-  memoryWorker.start();
-  // M37 记忆自动沉淀 worker：默认每日一轮（memory.collect.*），候选走人工放行
-  const collectWorker = createCollectWorker(memoryDb, memory, {
-    onWrite: (payload) => server.broadcastMemory(payload),
-  });
-  collectWorker.start();
-  // M39 备份自动化：默认关（backup.enabled），开启后双库定时快照，配置热生效
+  // M39 备份自动化：默认关（backup.enabled），开启后定时快照，配置热生效
   backupWorker = createBackupWorker({
     configPath: resolveConfigPath(flagString(flags, 'config')),
     usageDbPath: dbPath,
-    memoryDbPath,
     dataDir: config.dataDir,
   });
   backupWorker.start();
-  output({ ok: true, port: actualPort, dbPath, memoryDb: memoryDbPath, endpoints: ['/events', '/snapshot', '/health', '/mcp', '/api/report', '/api/query', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
+  output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/mcp', '/api/report', '/api/query', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
   const shutdown = async () => {
     backupWorker.stop();
-    collectWorker.stop();
-    memoryWorker.stop();
     collector.stop();
     // Let an in-flight tick finish before the shared connection closes.
     const deadline = Date.now() + 3000;
     while (collector.status.ticking && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
+    await closeAllMcpSessions(usageMcpHandler);
     await server.close();
-    closeMemoryDatabase(memoryDb);
     process.exit(0);
   };
   process.on('SIGINT', shutdown);
@@ -960,227 +886,6 @@ function commandBackup(flags) {
   }
 }
 
-const MEMORY_SUBCOMMANDS = ['add', 'search', 'list', 'get', 'update', 'delete', 'recall', 'export', 'import', 'stats', 'eval', 'collect'];
-
-async function withMemoryDb(flags, fn) {
-  const config = loadConfig(flagString(flags, 'config'));
-  const memory = memoryConfig(config);
-  const override = flagString(flags, 'db');
-  const dbPath = override ? resolve(override) : memory.dbPath;
-  mkdirSync(dirname(dbPath), { recursive: true });
-  const db = openMemoryDatabase(dbPath);
-  try {
-    // await inside the try: an async callback keeps the db open until it is
-    // done, instead of the finally closing it under the pending promise.
-    return await fn(db, memory);
-  } finally {
-    closeDatabase(db);
-  }
-}
-
-function memorySaveInput(flags) {
-  const trust = flagString(flags, 'trust');
-  return {
-    kind: flagString(flags, 'kind') ?? 'note',
-    scope: flagString(flags, 'scope') ?? 'global',
-    projectKey: flagString(flags, 'project'),
-    sessionId: flagString(flags, 'session'),
-    title: flagString(flags, 'title') ?? '',
-    body: flagString(flags, 'body') ?? '',
-    source: flagString(flags, 'source') ?? 'manual',
-    trust: trust ?? undefined,
-    tags: flagString(flags, 'tags') ?? [],
-    pinned: flags.pin === true,
-  };
-}
-
-async function commandMemory(flags, positional) {
-  const [sub, second] = positional;
-  if (!MEMORY_SUBCOMMANDS.includes(sub)) {
-    console.error('usage: lens memory <add|search|list|get|update|delete|recall|export|import|stats|eval> [args]');
-    process.exitCode = 1;
-    return;
-  }
-  return withMemoryDb(flags, async (db, memory) => {
-    if (sub === 'add') {
-      const input = memorySaveInput(flags);
-      if (!input.body) {
-        output({ ok: false, error: 'body is required (--body)' }, flags);
-        process.exitCode = 1;
-        return;
-      }
-      const result = saveMemory(db, input, { force: flags.force === true });
-      output(result, flags);
-      if (!result.ok) process.exitCode = 1;
-      return;
-    }
-    if (sub === 'search') {
-      const query = second ?? flagString(flags, 'q') ?? '';
-      const rows = searchMemory(db, query, {
-        scope: flagString(flags, 'scope'),
-        projectKey: flagString(flags, 'project'),
-        sessionId: flagString(flags, 'session'),
-        kind: flagString(flags, 'kind'),
-        trust: flagString(flags, 'trust'),
-        limit: Number(flagString(flags, 'limit') ?? 20),
-        includeArchived: flags['include-archived'] === true,
-      });
-      output(rows, flags);
-      return;
-    }
-    if (sub === 'list') {
-      const rows = listMemory(db, {
-        status: flagString(flags, 'status') ?? 'active',
-        scope: flagString(flags, 'scope'),
-        projectKey: flagString(flags, 'project'),
-        sessionId: flagString(flags, 'session'),
-        source: flagString(flags, 'source'),
-        kind: flagString(flags, 'kind'),
-        tag: flagString(flags, 'tag'),
-        limit: Number(flagString(flags, 'limit') ?? 50),
-      });
-      output(rows, flags);
-      return;
-    }
-    if (sub === 'get') {
-      const row = second === undefined ? null : getMemory(db, Number(second));
-      if (!row) {
-        output({ ok: false, error: 'not found' }, flags);
-        process.exitCode = 1;
-        return;
-      }
-      output(row, flags);
-      return;
-    }
-    if (sub === 'update') {
-      if (second === undefined) {
-        output({ ok: false, error: 'item id required' }, flags);
-        process.exitCode = 1;
-        return;
-      }
-      const patch = {};
-      if (flagString(flags, 'title') !== null) patch.title = flagString(flags, 'title');
-      if (flagString(flags, 'body') !== null) patch.body = flagString(flags, 'body');
-      if (flagString(flags, 'tags') !== null) patch.tags = flagString(flags, 'tags');
-      if (flagString(flags, 'trust') !== null) patch.trust = flagString(flags, 'trust');
-      if (flags.pin === true) patch.pin = true;
-      if (flags.unpin === true) patch.unpin = true;
-      const result = updateMemory(db, Number(second), patch, { force: flags.force === true });
-      output(result, flags);
-      if (!result.ok) process.exitCode = 1;
-      return;
-    }
-    if (sub === 'delete') {
-      if (second === undefined) {
-        output({ ok: false, error: 'item id required' }, flags);
-        process.exitCode = 1;
-        return;
-      }
-      const result = deleteMemory(db, Number(second));
-      output(result, flags);
-      if (!result.ok) process.exitCode = 1;
-      return;
-    }
-    if (sub === 'recall') {
-      const query = second ?? flagString(flags, 'q') ?? '';
-      // --project-env <NAME>：项目目录由宿主注入为环境变量（CodeBuddy 的 genie
-      // 就是这样做的）——命令里不带 shell 变量，避开 cmd/PowerShell 展开差异。
-      const projectEnv = flagString(flags, 'project-env');
-      const projectKey = flagString(flags, 'project') ?? (projectEnv ? process.env[projectEnv] : undefined);
-      const result = await buildRecallContext(db, query, memory, {
-        budget: flagString(flags, 'budget') ? Number(flagString(flags, 'budget')) : undefined,
-        filters: {
-          scope: flagString(flags, 'scope'),
-          projectKey,
-          sessionId: flagString(flags, 'session'),
-          kind: flagString(flags, 'kind'),
-          trust: flagString(flags, 'trust'),
-          includeArchived: flags['include-archived'] === true,
-        },
-      }, { fetchImpl: globalThis.fetch, embeddingConfig: memory.embedding, touch: flags.hook !== true });
-      if (flags.hook) {
-        // 编辑器 SessionStart 钩子的消费形态（--hook-format 分路）：
-        // zcode（默认）——严格 JSON 只认顶层 additionalContext，纯文本被判失败丢弃；
-        // claude——Claude Code 语义（dsh 钩子桥同此口径，kom boot 同形态 2026-11-18
-        // 桌面版实测注入成立）：{continue, hookSpecificOutput.additionalContext}
-        const payload = result.context || '';
-        const shape = flagString(flags, 'hook-format') ?? 'zcode';
-        const output = shape === 'claude'
-          ? { continue: true, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: payload } }
-          : { additionalContext: payload };
-        console.log(JSON.stringify(output));
-        return;
-      }
-      if (flags.json) {
-        output(result, flags);
-        return;
-      }
-      console.log(result.context || '(no relevant memories)');
-      console.log(`\n[${result.items.length} items, ${result.used}/${result.budget} tokens${result.dropped ? `, ${result.dropped} dropped` : ''}${result.embedding.used ? '' : `, keyword-only (${result.embedding.reason})`}]`);
-      return;
-    }
-    if (sub === 'export') {
-      const payload = exportMemory(db);
-      const out = flagString(flags, 'out');
-      if (out) {
-        mkdirSync(dirname(resolve(out)), { recursive: true });
-        writeFileSync(resolve(out), `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-        output({ ok: true, out: resolve(out), items: payload.items.length }, flags);
-        return;
-      }
-      output(payload, flags);
-      return;
-    }
-    if (sub === 'stats') {
-      // M34: library stats + call analytics + feedback totals in one payload;
-      // page / CLI / SQL stay reconcilable because all three read callAnalytics.
-      output({ ...memoryStats(db), calls: callAnalytics(db), feedback: feedbackReport(db) }, flags);
-      return;
-    }
-    if (sub === 'eval') {
-      // Read-only quality report: precision@k / MRR over item-level feedback,
-      // plus the candidate retrieval thresholds (reported, never tuned).
-      // --bench <file>（M41）：标注集基准——查询 × 期望命中跑真实管线（混合 +
-      // 纯关键词两路），R@k / MRR / 通道分布输出；只读，不改排序与配置。
-      const benchFile = flagString(flags, 'bench');
-      if (benchFile) {
-        const { runBench } = await import('./memory/eval-bench.mjs');
-        const set = JSON.parse(readFileSync(resolve(benchFile), 'utf8'));
-        const bench = await runBench(db, memory, {
-          queries: set.queries ?? [],
-          topK: flagString(flags, 'topk') ? Number(flagString(flags, 'topk')) : 8,
-        });
-        output({
-          ok: true,
-          items: db.prepare("SELECT COUNT(*) AS n FROM memory_item WHERE status = 'active'").get().n,
-          snapshotAt: new Date().toISOString(),
-          ...bench,
-        }, flags);
-        return;
-      }
-      output({ ...feedbackReport(db), candidates: evalCandidates(memory.retrieval) }, flags);
-      return;
-    }
-    if (sub === 'collect') {
-      // M37：手动跑一轮会话沉淀（serve 常驻 worker 的同款逻辑，--json 出计数）
-      const summary = await runMemoryCollect(db, memory, { fetchImpl: globalThis.fetch });
-      output({ ok: true, ...summary }, flags);
-      return;
-    }
-    // import
-    const file = flagString(flags, 'file');
-    if (!file) {
-      output({ ok: false, error: '--file PATH is required' }, flags);
-      process.exitCode = 1;
-      return;
-    }
-    const payload = JSON.parse(readFileSync(resolve(file), 'utf8'));
-    const result = importMemory(db, payload, { force: flags.force === true });
-    output(result, flags);
-    if (result.blocked > 0 || result.failed > 0) process.exitCode = 1;
-  });
-}
-
 function commandHelp() {
   console.log(`lens — cross-agent usage collector
 
@@ -1196,15 +901,6 @@ Commands:
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
-  memory <sub>                  local memory library: add|search|list|get|update|delete|recall|export|import|stats|eval|collect
-                                collect                       run one session auto-capture round now (serve worker runs it daily; candidates await manual release)
-                                add --title T --body B [--kind note --scope global|project|session --project K --session ID --source manual --trust trusted|reported|untrusted --tags a,b --pin --force]
-                                search <query> [--scope|--project|--session|--kind|--trust|--limit N --include-archived] (trigram FTS, 2-char terms fall back to LIKE)
-                                list [--status active|archived|all --tag T --limit N]; get <id>; update <id> [--title|--body|--tags|--trust --pin --unpin --force]; delete <id>
-                                recall <query> [--budget N] [--hook] — hybrid (vector+FTS, RRF) context block under a token budget; --hook prints the editor-hook JSON shape ({"additionalContext": ...}); needs the embedding service configured
-                                export [--out PATH]; import --file PATH [--force]
-                                stats [--json] — library stats + M34 call analytics (client×tool×day, empty rate, latency percentiles, unmatched hashes)
-                                eval [--json] — read-only feedback report: precision@k, MRR, candidate thresholds (never auto-tuned); --bench <file> runs a labeled query set ({"queries":[{query,expect:[titles],class}]}) through the real pipeline for R@k / MRR
 
 Common flags:
   --json                       machine-readable output
@@ -1255,9 +951,6 @@ async function main() {
       break;
     case 'backup':
       commandBackup(flags);
-      break;
-    case 'memory':
-      await commandMemory(flags, positional);
       break;
     case 'help':
     case '--help':

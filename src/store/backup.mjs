@@ -16,11 +16,8 @@ import { DatabaseSync } from 'node:sqlite';
 
 // Snapshots are named lens-YYYY-MM-DD-HHmmss.db; a same-second collision gets
 // an extra -N suffix, so the pattern must accept it or those snapshots would be
-// invisible to listing and retention (and accumulate forever). M39 adds the
-// memory library: memory-*.db snapshots live in the same directory with the
-// same discipline; retention only ever removes files matching its own prefix.
+// invisible to listing and retention (and accumulate forever).
 export const BACKUP_PATTERN = /^lens-(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.db$/;
-export const MEMORY_BACKUP_PATTERN = /^memory-(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.db$/;
 export const DEFAULT_KEEP = 7;
 
 function pad(n) {
@@ -124,8 +121,7 @@ export function runBackup({ dbPath, backupsDir, keep = null, now = new Date(), p
   }
 
   const bytes = statSync(target).size;
-  const pattern = prefix === 'memory' ? MEMORY_BACKUP_PATTERN : BACKUP_PATTERN;
-  const pruned = keep === null ? [] : pruneBackups({ backupsDir, keep, pattern });
+  const pruned = keep === null ? [] : pruneBackups({ backupsDir, keep });
 
   return {
     ok: true,
@@ -134,7 +130,7 @@ export function runBackup({ dbPath, backupsDir, keep = null, now = new Date(), p
     rows,
     integrity,
     pruned,
-    kept: listBackups({ backupsDir, pattern: prefix === 'memory' ? MEMORY_BACKUP_PATTERN : BACKUP_PATTERN }).length,
+    kept: listBackups({ backupsDir }).length,
     dir: dirname(target),
   };
 }

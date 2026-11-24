@@ -80,12 +80,10 @@ export function createRealtimeServer({
   snapshotState = null,
   dataVersion = null,
   cache = null,
-  // memory center surface (M32): the /mcp handler over the separate memory
-  // library and a /health summary closure; both absent → usage-only server
-  memoryMcp = null,
-  memoryHealth = null,
-  // M33: the /api/memory/* page router (mounted before the usage /api/ branch)
-  memoryApi = null,
+  // MCP surface: the /mcp handler over the usage library and a /health
+  // session-status closure; both absent → usage-only server without MCP.
+  usageMcp = null,
+  mcpStatus = null,
   // 服务状态视图：pid / startedAt / uptime / version，由 CLI 接线注入
   //（server.mjs 不直接摸 package.json，测试可注入桩）
   serviceInfo = null,
@@ -124,11 +122,6 @@ export function createRealtimeServer({
 
   function broadcastMute(muted) {
     const frame = `event: mute\ndata: ${JSON.stringify({ muted })}\n\n`;
-    for (const res of clients) res.write(frame);
-  }
-
-  function broadcastMemory(payload) {
-    const frame = `event: memory-changed\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const res of clients) res.write(frame);
   }
 
@@ -309,17 +302,7 @@ export function createRealtimeServer({
       return;
     }
     if (url.pathname === '/events') return handleEvents(req, res);
-    if (url.pathname === '/mcp' && memoryMcp) return memoryMcp(req, res);
-    // H-1（审计 2026-11-22）：usage 域 handleApi 与 /mcp 都有自己的 try/catch→500，
-    // 唯独 memoryApi 裸挂——一个坏请求的 promise 拒绝没人数，Node 默认按
-    // unhandledRejection=throw 直接终止常驻进程（用量监控 + MCP + SSE 一起下线）。
-    // 挂载处兜 500，让错误进响应而不是进程。
-    if (url.pathname.startsWith('/api/memory/') && memoryApi) {
-      return memoryApi(req, res, url).catch((error) => {
-        if (res.headersSent) return res.end();
-        return sendJson(res, { error: String(error?.message ?? error) }, 500);
-      });
-    }
+    if (url.pathname === '/mcp' && usageMcp) return usageMcp(req, res);
     if (url.pathname === '/snapshot') {
       currentVersion();
       return sendJson(res, live.snapshot(ring));
@@ -332,7 +315,7 @@ export function createRealtimeServer({
         clients: clients.size,
         dataVersion: version.version,
         cache: results.stats,
-        memory: memoryHealth ? memoryHealth() : null,
+        mcp: mcpStatus ? mcpStatus() : null,
         service: serviceInfo ? serviceInfo() : null,
         backup: backupStatus ? backupStatus() : null,
       });
@@ -352,7 +335,6 @@ export function createRealtimeServer({
     broadcast,
     broadcastAlert,
     broadcastMute,
-    broadcastMemory,
     listen() {
       return new Promise((resolve) => {
         server.listen(port, '127.0.0.1', () => {

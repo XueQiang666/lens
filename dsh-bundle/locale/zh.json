@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "Lens 记忆中心",
-    "description": "通过 Claude Code 风格的 SessionStart 钩子，在会话开场注入 lens 记忆中心的项目上下文。"
-  }
-}

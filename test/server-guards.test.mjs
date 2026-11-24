@@ -80,7 +80,7 @@ test('D17-5 a malformed JSON body is a 500, not a crash', async () => {
     assert.equal(health.ok, true);
   });
 });
-test('M34.5 /health exposes the service block for the memory status view', async () => {
+test('M34.5 /health exposes the service block and MCP session status', async () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);
   const server = createRealtimeServer({
@@ -90,7 +90,7 @@ test('M34.5 /health exposes the service block for the memory status view', async
     ring: new RingBuffer(10),
     port: 0,
     serviceInfo: () => ({ pid: 4242, startedAt: '2026-11-22T00:00:00.000Z', uptimeSeconds: 42, version: '0.1.65' }),
-    memoryHealth: () => ({ items: 3, pendingEmbeddings: 1, failedEmbeddings: 0, lastWrite: null, mcpSessions: 2, mcpClients: [{ client: 'qoder', connectedAt: '2026-11-22T00:00:00.000Z', lastSeenAt: '2026-11-22T00:01:00.000Z', idleSeconds: 12 }] }),
+    mcpStatus: () => ({ sessions: 2, sessionTotal: 3, sessionResets: { observed: 1 } }),
   });
   const port = await server.listen();
   try {
@@ -99,29 +99,11 @@ test('M34.5 /health exposes the service block for the memory status view', async
     assert.equal(health.service.startedAt, '2026-11-22T00:00:00.000Z');
     assert.equal(health.service.uptimeSeconds, 42);
     assert.equal(health.service.version, '0.1.65');
-    assert.equal(health.memory.items, 3);
-    assert.equal(health.memory.mcpSessions, 2, 'mcp session count rides the memory health block');
-    assert.equal(health.memory.mcpClients[0].client, 'qoder', 'per-editor roster rides through to /health');
-    assert.equal(health.memory.mcpClients[0].idleSeconds, 12);
+    assert.equal(health.mcp.sessions, 2, 'mcp session count rides the health block');
+    assert.equal(health.mcp.sessionResets.observed, 1, 'session reset counter rides through');
   } finally {
     await server.close();
     closeDatabase(db);
     cleanup();
   }
-});
-
-test('H-1 a rejecting /api/memory handler answers 500 instead of killing the serve process', async () => {
-  // 审计 2026-11-22 H-1（R9）：memoryApi 的 promise 拒绝必须被挂载处接住转 500，
-  // 进程保持存活——usage 域与 /mcp 早已各有边界，挂载点不能是漏网的第三个。
-  const memoryApi = async () => {
-    throw new TypeError('The "path" argument must be of type string. Received undefined');
-  };
-  await withServer(async (port) => {
-    const first = await get(port, '/api/memory/agents');
-    assert.equal(first.status, 500);
-    assert.ok(JSON.parse(first.body).error.includes('path'), 'error message reaches the response body');
-    const again = await get(port, '/api/memory/agents');
-    assert.equal(again.status, 500, 'process must stay alive after a failed memory request');
-    assert.equal((await get(port, '/health')).status, 200);
-  }, { memoryApi });
 });

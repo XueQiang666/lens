@@ -126,7 +126,7 @@ async function commandLineOf(pid, io) {
 // A-7（审计 2026-11-22）：重启原先只带 --port，手工 `serve --db/--config` 起的
 // 进程会被换成默认库，重启后数据"消失"观感。从旧进程命令行回读这些参数，
 // 重启时原样带上（命令行解析从 commandLineOf 已有数据出发，不加新探测面）。
-const RESTART_CARRIED_FLAGS = ['--db', '--config', '--memory-db'];
+const RESTART_CARRIED_FLAGS = ['--db', '--config'];
 
 export function tokenizeCommandLine(line) {
   const tokens = [];
@@ -224,7 +224,7 @@ async function doRestart(options) {
         error: `端口 ${port} 被其他进程占用（PID ${pid}），已拒绝结束`,
       };
     }
-    // A-7：记下旧 serve 的携带参数（--db/--config/--memory-db），重启原样带上
+    // A-7：记下旧 serve 的携带参数（--db/--config），重启原样带上
     carriedFlags = { ...carriedFlags, ...carriedServeFlags(commandLine) };
   }
 
