@@ -271,7 +271,7 @@ try {
       }
     }
     const renderedViews = Object.values(viewReport).filter((v) => v && v.text > 0 && v.height > 0).length;
-    check('M20-7 all nav views and merged faces render through the bridge (8 views + faces)', (navViews?.length ?? 0) === 8
+    check('M20-7 all nav views and merged faces render through the bridge (9 views + faces)', (navViews?.length ?? 0) === 9
       && renderedViews === Object.keys(viewReport).length && probe.exceptions.length === exceptionsBefore, {
       navViews: navViews?.length, renderedViews, report: viewReport, exceptions: probe.exceptions.slice(-3),
     });

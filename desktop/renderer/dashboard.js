@@ -586,11 +586,11 @@ function renderCards(host, cards, { tokenMode = false } = {}) {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-// Sparkline of daily total tokens, drawn from the same rows the daily chart
+// Sparkline of total tokens, drawn from the same rows the matching time chart
 // uses. Pure DOM + numeric attributes: no string interpolation of row data.
-function renderSparkline(svg, dailyRows) {
+function renderSparkline(svg, rows, maxPoints = 14) {
   svg.replaceChildren();
-  const vals = dailyRows.slice(-14).map((r) => Number(r.total_tokens) || 0);
+  const vals = rows.slice(-maxPoints).map((r) => Number(r.total_tokens) || 0);
   while (vals.length < 2) vals.unshift(0);
   const max = Math.max(...vals, 1);
   const W = 260; const H = 64; const pad = 4;
@@ -621,10 +621,12 @@ function renderSparkline(svg, dailyRows) {
   svg.append(area, stroke, halo, dot);
 }
 
-function renderHero({ totalTokens, inputTokens, outputTokens, hasCache, cacheHitRate, estRatio, dailyRows }) {
+function renderHero({ totalTokens, inputTokens, outputTokens, hasCache, cacheHitRate, estRatio, dailyRows, trendRows, trendByHour }) {
   setCardValue($('ov-hero-value'), 'ov-hero|total', totalTokens, fmtTokens);
-  $('ov-hero-sub').textContent = `${rangeLabel()} · ${dailyRows.length} 天 · 估算占比 ${pct(estRatio)}`;
-  renderSparkline($('ov-hero-spark'), dailyRows);
+  const trendWindow = trendByHour ? '24 小时' : dailyRows.length + ' 天';
+  $('ov-hero-sub').textContent = `${rangeLabel()} · ${trendWindow} · 估算占比 ${pct(estRatio)}`;
+  $('ov-hero-trend-label').textContent = trendByHour ? 'Token Trend · 分时用量' : 'Token Trend · 每日总量';
+  renderSparkline($('ov-hero-spark'), trendRows, trendByHour ? 24 : 14);
   const gauge = $('ov-hero-gauge');
   gauge.replaceChildren();
   const tot = inputTokens + outputTokens;
@@ -691,13 +693,15 @@ async function loadDimensions() {
 
 async function renderOverview() {
   const q = filterQuery();
-  const [source, daily, latency, model, hourly, recent] = await Promise.all([
+  const trendByHour = state.filters.range === 'today';
+  const [source, daily, latency, model, hourly, heroHourly, recent] = await Promise.all([
     api(`/api/report?kind=source&${q}`),
     api(`/api/report?kind=daily&${q}&limit=1000`),
     api(`/api/report?kind=latency&${q}`),
     api(`/api/report?kind=model&${q}&limit=1000`),
     // Today's shape independent of the range filter: "how is today going".
     api('/api/report?kind=hourly&range=today'),
+    trendByHour ? api(`/api/report?kind=hourly&${q}`) : null,
     // Recent requests come from SQLite, not the in-process ring, so they
     // survive a serve restart (the ring only holds events it has seen).
     api('/api/query?rows=1&limit=12'),
@@ -754,7 +758,17 @@ async function renderOverview() {
   renderCards($('ov-cards'), cards);
 
   const dailyRows = [...daily.rows].sort((a, b) => String(a.ts_local_day).localeCompare(String(b.ts_local_day)));
-  renderHero({ totalTokens, inputTokens, outputTokens, hasCache, cacheHitRate, estRatio, dailyRows });
+  renderHero({
+    totalTokens,
+    inputTokens,
+    outputTokens,
+    hasCache,
+    cacheHitRate,
+    estRatio,
+    dailyRows,
+    trendRows: trendByHour ? (heroHourly?.rows ?? []) : dailyRows,
+    trendByHour,
+  });
 
   const tokenCards = [
     { k: '输入', raw: inputTokens, fmt: fmtTokens, s: inputTokens ? pct(inputTokens / (totalTokens || 1)) + ' 占比' : '无数据', d: cardDelta(inputTokens, prevAgg?.input_tokens) },

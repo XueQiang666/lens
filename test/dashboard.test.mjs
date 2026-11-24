@@ -173,6 +173,18 @@ test('overview fills its lower half with an hourly chart and recent requests', (
   assert.ok(js.includes('state.recentFromDb'), 'overview keeps the SQL-backed recent list');
 });
 
+test('overview hero trend switches to filtered hourly buckets only for today', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  assert.ok(html.includes('id="ov-hero-trend-label"'), 'hero trend label must be addressable');
+  assert.match(js, /const trendByHour = state\.filters\.range === 'today';/, 'only the today preset selects hourly trend');
+  assert.ok(js.includes("trendByHour ? api(`/api/report?kind=hourly&${q}`) : null"), 'today hero trend must use the active filters');
+  assert.ok(js.includes('trendRows: trendByHour ? (heroHourly?.rows ?? []) : dailyRows'), 'non-today ranges keep daily rows');
+  assert.ok(js.includes("renderSparkline($('ov-hero-spark'), trendRows, trendByHour ? 24 : 14)"), 'hourly trend keeps all 24 buckets');
+  assert.ok(js.includes("'Token Trend · 分时用量' : 'Token Trend · 每日总量'"), 'trend label follows the selected granularity');
+  assert.ok(js.includes("api('/api/report?kind=hourly&range=today')"), 'the lower today chart keeps its independent semantics');
+});
+
 test('hourly report kind is documented and reachable from the CLI', () => {
   const cli = readFileSync(join(desktopDir, '..', 'src', 'cli.mjs'), 'utf8');
   assert.ok(/hourly/i.test(cli), 'CLI help must list the hourly report kind');
