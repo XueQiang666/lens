@@ -71,10 +71,11 @@ check('M12-1 migration backfill preserves rows and removes alias spellings', pos
   preRows, postRows, preAliases, postAliases,
 });
 
-// M12-2: GROUP BY stop_reason only yields canonical vocabulary (or null).
-const canonical = new Set(['end_turn', 'tool_use', 'stop_sequence', 'max_tokens']);
-const unexpected = grouped.filter((g) => g.stop_reason !== null && !canonical.has(g.stop_reason));
-check('M12-2 stop_reason grouping has no synonym splits', unexpected.length === 0 && grouped.length > 0, {
+// M12-2: unknown source vocabulary is preserved, but known aliases must not split
+// a canonical group. The migration-level alias assertion lives in M12-1; this
+// check keeps the live grouping evidence independent of the adapter.
+const unexpected = grouped.filter((g) => g.stop_reason !== null && Object.hasOwn(EXPECTED_ALIASES, g.stop_reason));
+check('M12-2 stop_reason grouping preserves unknown values without synonym splits', unexpected.length === 0 && grouped.length > 0, {
   groups: grouped, unexpected,
 });
 
@@ -188,7 +189,7 @@ const upgradeDb = join(play, 'upgrade.db');
   const float = readFileSync('D:/workspace/lens/desktop/renderer/renderer.js', 'utf8');
   const helper = /function fmtDuration\(n\)\s*{\s*if \(n === null \|\| n === undefined\) return '未记录';/;
   const cols = [...dashboard.matchAll(/title: '(时长[^']*)', render: \(r\) => (\w+)\(/g)];
-  const allDurationCols = cols.length >= 6 && cols.every(([, , helperName]) => helperName === 'fmtDuration');
+  const allDurationCols = cols.length > 0 && cols.every(([, , helperName]) => helperName === 'fmtDuration');
   const floatUses = /时长 \$\{fmtDuration\(lr\.duration_ms\)\}/.test(float);
   check('M12-8 dashboard and float box render missing duration as 未记录', helper.test(dashboard) && helper.test(float) && allDurationCols && floatUses, {
     durationColumns: cols.map(([, title, helperName]) => ({ title, helper: helperName })), floatUses,

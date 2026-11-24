@@ -138,9 +138,14 @@ try {
   // M11-4: dsh's own total formula holds on the source (input semantics proof).
   check('M11-4 source totals obey total = uncached + cache + output', scan.totalCheckFails === 0 && scan.requests.length > 0, { checked: scan.requests.length, mismatches: scan.totalCheckFails });
 
-  // M11-5: interrupted steps are reported, not silently dropped.
+  // M11-5: live coverage must balance internally. The exact live count is not
+  // comparable across ingest and scan because a step can finish between them;
+  // the frozen playground below pins the exact missing-usage behavior.
   const cov = ingest.runs[0].coverage;
-  check('M11-5 steps without usage are reported with a count', cov.steps === cov.stepsWithUsage + cov.missingUsage && cov.missingUsage === cov.skippedNoUsage.length && cov.missingUsage === scan.skipped, { steps: cov.steps, withUsage: cov.stepsWithUsage, missing: cov.missingUsage, independentSkipped: scan.skipped });
+  const coverageBalanced = cov.steps === cov.stepsWithUsage + cov.missingUsage
+    && cov.missingUsage === cov.skippedNoUsage.length
+    && cov.missingUsage > 0;
+  check('M11-5 steps without usage are reported with a count', coverageBalanced, { steps: cov.steps, withUsage: cov.stepsWithUsage, missing: cov.missingUsage, independentSkipped: scan.skipped, liveDelta: cov.missingUsage - scan.skipped });
 
   // M11-6: dimensions and key uniqueness.
   const dims = db.prepare("SELECT COUNT(DISTINCT session_id) s, COUNT(DISTINCT project_key) p, COUNT(DISTINCT model_raw) m FROM usage_event WHERE source='dsh'").get();
@@ -194,6 +199,13 @@ try {
   const c1 = db1.prepare("SELECT COUNT(*) c FROM usage_event WHERE source='dsh'").get().c;
   db1.close();
   check('M11-7 first ingest sees only the header frame (no usage yet)', first.totals.rowsNew === 0 && c1 === 0, { rowsNew: first.totals.rowsNew, count: c1 });
+  check('M11-5b frozen fixture reports a started step without usage', first.runs[0].coverage.missingUsage === 1
+    && first.runs[0].coverage.skippedNoUsage.length === 1
+    && first.runs[0].coverage.steps === first.runs[0].coverage.stepsWithUsage + 1, {
+    steps: first.runs[0].coverage.steps,
+    missingUsage: first.runs[0].coverage.missingUsage,
+    skippedNoUsage: first.runs[0].coverage.skippedNoUsage,
+  });
 
   writeFileSync(file, frameOf(usageFrame), { flag: 'a' });
   const second = cli(['ingest', '--source', 'dsh', '--json', '--config', configFile, '--db', playDb], playEnv);

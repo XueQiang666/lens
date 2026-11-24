@@ -159,6 +159,27 @@ test('parseDshSession reports steps without usage instead of dropping them', () 
   assert.deepEqual(parsed.steps.skippedNoUsage, ['2:1']);
 });
 
+test('parseDshSession reports a started step without a timestamp and carries it across frames', () => {
+  const parsed = parseDshSession([
+    { type: 'step/start', data: { turn: 1, step: 1 } },
+  ]);
+  assert.equal(parsed.steps.total, 1);
+  assert.equal(parsed.steps.withUsage, 0);
+  assert.deepEqual(parsed.steps.skippedNoUsage, ['1:1']);
+  assert.equal(parsed.state.steps['1:1'].started, true);
+
+  const resumed = parseDshSession([
+    { type: 'tool/call', data: { turn: 1, step: 1 } },
+  ], parsed.state);
+  assert.deepEqual(resumed.steps.skippedNoUsage, ['1:1']);
+
+  const orphan = parseDshSession([
+    { type: 'step/end', data: { turn: 2, step: 1 } },
+  ]);
+  assert.equal(orphan.steps.total, 0);
+  assert.deepEqual(orphan.steps.skippedNoUsage, []);
+});
+
 test('extractSessionEvents tolerates torn JSONL lines and unknown records', () => {
   const text = `${jsonl(sampleSession())}{"type":"assistant/message","seq":99,"time":1,"data":{"turn":9,"step":9`;
   const parsed = parseDshSession(text);
@@ -301,7 +322,8 @@ test('dsh cold start and stale cursors rebuild with a scoped purge list', async 
 
     const first = await dshAdapter.readIncremental({}, config, discovery);
     assert.equal(first.rebuild, true, 'cold start under a new parser version rebuilds');
-    assert.equal(first.cursor.parserVersion, 5);
+    const parserVersion = first.cursor.parserVersion;
+    assert.ok(Number.isInteger(parserVersion) && parserVersion >= 5, 'cursor carries the current cross-frame parser version');
     assert.equal(first.events.length, 2);
     assert.deepEqual(first.scannedFiles, [relPath], 'purge is scoped to the files just read');
 
@@ -315,7 +337,7 @@ test('dsh cold start and stale cursors rebuild with a scoped purge list', async 
     assert.equal(third.rebuild, true);
     assert.equal(third.events.length, 2, 'every request is decoded again');
     assert.deepEqual(third.scannedFiles, [relPath]);
-    assert.equal(third.cursor.parserVersion, 5);
+    assert.equal(third.cursor.parserVersion, parserVersion);
   } finally {
     cleanup();
   }

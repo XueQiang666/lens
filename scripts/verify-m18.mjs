@@ -14,6 +14,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import electronPath from 'electron';
 
+import { listAdapters } from '../src/adapters/index.mjs';
+
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
 const results = [];
@@ -133,7 +135,7 @@ const logFile = join(logsDir, '2026-11-20', 'alert-probe__m18.log');
 const env = { LENS_HOME: home };
 mkdirSync(dirname(logFile), { recursive: true });
 writeFileSync(logFile, '', 'utf8');
-const disabled = Object.fromEntries(['fixture', 'workbuddy-intl', 'zcode', 'qoder', 'qoder-desktop', 'raccoon', 'dsh', 'codex'].map((id) => [id, { enabled: false }]));
+const disabled = Object.fromEntries(listAdapters().filter((id) => id !== 'workbuddy').map((id) => [id, { enabled: false }]));
 writeFileSync(join(home, 'lens.config.json'), JSON.stringify({
   timezone: 'Asia/Shanghai',
   sources: { ...disabled, workbuddy: { enabled: true, logsDir } },
@@ -282,9 +284,15 @@ async function probeUi(servePort) {
       return out;
     };
     report.dashboard = await probe(dash, async (evaluate) => {
-      await evaluate(`document.querySelector('[data-view="quality"]').click()`);
+      const ready = await waitFor(async () => {
+        const value = await evaluate(`document.getElementById('ov-hero-value')?.textContent ?? ''`);
+        return value !== '' && value !== '—';
+      }, 15000);
+      if (!ready) return { error: 'dashboard renderer not ready' };
+      await evaluate(`document.querySelector('.nav-item[data-view="quality"]').click()`);
+      await waitFor(async () => await evaluate(`!document.getElementById('view-quality').classList.contains('hidden')`), 5000);
       await evaluate(`document.querySelector('[data-qtab="alerts"]').click()`);
-      await wait(1500);
+      await waitFor(async () => await evaluate(`document.getElementById('alerts-history').querySelectorAll('tbody tr').length > 0`), 8000);
       const before = await evaluate(`(() => ({
         rows: document.getElementById('alerts-history').querySelectorAll('tbody tr').length,
         thresholdRows: document.getElementById('alerts-thresholds').querySelectorAll('tbody tr').length,
@@ -299,10 +307,13 @@ async function probeUi(servePort) {
     // Unmuted now: append one more over-threshold request; the float badge must light up.
     appendFileSync(logFile, quaLine(nowStamp(), 'm16') + '\n', 'utf8');
     await wait(2000);
-    report.float = await probe(float, async (evaluate) => evaluate(`(() => ({
-      badgeHidden: document.getElementById('alert-badge').hidden,
-      badgeText: document.getElementById('alert-badge').textContent,
-    }))()`));
+    report.float = await probe(float, async (evaluate) => {
+      await waitFor(async () => await evaluate(`!document.getElementById('alert-badge').hidden`), 8000);
+      return evaluate(`(() => ({
+        badgeHidden: document.getElementById('alert-badge').hidden,
+        badgeText: document.getElementById('alert-badge').textContent,
+      }))()`);
+    });
     report.exceptions = exceptions;
     report.ok = report.dashboard?.before?.rows >= 5
       && report.dashboard?.before?.thresholdRows >= 7

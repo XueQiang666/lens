@@ -11,6 +11,8 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
+import { listAdapters } from '../src/adapters/index.mjs';
+
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI = join(ROOT, 'src', 'cli.mjs');
 const CDP_PORT = 9231;
@@ -113,6 +115,8 @@ check('M21-2 Windows NSIS installer is produced by electron-builder', Boolean(in
 // Prepare a temp home: settings pin the port, one event gives the snapshot a
 // dataThrough, the collector serves /snapshot for the About page.
 writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: false, port: SERVE_PORT, updateCheck: false, updateCheckUrl: '' }, null, 2));
+const configPath = join(home, 'lens.config.json');
+writeFileSync(configPath, JSON.stringify({ sources: Object.fromEntries(listAdapters().map((id) => [id, { enabled: false }])) }, null, 2));
 const initRun = spawnSync(process.execPath, [CLI, 'init', '--json'], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, LENS_HOME: home } });
 if (initRun.status !== 0) throw new Error(`init failed: ${initRun.stderr}`);
 const seedDb = new DatabaseSync(join(home, 'lens.db'));
@@ -121,9 +125,10 @@ seedDb.prepare(
      input_tokens, output_tokens, total_tokens, token_quality, timing_quality, ingested_at)
    VALUES ('dsh', 'm21-1', 'dfmodel', 'DeepSeek-V4-Flash', ?, ?, 1000, 100, 1100, 'recorded', 'exact', ?)`,
 ).run('2026-11-20T05:00:00.000Z', '2026-11-20', '2026-11-20T05:01:00.000Z');
+const seedSchema = seedDb.prepare('SELECT MAX(version) v FROM schema_version').get().v;
 seedDb.close();
 
-const serve = spawn(process.execPath, [CLI, 'serve', '--port', String(SERVE_PORT)], {
+const serve = spawn(process.execPath, [CLI, 'serve', '--config', configPath, '--port', String(SERVE_PORT)], {
   cwd: ROOT,
   env: { ...process.env, LENS_HOME: home },
   stdio: 'ignore',
@@ -193,10 +198,14 @@ let checkAgain = null;
 let invalidUrl = null;
 let afterDisable = null;
 let dashboard = null;
+let snapshotBridge = null;
+let bridgePort = null;
 
 if (dashboardTarget) {
   dashboard = await connect(dashboardTarget);
   info = await dashboard.evaluate('window.lens.getAppInfo()');
+  bridgePort = await dashboard.evaluate('window.lens.getPort()');
+  snapshotBridge = await dashboard.evaluate("window.lens.api('/snapshot')");
   updateSettings = await dashboard.evaluate('window.lens.getUpdateSettings()');
   disabledCheck = await dashboard.evaluate('window.lens.checkUpdate()');
   const hitsBeforeManual = feedHits;
@@ -212,7 +221,9 @@ if (dashboardTarget) {
     `!document.getElementById('view-settings').classList.contains('hidden')`,
   )) === true);
   if (settingsShown) {
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await waitUntil(async () => /数据截至|serve 未连接/.test(await dashboard.evaluate(
+      `document.getElementById('app-snapshot').textContent`,
+    )));
     about = await dashboard.evaluate(`(() => ({
       version: document.getElementById('app-version').textContent,
       commit: document.getElementById('app-commit').textContent,
@@ -246,7 +257,7 @@ if (dashboardTarget) {
 
     check('M21-4 About page shows version, commit, build time, runtime and snapshot', about.version === buildInfo.version
       && about.commit === buildInfo.commit && about.built !== '—' && /Electron/.test(about.runtime)
-      && /数据截至 2026-11-20 05:00:00/.test(about.snapshot) && /schema v7/.test(about.snapshot), about);
+      && /数据截至 2026-11-20 05:00:00/.test(about.snapshot) && new RegExp(`schema v${seedSchema}`).test(about.snapshot), { ...about, bridgePort, snapshotBridge, exceptions: dashboard.exceptions });
 
     check('M21-5 update check is off by default and starts zero network requests', updateSettings?.updateCheck === false
       && updateSettings?.updateCheckUrl === '' && disabledCheck?.status === 'disabled'

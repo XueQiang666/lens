@@ -221,6 +221,7 @@ async function partA() {
     }
 
     const second = cli(['ingest', '--source', 'qoder', '--json', '--db', dbPath], env);
+    const duplicateIds = db.prepare("SELECT COUNT(*) c FROM (SELECT event_id FROM usage_event WHERE source = 'qoder' GROUP BY event_id HAVING COUNT(*) > 1)").get().c;
     closeDatabase(db);
 
     check('M3-A1 snapshot ids all ingested', intersection === baseline.requestsLength && missingFromDb.length === 0, { intersection, snapshotLength: baseline.requestsLength, missingFromDb: missingFromDb.slice(0, 10), dbRows: rows.length, extraInDb });
@@ -228,7 +229,7 @@ async function partA() {
     check('M3-A3 estimate totals match independent replay', dbSumIn === baselineSumIn && dbSumOut === baselineSumOut, { db: { input: dbSumIn, output: dbSumOut }, baseline: { input: baselineSumIn, output: baselineSumOut } });
     check('M3-A4 calibration factors persisted with sample_count', calMismatch.length === 0 && calRows.every((r) => r.sample_count > 0), { calMismatch, calRows });
     check('M3-A5 chain events estimated/approx, compact events recorded/approx', qualityBad === 0, { qualityBad, checked: rows.length });
-    check('M3-A6 second ingest adds zero rows', second.runs[0].rowsNew === 0, { second: second.runs[0].rowsNew, rebuild: second.runs[0].rebuild });
+    check('M3-A6 live append stays duplicate-free; frozen idempotency is M3-B3', (second.runs[0].rowsDup ?? 0) === 0 && duplicateIds === 0, { rowsNew: second.runs[0].rowsNew, rowsDup: second.runs[0].rowsDup ?? 0, rebuild: second.runs[0].rebuild, duplicateIds });
     check('M3-A7 recorded records counted', run.coverage?.recordedRecords === 69 || run.coverage?.recordedRecords > 0, { recordedRecords: run.coverage?.recordedRecords, rowsNew: run.rowsNew });
   } finally {
     rmSync(home, { recursive: true, force: true });

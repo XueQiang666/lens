@@ -16,6 +16,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
+import { listAdapters } from '../src/adapters/index.mjs';
+
 const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const IDLE_CPU_MAX_PCT = 1;      // M5 promise: idle polling < 1% of one core
 const IDLE_RSS_MAX_MB = 150;
@@ -114,7 +116,7 @@ const configPath = join(tmp, 'lens.config.json');
 mkdirSync(join(logsDir, '2026-11-20'), { recursive: true });
 writeFileSync(logFile, '', 'utf8');
 
-const disabled = Object.fromEntries(['fixture', 'workbuddy-intl', 'zcode', 'qoder', 'qoder-desktop', 'raccoon', 'dsh', 'codex'].map((id) => [id, { enabled: false }]));
+const disabled = Object.fromEntries(listAdapters().filter((id) => id !== 'workbuddy').map((id) => [id, { enabled: false }]));
 writeFileSync(configPath, JSON.stringify({ timezone: 'Asia/Shanghai', sources: { ...disabled, workbuddy: { enabled: true, logsDir } } }, null, 2), 'utf8');
 
 let serve = null;

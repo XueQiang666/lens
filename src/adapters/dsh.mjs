@@ -38,7 +38,9 @@ const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 // used to advance the resume index, so its completed content was skipped
 // forever) and judges torn frames by structure, not by whether the runtime
 // throws (Node >= 24.15 returns an empty buffer / silent prefix for torn input).
-const PARSER_VERSION = 5;
+// v6 tracks step/start independently of its timestamp so coverage remains true
+// for undated starts and does not count orphan step/end records.
+const PARSER_VERSION = 6;
 
 function toInt(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -163,6 +165,7 @@ function restoreParseState(value) {
       turn: toInt(step.turn),
       step: toInt(step.step),
       startedAt: toInt(step.startedAt),
+      started: step.started ?? true,
       lastEnd: toInt(step.lastEnd),
       emitted: toInt(step.emitted) ?? 0,
     };
@@ -199,6 +202,7 @@ export function parseDshSession(input, prevState = null) {
         turn,
         step,
         startedAt: saved?.startedAt ?? null,
+        started: saved?.started ?? false,
         lastEnd: saved?.lastEnd ?? null,
         // Ordinals continue from the previous frame, so an event id never
         // restarts at 1 and collides with an already stored request.
@@ -258,6 +262,7 @@ export function parseDshSession(input, prevState = null) {
     const turnModel = resume.modelByTurn[data.turn] ?? { model: resume.model, provider: resume.provider };
 
     if (record.type === 'step/start') {
+      stepState.started = true;
       if (time !== null) stepState.startedAt = time;
       continue;
     }
@@ -297,7 +302,7 @@ export function parseDshSession(input, prevState = null) {
     if (stepState.usages.length === 0) {
       // A step that started but never produced usage is an interrupted step.
       // One that already emitted requests is merely waiting for its step/end.
-      if (stepState.startedAt !== null && stepState.emitted === 0) skippedNoUsage.push(stepState.key);
+      if (stepState.started && stepState.emitted === 0) skippedNoUsage.push(stepState.key);
       if (stepState.closed) {
         delete nextSteps[stepState.key];
       } else {
@@ -306,6 +311,7 @@ export function parseDshSession(input, prevState = null) {
           turn: stepState.turn,
           step: stepState.step,
           startedAt: stepState.startedAt,
+          started: stepState.started,
           lastEnd: stepState.lastEnd,
           emitted: stepState.emitted,
         };
@@ -313,7 +319,7 @@ export function parseDshSession(input, prevState = null) {
       continue;
     }
 
-    withUsage += 1;
+    if (stepState.started) withUsage += 1;
     let previousEnd = stepState.lastEnd ?? stepState.startedAt;
     let ordinal = stepState.emitted;
     for (const entry of stepState.usages) {
@@ -350,6 +356,7 @@ export function parseDshSession(input, prevState = null) {
         turn: stepState.turn,
         step: stepState.step,
         startedAt: stepState.startedAt,
+        started: stepState.started,
         lastEnd: previousEnd,
         emitted: ordinal,
       };
@@ -360,7 +367,7 @@ export function parseDshSession(input, prevState = null) {
     session,
     requests,
     steps: {
-      total: order.length,
+      total: order.filter((stepState) => stepState.started).length,
       withUsage,
       skippedNoUsage,
     },

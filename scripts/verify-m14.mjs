@@ -1,15 +1,21 @@
 #!/usr/bin/env node
 // M14 acceptance: status x source matrix, Chinese semantics, max_tokens
 // truncation marking and request drill-down. Every count is recomputed here
-// with independent SQL over a read-only connection to the live database;
+// with independent SQL over a read-only connection to a frozen snapshot;
 // the CLI/engine output is only compared against, never trusted as source.
 import { spawnSync } from 'node:child_process';
-import { homedir } from 'node:os';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const CLI_PATH = 'D:/workspace/lens/src/cli.mjs';
-const liveDb = join(process.env.LENS_HOME || join(homedir(), '.lens'), 'lens.db');
+const liveDbPath = join(process.env.LENS_HOME || join(homedir(), '.lens'), 'lens.db');
+const tmp = mkdtempSync(join(tmpdir(), 'lens-verify-m14-'));
+const liveDb = join(tmp, 'snapshot.db');
+const snapshotSource = new DatabaseSync(liveDbPath, { readOnly: true });
+snapshotSource.prepare('VACUUM INTO ?').run(liveDb);
+snapshotSource.close();
 const results = [];
 
 function check(name, pass, evidence) {
@@ -117,5 +123,6 @@ check('M14-8 rerun deterministic and 7d matrix consistent with its echoed window
 });
 
 const failed = results.filter((r) => !r.pass);
+rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 process.stdout.write(`${JSON.stringify({ ok: failed.length === 0, results }, null, 2)}\n`);
 process.exit(failed.length === 0 ? 0 : 1);

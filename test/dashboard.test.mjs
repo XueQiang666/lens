@@ -51,6 +51,31 @@ test('missing duration renders as 未记录 instead of a fake zero or dash', () 
   assert.ok(/时长 \$\{fmtDuration\(lr\.duration_ms\)\}/.test(float), 'float box duration must use fmtDuration');
 });
 
+test('About panel unwraps the snapshot bridge envelope', async () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const source = js.match(/async function loadAboutPanel\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(source, 'loadAboutPanel must exist');
+  const cells = new Map();
+  const $ = (id) => {
+    if (!cells.has(id)) cells.set(id, { textContent: '' });
+    return cells.get(id);
+  };
+  const window = {
+    lens: {
+      getAppInfo: async () => ({ version: '0.1.104', commit: 'abc1234', builtAt: '2026-11-24T06:00:00.000Z', packaged: true, electron: '45.3.4', node: '24.22.1' }),
+      api: async (path) => {
+        assert.equal(path, '/snapshot');
+        return { ok: true, status: 200, json: { dataThrough: '2026-11-20T05:00:00.000Z', schemaVersion: 8 } };
+      },
+    },
+  };
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  await new AsyncFunction('window', '$', `${source}\nreturn loadAboutPanel();`)(window, $);
+  assert.equal($('app-version').textContent, '0.1.104');
+  assert.equal($('app-commit').textContent, 'abc1234');
+  assert.equal($('app-snapshot').textContent, '数据截至 2026-11-20 05:00:00 UTC · schema v8');
+});
+
 test('caliber view exposes calibration factors, deviation intervals and unknown-deviation markers', () => {
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');

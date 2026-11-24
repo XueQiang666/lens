@@ -163,7 +163,9 @@ function baselineFor(projectsDir) {
   const files = walkFiles(projectsDir);
   for (const file of files) {
     for (const [id, rec] of replay(file)) {
-      perEvent.set(id, rec);
+      // The store is INSERT OR IGNORE on (source, event_id), so the first
+      // occurrence wins when a session was copied into multiple project files.
+      if (!perEvent.has(id)) perEvent.set(id, rec);
       if (rec.recorded) recordedModels.add(rec.model);
     }
   }

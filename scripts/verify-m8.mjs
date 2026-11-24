@@ -113,7 +113,8 @@ try {
   const drillModel = apiModel.rows[0]?.model_display || apiModel.rows[0]?.model_raw;
   const drill = JSON.parse((await get(port, `/api/query?source=${encodeURIComponent(drillSource)}&model=${encodeURIComponent(drillModel)}&rows=1&limit=1000000`)).body);
   const drillSql = db.prepare('SELECT COUNT(*) c FROM usage_event WHERE source = ? AND (model_display = ? OR model_raw = ?)').get(drillSource, drillModel, drillModel);
-  check('M8-5 drill-down rows match aggregate and SQL under combined filters', drill.rows.length === drill.aggregate.requests && drill.aggregate.requests === drillSql.c, { source: drillSource, model: drillModel, rows: drill.rows.length, aggregate: drill.aggregate.requests, sql: drillSql.c });
+  const expectedRows = Math.min(drill.aggregate.requests, 10000);
+  check('M8-5 drill-down rows match aggregate and SQL under combined filters', drill.rows.length === expectedRows && drill.aggregate.requests === drillSql.c, { source: drillSource, model: drillModel, rows: drill.rows.length, expectedRows, aggregate: drill.aggregate.requests, sql: drillSql.c, rowCap: 10000 });
 
   // M8-6: caliber preserved — cross-source sum stays null, estimated ratio present.
   const estimatedCount = db.prepare("SELECT COUNT(*) c FROM usage_event WHERE token_quality='estimated'").get().c;

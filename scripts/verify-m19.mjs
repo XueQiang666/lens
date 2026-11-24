@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const CLI_PATH = 'D:/workspace/lens/src/cli.mjs';
-const liveDb = join(process.env.LENS_HOME || join(homedir(), '.lens'), 'lens.db');
+const liveDbPath = join(process.env.LENS_HOME || join(homedir(), '.lens'), 'lens.db');
 const configPath = join(process.env.LENS_HOME || join(homedir(), '.lens'), 'lens.config.json');
 const results = [];
 
@@ -52,6 +52,10 @@ const weekStart = monday.toISOString().slice(0, 10);
 const sunday = new Date(monday.getTime() + 6 * 86400000).toISOString().slice(0, 10);
 
 const tmp = mkdtempSync(join(tmpdir(), 'lens-m19-'));
+const liveDb = join(tmp, 'snapshot.db');
+const snapshotSource = new DatabaseSync(liveDbPath, { readOnly: true });
+snapshotSource.prepare('VACUUM INTO ?').run(liveDb);
+snapshotSource.close();
 const configMtimeBefore = existsSync(configPath) ? statSync(configPath).mtimeMs : null;
 const db = new DatabaseSync(liveDb, { readOnly: true });
 const sourceSql = db.prepare('SELECT source, COUNT(*) requests, COALESCE(SUM(total_tokens), 0) total_tokens FROM usage_event GROUP BY source').all();
@@ -94,7 +98,8 @@ try {
   const mdPath = join(tmp, 'status.md');
   cliJson(['report', 'status', '--out', mdPath]);
   const mdText = readFileSync(mdPath, 'utf8');
-  const mdStatusRows = (mdText.match(/^\| (completed|error|interrupt|cancelled|manualStop|unknown) /gm) ?? []).length;
+  const mdStatusRows = mdText.split('\n').filter((line) => line.startsWith('| ')
+    && !line.startsWith('| status |') && !line.startsWith('| ---')).length;
   check('M19-3 md export has watermark block, semantics and flattened source columns', mdText.includes('# report status') && mdText.includes('> lens export')
     && mdText.includes('generated=') && mdText.includes('| semantics |')
     && mdStatusRows === statusCount, {
