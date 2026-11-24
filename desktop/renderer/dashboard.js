@@ -694,14 +694,13 @@ async function loadDimensions() {
 async function renderOverview() {
   const q = filterQuery();
   const trendByHour = state.filters.range === 'today';
-  const [source, daily, latency, model, hourly, heroHourly, recent] = await Promise.all([
+  const [source, daily, latency, model, trendHourly, heatmap, recent] = await Promise.all([
     api(`/api/report?kind=source&${q}`),
     api(`/api/report?kind=daily&${q}&limit=1000`),
     api(`/api/report?kind=latency&${q}`),
     api(`/api/report?kind=model&${q}&limit=1000`),
-    // Today's shape independent of the range filter: "how is today going".
-    api('/api/report?kind=hourly&range=today'),
     trendByHour ? api(`/api/report?kind=hourly&${q}`) : null,
+    api(`/api/report?kind=heatmap&${q}`),
     // Recent requests come from SQLite, not the in-process ring, so they
     // survive a serve restart (the ring only holds events it has seen).
     api('/api/query?rows=1&limit=12'),
@@ -758,6 +757,7 @@ async function renderOverview() {
   renderCards($('ov-cards'), cards);
 
   const dailyRows = [...daily.rows].sort((a, b) => String(a.ts_local_day).localeCompare(String(b.ts_local_day)));
+  const trendRows = trendByHour ? (trendHourly?.rows ?? []) : dailyRows;
   renderHero({
     totalTokens,
     inputTokens,
@@ -766,7 +766,7 @@ async function renderOverview() {
     cacheHitRate,
     estRatio,
     dailyRows,
-    trendRows: trendByHour ? (heroHourly?.rows ?? []) : dailyRows,
+    trendRows,
     trendByHour,
   });
 
@@ -782,17 +782,30 @@ async function renderOverview() {
   const metric = state.ovMetric === 'total_tokens' ? 'total_tokens' : 'requests';
   const metricFmt = metric === 'requests' ? fmtInt : fmtTokens;
   const metricName = metric === 'requests' ? '请求数' : '总 token';
-  $('ov-daily-title').textContent = `每日${metricName}`;
-  $('ov-daily-sub').textContent = `${rangeLabel()} · ${dailyRows.length} 天`;
+  const activeHours = trendByHour ? trendRows.filter((r) => r.requests > 0).length : 0;
+  const peak = trendByHour ? trendRows.reduce((a, r) => (r.requests > (a?.requests ?? -1) ? r : a), null) : null;
+  $('ov-trend-title').textContent = `${trendByHour ? '今日分时' : '每日'}${metricName}`;
+  $('ov-trend-sub').textContent = trendByHour
+    ? `${rangeLabel()} · ${activeHours} 个活跃时段${peak ? ` · 峰值 ${String(peak.hour).padStart(2, '0')} 时` : ''}`
+    : `${rangeLabel()} · ${dailyRows.length} 天`;
   $('ov-source-sub').textContent = `按${metricName}`;
-  renderBarChart($('ov-daily-chart'), dailyRows, {
-    label: (r) => r.ts_local_day,
+  renderBarChart($('ov-trend-chart'), trendRows, {
+    label: (r) => trendByHour ? `${String(r.hour).padStart(2, '0')}:00` : r.ts_local_day,
     value: (r) => r[metric],
     fmt: metricFmt,
     seriesName: metricName,
+    spectrum: trendByHour,
     onItem: (row) => {
-      const day = String(row.ts_local_day);
-      openDrill({ since: day, until: day }, day + ' · 请求明细');
+      if (trendByHour) {
+        const hour = Number(row.hour);
+        const now = new Date();
+        const since = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour).toISOString();
+        const until = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour + 1).toISOString();
+        openDrill({ since, until }, `${String(hour).padStart(2, '0')}:00 · 请求明细`);
+      } else {
+        const day = String(row.ts_local_day);
+        openDrill({ since: day, until: day }, day + ' · 请求明细');
+      }
     },
   });
   renderHBarChart($('ov-source-chart'), source.rows, {
@@ -801,15 +814,12 @@ async function renderOverview() {
     fmt: metricFmt,
     onItem: (row) => openDrill({ source: row.source }, `${esc(srcLabel(row.source))} · 请求明细`),
   });
-
-  const activeHours = hourly.rows.filter((r) => r.requests > 0).length;
-  const peak = hourly.rows.reduce((a, r) => (r.requests > (a?.requests ?? -1) ? r : a), null);
-  $('ov-hourly-sub').textContent = `今日 ${fmtInt(hourly.summary.totalRequests)} 次 · ${activeHours} 个活跃时段${peak ? ` · 峰值 ${String(peak.hour).padStart(2, '0')} 时` : ''}`;
-  renderBarChart($('ov-hourly-chart'), hourly.rows, {
-    label: (r) => `${String(r.hour).padStart(2, '0')}:00`,
-    value: (r) => r.requests,
-    seriesName: '请求数',
-    spectrum: true,
+  renderHeatmapGrid(heatmap, {
+    gridId: 'ov-heatmap-grid',
+    subId: 'ov-heatmap-sub',
+    peakId: 'ov-heatmap-peak',
+    cellId: 'ov-heatmap-cell',
+    metric,
   });
 
   await renderLiveStrip();
@@ -1418,26 +1428,23 @@ function rhythmReadout(dow, hour, cell) {
     : `${dowLabel} ${hourLabel}:00 · 该时段无请求`;
 }
 
-function selectHeatCell(cell, el) {
+function selectHeatCell(cell, el, readoutId = 'rhythm-cell') {
   const dow = Number(el.dataset.dow);
   const hour = Number(el.dataset.hour);
   // Selection lives in state: a grid rebuild must re-apply it, not drop it.
   state.rhythmSel = { dow, hour };
   document.querySelectorAll('.hcell.sel').forEach((n) => n.classList.remove('sel'));
   el.classList.add('sel');
-  $('rhythm-cell').textContent = rhythmReadout(dow, hour, cell);
+  $(readoutId).textContent = rhythmReadout(dow, hour, cell);
 }
 
-async function renderRhythm() {
-  const data = await api(`/api/report?kind=heatmap&${filterQuery()}`);
-  const metric = state.rMetric === 'total_tokens' ? 'total_tokens' : 'requests';
-  const fmt = metric === 'requests' ? fmtInt : fmtTokens;
+function renderHeatmapGrid(data, { gridId, subId, peakId, cellId, metric }) {
   const cells = data.rows ?? [];
   let max = 0;
   for (const c of cells) max = Math.max(max, Number(c[metric]) || 0);
-  const grid = $('rhythm-grid');
+  const grid = $(gridId);
   const sig = JSON.stringify([metric, rangeLabel(), cells.map((c) => [Number(c?.requests) || 0, Number(c?.total_tokens) || 0, Number(c?.estimated_requests) || 0])]);
-  if (grid._sig === sig) return;
+  if (grid._sig === sig) return cells;
   grid._sig = sig;
   grid.replaceChildren();
   const head = document.createElement('div');
@@ -1479,7 +1486,7 @@ async function renderRhythm() {
       el.dataset.dow = String(d);
       el.dataset.hour = String(h);
       if (state.rhythmSel && state.rhythmSel.dow === d && state.rhythmSel.hour === h) el.classList.add('sel');
-      el.addEventListener('click', () => selectHeatCell(cell, el));
+      el.addEventListener('click', () => selectHeatCell(cell, el, cellId));
       row.appendChild(el);
     }
     grid.appendChild(row);
@@ -1487,22 +1494,36 @@ async function renderRhythm() {
   const summary = data.summary ?? {};
   const totalRequests = Number(summary.totalRequests) || 0;
   const activeCells = Number(summary.activeCells) || 0;
-  $('rhythm-sub').textContent = `${rangeLabel()} · ${fmtInt(totalRequests)} 次请求 · ${fmtInt(activeCells)} 个活跃时段`;
+  $(subId).textContent = `${rangeLabel()} · ${fmtInt(totalRequests)} 次请求 · ${fmtInt(activeCells)} 个活跃时段`;
   const peak = summary.peak;
   if (peak) {
     const peakDow = DOW_LABELS[peak.dow];
     const peakHour = String(peak.hour).padStart(2, '0');
     const peakReq = Number(peak.requests) || 0;
-    $('rhythm-peak').textContent = `峰值 ${peakDow} ${peakHour}:00 · ${fmtInt(peakReq)} 次`;
+    $(peakId).textContent = `峰值 ${peakDow} ${peakHour}:00 · ${fmtInt(peakReq)} 次`;
   } else {
-    $('rhythm-peak').textContent = '当前筛选下无请求';
+    $(peakId).textContent = '当前筛选下无请求';
   }
   if (state.rhythmSel) {
     const selCell = cells[state.rhythmSel.dow * 24 + state.rhythmSel.hour];
-    $('rhythm-cell').textContent = rhythmReadout(state.rhythmSel.dow, state.rhythmSel.hour, selCell);
+    $(cellId).textContent = rhythmReadout(state.rhythmSel.dow, state.rhythmSel.hour, selCell);
   } else {
-    $('rhythm-cell').textContent = '点击任意格子，查看该时段的请求与 token 读数';
+    $(cellId).textContent = '点击任意格子，查看该时段的请求与 token 读数';
   }
+  return cells;
+}
+
+async function renderRhythm() {
+  const data = await api(`/api/report?kind=heatmap&${filterQuery()}`);
+  const metric = state.rMetric === 'total_tokens' ? 'total_tokens' : 'requests';
+  const fmt = metric === 'requests' ? fmtInt : fmtTokens;
+  const cells = renderHeatmapGrid(data, {
+    gridId: 'rhythm-grid',
+    subId: 'rhythm-sub',
+    peakId: 'rhythm-peak',
+    cellId: 'rhythm-cell',
+    metric,
+  });
   const dowRows = DOW_LABELS.map((label, d) => ({
     label,
     v: cells.slice(d * 24, d * 24 + 24).reduce((a, c) => a + (Number(c[metric]) || 0), 0),
@@ -1513,7 +1534,7 @@ async function renderRhythm() {
   }));
   renderBarChart($('rhythm-dow-chart'), dowRows, { label: (r) => r.label, value: (r) => r.v, fmt, spectrum: true });
   renderBarChart($('rhythm-hour-chart'), hourRows, { label: (r) => r.label, value: (r) => r.v, fmt, spectrum: true });
-  state.viewSummary = `${fmtInt(activeCells)} 个活跃时段（周 × 时）`;
+  state.viewSummary = `${fmtInt(Number(data.summary?.activeCells) || 0)} 个活跃时段（周 × 时）`;
 }
 
 async function renderAgent() {

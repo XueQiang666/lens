@@ -131,13 +131,12 @@
           <div id="ov-token-cards" class="cards token-cards"></div>
           <div class="panel-row">
             <div class="panel grow">
-              <div class="panel-title"><span id="ov-daily-title">每日请求数</span> <span class="panel-sub" id="ov-daily-sub"></span>
-                <span class="granularity">
-                  <button class="metric-btn active" data-ovmetric="requests">请求数</button>
-                  <button class="metric-btn" data-ovmetric="total_tokens">总 token</button>
-                </span>
+              <div class="panel-title"><span id="ov-trend-title">每日请求数</span> <span class="panel-sub" id="ov-trend-sub"></span></div>
+              <div class="metric-switch" id="ov-trend-metric">
+                <button class="metric-btn active" data-ovmetric="requests">请求数</button>
+                <button class="metric-btn" data-ovmetric="total_tokens">总 token</button>
               </div>
-              <div id="ov-daily-chart" class="chart"></div>
+              <div id="ov-trend-chart" class="chart"></div>
             </div>
             <div class="panel">
               <div class="panel-title">编辑器分布 <span class="panel-sub" id="ov-source-sub">按请求数</span></div>
@@ -146,8 +145,10 @@
           </div>
           <div class="panel-row">
             <div class="panel grow">
-              <div class="panel-title">今日分时 <span class="panel-sub" id="ov-hourly-sub"></span></div>
-              <div id="ov-hourly-chart" class="chart"></div>
+              <div class="panel-title">周 × 时热力 <span class="panel-sub" id="ov-heatmap-sub"></span></div>
+              <div id="ov-heatmap-grid" class="heat-wrap"></div>
+              <div class="heat-legend"><span>低</span><i aria-hidden="true"></i><span>高</span><span class="panel-sub" id="ov-heatmap-peak"></span></div>
+              <div id="ov-heatmap-cell">点击任意格子，查看该时段的请求与 token 读数</div>
             </div>
             <div class="panel side-panel">
               <div class="panel-title">今日实时 <span class="panel-sub" id="ov-live-sub"></span></div>

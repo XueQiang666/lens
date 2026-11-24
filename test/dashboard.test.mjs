@@ -149,26 +149,27 @@ test('charts render through the locally bundled ECharts build without remote loa
   assert.ok(!/script-src[^;]*'unsafe-inline'/.test(html), 'inline scripts must stay forbidden');
   // The renderer uses ECharts rather than hand-drawn SVG for the main charts.
   assert.match(js, /echarts\.init/, 'renderer must initialize ECharts');
-  for (const id of ['ov-daily-chart', 'ov-source-chart', 'time-chart', 'model-chart']) {
+  for (const id of ['ov-trend-chart', 'ov-source-chart', 'time-chart', 'model-chart']) {
     assert.ok(html.includes(`id="${id}"`) || js.includes(`'${id}'`), `chart container ${id} must exist`);
   }
 });
 
-test('overview fills its lower half with an hourly chart and recent requests', () => {
+test('overview merges daily/hourly trend and fills the lower row with heatmap and live data', () => {
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
-  // The old overview ended in dead space; these three blocks fill it.
-  for (const id of ['ov-hourly-chart', 'ov-live', 'ov-recent']) {
+  for (const id of ['ov-trend-chart', 'ov-heatmap-grid', 'ov-heatmap-cell', 'ov-live', 'ov-recent']) {
     assert.ok(html.includes(`id="${id}"`), `overview must contain ${id}`);
   }
-  assert.ok(js.includes("kind=hourly"), 'overview must use the hourly report');
+  assert.ok(!html.includes('id="ov-daily-chart"') && !html.includes('id="ov-hourly-chart"'), 'old split trend charts must be removed');
+  const titleAt = html.indexOf('id="ov-trend-title"');
+  const switchAt = html.indexOf('id="ov-trend-metric"');
+  const chartAt = html.indexOf('id="ov-trend-chart"');
+  assert.ok(titleAt >= 0 && switchAt > titleAt && chartAt > switchAt, 'overview metric switch must sit on its own row above the chart');
+  assert.ok(js.includes("api(`/api/report?kind=heatmap&${q}`)"), 'overview must load the filtered heatmap');
+  assert.ok(js.includes("renderHeatmapGrid(heatmap"), 'overview must render the shared heatmap grid');
   assert.ok(js.includes('renderRecentRequests'), 'overview must render recent requests');
-  // Timeline buckets carry a readable hour label, zero-filled to 24.
   assert.match(js, /padStart\(2, '0'\)/, 'hour labels are padded');
-  // Chart host hygiene: the hourly chart must go through the ECharts helper.
-  assert.ok(js.includes("renderBarChart($('ov-hourly-chart')"), 'hourly chart uses the shared ECharts renderer');
-  // Recent requests must not depend on the in-process ring buffer alone: a serve
-  // restart clears it, so the overview queries SQLite as the source of truth.
+  assert.ok(js.includes("renderBarChart($('ov-trend-chart')"), 'merged trend uses the shared ECharts renderer');
   assert.match(js, /api\('\/api\/query\?rows=1&limit=12'\)/, 'recent requests come from a SQL query');
   assert.ok(js.includes('state.recentFromDb'), 'overview keeps the SQL-backed recent list');
 });
@@ -179,10 +180,10 @@ test('overview hero trend switches to filtered hourly buckets only for today', (
   assert.ok(html.includes('id="ov-hero-trend-label"'), 'hero trend label must be addressable');
   assert.match(js, /const trendByHour = state\.filters\.range === 'today';/, 'only the today preset selects hourly trend');
   assert.ok(js.includes("trendByHour ? api(`/api/report?kind=hourly&${q}`) : null"), 'today hero trend must use the active filters');
-  assert.ok(js.includes('trendRows: trendByHour ? (heroHourly?.rows ?? []) : dailyRows'), 'non-today ranges keep daily rows');
+  assert.ok(js.includes('const trendRows = trendByHour ? (trendHourly?.rows ?? []) : dailyRows;'), 'non-today ranges keep daily rows');
   assert.ok(js.includes("renderSparkline($('ov-hero-spark'), trendRows, trendByHour ? 24 : 14)"), 'hourly trend keeps all 24 buckets');
   assert.ok(js.includes("'Token Trend · 分时用量' : 'Token Trend · 每日总量'"), 'trend label follows the selected granularity');
-  assert.ok(js.includes("api('/api/report?kind=hourly&range=today')"), 'the lower today chart keeps its independent semantics');
+  assert.ok(!js.includes("api('/api/report?kind=hourly&range=today')"), 'the old independent hourly panel must be removed');
 });
 
 test('hourly report kind is documented and reachable from the CLI', () => {

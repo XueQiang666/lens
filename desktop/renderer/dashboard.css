@@ -435,7 +435,8 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 .heat-legend { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-family: var(--font-data); font-size: 10px; color: var(--faint); }
 .heat-legend i { flex: 0 0 140px; height: 6px; border-radius: 3px; background: var(--spectrum); }
 .heat-legend .panel-sub { margin-left: auto; }
-#rhythm-cell { margin-top: 8px; font-family: var(--font-data); font-size: 11px; color: var(--cyan-bright); min-height: 15px; }
+#ov-heatmap-grid .heat-row { min-width: 420px; grid-template-columns: 34px repeat(24, minmax(10px, 1fr)); }
+#rhythm-cell, #ov-heatmap-cell { margin-top: 8px; font-family: var(--font-data); font-size: 11px; color: var(--cyan-bright); min-height: 15px; }
 
 /* ---------- 构成 / 覆盖三段条 ---------- */
 
