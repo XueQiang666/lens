@@ -5,7 +5,7 @@
 // 心跳每 60s 重新读一次配置文件——开关/间隔/保留数改完即生效，无需重启 serve。
 // 状态经 status() 暴露给 /health（服务状态页展示最近快照时间与错误）。
 import { loadConfig } from '../config.mjs';
-import { runBackup } from './backup.mjs';
+import { DEFAULT_KEEP, parseRetention, runBackup } from './backup.mjs';
 
 export function createBackupWorker({ configPath, usageDbPath, dataDir, onState = null } = {}) {
   let timer = null;
@@ -24,19 +24,29 @@ export function createBackupWorker({ configPath, usageDbPath, dataDir, onState =
     try {
       const config = loadConfig(configPath ?? null);
       const block = config.backup ?? {};
+      const rawKeep = block.keep ?? DEFAULT_KEEP;
+      const keep = parseRetention(rawKeep);
       return {
         enabled: block.enabled === true,
         intervalHours: Math.max(1, Number(block.intervalHours ?? 24)),
-        keep: block.keep == null ? 7 : Math.max(1, Number(block.keep)),
+        keep,
+        error: keep === null
+          ? `invalid backup.keep value: ${JSON.stringify(rawKeep)} (expected a non-negative safe integer N or Nd)`
+          : null,
       };
     } catch (error) {
-      return { enabled: false, intervalHours: 24, keep: 7, error: String(error?.message ?? error) };
+      return { enabled: false, intervalHours: 24, keep: DEFAULT_KEEP, error: String(error?.message ?? error) };
     }
   }
 
   async function tick(force = false) {
     const cfg = readConfig();
     state.enabled = cfg.enabled;
+    if (cfg.error) {
+      state.lastError = cfg.error;
+      onState?.(state);
+      return { ok: false, error: cfg.error, snapshots: [], errors: [cfg.error] };
+    }
     if (!cfg.enabled || running) return null;
     if (!force && Date.now() - lastRunAt < cfg.intervalHours * 3600000) return null;
     running = true;
@@ -82,7 +92,14 @@ export function createBackupWorker({ configPath, usageDbPath, dataDir, onState =
     runNow: () => tick(true),
     status() {
       const cfg = readConfig();
-      return { ...state, enabled: cfg.enabled, intervalHours: cfg.intervalHours, keep: cfg.keep };
+      return {
+        ...state,
+        enabled: cfg.enabled,
+        intervalHours: cfg.intervalHours,
+        keep: cfg.keep,
+        error: cfg.error ?? null,
+        lastError: cfg.error ?? state.lastError,
+      };
     },
     stop() {
       if (bootTimer) clearTimeout(bootTimer);

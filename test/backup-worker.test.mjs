@@ -1,7 +1,7 @@
 // M39 备份自动化：worker 默认关、配置热生效、单库快照、保留策略只删自家、
 // 同秒不覆盖、busy 兼容。临时库 + 真实 runBackup 路径。
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,6 +10,8 @@ import { openDatabase } from '../src/db/index.mjs';
 import { createBackupWorker } from '../src/store/backup-worker.mjs';
 import { ingestSource } from '../src/store/ingest.mjs';
 import { fixtureAdapter } from '../src/adapters/fixture.mjs';
+import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
+import { createRealtimeServer } from '../src/realtime/server.mjs';
 
 function makeHome() {
   const dir = mkdtempSync(join(tmpdir(), 'lens-backup-worker-'));
@@ -75,6 +77,95 @@ test('M39 backup worker: enabled via config snapshots the usage db, retention ke
     assert.equal(worker.status().enabled, false);
     worker.stop();
   } finally {
+    usageDb.close();
+    home.cleanup();
+  }
+});
+
+test('D26 backup worker: keep 0 removes all Lens snapshots but preserves foreign files', async () => {
+  const home = makeHome();
+  const usageDb = openDatabase(join(home.dir, 'lens.db'));
+  await ingestSource(usageDb, fixtureAdapter, {}, {});
+  let worker = null;
+  try {
+    writeConfig(home, { enabled: true, keep: 0 });
+    const backupsDir = join(home.dir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    writeFileSync(join(backupsDir, 'lens-2026-01-01-000001.db'), 'old snapshot', 'utf8');
+    writeFileSync(join(backupsDir, 'lens-2026-01-01-000002.db'), 'older snapshot', 'utf8');
+    writeFileSync(join(backupsDir, 'notes.txt'), 'unrelated notes', 'utf8');
+    worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), dataDir: home.dir });
+
+    const result = await worker.runNow();
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.snapshots.length, 1, 'backup still runs before applying explicit delete-all retention');
+    assert.deepEqual(readdirSync(backupsDir), ['notes.txt']);
+    assert.equal(readFileSync(join(backupsDir, 'notes.txt'), 'utf8'), 'unrelated notes');
+    assert.equal(worker.status().keep, 0);
+    assert.equal(worker.status().lastError, null);
+  } finally {
+    worker?.stop?.();
+    usageDb.close();
+    home.cleanup();
+  }
+});
+
+test('D26 backup worker: invalid keep skips backup, preserves snapshots and exposes the config error', async () => {
+  const home = makeHome();
+  const usageDb = openDatabase(join(home.dir, 'lens.db'));
+  await ingestSource(usageDb, fixtureAdapter, {}, {});
+  let worker = null;
+  try {
+    const backupsDir = join(home.dir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    const oldName = 'lens-2026-01-01-000001.db';
+    writeFileSync(join(backupsDir, oldName), 'existing snapshot bytes', 'utf8');
+    writeFileSync(join(backupsDir, 'notes.txt'), 'unrelated notes', 'utf8');
+    const before = readdirSync(backupsDir).sort();
+
+    for (const keep of ['x', '', -1, 0.5, 'NaN', 'Infinity', Number.MAX_SAFE_INTEGER + 1]) {
+      writeConfig(home, { enabled: true, keep });
+      worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), dataDir: home.dir });
+      const result = await worker.runNow();
+      assert.equal(result.ok, false, `keep=${JSON.stringify(keep)} must disable this backup`);
+      assert.deepEqual(result.snapshots, []);
+      assert.match(result.errors.join(' | '), /backup\.keep.*safe integer/i);
+
+      const status = worker.status();
+      assert.equal(status.keep, null);
+      assert.equal(status.totalRuns, 0, 'invalid config must not attempt runBackup');
+      assert.equal(status.lastRunAt, null);
+      assert.match(status.error, /backup\.keep.*safe integer/i);
+      assert.match(status.lastError, /backup\.keep.*safe integer/i);
+      assert.deepEqual(readdirSync(backupsDir).sort(), before, 'no snapshot may be created or removed');
+      assert.equal(readFileSync(join(backupsDir, oldName), 'utf8'), 'existing snapshot bytes');
+      assert.equal(readFileSync(join(backupsDir, 'notes.txt'), 'utf8'), 'unrelated notes');
+      worker.stop();
+    }
+
+    writeConfig(home, { enabled: true, keep: 'x' });
+    worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), dataDir: home.dir });
+    const server = createRealtimeServer({
+      dbPath: join(home.dir, 'lens.db'),
+      db: usageDb,
+      config: { timezone: 'Asia/Shanghai' },
+      ring: new RingBuffer(),
+      port: 0,
+      backupStatus: () => worker.status(),
+    });
+    try {
+      const port = await server.listen();
+      const response = await fetch(`http://127.0.0.1:${port}/health`);
+      assert.equal(response.status, 200);
+      const health = await response.json();
+      assert.match(health.backup.error, /backup\.keep.*safe integer/i);
+      assert.match(health.backup.lastError, /backup\.keep.*safe integer/i);
+      assert.equal(health.backup.keep, null);
+    } finally {
+      await server.close();
+    }
+  } finally {
+    worker?.stop?.();
     usageDb.close();
     home.cleanup();
   }

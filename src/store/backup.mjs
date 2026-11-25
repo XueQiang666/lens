@@ -31,12 +31,22 @@ function snapshotName(now = new Date(), prefix = 'lens') {
 }
 
 // `7` or `7d` -> 7; anything else -> null (caller reports the bad value).
+// Zero is valid and explicitly means "remove all Lens snapshots".
 export function parseRetention(value) {
   if (value === null || value === undefined) return null;
   const text = String(value).trim().toLowerCase();
   const match = /^(\d+)(?:d)?$/.exec(text);
   if (!match) return null;
-  return Number(match[1]);
+  const keep = Number(match[1]);
+  return Number.isSafeInteger(keep) ? keep : null;
+}
+
+function requireRetention(value) {
+  const keep = parseRetention(value);
+  if (keep === null) {
+    throw new Error(`invalid backup keep value: ${String(value)} (expected a non-negative safe integer N or Nd)`);
+  }
+  return keep;
 }
 
 export function listBackups({ backupsDir, pattern = BACKUP_PATTERN }) {
@@ -70,6 +80,7 @@ export function listBackups({ backupsDir, pattern = BACKUP_PATTERN }) {
 // Retention only ever touches files matching its own prefix pattern — unrelated
 // files in the backups directory are never touched.
 export function pruneBackups({ backupsDir, keep = DEFAULT_KEEP, pattern = BACKUP_PATTERN }) {
+  keep = requireRetention(keep);
   const items = listBackups({ backupsDir, pattern });
   if (keep <= 0) {
     for (const item of items) unlinkSync(item.path);
@@ -81,6 +92,7 @@ export function pruneBackups({ backupsDir, keep = DEFAULT_KEEP, pattern = BACKUP
 }
 
 export function runBackup({ dbPath, backupsDir, keep = null, now = new Date(), prefix = 'lens', countQuery = 'usage_event' }) {
+  if (keep !== null) keep = requireRetention(keep);
   if (!dbPath || !existsSync(dbPath)) {
     throw new Error(`database not found: ${dbPath ?? '(unset)'}`);
   }

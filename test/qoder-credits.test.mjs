@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,6 +11,7 @@ import { buildExportMeta, buildReport } from '../src/report/engine.mjs';
 import { todayTotals } from '../src/realtime/aggregate.mjs';
 import { attachUsage } from '../src/recap/aggregate.mjs';
 import { insertEvents } from '../src/store/events.mjs';
+import { ingestSource } from '../src/store/ingest.mjs';
 import { upsertCreditEvents } from '../src/store/credits.mjs';
 import { makeTempHome } from './helpers.mjs';
 
@@ -103,6 +105,82 @@ test('qoder-credits incrementally re-reads updated turns and tolerates old schem
     assert.equal(missing.available, false);
     assert.match(missing.reason, /missing columns/);
   } finally {
+    cleanup();
+  }
+});
+
+test('D33 qoder-credits replaces stale turns when the source database is swapped', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  const sourcePath = join(dir, 'source.sqlite');
+  let db;
+  try {
+    sourceDatabase(sourcePath);
+    db = openDatabase(dbPath);
+    const config = { dbPath: sourcePath };
+    const first = await ingestSource(db, qoderCreditsAdapter, config);
+    assert.equal(first.run.rowsNew, 2);
+
+    rmSync(sourcePath);
+    const replacement = new DatabaseSync(sourcePath);
+    replacement.exec(`
+      CREATE TABLE chat_sessions (session_id TEXT PRIMARY KEY, cwd TEXT, model TEXT);
+      CREATE TABLE chat_session_messages (
+        session_id TEXT NOT NULL, message_id TEXT NOT NULL, turn_id TEXT,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        turn_credits REAL, payload_json TEXT NOT NULL
+      );
+    `);
+    replacement.prepare('INSERT INTO chat_sessions VALUES (?, ?, ?)').run('session-new', 'D:\\workspace\\new', 'm');
+    replacement.prepare('INSERT INTO chat_session_messages VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run('session-new', 'assistant:turn-new', 'turn-new', 1000, 2000, 7, 'secret');
+    replacement.close();
+
+    const second = await ingestSource(db, qoderCreditsAdapter, config);
+    assert.equal(second.run.rebuild, true);
+    assert.equal(second.run.rowsRemoved, 2);
+    assert.equal(second.run.rowsNew, 1);
+    const turns = db.prepare('SELECT event_id, credits FROM credit_event ORDER BY event_id').all();
+    assert.deepEqual(JSON.parse(JSON.stringify(turns)), [{ event_id: 'turn:session-new:turn-new', credits: 7 }]);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D33 a failed credit rebuild rolls back usage and credit purges together', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  const sourcePath = join(dir, 'source.sqlite');
+  let db;
+  try {
+    sourceDatabase(sourcePath);
+    db = openDatabase(dbPath);
+    const config = { dbPath: sourcePath };
+    await ingestSource(db, qoderCreditsAdapter, config);
+    db.exec("CREATE TRIGGER fail_credit_insert BEFORE INSERT ON credit_event BEGIN SELECT RAISE(ABORT, 'credit insert failed'); END");
+
+    rmSync(sourcePath);
+    const replacement = new DatabaseSync(sourcePath);
+    replacement.exec(`
+      CREATE TABLE chat_sessions (session_id TEXT PRIMARY KEY, cwd TEXT, model TEXT);
+      CREATE TABLE chat_session_messages (
+        session_id TEXT NOT NULL, message_id TEXT NOT NULL, turn_id TEXT,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        turn_credits REAL, payload_json TEXT NOT NULL
+      );
+    `);
+    replacement.prepare('INSERT INTO chat_session_messages VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run('session-new', 'assistant:turn-new', 'turn-new', 1000, 2000, 7, 'secret');
+    replacement.close();
+
+    const { run } = await ingestSource(db, qoderCreditsAdapter, config);
+    assert.match(run.error, /credit insert failed/);
+    assert.equal(run.rowsRemoved, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(db.prepare('SELECT event_id FROM credit_event ORDER BY event_id').all())), [
+      { event_id: 'turn:session-1:turn-1' },
+      { event_id: 'turn:session-1:turn-2' },
+    ]);
+  } finally {
+    closeDatabase(db);
     cleanup();
   }
 });

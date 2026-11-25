@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync,
+  statSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
@@ -292,6 +295,137 @@ test('cli digest defaults to the current week and writes markdown with watermark
     assert.ok(text.includes('2026-11-16 ~ 2026-11-22'));
     assert.ok(text.includes('> lens export'));
     assert.ok(text.includes('Top 项目'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('D37 report/digest/recap reject active database aliases without changing SQLite', () => {
+  const aliases = ['absolute', 'relative', 'hardlink', 'junction'];
+  if (process.platform === 'win32') aliases.push('case');
+  for (const alias of aliases) {
+    const { dir, env, cleanup } = makeTempHome();
+    try {
+      const dataDir = join(dir, 'data');
+      const dbPath = join(dataDir, 'lens.db');
+      runCli(['init', '--json', '--db', dbPath], { env });
+      runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+      const before = readFileSync(dbPath);
+      let out = dbPath;
+      let args = ['report', 'source'];
+      if (alias === 'relative') {
+        out = relative(process.cwd(), dbPath);
+        args = ['digest', '--week', '2026-11-18'];
+      } else if (alias === 'case') {
+        out = dbPath.toUpperCase();
+      } else if (alias === 'hardlink') {
+        out = join(dir, 'database-alias.db');
+        linkSync(dbPath, out);
+      } else if (alias === 'junction') {
+        const aliasDir = join(dir, 'database-alias');
+        symlinkSync(dataDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
+        out = join(aliasDir, basename(dbPath));
+        args = ['recap', '--no-collect', '--days', '1'];
+      }
+      const result = runCli([...args, '--out', out, '--json', '--db', dbPath], { env });
+      assert.notEqual(result.status, 0, `${alias} alias must be rejected: ${result.stderr}`);
+      assert.match(result.stderr, /受保护路径/);
+      assert.deepEqual(readFileSync(dbPath), before, `${alias} alias must not truncate the database`);
+      const db = openDatabase(dbPath);
+      try {
+        assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+        assert.equal(db.prepare('SELECT COUNT(*) AS count FROM usage_event').get().count, 10);
+      } finally {
+        closeDatabase(db);
+      }
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+test('D37 exports reject database sidecars, config and collection source paths', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    const configPath = join(dir, 'lens.config.json');
+    const sourceDb = join(dir, 'source.sqlite');
+    const sourceDir = join(dir, 'source-sessions');
+    const skillUsagePath = join(dir, 'skill-usage.json');
+    const appData = join(dir, 'appdata');
+    const creditsDb = join(appData, 'com.qodercn.app.stable', 'main.sqlite');
+    mkdirSync(sourceDir);
+    mkdirSync(dirname(creditsDb), { recursive: true });
+    writeFileSync(sourceDb, 'source database sentinel', 'utf8');
+    writeFileSync(creditsDb, 'credits database sentinel', 'utf8');
+    writeFileSync(join(sourceDir, 'session.jsonl'), 'source session sentinel', 'utf8');
+    writeFileSync(skillUsagePath, '{"skills":[]}', 'utf8');
+    writeFileSync(configPath, JSON.stringify({
+      sources: { zcode: { dbPath: sourceDb }, qoder: { projectsDir: sourceDir } },
+      recap: { skillUsagePath },
+    }), 'utf8');
+    runCli(['init', '--json', '--db', dbPath, '--config', configPath], { env: { ...env, APPDATA: appData } });
+    const cases = [
+      { out: `${dbPath}-wal`, before: null },
+      { out: `${dbPath}-shm`, before: null },
+      { out: configPath, before: readFileSync(configPath) },
+      { out: sourceDb, before: readFileSync(sourceDb) },
+      ...(process.platform === 'win32' ? [{ out: creditsDb, before: readFileSync(creditsDb) }] : []),
+      { out: sourceDir, before: null, keep: true },
+      { out: join(sourceDir, 'nested', 'report.md'), before: null },
+      { out: skillUsagePath, before: readFileSync(skillUsagePath) },
+    ];
+    for (const item of cases) {
+      const result = runCli(['report', 'source', '--out', item.out, '--json', '--db', dbPath, '--config', configPath], { env: { ...env, APPDATA: appData } });
+      assert.notEqual(result.status, 0, `${item.out} must be rejected`);
+      assert.match(result.stderr, /受保护路径/);
+      if (item.keep) {
+        assert.equal(existsSync(item.out), true, `${item.out} must stay in place`);
+      } else if (item.before === null) {
+        assert.equal(existsSync(item.out), false, `${item.out} must not be created`);
+      } else {
+        assert.deepEqual(readFileSync(item.out), item.before, `${item.out} must stay unchanged`);
+      }
+    }
+    assert.equal(existsSync(join(sourceDir, 'nested')), false, 'rejection happens before creating export directories');
+    assert.equal(readFileSync(join(sourceDir, 'session.jsonl'), 'utf8'), 'source session sentinel');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D37 legal exports atomically replace old files and failed writes preserve them', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  const out = join(dir, 'export.md');
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    for (const args of [
+      ['report', 'source'],
+      ['digest', '--week', '2026-11-18'],
+      ['recap', '--no-collect', '--days', '1'],
+    ]) {
+      writeFileSync(out, 'old export', 'utf8');
+      const before = statSync(out, { bigint: true });
+      const result = runCli([...args, '--out', out, '--json', '--db', dbPath], { env });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).path, out);
+      assert.notEqual(readFileSync(out, 'utf8'), 'old export');
+      assert.notEqual(statSync(out, { bigint: true }).ino, before.ino, 'export is replaced by renaming a new file');
+      assert.deepEqual(readdirSync(dir).filter((name) => name.includes('.tmp')), [], 'no temporary export remains');
+    }
+
+    if (process.platform === 'win32') {
+      writeFileSync(out, 'old export', 'utf8');
+      chmodSync(out, 0o444);
+      try {
+        const result = runCli(['report', 'source', '--out', out, '--json', '--db', dbPath], { env });
+        assert.notEqual(result.status, 0, 'a read-only destination must fail');
+        assert.match(result.stderr, /导出失败/);
+        assert.equal(readFileSync(out, 'utf8'), 'old export');
+        assert.deepEqual(readdirSync(dir).filter((name) => name.includes('.tmp')), [], 'failed export removes its temporary file');
+      } finally {
+        chmodSync(out, 0o644);
+      }
+    }
   } finally {
     cleanup();
   }

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import { getAdapter } from '../src/adapters/index.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { insertEvents } from '../src/store/events.mjs';
 import { ingestSource } from '../src/store/ingest.mjs';
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { makeTempHome, runCli } from './helpers.mjs';
@@ -109,6 +110,80 @@ test('D09 the resident collector path produces the same rows as the CLI', async 
   } finally {
     a.cleanup();
     b.cleanup();
+  }
+});
+
+test('D25 a failed rotation insert rolls back the preceding purge', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    insertEvents(db, [{
+      source: 'rotate-test', event_id: 'old', raw_ref: 'session.log:1', ts_utc: '2026-11-18T10:00:00.000Z',
+      input_tokens: 10, output_tokens: 5,
+    }]);
+    db.exec("CREATE TRIGGER fail_usage_insert BEFORE INSERT ON usage_event BEGIN SELECT RAISE(ABORT, 'insert failed'); END");
+    const adapter = {
+      id: 'rotate-test',
+      chunked: false,
+      async discover() { return { available: true }; },
+      async readIncremental() {
+        return {
+          events: [{ source: 'rotate-test', event_id: 'new', raw_ref: 'session.log:2', ts_utc: '2026-11-18T10:01:00.000Z', input_tokens: 20, output_tokens: 6 }],
+          rotatedFiles: ['session.log'],
+          cursor: { offset: 2 },
+        };
+      },
+      normalize(event) { return event; },
+    };
+
+    const { run } = await ingestSource(db, adapter, {});
+    assert.match(run.error, /insert failed/);
+    assert.equal(run.rowsRemoved, 0, 'a rolled-back purge must not be reported as removed');
+    assert.deepEqual(JSON.parse(JSON.stringify(db.prepare('SELECT event_id FROM usage_event').all())), [{ event_id: 'old' }]);
+    assert.equal(db.prepare("SELECT cursor_json FROM source_state WHERE source = 'rotate-test'").get()?.cursor_json ?? null, null, 'failed replacement keeps the previous cursor');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D25 source snapshot is revalidated inside the replacement transaction', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    insertEvents(db, [{
+      source: 'rotate-test', event_id: 'old', raw_ref: 'session.log:1', ts_utc: '2026-11-18T10:00:00.000Z',
+      input_tokens: 10, output_tokens: 5,
+    }]);
+    let validations = 0;
+    const adapter = {
+      id: 'rotate-test',
+      chunked: false,
+      async discover() { return { available: true }; },
+      async readIncremental() {
+        return {
+          events: [{ source: 'rotate-test', event_id: 'new', raw_ref: 'session.log:2', ts_utc: '2026-11-18T10:01:00.000Z', input_tokens: 20, output_tokens: 6 }],
+          rotatedFiles: ['session.log'],
+          cursor: { offset: 2 },
+          guard: {
+            validate() {
+              validations += 1;
+              throw new Error('source changed before commit');
+            },
+          },
+        };
+      },
+      normalize(event) { return event; },
+    };
+
+    const { run } = await ingestSource(db, adapter, {});
+    assert.equal(validations, 1);
+    assert.match(run.error, /source changed before commit/);
+    assert.equal(run.rowsRemoved, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(db.prepare('SELECT event_id FROM usage_event').all())), [{ event_id: 'old' }]);
+  } finally {
+    closeDatabase(db);
+    cleanup();
   }
 });
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -14,6 +15,8 @@ import {
   schemaVersion,
 } from './db/index.mjs';
 import { resolveAdapters, listAdapters, getAdapter } from './adapters/index.mjs';
+import { defaultMiaoshouDbDir } from './adapters/miaoshou.mjs';
+import { defaultQoderCreditsDbPath } from './adapters/qoder-credits.mjs';
 import { ingestSource } from './store/ingest.mjs';
 import { RingBuffer } from './realtime/ring-buffer.mjs';
 import { createCollector } from './realtime/collector.mjs';
@@ -506,10 +509,99 @@ function renderReportMd(data) {
   return `# report ${data.kind}\n\n${mdTable(rows, columns)}`;
 }
 
-function writeExport(text, outPath) {
-  mkdirSync(dirname(outPath), { recursive: true });
-  writeFileSync(outPath, text, 'utf8');
-  return resolve(outPath);
+const EXPORT_SOURCE_FILE_KEYS = ['dbPath', 'indexPath'];
+const EXPORT_SOURCE_DIR_KEYS = ['logsDir', 'dbDir', 'projectsDir', 'sessionsDir', 'archivedDir'];
+
+function protectedExportPaths(flags, config, dbPath) {
+  const protectedPaths = [];
+  const add = (path, directory = false) => {
+    if (typeof path === 'string' && path !== '') protectedPaths.push({ path: resolve(path), directory });
+  };
+  const addDatabase = (path) => {
+    if (typeof path !== 'string' || path === '') return;
+    add(path);
+    add(`${path}-wal`);
+    add(`${path}-shm`);
+  };
+
+  addDatabase(dbPath);
+  add(resolveConfigPath(flagString(flags, 'config')));
+  add(config.recap?.skillUsagePath);
+  for (const source of Object.values(config.sources ?? {})) {
+    for (const key of EXPORT_SOURCE_FILE_KEYS) add(source[key]);
+    for (const key of EXPORT_SOURCE_DIR_KEYS) add(source[key], true);
+    if (source.dbPath) addDatabase(source.dbPath);
+  }
+  // These adapters have implicit defaults when their config path is null.
+  addDatabase(defaultQoderCreditsDbPath());
+  add(defaultMiaoshouDbDir(), true);
+  return protectedPaths;
+}
+
+function canonicalExportPath(path) {
+  const absolute = resolve(path);
+  const missing = [];
+  let current = absolute;
+  while (true) {
+    try {
+      const canonical = resolve(realpathSync(current), ...missing.splice(0).reverse());
+      return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
+      const parent = dirname(current);
+      if (parent === current) return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+function sameExportFile(left, right) {
+  try {
+    const a = statSync(left, { bigint: true });
+    const b = statSync(right, { bigint: true });
+    return a.dev === b.dev && a.ino === b.ino;
+  } catch {
+    return false;
+  }
+}
+
+function isWithinExportDirectory(path, directory) {
+  const rel = relative(directory, path);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+}
+
+function assertSafeExportPath(outPath, protectedPaths) {
+  const target = resolve(outPath);
+  const canonicalTarget = canonicalExportPath(target);
+  for (const entry of protectedPaths) {
+    const canonicalProtected = canonicalExportPath(entry.path);
+    const conflict = entry.directory
+      ? isWithinExportDirectory(canonicalTarget, canonicalProtected)
+      : canonicalTarget === canonicalProtected;
+    if (conflict || (!entry.directory && sameExportFile(target, entry.path))) {
+      throw new Error(`拒绝导出到受保护路径：${target}（与 ${entry.path} 冲突）`);
+    }
+  }
+}
+
+function writeExport(text, outPath, protectedPaths = []) {
+  const target = resolve(outPath);
+  assertSafeExportPath(target, protectedPaths);
+  const temporary = join(dirname(target), `.${basename(target)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(temporary, text, { encoding: 'utf8', flag: 'wx' });
+    renameSync(temporary, target);
+  } catch (error) {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // The temporary file may not exist when directory creation or opening fails.
+    }
+    throw new Error(`导出失败：${target}：${error?.message ?? String(error)}`, { cause: error });
+  }
+  return target;
 }
 
 function outputReport(data, flags, db, config) {
@@ -520,7 +612,7 @@ function outputReport(data, flags, db, config) {
     const text = format === 'csv'
       ? `${watermarkComments(meta)}\n${serializeCsv(data)}`
       : renderReportMd(data).replace('\n\n', `\n\n${watermarkQuote(meta)}\n\n`);
-    const path = writeExport(text, out);
+    const path = writeExport(text, out, protectedExportPaths(flags, config, databasePath(config, flagString(flags, 'db'))));
     const rows = format === 'csv' ? csvRows(data) : (data.rows ?? data.perSource ?? []);
     output({ ok: true, path, format, rows: rows.length, watermark: meta }, flags);
     return;
@@ -566,11 +658,11 @@ function renderDigestMd(digest) {
 }
 
 function commandDigest(flags) {
-  return withDatabase(flags, (db, config) => {
+  return withDatabase(flags, (db, config, dbPath) => {
     const digest = buildDigest(db, { flags, config });
     const out = flagString(flags, 'out');
     if (out) {
-      const path = writeExport(renderDigestMd(digest), out);
+      const path = writeExport(renderDigestMd(digest), out, protectedExportPaths(flags, config, dbPath));
       output({ ok: true, path, format: 'md', period: digest.period, watermark: digest.watermark }, flags);
       return;
     }
@@ -592,7 +684,8 @@ async function commandRecap(flags) {
   const skillUsagePath = config.recap?.skillUsagePath ?? null;
   const mode = flags['no-collect'] ? 'read' : 'store';
 
-  const db = openDatabase(ensureDatabaseFile(config, flagString(flags, 'db')));
+  const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
+  const db = openDatabase(dbPath);
   let cost;
   let collected = null;
   let window;
@@ -658,7 +751,7 @@ async function commandRecap(flags) {
   };
   const out = flagString(flags, 'out');
   if (out) {
-    const path = writeExport(md, out);
+    const path = writeExport(md, out, protectedExportPaths(flags, config, dbPath));
     output({ ...summary, path, format: 'md' }, flags);
     return;
   }

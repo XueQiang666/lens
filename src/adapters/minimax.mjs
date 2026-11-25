@@ -33,6 +33,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
+import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 
 const SOURCE = 'minimax';
 const SESSION_PREFIX = 'session_';
@@ -85,13 +86,12 @@ async function walkSessions(rootDir) {
         continue;
       }
       if (!entry.isFile() || entry.name !== 'messages.jsonl') continue;
-      let stat;
+      const relPath = path.relative(rootDir, full).split(path.sep).join('/');
       try {
-        stat = await fs.stat(full);
+        files.push(await inspectFile(full, relPath));
       } catch {
         continue;
       }
-      files.push({ path: full, relPath: path.relative(rootDir, full).split(path.sep).join('/'), size: stat.size, mtimeMs: stat.mtimeMs });
     }
   }
 
@@ -214,23 +214,43 @@ export const minimaxAdapter = defineAdapter({
     const nextFiles = {};
     const events = [];
     const rotatedFiles = [];
+    const replacementSet = new Set();
+    const errors = [];
+    const snapshots = [];
+    const unreadable = new Set();
+    for (const file of files) {
+      const prev = prevFiles[file.relPath];
+      let rotated = isReplacement(prev, file);
+      if (!rotated && prev?.anchor && prev.offset > 0) {
+        try {
+          rotated = await readBoundaryAnchor(file.path, prev.offset) !== prev.anchor;
+        } catch (error) {
+          errors.push(`${file.relPath}: ${error?.message ?? error}`);
+          unreadable.add(file.relPath);
+        }
+      }
+      if (rotated) replacementSet.add(file.relPath);
+    }
     let bytesRead = 0;
     let badLines = 0;
     let linesScanned = 0;
     let skipped = 0;
 
     for (const file of files) {
+      if (unreadable.has(file.relPath)) {
+        nextFiles[file.relPath] = { ...prevFiles[file.relPath] };
+        continue;
+      }
       const prev = prevFiles[file.relPath];
-      const rotated = prev !== undefined && file.size < prev.offset;
-      const unchanged = prev && !rotated && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size;
+      const rotated = replacementSet.has(file.relPath);
+      const unchanged = hasFileTracking(prev) && !rotated && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size
+        && prev.identity === file.identity && prev.head === file.head;
       if (unchanged) {
         nextFiles[file.relPath] = { ...prev };
         continue;
       }
 
       const offset = rotated ? 0 : (prev?.offset ?? 0);
-      if (rotated) rotatedFiles.push(file.relPath);
-
       const sessionDir = path.dirname(file.path);
       const dirName = path.basename(sessionDir);
       const sessionId = (rotated ? null : prev?.sessionId)
@@ -238,33 +258,35 @@ export const minimaxAdapter = defineAdapter({
         ?? (await readManifestSessionId(sessionDir))
         ?? file.relPath;
 
-      const length = file.size - offset;
-      if (length <= 0) {
-        nextFiles[file.relPath] = { offset: file.size, size: file.size, mtimeMs: file.mtimeMs, lines: prev?.lines ?? 0, sessionId };
-        continue;
-      }
-
-      let chunkText = '';
-      let handle;
+      let snapshot;
       try {
-        handle = await fs.open(file.path, 'r');
-        const buffer = Buffer.alloc(length);
-        const { bytesRead: read } = await handle.read(buffer, 0, length, offset);
-        bytesRead += read;
-        chunkText = buffer.subarray(0, read).toString('utf8');
-      } catch {
+        snapshot = await readFileSnapshot(file, offset);
+      } catch (error) {
+        errors.push(`${file.relPath}: ${error?.message ?? error}`);
         nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0, sessionId };
         continue;
-      } finally {
-        await handle?.close().catch(() => {});
       }
-
-      // Only complete lines move the cursor: MCode appends while we read, and a
-      // torn tail must never be parsed as a record.
+      bytesRead += snapshot.bytesRead;
+      const chunkText = snapshot.buffer.toString('utf8');
       const lastNewline = chunkText.lastIndexOf('\n');
       const consumable = lastNewline >= 0 ? chunkText.slice(0, lastNewline + 1) : '';
+      const nextOffset = offset + Buffer.byteLength(consumable, 'utf8');
+      let anchor;
+      try {
+        anchor = consumable ? await readBoundaryAnchor(file.path, nextOffset) : (rotated ? null : (prev?.anchor ?? null));
+        assertFileSnapshot(file, snapshot);
+        snapshots.push({ file, snapshot });
+      } catch (error) {
+        errors.push(`${file.relPath}: ${error?.message ?? error}`);
+        nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0, sessionId };
+        continue;
+      }
+      if (rotated) rotatedFiles.push(file.relPath);
       if (consumable === '') {
-        nextFiles[file.relPath] = { ...(prev ?? { lines: 0, sessionId }), offset, size: file.size, mtimeMs: file.mtimeMs, sessionId };
+        nextFiles[file.relPath] = {
+          ...(prev ?? { lines: 0, sessionId }), offset: nextOffset, size: snapshot.stat.size, mtimeMs: snapshot.stat.mtimeMs,
+          identity: snapshot.identity, head: snapshot.head, anchor, sessionId,
+        };
         continue;
       }
 
@@ -272,14 +294,15 @@ export const minimaxAdapter = defineAdapter({
       badLines += parsed.badLines;
       skipped += parsed.skipped;
       linesScanned += parsed.events.length;
-      for (const event of parsed.events) {
-        events.push({ ...event, sessionId, relPath: file.relPath });
-      }
+      for (const event of parsed.events) events.push({ ...event, sessionId, relPath: file.relPath });
 
       nextFiles[file.relPath] = {
-        offset: offset + Buffer.byteLength(consumable, 'utf8'),
-        size: file.size,
-        mtimeMs: file.mtimeMs,
+        offset: nextOffset,
+        size: snapshot.stat.size,
+        mtimeMs: snapshot.stat.mtimeMs,
+        identity: snapshot.identity,
+        head: snapshot.head,
+        anchor,
         lines: parsed.lineNo,
         sessionId,
       };
@@ -291,6 +314,8 @@ export const minimaxAdapter = defineAdapter({
       filesScanned: files.length,
       bytesRead,
       badLines,
+      errors,
+      guard: createSnapshotGuard(snapshots),
       rotatedFiles,
       coverage: { sessions: files.length, requests: linesScanned, skipped },
     };

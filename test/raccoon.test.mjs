@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -504,10 +504,109 @@ test('D23 a rebuild keeps history for a file that becomes unreadable after disco
 
     writeFileSync(bFile, bText, 'utf8');
     const third = await ingestSource(db, raccoonAdapter, config);
-    assert.equal(third.run.rowsDup, 2, 'the recovered file is re-read and deduplicated');
+    assert.equal(third.run.rebuild, true, 'a restored file with a new identity is safely replayed');
+    assert.equal(third.run.rowsNew, 3);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM usage_event').get().n, 3);
   } finally {
     closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D25 raccoon excludes an unreadable rotated file from the rebuild purge', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const fileDir = join(sessionsDir, 'ab'.repeat(32));
+    mkdirSync(fileDir, { recursive: true });
+    const full = join(fileDir, 'session.jsonl');
+    writeFileSync(full, jsonl(sampleRecords()), 'utf8');
+    const config = { sessionsDir };
+    const first = await raccoonAdapter.readIncremental({}, config, await raccoonAdapter.discover(config));
+    truncateSync(full, 0);
+    const discovery = await raccoonAdapter.discover(config);
+    unlinkSync(full);
+
+    const failed = await raccoonAdapter.readIncremental(first.cursor, config, discovery);
+    assert.equal(failed.rebuild, true);
+    assert.deepEqual(failed.rotatedFiles, []);
+    assert.deepEqual(failed.scannedFiles, []);
+    assert.equal(failed.errors.length, 1);
+    assert.deepEqual(failed.cursor.files[`${'ab'.repeat(32)}/session.jsonl`], first.cursor.files[`${'ab'.repeat(32)}/session.jsonl`], 'failed rebuild preserves the old cursor for replacement detection');
+
+    writeFileSync(full, jsonl(sampleRecords({ sessionId: 'sess-recovered' })), 'utf8');
+    const recovered = await raccoonAdapter.readIncremental(failed.cursor, config, await raccoonAdapter.discover(config));
+    assert.equal(recovered.rebuild, true);
+    assert.ok(recovered.events.length > 0);
+    assert.ok(recovered.events.every((event) => event.session.id === 'sess-recovered'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('D25 raccoon keeps a stale parser version when the rebuild file is temporarily unreadable', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const fileDir = join(sessionsDir, 'ab'.repeat(32));
+    mkdirSync(fileDir, { recursive: true });
+    const full = join(fileDir, 'session.jsonl');
+    const moved = join(dir, 'session.moved');
+    writeFileSync(full, jsonl(sampleRecords()), 'utf8');
+    const config = { sessionsDir };
+    const first = await raccoonAdapter.readIncremental({}, config, await raccoonAdapter.discover(config));
+    const stale = { ...first.cursor, parserVersion: 2 };
+    const discovery = await raccoonAdapter.discover(config);
+    renameSync(full, moved);
+
+    const failed = await raccoonAdapter.readIncremental(stale, config, discovery);
+    assert.equal(failed.cursor.parserVersion, 2, 'a failed migration must remain stale');
+    renameSync(moved, full);
+    const recovered = await raccoonAdapter.readIncremental(failed.cursor, config, await raccoonAdapter.discover(config));
+    assert.equal(recovered.rebuild, true);
+    assert.equal(recovered.events.length, 2);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D34 raccoon detects an equal-size same-path replacement', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const fileDir = join(sessionsDir, 'ab'.repeat(32));
+    mkdirSync(fileDir, { recursive: true });
+    const full = join(fileDir, 'session.jsonl');
+    writeFileSync(full, jsonl(sampleRecords()), 'utf8');
+    const config = { sessionsDir };
+    const first = await raccoonAdapter.readIncremental({}, config, await raccoonAdapter.discover(config));
+    writeFileSync(full, readFileSync(full, 'utf8').replaceAll('sess-1', 'sess-2'), 'utf8');
+
+    const replaced = await raccoonAdapter.readIncremental(first.cursor, config, await raccoonAdapter.discover(config));
+    assert.deepEqual(replaced.rotatedFiles, [`${'ab'.repeat(32)}/session.jsonl`]);
+    assert.ok(replaced.events.length > 0);
+    assert.ok(replaced.events.every((event) => event.session.id === 'sess-2'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('D34 raccoon detects a larger replacement with an unchanged head', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const fileDir = join(sessionsDir, 'ab'.repeat(32));
+    mkdirSync(fileDir, { recursive: true });
+    const full = join(fileDir, 'session.jsonl');
+    writeFileSync(full, jsonl(sampleRecords()), 'utf8');
+    const config = { sessionsDir };
+    const first = await raccoonAdapter.readIncremental({}, config, await raccoonAdapter.discover(config));
+    writeFileSync(full, readFileSync(full, 'utf8').replaceAll('"kind":"completed"', '"kind":"cancelled"'), 'utf8');
+
+    const replaced = await raccoonAdapter.readIncremental(first.cursor, config, await raccoonAdapter.discover(config));
+    assert.deepEqual(replaced.rotatedFiles, [`${'ab'.repeat(32)}/session.jsonl`]);
+    assert.ok(replaced.events.length > 0);
+  } finally {
     cleanup();
   }
 });

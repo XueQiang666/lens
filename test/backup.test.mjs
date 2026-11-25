@@ -21,14 +21,16 @@ function seed(dbPath, count = 5) {
   closeDatabase(db);
 }
 
-test('parseRetention accepts "N" and "Nd" and rejects nonsense', () => {
+test('parseRetention accepts non-negative safe integers and rejects nonsense', () => {
   assert.equal(parseRetention('7'), 7);
   assert.equal(parseRetention('7d'), 7);
   assert.equal(parseRetention(' 30 '), 30);
   assert.equal(parseRetention('0'), 0);
-  assert.equal(parseRetention('-1'), null);
-  assert.equal(parseRetention('abc'), null);
-  assert.equal(parseRetention(''), null);
+  assert.equal(parseRetention('0d'), 0);
+  assert.equal(parseRetention(String(Number.MAX_SAFE_INTEGER)), Number.MAX_SAFE_INTEGER);
+  for (const value of ['-1', '1.5', 'abc', '', 'NaN', 'Infinity', '9007199254740992', -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(parseRetention(value), null, `must reject ${String(value)}`);
+  }
 });
 
 test('runBackup writes a consistent snapshot that opens and verifies', () => {
@@ -90,6 +92,32 @@ test('runBackup reflects committed rows that still live in the WAL', () => {
   }
 });
 
+test('D26 runBackup rejects invalid retention before writing or pruning snapshots', () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    seed(dbPath, 1);
+    const backupsDir = join(dir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    const oldName = 'lens-2026-01-01-000001.db';
+    writeFileSync(join(backupsDir, oldName), 'existing snapshot bytes', 'utf8');
+    writeFileSync(join(backupsDir, 'notes.txt'), 'unrelated notes', 'utf8');
+    const before = readdirSync(backupsDir).sort();
+
+    for (const keep of ['x', '', -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.throws(
+        () => runBackup({ dbPath, backupsDir, keep }),
+        /invalid backup keep value:.*safe integer/i,
+        `must reject ${String(keep)}`,
+      );
+      assert.deepEqual(readdirSync(backupsDir).sort(), before, 'no snapshot may be created or removed');
+      assert.equal(readFileSync(join(backupsDir, oldName), 'utf8'), 'existing snapshot bytes');
+      assert.equal(readFileSync(join(backupsDir, 'notes.txt'), 'utf8'), 'unrelated notes');
+    }
+  } finally {
+    cleanup();
+  }
+});
+
 test('pruneBackups keeps the newest N and never touches foreign files', () => {
   const { dir, cleanup } = makeTempHome();
   try {
@@ -114,6 +142,27 @@ test('pruneBackups keeps the newest N and never touches foreign files', () => {
     const removedAll = pruneBackups({ backupsDir, keep: 0 });
     assert.equal(removedAll.length, 2);
     assert.deepEqual(readdirSync(backupsDir).sort(), ['keep-me.txt', 'other-2026-11-01-000000.db']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D26 pruneBackups rejects invalid retention without touching snapshots', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const backupsDir = join(dir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    const names = ['lens-2026-01-01-000001.db', 'lens-2026-01-01-000002.db'];
+    for (const name of names) writeFileSync(join(backupsDir, name), 'existing snapshot bytes', 'utf8');
+    writeFileSync(join(backupsDir, 'notes.txt'), 'unrelated notes', 'utf8');
+    const before = readdirSync(backupsDir).sort();
+
+    for (const keep of ['x', '', -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, null]) {
+      assert.throws(() => pruneBackups({ backupsDir, keep }), /invalid backup keep value:.*safe integer/i);
+      assert.deepEqual(readdirSync(backupsDir).sort(), before);
+      for (const name of names) assert.equal(readFileSync(join(backupsDir, name), 'utf8'), 'existing snapshot bytes');
+      assert.equal(readFileSync(join(backupsDir, 'notes.txt'), 'utf8'), 'unrelated notes');
+    }
   } finally {
     cleanup();
   }
@@ -187,6 +236,38 @@ test('cli backup writes a snapshot, applies retention and reports JSON', () => {
     const listOut = JSON.parse(listed.stdout);
     assert.equal(listOut.backups.length, 1);
     assert.equal(listOut.backups[0].path, out2.path);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D26 cli backup reports invalid keep without touching snapshots and preserves keep 0 semantics', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    const backupsDir = join(dir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    const oldName = 'lens-2026-01-01-000001.db';
+    writeFileSync(join(backupsDir, oldName), 'existing snapshot bytes', 'utf8');
+    writeFileSync(join(backupsDir, 'notes.txt'), 'unrelated notes', 'utf8');
+    const before = readdirSync(backupsDir).sort();
+
+    for (const keep of ['x', '9007199254740992']) {
+      const cli = runCli(['backup', '--json', '--db', dbPath, '--dir', backupsDir, '--keep', keep], { env });
+      assert.notEqual(cli.status, 0, `--keep ${keep} must fail`);
+      assert.match(`${cli.stdout}${cli.stderr}`, new RegExp(`invalid --keep value: ${keep}`));
+      assert.deepEqual(readdirSync(backupsDir).sort(), before);
+      assert.equal(readFileSync(join(backupsDir, oldName), 'utf8'), 'existing snapshot bytes');
+      assert.equal(readFileSync(join(backupsDir, 'notes.txt'), 'utf8'), 'unrelated notes');
+    }
+
+    const zero = runCli(['backup', '--json', '--db', dbPath, '--dir', backupsDir, '--keep', '0'], { env });
+    assert.equal(zero.status, 0, zero.stderr);
+    const out = JSON.parse(zero.stdout);
+    assert.equal(out.ok, true);
+    assert.equal(out.kept, 0);
+    assert.deepEqual(readdirSync(backupsDir), ['notes.txt']);
+    assert.equal(readFileSync(join(backupsDir, 'notes.txt'), 'utf8'), 'unrelated notes');
   } finally {
     cleanup();
   }

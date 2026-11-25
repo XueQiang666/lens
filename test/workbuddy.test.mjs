@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, truncateSync, statSync } from 'node:fs';
+import { mkdirSync, writeFileSync, truncateSync, statSync, readFileSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
@@ -271,6 +271,61 @@ test('workbuddy incremental reads only appended lines', async () => {
     const third = await workbuddyAdapter.readIncremental(second.cursor, sourceConfig, discovery2);
     assert.equal(third.events.length, 1);
     assert.equal(third.events[0].payload.message_id, 'm3');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D25 workbuddy keeps the old cursor when a rotated file cannot be opened', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { logsDir, full } = setupLog(dir);
+    const config = { logsDir };
+    const first = await workbuddyAdapter.readIncremental({}, config, await workbuddyAdapter.discover(config));
+    truncateSync(full, 0);
+    const discovery = await workbuddyAdapter.discover(config);
+    unlinkSync(full);
+
+    const failed = await workbuddyAdapter.readIncremental(first.cursor, config, discovery);
+    assert.deepEqual(failed.rotatedFiles, []);
+    assert.deepEqual(failed.cursor.files[REL], first.cursor.files[REL]);
+    assert.equal(failed.errors.length, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D34 workbuddy detects an equal-size same-path replacement', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { logsDir, full } = setupLog(dir);
+    const config = { logsDir };
+    const first = await workbuddyAdapter.readIncremental({}, config, await workbuddyAdapter.discover(config));
+    const original = readFileSync(full, 'utf8');
+    writeFileSync(full, original.replaceAll('m1', 'm9'), 'utf8');
+
+    const replaced = await workbuddyAdapter.readIncremental(first.cursor, config, await workbuddyAdapter.discover(config));
+    assert.deepEqual(replaced.rotatedFiles, [REL]);
+    assert.ok(replaced.events.some((event) => event.payload.message_id === 'm9'));
+    assert.ok(replaced.events.every((event) => event.payload.message_id !== 'm1'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('D34 workbuddy detects a larger replacement with an unchanged head', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { logsDir, full } = setupLog(dir);
+    const config = { logsDir };
+    const first = await workbuddyAdapter.readIncremental({}, config, await workbuddyAdapter.discover(config));
+    const original = readFileSync(full, 'utf8');
+    const changedBoundary = original.replaceAll('"message_id":"m2"', '"message_id":"m9"');
+    writeFileSync(full, `${changedBoundary}${logLine('2026/11/18 22:10:00.000', 'qua.end:', endPayload('m3'))}\n`, 'utf8');
+
+    const replaced = await workbuddyAdapter.readIncremental(first.cursor, config, await workbuddyAdapter.discover(config));
+    assert.deepEqual(replaced.rotatedFiles, [REL]);
+    assert.ok(replaced.events.some((event) => event.payload.message_id === 'm3'));
   } finally {
     cleanup();
   }

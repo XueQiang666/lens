@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -69,6 +70,31 @@ test('D17-1 an externally rebuilt source db resets the watermark and re-reads', 
     assert.equal(second.cursor.completedAtWatermark, 500);
     assert.equal(second.coverage.sourceRebuilt, true);
     assert.deepEqual(second.scannedFiles, ['model_usage'], 'rebuild scopes the purge to the zcode prefix');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D33 zcode uses read-time identity when the source changes after discover', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const dbPath = join(dir, 'source.sqlite');
+    const src = createSourceDb(dbPath);
+    insertUsage(src, { id: 'u1', logical_request_id: 'r1', completed_at: 10000 });
+    src.close();
+    const config = { dbPath };
+    const first = await zcodeAdapter.readIncremental({}, config, await zcodeAdapter.discover(config));
+    const staleDiscovery = await zcodeAdapter.discover(config);
+
+    rmSync(dbPath);
+    const replacement = createSourceDb(dbPath);
+    insertUsage(replacement, { id: 'u2', logical_request_id: 'r2', completed_at: 2000 });
+    replacement.close();
+    const second = await zcodeAdapter.readIncremental(first.cursor, config, staleDiscovery);
+
+    assert.equal(second.rebuild, true);
+    assert.deepEqual(second.events.map((row) => row.logical_request_id), ['r2']);
+    assert.equal(second.cursor.completedAtWatermark, 2000);
   } finally {
     cleanup();
   }

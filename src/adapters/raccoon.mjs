@@ -17,6 +17,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
+import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 
 // v2 adds a per-step message ordinal to event ids: a step can carry several
 // usage-bearing assistant/messages without explicit modelRound, and the old
@@ -383,16 +384,12 @@ async function walkSessions(rootDir) {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const full = path.join(rootDir, entry.name, 'session.jsonl');
-    let stat;
+    const relPath = `${entry.name}/session.jsonl`;
     try {
-      stat = await fs.stat(full);
+      files.push(await inspectFile(full, relPath));
     } catch {
       continue;
     }
-    // Keep zero-byte files: a truncated session still has to be reported as
-    // rotated so its stale events get deleted (skipping it would leave them).
-    if (!stat.isFile()) continue;
-    files.push({ path: full, relPath: `${entry.name}/session.jsonl`, size: stat.size, mtimeMs: stat.mtimeMs });
   }
   files.sort((a, b) => a.relPath.localeCompare(b.relPath));
   return files;
@@ -419,9 +416,24 @@ export const raccoonAdapter = defineAdapter({
     const staleParser = (cursor?.parserVersion ?? 1) < PARSER_VERSION;
     const nextFiles = {};
     const events = [];
-    const rotatedFiles = files
-      .filter((file) => prevFiles[file.relPath] && file.size < prevFiles[file.relPath].offset)
-      .map((file) => file.relPath);
+    const rotatedSet = new Set();
+    const errors = [];
+    const snapshots = [];
+    const unreadable = new Set();
+    for (const file of files) {
+      const prev = prevFiles[file.relPath];
+      let rotated = isReplacement(prev, file);
+      if (!rotated && prev?.anchor && prev.offset > 0) {
+        try {
+          rotated = await readBoundaryAnchor(file.path, prev.offset) !== prev.anchor;
+        } catch (error) {
+          errors.push(`${file.relPath}: ${error?.message ?? error}`);
+          unreadable.add(file.relPath);
+        }
+      }
+      if (rotated) rotatedSet.add(file.relPath);
+    }
+    const rotatedFiles = [...rotatedSet];
     const rebuild = files.length > 0 && (sourceConfig.forceRebuild === true || rotatedFiles.length > 0 || staleParser);
     let bytesRead = 0;
     let badLines = 0;
@@ -429,52 +441,37 @@ export const raccoonAdapter = defineAdapter({
     let stepsWithUsage = 0;
     let requestsTotal = 0;
     const skippedNoUsage = [];
-    const unreadable = new Set();
 
     for (const file of files) {
+      if (unreadable.has(file.relPath)) {
+        if (prevFiles[file.relPath]) nextFiles[file.relPath] = { ...prevFiles[file.relPath] };
+        continue;
+      }
       const prev = prevFiles[file.relPath];
-      const rotated = prev !== undefined && file.size < prev.offset;
+      const rotated = rotatedSet.has(file.relPath);
       // `size === -1` means the last read stopped inside a partially written
       // line: the remaining bytes are not a valid record boundary, so re-read
       // the whole file (duplicate events are dropped by the unique key).
       const partial = prev !== undefined && prev.size === -1;
       const offset = rebuild || rotated || partial ? 0 : (prev?.offset ?? 0);
-      if (prev && !rebuild && !rotated && !partial && prev.size === file.size && prev.mtimeMs === file.mtimeMs) {
+      if (hasFileTracking(prev) && !rebuild && !rotated && !partial && prev.size === file.size && prev.mtimeMs === file.mtimeMs
+        && prev.identity === file.identity && prev.head === file.head) {
         nextFiles[file.relPath] = { ...prev };
         continue;
       }
 
-      let text = '';
-      if (offset === 0) {
-        try {
-          text = await fs.readFile(file.path, 'utf8');
-          bytesRead += Buffer.byteLength(text, 'utf8');
-        } catch {
-          if (rebuild) unreadable.add(file.relPath);
-          else nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: file.size, mtimeMs: file.mtimeMs };
-          continue;
-        }
-      } else {
-        const length = file.size - offset;
-        if (length <= 0) {
-          nextFiles[file.relPath] = { offset: file.size, size: file.size, mtimeMs: file.mtimeMs };
-          continue;
-        }
-        let handle;
-        try {
-          handle = await fs.open(file.path, 'r');
-          const buffer = Buffer.alloc(length);
-          const { bytesRead: read } = await handle.read(buffer, 0, length, offset);
-          bytesRead += read;
-          text = buffer.subarray(0, read).toString('utf8');
-        } catch {
-          if (rebuild) unreadable.add(file.relPath);
-          else nextFiles[file.relPath] = { ...prev };
-          continue;
-        } finally {
-          await handle?.close().catch(() => {});
-        }
+      let snapshot;
+      try {
+        snapshot = await readFileSnapshot(file, offset);
+      } catch (error) {
+        errors.push(`${file.relPath}: ${error?.message ?? error}`);
+        unreadable.add(file.relPath);
+        if (prev) nextFiles[file.relPath] = { ...prev };
+        else nextFiles[file.relPath] = { offset: 0, size: file.size, mtimeMs: file.mtimeMs };
+        continue;
       }
+      bytesRead += snapshot.bytesRead;
+      const text = snapshot.buffer.toString('utf8');
 
       // Only consume complete lines; a partially written trailing line stays
       // for the next tick (the app appends while we read).
@@ -482,14 +479,26 @@ export const raccoonAdapter = defineAdapter({
       const consumable = lastNewline >= 0 ? text.slice(0, lastNewline + 1) : '';
       const consumedBytes = Buffer.byteLength(consumable, 'utf8');
 
-      // Nothing complete to consume yet (a fresh file still being written):
-      // keep a cursor entry that explicitly does not claim the size, so the
-      // next tick re-reads the whole file instead of treating it as unchanged.
+      const nextOffset = offset + consumedBytes;
+      let anchor;
+      try {
+        anchor = consumable ? await readBoundaryAnchor(file.path, nextOffset) : (prev?.anchor ?? null);
+        assertFileSnapshot(file, snapshot);
+      } catch (error) {
+        errors.push(`${file.relPath}: ${error?.message ?? error}`);
+        unreadable.add(file.relPath);
+        if (prev) nextFiles[file.relPath] = { ...prev };
+        continue;
+      }
+      snapshots.push({ file, snapshot });
       if (consumable === '') {
         nextFiles[file.relPath] = {
-          offset,
-          size: -1,
-          mtimeMs: file.mtimeMs,
+          offset: nextOffset,
+          size: nextOffset === snapshot.stat.size ? snapshot.stat.size : -1,
+          mtimeMs: snapshot.stat.mtimeMs,
+          identity: snapshot.identity,
+          head: snapshot.head,
+          anchor,
           sessionId: prev?.sessionId ?? null,
           cwd: prev?.cwd ?? null,
           origin: prev?.origin ?? 'main',
@@ -499,71 +508,45 @@ export const raccoonAdapter = defineAdapter({
         continue;
       }
 
-      if (offset === 0) {
-        const parsed = parseRaccoonSession(consumable);
-        badLines += parsed.badLines;
-        stepsTotal += parsed.steps.total;
-        stepsWithUsage += parsed.steps.withUsage;
-        requestsTotal += parsed.steps.requests;
-        for (const key of parsed.steps.skippedNoUsage) skippedNoUsage.push(`${file.relPath}:${key}`);
-        const identity = parsed.session ?? {};
-        for (const request of parsed.requests) {
-          events.push({ request, session: identity, relPath: file.relPath });
-        }
-        nextFiles[file.relPath] = {
-          offset: offset + consumedBytes,
-          // Claim the whole size only when the offset actually reached it: a
-          // partially written trailing line must be re-read next tick, or the
-          // equal size+mtime shortcut above would skip it forever.
-          size: offset + consumedBytes === file.size ? file.size : -1,
-          mtimeMs: file.mtimeMs,
-          sessionId: identity.id ?? null,
-          cwd: identity.cwd ?? null,
-          origin: identity.origin ?? 'main',
-          parentSession: identity.parentSession ?? null,
-          parseState: parsed.state,
-        };
-      } else {
-        // Incremental tail: the session header is not in this chunk, so the
-        // identity comes from the previous cursor entry; open steps resume from
-        // the stored parse state so a request cut by the tick boundary keeps
-        // its start time, model and message ordinals.
-        const parsed = parseRaccoonSession(consumable, prev?.parseState ?? null);
-        badLines += parsed.badLines;
-        stepsTotal += parsed.steps.total;
-        stepsWithUsage += parsed.steps.withUsage;
-        requestsTotal += parsed.steps.requests;
-        for (const key of parsed.steps.skippedNoUsage) skippedNoUsage.push(`${file.relPath}:${key}`);
-        const identity = {
-          id: prev?.sessionId ?? null,
-          cwd: prev?.cwd ?? null,
-          origin: prev?.origin ?? 'main',
-          parentSession: prev?.parentSession ?? null,
-        };
-        for (const request of parsed.requests) events.push({ request, session: identity, relPath: file.relPath });
-        nextFiles[file.relPath] = {
-          offset: offset + consumedBytes,
-          // Same rule as the full-read branch: only claim the full size when
-          // the offset reached it, so a torn trailing line is retried.
-          size: offset + consumedBytes === file.size ? file.size : -1,
-          mtimeMs: file.mtimeMs,
-          sessionId: identity.id ?? null,
-          cwd: identity.cwd ?? null,
-          origin: identity.origin ?? 'main',
-          parentSession: identity.parentSession ?? null,
-          parseState: parsed.state,
-        };
-      }
+      const parsed = offset === 0
+        ? parseRaccoonSession(consumable)
+        : parseRaccoonSession(consumable, prev?.parseState ?? null);
+      const identity = offset === 0 ? (parsed.session ?? {}) : {
+        id: prev?.sessionId ?? null,
+        cwd: prev?.cwd ?? null,
+        origin: prev?.origin ?? 'main',
+        parentSession: prev?.parentSession ?? null,
+      };
+      badLines += parsed.badLines;
+      stepsTotal += parsed.steps.total;
+      stepsWithUsage += parsed.steps.withUsage;
+      requestsTotal += parsed.steps.requests;
+      for (const key of parsed.steps.skippedNoUsage) skippedNoUsage.push(`${file.relPath}:${key}`);
+      for (const request of parsed.requests) events.push({ request, session: identity, relPath: file.relPath });
+      nextFiles[file.relPath] = {
+        offset: nextOffset,
+        size: nextOffset === snapshot.stat.size ? snapshot.stat.size : -1,
+        mtimeMs: snapshot.stat.mtimeMs,
+        identity: snapshot.identity,
+        head: snapshot.head,
+        anchor,
+        sessionId: identity.id ?? null,
+        cwd: identity.cwd ?? null,
+        origin: identity.origin ?? 'main',
+        parentSession: identity.parentSession ?? null,
+        parseState: parsed.state,
+      };
     }
 
-    for (const relPath of unreadable) delete nextFiles[relPath];
     return {
       events,
-      cursor: { files: nextFiles, parserVersion: PARSER_VERSION },
+      cursor: { files: nextFiles, parserVersion: staleParser && (unreadable.size > 0 || files.length === 0) ? (cursor.parserVersion ?? 1) : PARSER_VERSION },
+      guard: createSnapshotGuard(snapshots),
       filesScanned: files.length,
       bytesRead,
       badLines,
-      rotatedFiles,
+      errors,
+      rotatedFiles: rotatedFiles.filter((relPath) => !unreadable.has(relPath)),
       rebuild,
       scannedFiles: files.filter((file) => !unreadable.has(file.relPath)).map((file) => file.relPath),
       coverage: {

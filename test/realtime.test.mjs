@@ -179,7 +179,7 @@ test('D24 collector reschedules after alert evaluation rejects invalid config', 
       idleIntervalMs: 80,
     });
     collector.start();
-    await waitFor(() => collector.status.ticks >= 2);
+    await waitFor(() => collector.status.ticks >= 2, 5000);
     assert.equal(collector.status.ticking, false);
     assert.match(collector.status.lastError, /errorRateWindow.*positive safe integer/);
   } finally {

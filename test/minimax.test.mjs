@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, truncateSync, writeFileSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
@@ -165,6 +165,80 @@ test('minimax falls back to manifest.json when the directory name is opaque', as
     const result = await minimaxAdapter.readIncremental({}, sourceConfig, await minimaxAdapter.discover(sourceConfig));
     assert.equal(result.events.length, 1);
     assert.equal(result.events[0].sessionId, SESSION_ID);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D25 minimax keeps the old cursor when a rotated file cannot be opened', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir, full } = setupSession(dir, [record()]);
+    const config = { sessionsDir };
+    const first = await minimaxAdapter.readIncremental({}, config, await minimaxAdapter.discover(config));
+    truncateSync(full, 0);
+    const discovery = await minimaxAdapter.discover(config);
+    unlinkSync(full);
+
+    const failed = await minimaxAdapter.readIncremental(first.cursor, config, discovery);
+    assert.deepEqual(failed.rotatedFiles, []);
+    assert.deepEqual(failed.cursor.files[REL], first.cursor.files[REL]);
+    assert.equal(failed.errors.length, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D34 minimax upgrades an unchanged legacy cursor with file tracking anchors', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir } = setupSession(dir, [record()]);
+    const config = { sessionsDir };
+    const first = await minimaxAdapter.readIncremental({}, config, await minimaxAdapter.discover(config));
+    const legacy = JSON.parse(JSON.stringify(first.cursor));
+    delete legacy.files[REL].identity;
+    delete legacy.files[REL].head;
+    delete legacy.files[REL].anchor;
+
+    const upgraded = await minimaxAdapter.readIncremental(legacy, config, await minimaxAdapter.discover(config));
+    assert.equal(upgraded.events.length, 0);
+    assert.ok(upgraded.cursor.files[REL].identity);
+    assert.ok(upgraded.cursor.files[REL].head);
+    assert.equal(Object.hasOwn(upgraded.cursor.files[REL], 'anchor'), true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D34 minimax detects an equal-size same-path replacement', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir, full } = setupSession(dir, [record()]);
+    const config = { sessionsDir };
+    const first = await minimaxAdapter.readIncremental({}, config, await minimaxAdapter.discover(config));
+    writeFileSync(full, `${record({ messageId: 'msg-2' })}\n`, 'utf8');
+
+    const replaced = await minimaxAdapter.readIncremental(first.cursor, config, await minimaxAdapter.discover(config));
+    assert.deepEqual(replaced.rotatedFiles, [REL]);
+    assert.equal(replaced.events.length, 1);
+    assert.equal(replaced.events[0].messageId, 'msg-2');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D34 minimax detects a larger replacement with an unchanged head', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir, full } = setupSession(dir, [record({ role: 'user', text: 'x'.repeat(600) }), record()]);
+    const config = { sessionsDir };
+    const first = await minimaxAdapter.readIncremental({}, config, await minimaxAdapter.discover(config));
+    writeFileSync(full, `${record({ role: 'user', text: 'x'.repeat(600) })}\n${record({ stopReason: 'endTurn' })}\n`, 'utf8');
+
+    const replaced = await minimaxAdapter.readIncremental(first.cursor, config, await minimaxAdapter.discover(config));
+    assert.deepEqual(replaced.rotatedFiles, [REL]);
+    assert.equal(replaced.events.length, 1);
+    assert.equal(replaced.events[0].stopReason, 'endTurn');
   } finally {
     cleanup();
   }

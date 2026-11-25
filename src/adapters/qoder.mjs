@@ -5,6 +5,7 @@ import { scanSessionFiles } from '../qoder/scan.mjs';
 import { initialFileState, parseSessionChunk } from '../qoder/parse.mjs';
 import { resolveModelName } from '../qoder/models.mjs';
 import { accumulateRecords, calibratedEstimate, emptySums, factorsFromSums } from '../qoder/calibration.mjs';
+import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 
 // Bump when parse semantics change: cursors written by older parsers trigger
 // a one-time full rebuild so history is re-emitted under the new caliber.
@@ -19,17 +20,15 @@ function factorSignature(calibration) {
 }
 
 async function readChunk(file, offset) {
-  const length = file.size - offset;
-  if (length <= 0) return { text: '', bytesRead: 0 };
-  let handle;
-  try {
-    handle = await fs.open(file.path, 'r');
-    const buffer = Buffer.alloc(length);
-    const { bytesRead } = await handle.read(buffer, 0, length, offset);
-    return { text: buffer.subarray(0, bytesRead).toString('utf8'), bytesRead };
-  } finally {
-    await handle?.close().catch(() => {});
-  }
+  const snapshot = await readFileSnapshot(file, offset);
+  return {
+    text: snapshot.buffer.toString('utf8'),
+    bytesRead: snapshot.bytesRead,
+    head: snapshot.head,
+    identity: snapshot.identity,
+    stat: snapshot.stat,
+    snapshot,
+  };
 }
 
 function metaOf(file) {
@@ -136,10 +135,12 @@ export function createQoderAdapter({ id, provider, label }) {
       const prevSums = cursor?.sums ?? {};
       const prevCalibration = cursor?.calibration ?? {};
       const staleParser = (cursor?.parserVersion ?? 1) < PARSER_VERSION;
+      const pendingRebuild = cursor?.pendingRebuild === true;
 
-      const rotatedFiles = files
-        .filter((file) => prevFiles[file.relPath] && file.size < prevFiles[file.relPath].offset)
-        .map((file) => file.relPath);
+      const rotatedFiles = [];
+      const rotatedSet = new Set();
+      const errors = [];
+      const snapshots = [];
 
       let nextFiles = {};
       let sums = { ...prevSums };
@@ -152,67 +153,117 @@ export function createQoderAdapter({ id, provider, label }) {
 
       for (const file of files) {
         const prev = prevFiles[file.relPath];
-        const unchanged = prev && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size;
+        let rotated = isReplacement(prev, file);
+        if (!rotated && prev?.anchor && prev.offset > 0) {
+          try {
+            rotated = await readBoundaryAnchor(file.path, prev.offset) !== prev.anchor;
+          } catch (error) {
+            errors.push(`${file.relPath}: ${error?.message ?? error}`);
+            unreadable.add(file.relPath);
+            if (prev) nextFiles[file.relPath] = { ...prev };
+            continue;
+          }
+        }
+        if (rotated) {
+          rotatedSet.add(file.relPath);
+          nextFiles[file.relPath] = { ...prev };
+          continue;
+        }
+        const unchanged = hasFileTracking(prev) && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size
+          && prev.identity === file.identity && prev.head === file.head;
         if (unchanged) {
           nextFiles[file.relPath] = { ...prev };
           continue;
         }
-        if (prev && file.size < prev.offset) {
-          nextFiles[file.relPath] = { ...prev };
-          continue;
-        }
+
         const offset = prev?.offset ?? 0;
         let chunk;
         try {
           chunk = await readChunk(file, offset);
-        } catch {
+        } catch (error) {
+          errors.push(`${file.relPath}: ${error?.message ?? error}`);
           unreadable.add(file.relPath);
           if (prev) nextFiles[file.relPath] = { ...prev };
           continue;
         }
         bytesRead += chunk.bytesRead;
         const parsed = parseSessionChunk(chunk.text, prev?.state ?? initialFileState(), metaOf(file));
+        let anchor;
+        try {
+          anchor = await readBoundaryAnchor(file.path, parsed.state.offset);
+          assertFileSnapshot(file, chunk.snapshot);
+          snapshots.push({ file, snapshot: chunk.snapshot });
+        } catch (error) {
+          errors.push(`${file.relPath}: ${error?.message ?? error}`);
+          unreadable.add(file.relPath);
+          if (prev) nextFiles[file.relPath] = { ...prev };
+          continue;
+        }
         records.push(...parsed.records);
         accumulateRecords(sums, parsed.records);
-        nextFiles[file.relPath] = { offset: parsed.state.offset, size: file.size, mtimeMs: file.mtimeMs, state: parsed.state };
+        nextFiles[file.relPath] = {
+          offset: parsed.state.offset,
+          size: chunk.stat.size,
+          mtimeMs: chunk.stat.mtimeMs,
+          identity: chunk.identity,
+          head: chunk.head,
+          anchor,
+          state: parsed.state,
+        };
       }
 
       let calibration = factorsFromSums(sums);
       const factorsChanged = factorSignature(calibration) !== factorSignature(prevCalibration);
-      const rebuild = files.length > 0 && (rotatedFiles.length > 0 || factorsChanged || staleParser);
+      const rebuild = files.length > 0 && (pendingRebuild || rotatedSet.size > 0 || factorsChanged || staleParser);
+      rotatedFiles.push(...rotatedSet);
 
       if (rebuild) {
         nextFiles = {};
         sums = emptySums();
         records = [];
+        snapshots.length = 0;
+        errors.length = 0;
+        unreadable.clear();
         for (const file of files) {
           let chunk;
           try {
             chunk = await readChunk(file, 0);
-          } catch {
-            // A rebuild must not purge a file it cannot re-read (dsh lesson):
-            // keep it out of scannedFiles and retry next round.
+          } catch (error) {
+            errors.push(`${file.relPath}: ${error?.message ?? error}`);
             unreadable.add(file.relPath);
             continue;
           }
           bytesRead += chunk.bytesRead;
           const parsed = parseSessionChunk(chunk.text, initialFileState(), metaOf(file));
+          let anchor;
+          try {
+            anchor = await readBoundaryAnchor(file.path, parsed.state.offset);
+            assertFileSnapshot(file, chunk.snapshot);
+            snapshots.push({ file, snapshot: chunk.snapshot });
+          } catch (error) {
+            errors.push(`${file.relPath}: ${error?.message ?? error}`);
+            unreadable.add(file.relPath);
+            continue;
+          }
           records.push(...parsed.records);
           accumulateRecords(sums, parsed.records);
-          nextFiles[file.relPath] = { offset: parsed.state.offset, size: file.size, mtimeMs: file.mtimeMs, state: parsed.state };
+          nextFiles[file.relPath] = {
+            offset: parsed.state.offset,
+            size: chunk.stat.size,
+            mtimeMs: chunk.stat.mtimeMs,
+            identity: chunk.identity,
+            head: chunk.head,
+            anchor,
+            state: parsed.state,
+          };
         }
         calibration = factorsFromSums(sums);
       }
 
-      // Vanished files keep frozen cursor state so reappearance never double-counts calibration sums.
+      // Vanished or unreadable files keep their old cursor and events. A failed
+      // rebuild stays pending so restored files are replayed before calibration.
       for (const [relPath, prev] of Object.entries(prevFiles)) {
         if (!(relPath in nextFiles)) nextFiles[relPath] = { ...prev };
-      }
-      // Unreadable files must NOT keep a frozen cursor entry on a rebuild pass:
-      // they are excluded from scannedFiles so the purge skips them, and the
-      // next round reads them whole (no cursor = offset 0).
-      if (rebuild) {
-        for (const relPath of unreadable) delete nextFiles[relPath];
       }
 
       const events = records.map((rec) => {
@@ -230,11 +281,19 @@ export function createQoderAdapter({ id, provider, label }) {
 
       return {
         events,
-        cursor: { files: nextFiles, sums, calibration, parserVersion: PARSER_VERSION },
+        cursor: {
+          files: nextFiles,
+          sums,
+          calibration,
+          parserVersion: staleParser && (unreadable.size > 0 || files.length === 0) ? (cursor.parserVersion ?? 1) : PARSER_VERSION,
+          pendingRebuild: unreadable.size > 0 || (pendingRebuild && files.length === 0),
+        },
         filesScanned: files.length,
         scannedFiles: files.map((file) => file.relPath).filter((relPath) => !unreadable.has(relPath)),
         bytesRead,
         badLines: 0,
+        errors,
+        guard: createSnapshotGuard(snapshots),
         rotatedFiles,
         rebuild,
         calibration,

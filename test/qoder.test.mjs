@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, truncateSync, statSync, rmSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, truncateSync, statSync, rmSync, readFileSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
@@ -232,6 +232,64 @@ test('normalizeQoder reports absent duration as null, not a fake zero', () => {
   assert.equal(inverted.duration_ms, null, 'negative span is not a measurement');
   const spanning = normalizeQoder({ ...base, id: 'a5', ts: '2026-11-18T10:00:03.000Z', chainStartTs: '2026-11-18T10:00:01.000Z' });
   assert.equal(spanning.duration_ms, 2000);
+});
+
+test('D34 qoder keeps a failed rebuild pending until the same file is restored', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir, full } = setupProjects(dir);
+    const moved = join(dir, 'session.moved');
+    const config = { projectsDir };
+    const first = await qoderAdapter.readIncremental({}, config, await qoderAdapter.discover(config));
+    const stale = { ...first.cursor, parserVersion: 2 };
+    const discovery = await qoderAdapter.discover(config);
+    renameSync(full, moved);
+
+    const failed = await qoderAdapter.readIncremental(stale, config, discovery);
+    assert.equal(failed.cursor.parserVersion, 2);
+    assert.equal(failed.cursor.pendingRebuild, true);
+    assert.deepEqual(failed.cursor.files[REL], first.cursor.files[REL]);
+
+    renameSync(moved, full);
+    const recovered = await qoderAdapter.readIncremental(failed.cursor, config, await qoderAdapter.discover(config));
+    assert.equal(recovered.rebuild, true);
+    assert.equal(recovered.cursor.pendingRebuild, false);
+    assert.equal(recovered.events.length, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D34 qoder detects an equal-size same-path replacement', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir, full } = setupProjects(dir);
+    const config = { projectsDir };
+    const first = await qoderAdapter.readIncremental({}, config, await qoderAdapter.discover(config));
+    writeFileSync(full, readFileSync(full, 'utf8').replaceAll('"stop_reason":"stop"', '"stop_reason":"halt"'), 'utf8');
+
+    const replaced = await qoderAdapter.readIncremental(first.cursor, config, await qoderAdapter.discover(config));
+    assert.deepEqual(replaced.rotatedFiles, [REL]);
+    assert.ok(replaced.events.some((event) => event.id === 'a2' && event.stopReason === 'halt'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('D34 qoder detects a larger replacement with an unchanged head', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir, full } = setupProjects(dir);
+    const config = { projectsDir };
+    const first = await qoderAdapter.readIncremental({}, config, await qoderAdapter.discover(config));
+    writeFileSync(full, readFileSync(full, 'utf8').replaceAll('"stop_reason":"stop"', '"stop_reason":"end_turn"'), 'utf8');
+
+    const replaced = await qoderAdapter.readIncremental(first.cursor, config, await qoderAdapter.discover(config));
+    assert.deepEqual(replaced.rotatedFiles, [REL]);
+    assert.ok(replaced.events.some((event) => event.id === 'a2' && event.stopReason === 'end_turn'));
+  } finally {
+    cleanup();
+  }
 });
 
 test('qoder adapter incremental, idempotent and rotation rebuild', async () => {
@@ -670,8 +728,9 @@ test('vanished then restored file does not double calibration sums', async () =>
     assert.equal(JSON.stringify(empty.cursor.sums), sumsBefore, 'sums retained on empty scan');
     writeFileSync(full, backup);
     const back = await qoderAdapter.readIncremental(empty.cursor, cfg, await qoderAdapter.discover(cfg));
-    assert.equal(back.events.length, 0, 'identical restored file is skipped, not re-parsed');
-    assert.equal(JSON.stringify(back.cursor.sums), sumsBefore, 'no double-counted calibration samples');
+    assert.equal(back.rebuild, true, 'a new file identity forces a safe rebuild even when bytes look identical');
+    assert.equal(back.events.length, 2, 'the restored file is replayed under the new identity');
+    assert.equal(JSON.stringify(back.cursor.sums), sumsBefore, 'rebuild recomputes rather than double-counting calibration samples');
   } finally {
     cleanup();
   }
@@ -708,7 +767,7 @@ test('stale parser with empty scan does not wipe calibration state', async () =>
     assert.equal(run.rebuild, false);
     assert.deepEqual(run.cursor.sums, first.cursor.sums);
     assert.deepEqual(run.cursor.calibration, first.cursor.calibration);
-    assert.equal(run.cursor.parserVersion, 3);
+    assert.equal(run.cursor.parserVersion, 1, 'an empty scan must not prematurely complete a stale parser migration');
   } finally {
     cleanup();
   }

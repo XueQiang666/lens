@@ -1,32 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, openSync, readSync, closeSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 
 import { defineAdapter } from './base.mjs';
+import { readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-state.mjs';
 
 function openReadOnly(dbPath) {
   return new DatabaseSync(dbPath, { readOnly: true });
-}
-
-// D17-1: the SQLite file header's change counter (bytes 24-27, big-endian) and
-// schema cookie (bytes 96-99) identify the source db instance. PRAGMA
-// change_counter is not exposed by node:sqlite, so read the header directly.
-// A rebuild resets the counter; an append advances it. Only the first 100 bytes
-// are read (the header), never the whole database file.
-function sourceIdentity(dbPath) {
-  let fd;
-  try {
-    fd = openSync(dbPath, 'r');
-    const header = Buffer.alloc(100);
-    const read = readSync(fd, header, 0, 100, 0);
-    if (read < 100) return null;
-    const changeCounter = header.readUInt32BE(24);
-    const schemaCookie = header.readUInt32BE(96);
-    return { changeCounter, schemaCookie };
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
 }
 
 function toInt(value) {
@@ -103,7 +82,7 @@ export const zcodeAdapter = defineAdapter({
       const count = db.prepare('SELECT COUNT(*) AS c FROM model_usage').get().c;
       // D17-1: a source-db identity (file change counter + schema cookie) lets
       // readIncremental detect an external rebuild and reset the watermark.
-      const identity = sourceIdentity(dbPath);
+      const identity = readSqliteIdentity(dbPath);
       return { available: true, dbPath, count, changeCounter: identity?.changeCounter ?? null, schemaCookie: identity?.schemaCookie ?? null, files: [] };
     } finally {
       db?.close();
@@ -121,7 +100,11 @@ export const zcodeAdapter = defineAdapter({
 
     let db;
     try {
+      const before = readSqliteIdentity(dbPath);
       db = openReadOnly(dbPath);
+      const identity = readSqliteIdentity(dbPath);
+      if (identity.file !== before.file) throw new Error('zcode source database changed before read');
+      db.exec('BEGIN');
       nullCompleted = db.prepare('SELECT COUNT(*) AS c FROM model_usage WHERE completed_at IS NULL').get().c;
 
       // D17-1: if the source db was rebuilt externally (change counter moved
@@ -131,18 +114,16 @@ export const zcodeAdapter = defineAdapter({
       // prior zcode rows: scannedFiles=['model_usage'] scopes the purge to the
       // zcode raw_ref prefix (model_usage:<id>), and the re-read re-emits the
       // new db's full content. UNIQUE(source,event_id) dedups any overlap.
-      const identity = sourceIdentity(dbPath);
-      const changeCounter = discovery?.changeCounter ?? identity?.changeCounter ?? null;
-      const schemaCookie = discovery?.schemaCookie ?? identity?.schemaCookie ?? null;
+      const stats = db.prepare('SELECT COUNT(*) AS rowCount, MAX(completed_at) AS maxCompletedAt FROM model_usage').get();
       const prevIdentity = cursor?.sourceIdentity ?? null;
-      if (prevIdentity && changeCounter !== null && prevIdentity.changeCounter !== null) {
-        const counterRegressed = changeCounter < prevIdentity.changeCounter;
-        const schemaChanged = schemaCookie !== null && prevIdentity.schemaCookie !== null && schemaCookie !== prevIdentity.schemaCookie;
-        if (counterRegressed || schemaChanged) {
-          sourceRebuilt = true;
-          watermark = null;
-          maxCompleted = 0;
-        }
+      if (sqliteSourceRebuilt(prevIdentity, identity, {
+        watermark,
+        rowCount: stats.rowCount,
+        maxUpdatedAt: stats.maxCompletedAt ?? 0,
+      })) {
+        sourceRebuilt = true;
+        watermark = null;
+        maxCompleted = 0;
       }
 
       // >= watermark re-reads the boundary millisecond; (source, event_id) uniqueness dedups it.
@@ -153,22 +134,30 @@ export const zcodeAdapter = defineAdapter({
         events.push(row);
         if (row.completed_at > maxCompleted) maxCompleted = row.completed_at;
       }
-      return {
+      const after = readSqliteIdentity(dbPath);
+      if (after.file !== identity.file || after.schemaCookie !== identity.schemaCookie
+        || after.changeCounter !== identity.changeCounter || after.size !== identity.size) {
+        throw new Error('zcode source database changed during read');
+      }
+      const result = {
         events,
         cursor: {
           completedAtWatermark: maxCompleted || null,
-          sourceIdentity: { changeCounter, schemaCookie },
+          sourceIdentity: { ...after, rowCount: stats.rowCount },
         },
         rowsScanned,
         bytesRead: 0,
         badLines: 0,
         rotatedFiles: [],
         rebuild: sourceRebuilt,
-        // A rebuild re-reads the whole single-file source; scope the purge to
-        // the zcode raw_ref prefix so stale rows from the old db are replaced.
         scannedFiles: sourceRebuilt ? ['model_usage'] : undefined,
         coverage: { nullCompleted, rowsScanned, sourceRebuilt },
       };
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (db?.isTransaction) db.exec('ROLLBACK');
+      throw error;
     } finally {
       db?.close();
     }

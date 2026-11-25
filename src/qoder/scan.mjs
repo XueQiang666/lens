@@ -1,6 +1,8 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
+import { inspectFile } from '../adapters/file-state.mjs';
+
 const MAX_DEPTH = 4;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'canvases', 'memory']);
 
@@ -28,21 +30,17 @@ async function walk(rootDir, dir, depth, results) {
       continue;
     }
     if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-    let stat;
+    const relPath = path.relative(rootDir, fullPath).split(path.sep).join('/');
     try {
-      stat = await fs.stat(fullPath);
+      const inspected = await inspectFile(fullPath, relPath);
+      const parts = relPath.split('/');
+      results.push({
+        ...inspected,
+        project: parts.length > 1 ? parts[0] : 'unknown',
+        sessionId: entry.name.replace(/\.jsonl$/i, ''),
+      });
     } catch {
       continue;
     }
-    const relPath = path.relative(rootDir, fullPath).split(path.sep).join('/');
-    const parts = relPath.split('/');
-    results.push({
-      path: fullPath,
-      relPath,
-      project: parts.length > 1 ? parts[0] : 'unknown',
-      sessionId: entry.name.replace(/\.jsonl$/i, ''),
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-    });
   }
 }

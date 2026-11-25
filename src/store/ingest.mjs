@@ -6,7 +6,7 @@
 import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, upsertProject, upsertSession } from './events.mjs';
 import { loadSourceState, recordIngestRun, saveSourceState } from './state.mjs';
 import { upsertCalibration } from './calibration.mjs';
-import { upsertCreditEvents } from './credits.mjs';
+import { upsertCreditEvents, purgeRebuildCredits } from './credits.mjs';
 
 // Session/project dimension upserts from normalized events. Single copy shared
 // by the CLI and the collector (D09). Both callers pass the INSERTED rows only:
@@ -67,6 +67,7 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     calibrationWritten: 0,
     coverage: null,
     error: null,
+    errors: [],
   };
   const previous = loadSourceState(db, adapter.id);
   const sourceCfg = { ...sourceConfig, timezone, forceRebuild };
@@ -80,39 +81,61 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
       return { run, insertedEvents };
     }
     const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
+    const validateSnapshots = () => result?.guard?.validate();
 
     const events = (result?.events ?? [])
       .map((raw) => adapter.normalize(raw, sourceCfg))
       .filter(Boolean);
 
+    const creditEvents = Array.isArray(result?.creditEvents)
+      ? result.creditEvents
+        .map((raw) => (typeof adapter.normalize === 'function' ? adapter.normalize(raw, sourceCfg) : raw))
+        .filter(Boolean)
+      : null;
     let inserted;
+    let credits = null;
+    let changedCredits = [];
     if (result?.rebuild) {
       db.exec('BEGIN');
       try {
         const removed = purgeRebuildEvents(db, adapter.id, result?.scannedFiles);
-        inserted = insertEvents(db, events, { timezone, transaction: false });
-        db.exec('COMMIT');
         run.rowsRemoved += removed;
+        if (creditEvents) {
+          run.rowsRemoved += purgeRebuildCredits(db, adapter.creditSource ?? adapter.id, result?.scannedFiles);
+        }
+        inserted = insertEvents(db, events, { timezone, transaction: false });
+        if (creditEvents) credits = upsertCreditEvents(db, creditEvents, { timezone, transaction: false });
+        validateSnapshots();
+        db.exec('COMMIT');
         run.rebuild = true;
       } catch (error) {
         if (db.isTransaction) db.exec('ROLLBACK');
+        run.rowsRemoved = 0;
+        throw error;
+      }
+    } else if ((result?.rotatedFiles?.length ?? 0) > 0) {
+      db.exec('BEGIN');
+      try {
+        for (const relPath of result.rotatedFiles) {
+          run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
+        }
+        inserted = insertEvents(db, events, { timezone, transaction: false });
+        validateSnapshots();
+        db.exec('COMMIT');
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK');
+        run.rowsRemoved = 0;
         throw error;
       }
     } else {
-      for (const relPath of result?.rotatedFiles ?? []) {
-        run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
-      }
+      validateSnapshots();
       inserted = insertEvents(db, events, { timezone });
     }
     run.rowsNew = inserted.inserted;
     run.rowsDup = inserted.duplicates;
     run.rowsBad = inserted.bad.length + Number(result?.badLines ?? 0);
-    let changedCredits = [];
-    if (Array.isArray(result?.creditEvents)) {
-      const creditEvents = result.creditEvents
-        .map((raw) => (typeof adapter.normalize === 'function' ? adapter.normalize(raw, sourceCfg) : raw))
-        .filter(Boolean);
-      const credits = upsertCreditEvents(db, creditEvents, { timezone });
+    if (creditEvents && !credits) credits = upsertCreditEvents(db, creditEvents, { timezone });
+    if (credits) {
       run.rowsNew += credits.inserted;
       run.rowsUpdated += credits.updated;
       run.rowsDup += credits.duplicates;
@@ -123,6 +146,8 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     run.bytesRead = Number(result?.bytesRead ?? 0);
     run.coverage = result?.coverage ?? null;
     run.rotatedFiles = result?.rotatedFiles ?? [];
+    run.errors = result?.errors ?? [];
+    if (run.errors.length) run.error = run.errors.join('; ');
     if (result?.calibration) {
       run.calibrationWritten = upsertCalibration(db, result.calibration, { version: `${adapter.id}-m13` });
     }
@@ -137,7 +162,7 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
       const seq = hooks.ring ? hooks.ring.push(row) : null;
       hooks.onEvent?.({ seq, event: row });
     }
-    saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null, coverage: result?.coverage ?? null });
+    saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null, coverage: result?.coverage ?? null, error: run.error });
     insertedEvents = inserted.insertedEvents;
   } catch (error) {
     run.error = String(error?.message ?? error);

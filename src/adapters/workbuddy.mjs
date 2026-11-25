@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
+import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { wallTimeToUtc } from '../time.mjs';
 
 const END_MARKER = 'qua.end:';
@@ -33,14 +34,12 @@ async function walkLogs(rootDir) {
         continue;
       }
       if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.log')) continue;
-      let stat;
+      const relPath = path.relative(rootDir, full).split(path.sep).join('/');
       try {
-        stat = await fs.stat(full);
+        files.push(await inspectFile(full, relPath));
       } catch {
         continue;
       }
-      const relPath = path.relative(rootDir, full).split(path.sep).join('/');
-      files.push({ path: full, relPath, size: stat.size, mtimeMs: stat.mtimeMs });
     }
   }
 
@@ -266,6 +265,23 @@ export const workbuddyAdapter = defineAdapter({
     const nextFiles = {};
     const events = [];
     const rotatedFiles = [];
+    const replacementSet = new Set();
+    const errors = [];
+    const snapshots = [];
+    const unreadable = new Set();
+    for (const file of files) {
+      const prev = prevFiles[file.relPath];
+      let rotated = isReplacement(prev, file);
+      if (!rotated && prev?.anchor && prev.offset > 0) {
+        try {
+          rotated = await readBoundaryAnchor(file.path, prev.offset) !== prev.anchor;
+        } catch (error) {
+          errors.push(`${file.relPath}: ${error?.message ?? error}`);
+          unreadable.add(file.relPath);
+        }
+      }
+      if (rotated) replacementSet.add(file.relPath);
+    }
     const startIds = new Set();
     const endIds = new Set();
     const enqueueIds = new Set();
@@ -280,9 +296,14 @@ export const workbuddyAdapter = defineAdapter({
     const staleAudit = (cursor?.auditVersion ?? 0) < 1;
 
     for (const file of files) {
+      if (unreadable.has(file.relPath)) {
+        nextFiles[file.relPath] = { ...prevFiles[file.relPath] };
+        continue;
+      }
       const prev = prevFiles[file.relPath];
-      const unchanged =
-        !staleAudit && prev && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size;
+      const rotated = replacementSet.has(file.relPath);
+      const unchanged = !staleAudit && hasFileTracking(prev) && !rotated && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size
+        && prev.identity === file.identity && prev.head === file.head;
 
       if (unchanged) {
         nextFiles[file.relPath] = { ...prev };
@@ -292,14 +313,11 @@ export const workbuddyAdapter = defineAdapter({
       let offset = prev?.offset ?? 0;
       let lineBase = prev?.lines ?? 0;
       let audit = cloneAudit(prev?.audit);
-      if (prev && file.size < prev.offset) {
-        rotatedFiles.push(file.relPath);
-        // Open starts lost to rotation keep their attribution across rescans.
+      let lostStartIds = [];
+      if (rotated) {
         const prevEnds = prev.audit?.endIds instanceof Set ? prev.audit.endIds : new Set(prev.audit?.endIds ?? []);
         const prevStarts = prev.audit?.startIds instanceof Set ? prev.audit.startIds : new Set(prev.audit?.startIds ?? []);
-        for (const id of prevStarts) {
-          if (!prevEnds.has(id)) rotatedMissingIds.add(id);
-        }
+        lostStartIds = [...prevStarts].filter((id) => !prevEnds.has(id));
         offset = 0;
         lineBase = 0;
         audit = emptyAudit();
@@ -309,32 +327,36 @@ export const workbuddyAdapter = defineAdapter({
         audit = emptyAudit();
       }
 
-      const length = file.size - offset;
-      if (length <= 0) {
-        nextFiles[file.relPath] = { offset: file.size, size: file.size, mtimeMs: file.mtimeMs, lines: lineBase, audit: serializeAudit(audit) };
-        continue;
-      }
-
-      let handle;
-      let chunkText = '';
+      let snapshot;
       try {
-        handle = await fs.open(file.path, 'r');
-        const buffer = Buffer.alloc(length);
-        const { bytesRead: read } = await handle.read(buffer, 0, length, offset);
-        bytesRead += read;
-        chunkText = buffer.subarray(0, read).toString('utf8');
-      } catch {
+        snapshot = await readFileSnapshot(file, offset);
+      } catch (error) {
+        errors.push(`${file.relPath}: ${error?.message ?? error}`);
         nextFiles[file.relPath] = prev
           ? { ...prev }
           : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0, audit: serializeAudit(emptyAudit()) };
         continue;
-      } finally {
-        await handle?.close().catch(() => {});
       }
-
+      bytesRead += snapshot.bytesRead;
+      const chunkText = snapshot.buffer.toString('utf8');
       const lastNewline = chunkText.lastIndexOf('\n');
       const consumable = lastNewline >= 0 ? chunkText.slice(0, lastNewline + 1) : '';
       const consumedBytes = Buffer.byteLength(consumable, 'utf8');
+      const nextOffset = offset + consumedBytes;
+      let anchor;
+      try {
+        anchor = consumable ? await readBoundaryAnchor(file.path, nextOffset) : (rotated ? null : (prev?.anchor ?? null));
+        assertFileSnapshot(file, snapshot);
+        snapshots.push({ file, snapshot });
+      } catch (error) {
+        errors.push(`${file.relPath}: ${error?.message ?? error}`);
+        nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0, audit: serializeAudit(emptyAudit()) };
+        continue;
+      }
+      if (rotated) {
+        for (const id of lostStartIds) rotatedMissingIds.add(id);
+        rotatedFiles.push(file.relPath);
+      }
       const lines = consumable.length > 0 ? consumable.split('\n') : [];
       if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
 
@@ -396,9 +418,12 @@ export const workbuddyAdapter = defineAdapter({
       }
 
       nextFiles[file.relPath] = {
-        offset: offset + consumedBytes,
-        size: file.size,
-        mtimeMs: file.mtimeMs,
+        offset: nextOffset,
+        size: snapshot.stat.size,
+        mtimeMs: snapshot.stat.mtimeMs,
+        identity: snapshot.identity,
+        head: snapshot.head,
+        anchor,
         lines: lineNo,
         audit: serializeAudit(audit),
       };
@@ -410,6 +435,8 @@ export const workbuddyAdapter = defineAdapter({
       filesScanned: files.length,
       bytesRead,
       badLines,
+      errors,
+      guard: createSnapshotGuard(snapshots),
       rotatedFiles,
       coverage: {
         startLines,

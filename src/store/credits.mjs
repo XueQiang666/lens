@@ -53,6 +53,16 @@ export function normalizeCreditEvent(raw, { timezone = 'Asia/Shanghai', ingested
   return { ok: true, row };
 }
 
+export function purgeRebuildCredits(db, source, scannedFiles) {
+  if (!Array.isArray(scannedFiles)) {
+    return db.prepare('DELETE FROM credit_event WHERE source = ?').run(source).changes;
+  }
+  const statement = db.prepare('DELETE FROM credit_event WHERE source = ? AND instr(raw_ref, ?) = 1');
+  let removed = 0;
+  for (const prefix of scannedFiles) removed += statement.run(source, `${prefix}:`).changes;
+  return removed;
+}
+
 export function upsertCreditEvents(db, events, { timezone = 'Asia/Shanghai', transaction = true } = {}) {
   const ingestedAt = new Date().toISOString();
   const columns = [

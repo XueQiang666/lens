@@ -224,6 +224,26 @@ test('codearts falls back to the session directory name when meta.json is absent
   }
 });
 
+test('D25 codearts keeps the old cursor when a rotated file cannot be opened', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir, full } = setupSession(dir, [record()]);
+    const config = { sessionsDir };
+    const first = await codeartsAdapter.readIncremental({}, config, await codeartsAdapter.discover(config));
+    truncateSync(full, 0);
+    const discovery = await codeartsAdapter.discover(config);
+    const { unlinkSync } = await import('node:fs');
+    unlinkSync(full);
+
+    const failed = await codeartsAdapter.readIncremental(first.cursor, config, discovery);
+    assert.deepEqual(failed.rotatedFiles, []);
+    assert.deepEqual(failed.cursor.files[REL], first.cursor.files[REL]);
+    assert.equal(failed.errors.length, 1);
+  } finally {
+    cleanup();
+  }
+});
+
 test('codearts rotation rescans from zero and reports the file', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

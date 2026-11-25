@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { defineAdapter } from './base.mjs';
+import { readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-state.mjs';
 
 const APP_ID = 'com.qodercn.app.stable';
 const OVERLAP_MS = 1000;
@@ -71,6 +72,7 @@ function normalizeTurn(raw) {
 
 export const qoderCreditsAdapter = defineAdapter({
   id: 'qoder-credits',
+  creditSource: 'qoder',
   chunked: false,
   label: 'Qoder CN 轮次实扣积分',
 
@@ -93,10 +95,20 @@ export const qoderCreditsAdapter = defineAdapter({
 
   async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
     const dbPath = discovery.dbPath || sourceConfig.dbPath || defaultQoderCreditsDbPath();
+    const before = readSqliteIdentity(dbPath);
     const db = openSource(dbPath);
     try {
+      const identity = readSqliteIdentity(dbPath);
+      if (identity.file !== before.file) throw new Error('qoder-credits source database changed before read');
+      db.exec('BEGIN');
       const previous = Number(cursor?.lastUpdatedAt) || 0;
-      const since = previous > 0 ? Math.max(0, previous - OVERLAP_MS) : null;
+      const stats = db.prepare('SELECT COUNT(*) AS rowCount, MAX(updated_at) AS maxUpdatedAt FROM chat_session_messages').get();
+      const rebuild = sqliteSourceRebuilt(cursor?.sourceIdentity, identity, {
+        watermark: previous,
+        rowCount: stats.rowCount,
+        maxUpdatedAt: stats.maxUpdatedAt ?? 0,
+      });
+      const since = !rebuild && previous > 0 ? Math.max(0, previous - OVERLAP_MS) : null;
       const rows = since === null
         ? db.prepare(
             `SELECT m.session_id AS sessionId, m.turn_id AS turnId, m.message_id AS messageId,
@@ -116,21 +128,35 @@ export const qoderCreditsAdapter = defineAdapter({
               WHERE m.turn_credits IS NOT NULL AND m.turn_id IS NOT NULL AND m.updated_at >= ?
               ORDER BY m.updated_at`,
           ).all(since);
+      const after = readSqliteIdentity(dbPath);
+      if (after.file !== identity.file || after.schemaCookie !== identity.schemaCookie
+        || after.changeCounter !== identity.changeCounter || after.size !== identity.size) {
+        throw new Error('qoder-credits source database changed during read');
+      }
       const validCount = rows.filter((row) => normalizeTurn(row) !== null).length;
-      const maxUpdatedAt = rows.reduce((max, row) => Math.max(max, Number(row.updatedAt) || 0), previous);
-      return {
+      const rowMax = rows.reduce((max, row) => Math.max(max, Number(row.updatedAt) || 0), 0);
+      const maxUpdatedAt = rebuild ? rowMax : Math.max(previous, rowMax);
+      const result = {
         creditEvents: rows,
-        cursor: { lastUpdatedAt: maxUpdatedAt, parserVersion: 1 },
+        cursor: { lastUpdatedAt: maxUpdatedAt, sourceIdentity: { ...after, rowCount: stats.rowCount }, parserVersion: 1 },
         filesScanned: 1,
         bytesRead: 0,
         badLines: rows.length - validCount,
+        rebuild,
+        scannedFiles: rebuild ? ['main.sqlite:chat_session_messages'] : undefined,
         coverage: {
           rowsScanned: rows.length,
           turnsProduced: validCount,
           invalidRows: rows.length - validCount,
           incremental: since !== null,
+          sourceRebuilt: rebuild,
         },
       };
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
     } finally {
       db.close();
     }
