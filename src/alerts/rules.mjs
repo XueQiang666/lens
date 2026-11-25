@@ -22,6 +22,11 @@ export const ALERT_DEFAULTS = Object.freeze({
 
 export const ALERT_KINDS = Object.freeze(['daily_budget', 'request_tokens', 'ttft', 'error_rate']);
 
+export function assertAlertWindow(value, label) {
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${label} must be a positive safe integer`);
+  return value;
+}
+
 export function alertThresholds(config) {
   const user = config?.alerts ?? {};
   return {
@@ -34,6 +39,8 @@ export function alertThresholds(config) {
 export function evaluateAlerts(db, { config, newEvents = [], now = new Date().toISOString() }) {
   if (!newEvents.length) return [];
   const t = alertThresholds(config);
+  assertAlertWindow(t.errorRateWindow, 'errorRateWindow');
+  assertAlertWindow(t.errorRateMinSample, 'errorRateMinSample');
   const timezone = config?.timezone ?? 'Asia/Shanghai';
   const day = localDayKey(now, timezone);
   const nowMs = Date.parse(now);

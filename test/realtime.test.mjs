@@ -6,12 +6,22 @@ import { test } from 'node:test';
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { todayTotals, activeSessions, lastRequest } from '../src/realtime/aggregate.mjs';
 import { createCollector } from '../src/realtime/collector.mjs';
+import { registerAdapter } from '../src/adapters/index.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { saveSourceState } from '../src/store/state.mjs';
 import { makeTempHome, stopCollector } from './helpers.mjs';
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(predicate, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await wait(10);
+  }
+  throw new Error('condition not met before timeout');
+}
 
 function logLine(time, messageId) {
   const payload = {
@@ -115,6 +125,227 @@ test('collector ingests incrementally, pushes new events and isolates a failing 
     assert.ok(zcodeError, 'failing zcode source should record an error while workbuddy keeps ingesting');
   } finally {
     await stopCollector(collector);
+    cleanup();
+  }
+});
+
+test('D24 collector reschedules after an alert callback throws', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  let collector;
+  try {
+    const config = {
+      timezone: 'Asia/Shanghai',
+      sources: { fixture: { enabled: true } },
+      alerts: { requestTokens: 1 },
+    };
+    let callbacks = 0;
+    collector = createCollector({
+      config,
+      dbPath,
+      ring: new RingBuffer(20),
+      activeIntervalMs: 40,
+      idleIntervalMs: 80,
+      onAlert: () => {
+        callbacks += 1;
+        throw new Error('alert callback failed');
+      },
+    });
+    collector.start();
+    await wait(220);
+
+    assert.equal(callbacks, 1);
+    assert.ok(collector.status.ticks >= 2, 'a failed tick must not cancel future ticks');
+    assert.equal(collector.status.ticking, false);
+    assert.match(collector.status.lastError, /alert callback failed/);
+  } finally {
+    await stopCollector(collector);
+    cleanup();
+  }
+});
+
+test('D24 collector reschedules after alert evaluation rejects invalid config', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  let collector;
+  try {
+    collector = createCollector({
+      config: {
+        timezone: 'Asia/Shanghai',
+        sources: { fixture: { enabled: true } },
+        alerts: { errorRateWindow: 0.5 },
+      },
+      dbPath,
+      ring: new RingBuffer(20),
+      activeIntervalMs: 40,
+      idleIntervalMs: 80,
+    });
+    collector.start();
+    await waitFor(() => collector.status.ticks >= 2);
+    assert.equal(collector.status.ticking, false);
+    assert.match(collector.status.lastError, /errorRateWindow.*positive safe integer/);
+  } finally {
+    await stopCollector(collector);
+    cleanup();
+  }
+});
+
+test('D24 collector reschedules after an alert insert fails', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  let collector;
+  let db;
+  try {
+    db = openDatabase(dbPath);
+    db.exec("CREATE TRIGGER fail_alert BEFORE INSERT ON alert BEGIN SELECT RAISE(ABORT, 'alert insert failed'); END");
+    closeDatabase(db);
+    db = null;
+    collector = createCollector({
+      config: { timezone: 'Asia/Shanghai', sources: { fixture: { enabled: true } }, alerts: { requestTokens: 1 } },
+      dbPath,
+      ring: new RingBuffer(20),
+      activeIntervalMs: 40,
+      idleIntervalMs: 80,
+    });
+    collector.start();
+    await waitFor(() => collector.status.ticks >= 2 && collector.status.lastError?.includes('alert insert failed'));
+    assert.equal(collector.status.ticking, false);
+  } finally {
+    await stopCollector(collector);
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D24 collector reschedules after retention pruning fails', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  let collector;
+  let db;
+  try {
+    db = openDatabase(dbPath);
+    const insert = db.prepare('INSERT INTO ingest_run(source, started_at, finished_at) VALUES (?, ?, ?)');
+    for (let i = 0; i < 201; i += 1) insert.run('seed', '2026-11-18T10:00:00.000Z', '2026-11-18T10:00:00.000Z');
+    db.exec("CREATE TRIGGER fail_prune BEFORE DELETE ON ingest_run BEGIN SELECT RAISE(ABORT, 'prune failed'); END");
+    closeDatabase(db);
+    db = null;
+    collector = createCollector({
+      config: { timezone: 'Asia/Shanghai', sources: { fixture: { enabled: true } } },
+      dbPath,
+      ring: new RingBuffer(20),
+      activeIntervalMs: 40,
+      idleIntervalMs: 80,
+      pruneEveryTicks: 2,
+    });
+    collector.start();
+    await waitFor(() => collector.status.lastError?.includes('prune failed'));
+    assert.ok(collector.status.ticks >= 2);
+    assert.equal(collector.status.ticking, false);
+  } finally {
+    await stopCollector(collector);
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D24 repeated start cannot overlap ticks and stop waits for the in-flight tick', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const source = `d24-slow-${process.pid}`;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  registerAdapter({
+    id: source,
+    chunked: false,
+    label: 'D24 slow fixture',
+    async discover() {
+      await gate;
+      return { available: true };
+    },
+    async readIncremental() {
+      return {
+        events: [{
+          source, event_id: 'late', session_id: 's1', ts_utc: '2026-11-18T10:00:00.000Z',
+          input_tokens: 10, output_tokens: 5, total_tokens: 15,
+        }],
+        cursor: {},
+      };
+    },
+    normalize(event) {
+      return event;
+    },
+  });
+
+  let collector;
+  let db;
+  try {
+    collector = createCollector({
+      config: { timezone: 'Asia/Shanghai', sources: { [source]: { enabled: true } } },
+      dbPath,
+      ring: new RingBuffer(10),
+      activeIntervalMs: 40,
+      idleIntervalMs: 80,
+    });
+    collector.start();
+    collector.start();
+    await waitFor(() => collector.status.ticking);
+    assert.equal(collector.status.ticks, 1, 'a second start must not launch a concurrent tick');
+
+    collector.stop();
+    assert.equal(collector.status.ticking, true, 'stop defers closing while the tick is in flight');
+    release();
+    await waitFor(() => !collector.status.ticking);
+    db = openDatabase(dbPath, { readOnly: true });
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM usage_event').get().n, 1, 'the in-flight write commits before close');
+  } finally {
+    release();
+    await stopCollector(collector);
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D24 collector keeps ticking when an adapter throws and recovers on the next tick', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const source = `d24-throw-${process.pid}`;
+  let discoveries = 0;
+  registerAdapter({
+    id: source,
+    chunked: false,
+    label: 'D24 throwing fixture',
+    async discover() {
+      discoveries += 1;
+      if (discoveries === 1) throw new Error('adapter discover failed');
+      return { available: true };
+    },
+    async readIncremental() {
+      return {
+        events: [{
+          source, event_id: 'recovered', session_id: 's1', ts_utc: '2026-11-18T10:00:00.000Z',
+          input_tokens: 10, output_tokens: 5, total_tokens: 15,
+        }],
+        cursor: {},
+      };
+    },
+    normalize(event) {
+      return event;
+    },
+  });
+
+  let collector;
+  let db;
+  try {
+    collector = createCollector({
+      config: { timezone: 'Asia/Shanghai', sources: { [source]: { enabled: true } } },
+      dbPath,
+      ring: new RingBuffer(10),
+      activeIntervalMs: 40,
+      idleIntervalMs: 80,
+    });
+    collector.start();
+    await waitFor(() => collector.status.ticks >= 2 && discoveries >= 2);
+    assert.equal(collector.status.ticking, false);
+    db = openDatabase(dbPath, { readOnly: true });
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM usage_event').get().n, 1);
+    assert.match(db.prepare("SELECT error FROM ingest_run WHERE source = ? AND error IS NOT NULL").get(source).error, /adapter discover failed/);
+  } finally {
+    await stopCollector(collector);
+    closeDatabase(db);
     cleanup();
   }
 });

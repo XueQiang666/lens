@@ -21,6 +21,7 @@ export function createCollector({
   only = null,
   activeIntervalMs = 1000,
   idleIntervalMs = 5000,
+  pruneEveryTicks = 720,
 }) {
   // A shared connection (serve) keeps PRAGMA data_version quiet for our own
   // writes, so the version counter is driven by onCommit instead of polling.
@@ -34,61 +35,60 @@ export function createCollector({
   let ticks = 0;
   let ticking = false;
   let lastTickAt = null;
+  let lastError = null;
   // Retention runs on a slow cadence (every N ticks), never per tick: pruning
   // is a windowed scan and the idle-CPU promise forbids per-tick table work.
   let ticksSincePrune = 0;
-  const PRUNE_EVERY_TICKS = 720;
 
   async function tick() {
-    if (stopped) return;
+    if (stopped || ticking) return;
     ticking = true;
     lastTickAt = new Date().toISOString();
     ticks += 1;
-    const targets = resolveAdapters(config, { only });
     let totalNew = 0;
     const freshEvents = [];
 
-    for (const { adapter, config: sourceConfig } of targets) {
-      const { run, insertedEvents } = await ingestSource(db, adapter, sourceConfig, {
-        timezone: config.timezone,
-        hooks: { ring, onCommit, onEvent: onEvents },
-      });
-      freshEvents.push(...insertedEvents);
-      totalNew += run.rowsNew;
-    }
-
-    // Alert evaluation runs only when something new arrived, so idle ticks
-    // stay cheap (the M15 idle-CPU promise). History is always recorded; the
-    // muted flag rides along so notification consumers can silence themselves.
-    if (totalNew > 0) {
-      const drafts = evaluateAlerts(db, { config, newEvents: freshEvents, now: new Date().toISOString() });
-      for (const draft of drafts) {
-        const stored = insertAlert(db, draft);
-        onAlert?.({ ...stored, muted: config.alerts?.muted === true });
+    try {
+      const targets = resolveAdapters(config, { only });
+      for (const { adapter, config: sourceConfig } of targets) {
+        const { run, insertedEvents } = await ingestSource(db, adapter, sourceConfig, {
+          timezone: config.timezone,
+          hooks: { ring, onCommit, onEvent: onEvents },
+        });
+        freshEvents.push(...insertedEvents);
+        totalNew += run.rowsNew;
       }
-    }
 
-    // D10 retention on a slow cadence: idle ticks no longer insert rows, and
-    // surplus duplicate-only history is trimmed about once per hour at the
-    // 5s idle cadence (720 ticks), keeping the prune off the hot path.
-    ticksSincePrune += 1;
-    if (ticksSincePrune >= PRUNE_EVERY_TICKS) {
-      ticksSincePrune = 0;
-      pruneIngestRuns(db);
-    }
+      if (totalNew > 0) {
+        const drafts = evaluateAlerts(db, { config, newEvents: freshEvents, now: new Date().toISOString() });
+        for (const draft of drafts) {
+          const stored = insertAlert(db, draft);
+          onAlert?.({ ...stored, muted: config.alerts?.muted === true });
+        }
+      }
 
-    ticking = false;
-    lastNew = totalNew;
-    if (stopped) {
-      if (ownsDb) closeDatabase(db);
-      return;
+      ticksSincePrune += 1;
+      if (ticksSincePrune >= pruneEveryTicks) {
+        ticksSincePrune = 0;
+        pruneIngestRuns(db);
+      }
+    } catch (error) {
+      lastError = String(error?.message ?? error);
+      console.error(`[lens collector] tick failed: ${lastError}`);
+    } finally {
+      ticking = false;
+      lastNew = totalNew;
+      if (stopped) {
+        if (ownsDb) closeDatabase(db);
+        return;
+      }
+      timer = setTimeout(tick, totalNew > 0 ? activeMs : idleMs);
     }
-    timer = setTimeout(tick, totalNew > 0 ? activeMs : idleMs);
   }
 
   return {
     start() {
-      if (!timer && !stopped) tick();
+      if (!timer && !stopped) void tick().catch((error) => console.error(`[lens collector] tick failed: ${String(error?.message ?? error)}`));
     },
     stop() {
       if (stopped) return;
@@ -115,7 +115,7 @@ export function createCollector({
       return { activeIntervalMs: activeMs, idleIntervalMs: idleMs };
     },
     get status() {
-      return { ticking, ticks, lastNew, lastTickAt, stopped, activeIntervalMs: activeMs, idleIntervalMs: idleMs };
+      return { ticking, ticks, lastNew, lastTickAt, lastError, stopped, activeIntervalMs: activeMs, idleIntervalMs: idleMs };
     },
     get db() {
       return db;

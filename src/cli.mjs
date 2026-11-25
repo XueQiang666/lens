@@ -22,7 +22,7 @@ import { createRealtimeServer } from './realtime/server.mjs';
 import { createDataVersion, createResultCache } from './realtime/cache.mjs';
 import { createSnapshotState } from './realtime/snapshot-state.mjs';
 import { buildQuery, buildReport, buildDigest, buildExportMeta } from './report/engine.mjs';
-import { ALERT_DEFAULTS, alertThresholds } from './alerts/rules.mjs';
+import { ALERT_DEFAULTS, alertThresholds, assertAlertWindow } from './alerts/rules.mjs';
 import { listAlerts } from './store/alerts.mjs';
 import { recentIngestRuns, pruneIngestRuns } from './store/state.mjs';
 import { DEFAULT_KEEP, listBackups, parseRetention, runBackup } from './store/backup.mjs';
@@ -224,6 +224,7 @@ function commandPrice(flags, positional) {
 
 async function commandIngest(flags) {
   const config = loadConfig(flagString(flags, 'config'));
+  if (flags.rebuild && flagString(flags, 'source') !== 'raccoon') throw new Error('--rebuild currently requires --source raccoon');
   const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
   const db = openDatabase(dbPath);
   const only = flagString(flags, 'source');
@@ -231,7 +232,7 @@ async function commandIngest(flags) {
   const runs = [];
 
   for (const { adapter, config: sourceConfig } of targets) {
-    const { run } = await ingestSource(db, adapter, sourceConfig, { timezone: config.timezone });
+    const { run } = await ingestSource(db, adapter, sourceConfig, { timezone: config.timezone, forceRebuild: Boolean(flags.rebuild) });
     runs.push(run);
   }
 
@@ -712,6 +713,7 @@ function commandAlerts(flags, positional) {
       } else if (ALERT_NUMERIC_KEYS.has(key)) {
         if (key === 'errorRate' && value > 1) throw new Error('errorRate must be within 0..1');
         if (key !== 'errorRate' && key !== 'cooldownMinutes' && value === 0) throw new Error(`${key} must be positive`);
+        if (key === 'errorRateWindow' || key === 'errorRateMinSample') assertAlertWindow(value, key);
         patch = { [key]: value };
       } else {
         throw new Error(`unknown threshold key: ${key}`);
@@ -917,7 +919,7 @@ function commandHelp() {
 
 Commands:
   init                         create or migrate the local database
-  ingest [--source id]         run enabled adapters and write events
+  ingest [--source id] [--rebuild] run enabled adapters and write events; --rebuild requires --source raccoon and forces a full recovery rescan
   query [filters]              aggregate usage events
   report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost|billing|matrix); --out <path> exports csv/md with caliber + snapshot watermark; --project accepts the normalized key shown in reports (drill-down matches raw adapter keys)
   digest                       weekly digest (requests/tokens/credits/top projects); --week YYYY-MM-DD picks the ISO week (default: current); --out <path> writes md

@@ -419,13 +419,17 @@ export const raccoonAdapter = defineAdapter({
     const staleParser = (cursor?.parserVersion ?? 1) < PARSER_VERSION;
     const nextFiles = {};
     const events = [];
-    const rotatedFiles = [];
+    const rotatedFiles = files
+      .filter((file) => prevFiles[file.relPath] && file.size < prevFiles[file.relPath].offset)
+      .map((file) => file.relPath);
+    const rebuild = files.length > 0 && (sourceConfig.forceRebuild === true || rotatedFiles.length > 0 || staleParser);
     let bytesRead = 0;
     let badLines = 0;
     let stepsTotal = 0;
     let stepsWithUsage = 0;
     let requestsTotal = 0;
     const skippedNoUsage = [];
+    const unreadable = new Set();
 
     for (const file of files) {
       const prev = prevFiles[file.relPath];
@@ -434,9 +438,8 @@ export const raccoonAdapter = defineAdapter({
       // line: the remaining bytes are not a valid record boundary, so re-read
       // the whole file (duplicate events are dropped by the unique key).
       const partial = prev !== undefined && prev.size === -1;
-      const offset = rotated || partial || staleParser ? 0 : (prev?.offset ?? 0);
-      if (rotated) rotatedFiles.push(file.relPath);
-      if (prev && !rotated && !partial && !staleParser && prev.size === file.size && prev.mtimeMs === file.mtimeMs) {
+      const offset = rebuild || rotated || partial ? 0 : (prev?.offset ?? 0);
+      if (prev && !rebuild && !rotated && !partial && prev.size === file.size && prev.mtimeMs === file.mtimeMs) {
         nextFiles[file.relPath] = { ...prev };
         continue;
       }
@@ -447,7 +450,8 @@ export const raccoonAdapter = defineAdapter({
           text = await fs.readFile(file.path, 'utf8');
           bytesRead += Buffer.byteLength(text, 'utf8');
         } catch {
-          nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: file.size, mtimeMs: file.mtimeMs };
+          if (rebuild) unreadable.add(file.relPath);
+          else nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: file.size, mtimeMs: file.mtimeMs };
           continue;
         }
       } else {
@@ -464,7 +468,8 @@ export const raccoonAdapter = defineAdapter({
           bytesRead += read;
           text = buffer.subarray(0, read).toString('utf8');
         } catch {
-          nextFiles[file.relPath] = { ...prev };
+          if (rebuild) unreadable.add(file.relPath);
+          else nextFiles[file.relPath] = { ...prev };
           continue;
         } finally {
           await handle?.close().catch(() => {});
@@ -551,7 +556,7 @@ export const raccoonAdapter = defineAdapter({
       }
     }
 
-    const rebuild = files.length > 0 && (rotatedFiles.length > 0 || staleParser);
+    for (const relPath of unreadable) delete nextFiles[relPath];
     return {
       events,
       cursor: { files: nextFiles, parserVersion: PARSER_VERSION },
@@ -560,13 +565,14 @@ export const raccoonAdapter = defineAdapter({
       badLines,
       rotatedFiles,
       rebuild,
-      scannedFiles: files.map((file) => file.relPath),
+      scannedFiles: files.filter((file) => !unreadable.has(file.relPath)).map((file) => file.relPath),
       coverage: {
         steps: stepsTotal,
         stepsWithUsage,
         requests: requestsTotal,
         skippedNoUsage,
         missingUsage: stepsTotal - stepsWithUsage,
+        unreadableFiles: unreadable.size,
       },
     };
   },

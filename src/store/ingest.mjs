@@ -50,7 +50,7 @@ export function deriveDimensions(db, events) {
 //   onEvent({ seq, event })     — per inserted row, after ring.push by caller
 //   ring                        — RingBuffer; when present, inserted rows are
 //                                 pushed and onEvent fires with the seq
-export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia/Shanghai', hooks = {} } = {}) {
+export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia/Shanghai', hooks = {}, forceRebuild = false } = {}) {
   const run = {
     source: adapter.id,
     startedAt: new Date().toISOString(),
@@ -69,7 +69,7 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     error: null,
   };
   const previous = loadSourceState(db, adapter.id);
-  const sourceCfg = { ...sourceConfig, timezone };
+  const sourceCfg = { ...sourceConfig, timezone, forceRebuild };
   let insertedEvents = [];
 
   try {

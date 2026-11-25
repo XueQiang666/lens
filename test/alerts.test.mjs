@@ -135,6 +135,19 @@ test('error rate uses the recent window with a minimum sample', () => {
   }, few);
 });
 
+test('error-rate window sizes are validated before reaching SQLite', () => {
+  withDb((db) => {
+    assert.throws(
+      () => evaluateAlerts(db, {
+        config: { timezone: TZ, alerts: { errorRateWindow: 0.5 } },
+        newEvents: [event()],
+        now: NOW,
+      }),
+      /errorRateWindow.*positive safe integer/,
+    );
+  });
+});
+
 test('no new events means no evaluation and mute does not change rule output', () => {
   withDb((db) => {
     assert.deepEqual(evaluateAlerts(db, { config: { timezone: TZ }, newEvents: [], now: NOW }), []);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -55,6 +55,43 @@ test('cli ingest is incremental and idempotent', () => {
     // with activity (10 new, then 10 dup) are.
     assert.ok(statusOut.recentIngestRuns.length >= 2);
     assert.ok(statusOut.recentIngestRuns.every((r) => r.rows_new > 0 || r.rows_dup > 0 || r.rows_bad > 0 || r.error));
+  } finally {
+    cleanup();
+  }
+});
+
+test('D23 cli ingest --rebuild re-reads an unchanged raccoon cursor for recovery', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const fileDir = join(sessionsDir, 'ab'.repeat(32));
+    mkdirSync(fileDir, { recursive: true });
+    const t0 = 1_700_000_000_000;
+    const records = [
+      { type: 'session', version: 1, id: 'sess-rebuild', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+      { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 1 } },
+      { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 1, header: { config: { model: 'm', provider: 'p' } } } },
+      { type: 'assistant/message', seq: 3, time: t0 + 2000, data: { turn: 1, step: 1, message: { usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } } } },
+      { type: 'step/end', seq: 4, time: t0 + 2100, data: { turn: 1, step: 1 } },
+    ];
+    writeFileSync(join(fileDir, 'session.jsonl'), `${records.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
+    const configPath = join(dir, 'lens.config.json');
+    writeFileSync(configPath, JSON.stringify({ sources: { raccoon: { enabled: true, sessionsDir } } }), 'utf8');
+    const args = ['ingest', '--source', 'raccoon', '--json', '--db', dbPath, '--config', configPath];
+
+    runCli(['init', '--json', '--db', dbPath], { env });
+    assert.equal(JSON.parse(runCli(args, { env }).stdout).runs[0].rowsNew, 1);
+    const db = openDatabase(dbPath);
+    db.prepare("DELETE FROM usage_event WHERE source = 'raccoon'").run();
+    closeDatabase(db);
+
+    const incremental = JSON.parse(runCli(args, { env }).stdout);
+    assert.equal(incremental.runs[0].rowsNew, 0, 'unchanged files stay incremental without the explicit flag');
+    const rebuilt = JSON.parse(runCli([...args, '--rebuild'], { env }).stdout);
+    assert.equal(rebuilt.runs[0].rebuild, true);
+    assert.equal(rebuilt.runs[0].rowsNew, 1, 'the controlled rebuild restores the missing request');
+    const unsupported = runCli(['ingest', '--rebuild', '--json', '--db', dbPath, '--config', configPath], { env });
+    assert.notEqual(unsupported.status, 0, '--rebuild must not silently ignore unsupported sources');
   } finally {
     cleanup();
   }
@@ -255,6 +292,34 @@ test('cli digest defaults to the current week and writes markdown with watermark
     assert.ok(text.includes('2026-11-16 ~ 2026-11-22'));
     assert.ok(text.includes('> lens export'));
     assert.ok(text.includes('Top 项目'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('cli alerts rejects fractional and unsafe error-rate window sizes', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    for (const [key, value] of [
+      ['errorRateWindow', '0.5'],
+      ['errorRateWindow', '0'],
+      ['errorRateWindow', '-1'],
+      ['errorRateWindow', 'NaN'],
+      ['errorRateWindow', 'Infinity'],
+      ['errorRateWindow', '9007199254740992'],
+      ['errorRateMinSample', '0.5'],
+    ]) {
+      const result = runCli(['alerts', 'set', key, value, '--json', '--db', dbPath], { env });
+      assert.notEqual(result.status, 0, `${key}=${value} must be rejected`);
+    }
+    const configPath = join(dir, 'lens.config.json');
+    const persisted = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {};
+    assert.equal(persisted.alerts?.errorRateWindow, undefined);
+    assert.equal(persisted.alerts?.errorRateMinSample, undefined);
+
+    const valid = runCli(['alerts', 'set', 'errorRateWindow', '50', '--json', '--db', dbPath], { env });
+    assert.equal(valid.status, 0, valid.stderr);
   } finally {
     cleanup();
   }

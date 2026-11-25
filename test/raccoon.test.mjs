@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { assertCrossChunkContinuity } from '../src/adapters/base.mjs';
 import { extractSessionEvents, normalizeRaccoon, parseRaccoonSession, raccoonAdapter } from '../src/adapters/raccoon.mjs';
+import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { ingestSource } from '../src/store/ingest.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 function jsonl(records) {
@@ -419,6 +421,93 @@ test('raccoon parser version bump triggers a full rebuild rescan', async () => {
     assert.deepEqual(third.scannedFiles, ['hash1/session.jsonl']);
     assert.equal(third.cursor.parserVersion, 3);
   } finally {
+    cleanup();
+  }
+});
+
+test('D23 a rotation rebuild re-reads unchanged files before purging history', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  let db;
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const aDir = join(sessionsDir, 'aa'.repeat(32));
+    const bDir = join(sessionsDir, 'bb'.repeat(32));
+    mkdirSync(aDir, { recursive: true });
+    mkdirSync(bDir, { recursive: true });
+    const aFile = join(aDir, 'session.jsonl');
+    const bFile = join(bDir, 'session.jsonl');
+    writeFileSync(aFile, jsonl(sampleRecords({ sessionId: 'sess-a', cwd: 'D:\\workspace\\a' })), 'utf8');
+    writeFileSync(bFile, jsonl(sampleRecords({ sessionId: 'sess-b', cwd: 'D:\\workspace\\b' })), 'utf8');
+
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    db = openDatabase(dbPath);
+    const first = await ingestSource(db, raccoonAdapter, config);
+    assert.equal(first.run.rowsNew, 4);
+
+    const rotated = sampleRecords({ sessionId: 'sess-a-new', cwd: 'D:\\workspace\\a' }).slice(0, 8);
+    writeFileSync(aFile, jsonl(rotated), 'utf8');
+    const mtimes = [aFile, bFile].map((file) => statSync(file).mtimeMs);
+    const second = await ingestSource(db, raccoonAdapter, config);
+
+    assert.equal(second.run.rebuild, true);
+    assert.equal(second.run.filesScanned, 2);
+    assert.equal(second.run.rowsRemoved, 4);
+    assert.equal(second.run.coverage.requests, 3);
+    assert.equal(second.run.rowsNew, 3, 'one new A request plus both unchanged B requests');
+    const rows = db.prepare('SELECT event_id, input_tokens, output_tokens FROM usage_event ORDER BY event_id').all()
+      .map((row) => ({ event_id: row.event_id, input_tokens: row.input_tokens, output_tokens: row.output_tokens }));
+    assert.deepEqual(rows, [
+      { event_id: 'sess-a-new:1:1:1:0', input_tokens: 1000, output_tokens: 20 },
+      { event_id: 'sess-b:1:1:1:0', input_tokens: 1000, output_tokens: 20 },
+      { event_id: 'sess-b:1:3:2:0', input_tokens: 2000, output_tokens: 50 },
+    ]);
+    assert.deepEqual([aFile, bFile].map((file) => statSync(file).mtimeMs), mtimes, 'source files stay untouched');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D23 a rebuild keeps history for a file that becomes unreadable after discovery', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  let db;
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const aDir = join(sessionsDir, 'aa'.repeat(32));
+    const bDir = join(sessionsDir, 'bb'.repeat(32));
+    mkdirSync(aDir, { recursive: true });
+    mkdirSync(bDir, { recursive: true });
+    const aFile = join(aDir, 'session.jsonl');
+    const bFile = join(bDir, 'session.jsonl');
+    const bRecords = sampleRecords({ sessionId: 'sess-b', cwd: 'D:\\workspace\\b' });
+    const bText = jsonl(bRecords);
+    writeFileSync(aFile, jsonl(sampleRecords({ sessionId: 'sess-a', cwd: 'D:\\workspace\\a' })), 'utf8');
+    writeFileSync(bFile, bText, 'utf8');
+
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    db = openDatabase(dbPath);
+    assert.equal((await ingestSource(db, raccoonAdapter, config)).run.rowsNew, 4);
+    writeFileSync(aFile, jsonl(sampleRecords({ sessionId: 'sess-a-new', cwd: 'D:\\workspace\\a' }).slice(0, 8)), 'utf8');
+
+    const faultAdapter = {
+      ...raccoonAdapter,
+      async discover(sourceConfig) {
+        const discovery = await raccoonAdapter.discover(sourceConfig);
+        unlinkSync(bFile);
+        return discovery;
+      },
+    };
+    const second = await ingestSource(db, faultAdapter, config);
+    assert.equal(second.run.rebuild, true);
+    assert.equal(second.run.coverage.unreadableFiles, 1);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM usage_event WHERE session_id = 'sess-b'").get().n, 2);
+
+    writeFileSync(bFile, bText, 'utf8');
+    const third = await ingestSource(db, raccoonAdapter, config);
+    assert.equal(third.run.rowsDup, 2, 'the recovered file is re-read and deduplicated');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM usage_event').get().n, 3);
+  } finally {
+    closeDatabase(db);
     cleanup();
   }
 });
