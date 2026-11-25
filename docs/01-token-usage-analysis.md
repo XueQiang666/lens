@@ -53,6 +53,7 @@
 | CodeBuddy | `%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<日期>\<workspace>__<hash>.log` | 9 个日志文件；1,346 条 step；7 个会话（11-20 复测） | 2026-11-18 至 11-20（仅保留 2-3 天） | 精确（含 cache / thinking / credit） | 近似（step 起止时间差） | 日志 tail，需常驻 |
 | MiniMax Code | `~/.minimax/v2/sessions/<日>/<会话>/messages.jsonl` | 39 个会话文件；2,953 条请求（11-20 复测） | 2026-09-02 至 11-20 | 精确（input/output/cache 分列） | 不可得（只有完成时间戳） | JSONL tail，可选 |
 | 华为码道（CodeArts） | `~/.codearts/kernel/sessions/**/history.jsonl` | 1 个会话文件；6 条请求（11-24 实测） | 2026-11-24 起 | 精确（prompt/completion/cache/reasoning） | 不可得（只有完成时间戳） | JSONL tail，独立源 `codearts` |
+| 美团妙手（Miaoshou） | `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` | 1 个会话库；67 条请求（11-25 实测） | 2026-11-24 起 | 精确（input/output/cache 分列） | 精确请求时长（开始/完成事件） | 多库 SQLite 轮询，独立源 `miaoshou` |
 | Trae | `%APPDATA%\Trae CN\ModularData\ai-agent\database.db` | 915 MB，非 SQLite 格式 | — | 不可得 | 不可得 | 不可采 |
 | Qoder CLI | `~/.qoder-cli/ai-stats/` | 8 个项目、若干快照 | 2026-09 起 | 无（代码行归因） | 无 | 本阶段不采 |
 | Claude Code | `~/.claude/` | 只有 skills / commands | 无 | 无 | 无 | 留适配器位 |
@@ -146,14 +147,23 @@
 - 维度：`session_id` 与 `working_directory` 取自 `meta.json`；项目键按现有路径规则归一化。日志只在核字段时读取，采集器不依赖 `%APPDATA%/codearts/app-logs`。
 - 隐私：`history.jsonl` 含完整提示词、思考与工具输出；适配器只取 id、模型、用量、时间戳、结束原因与代理名，正文不进入游标或中心库。
 
-### 3.9 Trae：当前版本本地采不到
+### 3.9 美团妙手（Miaoshou）：模型完成事件带真实 usage
+
+- 落盘位置：`%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db`，每个会话库含 `chat_messages` 与 `chat_conversations`；工作区路径来自 `client_v3_dir_workspaces.body.value.cwd`，不读取标题或消息正文。
+- 一次模型调用对应 `chat_messages.payload.blocks[].value.v2ModelEvents.events` 中的 `conversation.model_request.started` 与 `conversation.model_request.completed` 事件对；完成事件的 `payload.model_usage` 含 `input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`，`payload.model` 是实际模型名。
+- 口径：实测 67/67 条满足 `current_context_tokens = input_tokens + output_tokens + cache_read_input_tokens + cache_creation_input_tokens`；源 `input_tokens` 不含缓存，入库折叠为 `input + cacheRead + cacheWrite`，`total = input + output` 后与源当前上下文一致。
+- 时序：开始/完成事件带毫秒时间戳且同一消息内成对，`duration_ms` 取两者差值，`timing_quality=exact`；没有首字标记，TTFT 与生成速率留空。
+- 增量：按库维护 `updated_at_ms` 水位并保留 1 秒重叠，重叠事件由 `(source,event_id)` 去重；新库独立回扫全部历史。文件身份、SQLite header、行数与最大更新时间联合识别同路径重建，重建时按 `raw_ref` 前缀清理对应库旧事件。
+- 隐私：payload 同时含提示词、思考与工具输出；适配器只取事件 id、模型、usage、时间、会话/父会话与工作区，正文不进入游标或中心库。
+
+### 3.10 Trae：当前版本本地采不到
 
 - 会话库在 `%APPDATA%\Trae CN\ModularData\ai-agent\database.db`，915 MB，文件头不是 SQLite，只读打开报 `file is not a database`；是加密或私有格式。
 - `%APPDATA%\Trae CN\User\globalStorage\state.vscdb` 与各 `workspaceStorage\*/state.vscdb` 只有模型选择、UI 状态、会话元数据，没有消息体和 usage；`ChatStore` 也只是界面状态。
 - 日志里没有 token 字段。唯一线索是主日志里调用了 `https://api.trae.cn/trae/api/v2/pay/ide_user_ent_usage`，但只记录 URL 和 200，没有响应体；这个接口大概率是账号级额度或积分，不是逐请求明细，调用还需要登录态。
 - 结论：第一阶段不采。后续若要接，先做官方接口调研；不建议逆向加密库。
 
-### 3.10 其他方向
+### 3.11 其他方向
 
 - **Qoder CLI**：`~/.qoder-cli/ai-stats` 是 AI 新增/删除代码行的提交归因，不是 token；可作为后续“AI 贡献度”数据域。
 - **Claude Code**：本机只有技能和命令，没有 `projects` 会话，实际 0 用量；格式已知，后续加适配器即可。

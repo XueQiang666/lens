@@ -153,7 +153,7 @@ function timingTag(q) {
   return '';
 }
 
-const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-credits': 'Qoder CN 轮次积分', 'qoder-desktop': 'Qoder Desktop', codebuddy: 'CodeBuddy', minimax: 'MiniMax Code', codearts: '华为码道' };
+const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-credits': 'Qoder CN 轮次积分', 'qoder-desktop': 'Qoder Desktop', codebuddy: 'CodeBuddy', minimax: 'MiniMax Code', codearts: '华为码道', miaoshou: '美团妙手' };
 const STATUS_LABELS = { completed: '完成', error: '失败', interrupt: '中断', cancelled: '取消', manualStop: '手动停止', unknown: '未知' };
 function statusLabel(id) {
   return STATUS_LABELS[id] ?? id;

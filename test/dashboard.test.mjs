@@ -6,9 +6,10 @@ import { fileURLToPath } from 'node:url';
 
 const desktopDir = fileURLToPath(new URL('../desktop', import.meta.url));
 
-test('source labels include CodeArts as a recorded source', () => {
+test('source labels include CodeArts and Miaoshou', () => {
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   assert.ok(js.includes("codearts: '华为码道'"));
+  assert.ok(js.includes("miaoshou: '美团妙手'"));
 });
 
 test('main window renderer escapes dynamic strings and never renders message bodies', () => {

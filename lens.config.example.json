@@ -35,6 +35,10 @@
       "enabled": true,
       "sessionsDir": "~/.codearts/kernel/sessions"
     },
+    "miaoshou": {
+      "enabled": true,
+      "dbDir": "~/AppData/Roaming/catpaw-moon/conversation-appserver-v3"
+    },
     "codex": {
       "enabled": false,
       "sessionsDir": "~/.codex/sessions",

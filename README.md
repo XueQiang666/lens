@@ -69,6 +69,7 @@ node src/cli.mjs ingest --source dsh
 node src/cli.mjs ingest --source codebuddy
 node src/cli.mjs ingest --source minimax
 node src/cli.mjs ingest --source codearts
+node src/cli.mjs ingest --source miaoshou
 ```
 
 确认采到了什么：
@@ -166,6 +167,7 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 | CodeBuddy | 能，token 精确 + 真实积分 | `%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<日期>\<workspace>__<hash>.log` 的 `notifyStepEnd` 行含 input/output/cache/thinking/credit（cache 是 input 子集，credit 单列）；会话/模型/子代理由同文件上下文行补齐；无首字标记，时长按 step 起止差；**日志只保留 2-3 天，必须常驻** |
 | MiniMax Code（MCode） | 能，token 精确 | `~/.minimax/v2/sessions/<年>/<月>/<日>/<会话>/messages.jsonl` 每条 assistant 记录带 `usage`；`totalTokens = input + output + cacheRead + cacheWrite`（实测 2953/2953），input 不含缓存，入库时折算为 `input+cacheRead+cacheWrite`；`cost` 全 0 不是真实价格，积分留空；只有完成时间戳，时序记 unknown；会话里没有工作区字段，项目维度归未归属 |
 | 华为码道（CodeArts） | 能，token 精确 | `~/.codearts/kernel/sessions/**/history.jsonl` 每条 Assistant 记录带 `token_usage`；`prompt_tokens` 含缓存、`reasoning_tokens` 是输出子集，`total = prompt + completion`；`meta.json` 提供会话与工作区；只有完成时间戳，时序记 unknown |
+| 美团妙手（Miaoshou） | 能，token 精确 + 请求时长 | `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` 的 `chat_messages.payload` 内模型完成事件带 `model_usage`；未缓存输入 + 缓存读写 + 输出 = 当前上下文 token，入库折叠缓存；开始/完成事件可算请求时长，工作区来自目录表 |
 | Codex | 能，精确但量小 | rollout 里的 `token_usage_record`；10-19 后已停更 |
 | Trae | 第一阶段不做 | 会话库是加密或私有格式，日志没有用量字段；官方用量接口需要登录态，粒度未知 |
 | Claude Code / QWork / Qoder 国际版 | 本机暂无数据 | 留适配器位 |
@@ -227,6 +229,7 @@ claude mcp add --transport http lens-usage http://127.0.0.1:8787/mcp
 - 采集 CodeBuddy（只读 IDE 扩展日志，真实 token + 积分 + step 时长）：`node src/cli.mjs ingest --source codebuddy`
 - 采集 MiniMax Code（只读 MCode 会话 JSONL，真实 token + 缓存分列）：`node src/cli.mjs ingest --source minimax`
 - 采集华为码道（只读会话 JSONL，真实 token + 缓存/推理子集）：`node src/cli.mjs ingest --source codearts`
+- 采集美团妙手（只读多库 SQLite，真实 token + 缓存 + 请求时长）：`node src/cli.mjs ingest --source miaoshou`
 - 采集 fixture（合成验收源）：`node src/cli.mjs ingest --source fixture`
 - 查询：`node src/cli.mjs query --range 7d --json`
 - 报表：`node src/cli.mjs report source --json`（kind 可选 hourly/daily/weekly/monthly/source/model/project/session/agent/reconcile/latency）

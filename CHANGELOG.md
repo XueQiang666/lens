@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.111 — 2026-11-25
+
+新增美团妙手（Miaoshou）编辑器的请求级用量采集。
+
+- **数据源**：新增独立源 `miaoshou`，只读 `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db`；从 `chat_messages.payload` 的模型开始/完成事件提取用量，从会话与工作区目录表补全维度，不读标题或正文。
+- **用量口径**：`model_usage.input_tokens` 不含缓存，入库折叠 cache read/write；实测 67/67 条满足“未缓存输入 + 缓存读写 + 输出 = 当前上下文 token”。开始/完成事件同消息成对，请求时长标 exact，TTFT 留空。
+- **增量与重建**：按数据库维护 `updated_at_ms` 水位和 1 秒重叠，唯一事件键去重；新库独立回扫旧历史，文件身份、SQLite header、行数与最大更新时间联合识别同路径重建，并按库清理旧 `raw_ref`。
+- **接入与验证**：补默认配置、来源标签、示例配置、README/口径文档、10 项单测与 `npm run verify:miaoshou`；覆盖真实源逐条对账、token 公式、增量更新、多库、重建、幂等、只读与隐私。
+
 ## 0.1.110 — 2026-11-25
 
 修复快速切换视图时总览统计图被压成竖线的问题。

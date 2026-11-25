@@ -2,10 +2,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
+import { defaultMiaoshouDbDir } from './adapters/miaoshou.mjs';
+
 const PATH_KEYS = new Set([
   'dataDir',
   'logsDir',
   'dbPath',
+  'dbDir',
   'projectsDir',
   'sessionsDir',
   'archivedDir',
@@ -58,6 +61,7 @@ export function defaultConfig() {
       codebuddy: { enabled: true, logsDir: codebuddyLogsDir() },
       minimax: { enabled: true, sessionsDir: expand('~/.minimax/v2/sessions') },
       codearts: { enabled: true, sessionsDir: expand('~/.codearts/kernel/sessions') },
+      miaoshou: { enabled: true, dbDir: defaultMiaoshouDbDir() },
       codex: {
         enabled: false,
         sessionsDir: expand('~/.codex/sessions'),
