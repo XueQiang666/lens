@@ -77,6 +77,7 @@ export function createRealtimeServer({
   port = 8787,
   replayLimit = 50,
   collector = null,
+  recapCollector = null,
   configPath = null,
   snapshotState = null,
   dataVersion = null,
@@ -458,6 +459,7 @@ export function createRealtimeServer({
         mcp: mcpStatus ? mcpStatus() : null,
         service: serviceInfo ? serviceInfo() : null,
         backup: backupStatus ? backupStatus() : null,
+        recapCollector: recapCollector?.status ?? null,
       });
     }
     if (url.pathname.startsWith('/api/')) {

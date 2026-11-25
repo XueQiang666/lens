@@ -17,6 +17,7 @@ import { resolveAdapters, listAdapters, getAdapter } from './adapters/index.mjs'
 import { ingestSource } from './store/ingest.mjs';
 import { RingBuffer } from './realtime/ring-buffer.mjs';
 import { createCollector } from './realtime/collector.mjs';
+import { createRecapCollector } from './realtime/recap-collector.mjs';
 import { createRealtimeServer } from './realtime/server.mjs';
 import { createDataVersion, createResultCache } from './realtime/cache.mjs';
 import { createSnapshotState } from './realtime/snapshot-state.mjs';
@@ -818,6 +819,13 @@ async function commandServe(flags) {
     activeIntervalMs: Number(flagString(flags, 'interval') ?? config.realtime?.activeIntervalMs ?? 1000),
     idleIntervalMs: Number(flagString(flags, 'idle-interval') ?? config.realtime?.idleIntervalMs ?? 5000),
   });
+  const recapCollector = createRecapCollector({
+    db,
+    config,
+    initialDelayMs: Number(config.realtime?.recapInitialDelayMs ?? 15000),
+    intervalMs: Number(config.realtime?.recapIntervalMs ?? 30000),
+    onCommit: () => dataVersion.bump(),
+  });
   server = createRealtimeServer({
     dbPath,
     db,
@@ -825,6 +833,7 @@ async function commandServe(flags) {
     ring,
     port,
     collector,
+    recapCollector,
     configPath: flagString(flags, 'config'),
     snapshotState,
     dataVersion,
@@ -841,6 +850,7 @@ async function commandServe(flags) {
   });
   const actualPort = await server.listen();
   collector.start();
+  recapCollector.start();
   // M39 备份自动化：默认关（backup.enabled），开启后定时快照，配置热生效
   backupWorker = createBackupWorker({
     configPath: resolveConfigPath(flagString(flags, 'config')),
@@ -852,9 +862,10 @@ async function commandServe(flags) {
   const shutdown = async () => {
     backupWorker.stop();
     collector.stop();
+    recapCollector.stop();
     // Let an in-flight tick finish before the shared connection closes.
     const deadline = Date.now() + 3000;
-    while (collector.status.ticking && Date.now() < deadline) {
+    while ((collector.status.ticking || recapCollector.status.ticking) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     await closeAllMcpSessions(usageMcpHandler);

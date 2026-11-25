@@ -36,7 +36,7 @@ export function defaultConfig() {
     // exact raw/display name to an editor/provider and carry a stable model ID.
     modelAliases: {},
     modelMappings: [],
-    realtime: { port: 8787, activeIntervalMs: 1000, idleIntervalMs: 5000 },
+    realtime: { port: 8787, activeIntervalMs: 1000, idleIntervalMs: 5000, recapInitialDelayMs: 15000, recapIntervalMs: 30000 },
     // recap only talks to a loopback Ollama; the model name is machine-local.
     recap: {
       model: 'qwen3.5-9b-writer-tolerant:latest',
