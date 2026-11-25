@@ -262,6 +262,24 @@ try {
       after: tokenChart?.values,
       sub: tokenChart?.sub,
     });
+
+    const resizedChart = await evaluate(`(async () => {
+      const el = document.getElementById('ov-source-chart');
+      const view = document.getElementById('view-overview');
+      showEmpty(el);
+      view.classList.add('hidden');
+      renderHBarChart(el, [{ source: 'qoder', requests: 42 }], { label: () => 'Qoder CN', value: (row) => row.requests });
+      const hiddenWidth = echarts.getInstanceByDom(el).getWidth();
+      syncNav();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return {
+        hiddenWidth,
+        shownWidth: echarts.getInstanceByDom(el).getWidth(),
+        clientWidth: el.clientWidth,
+      };
+    })()`);
+    check('M20-4e charts initialized while hidden resize when their view becomes visible', resizedChart?.hiddenWidth < resizedChart?.shownWidth
+      && resizedChart?.shownWidth === resizedChart?.clientWidth, resizedChart);
     await evaluate(`document.querySelector('[data-ovmetric="requests"]').click()`);
 
     // M20-5: mutating POST goes through the same bridge and reaches serve.

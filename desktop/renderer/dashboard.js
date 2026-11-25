@@ -291,6 +291,15 @@ function refreshChartTheme() {
 
 const chartInstances = new Map();
 
+function resizeChart(el) {
+  const chart = chartInstances.get(el);
+  if (!chart) return;
+  const { clientWidth: width, clientHeight: height } = el;
+  if (width > 0 && height > 0 && (chart.getWidth() !== width || chart.getHeight() !== height)) {
+    chart.resize({ width, height });
+  }
+}
+
 function chartOf(el) {
   if (typeof echarts === 'undefined') return null;
   let chart = chartInstances.get(el);
@@ -308,13 +317,14 @@ function chartOf(el) {
     });
     chartInstances.set(el, chart);
   }
+  resizeChart(el);
   return chart;
 }
 
 // Resize every live chart when the window changes; ECharts needs an explicit
 // nudge because the canvas is created at a fixed pixel size.
 window.addEventListener('resize', () => {
-  for (const chart of chartInstances.values()) chart.resize();
+  for (const el of chartInstances.keys()) resizeChart(el);
 });
 
 function baseTooltip() {
@@ -2669,6 +2679,11 @@ function syncNav() {
   const alertsFace = state.view === 'quality' && state.qualityTab === 'alerts';
   $('filterbar').classList.toggle('hidden', state.view === 'live' || state.view === 'collectors' || state.view === 'settings' || alertsFace);
   if (alertsFace) resetAlertsNav();
+  if (shown) {
+    for (const el of chartInstances.keys()) {
+      if (shown.contains(el)) resizeChart(el);
+    }
+  }
   // Entrance choreography plays on view switches only (not on data refresh):
   // restart the animation even when the section was already visible, then drop
   // the class so cards rebuilt by auto-refresh don't replay the stagger.
