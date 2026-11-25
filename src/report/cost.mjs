@@ -4,10 +4,10 @@
 // version / fetch date / source URL it was computed from. Models with no price
 // row are listed explicitly instead of being silently priced at zero.
 import { effectivePrices, buildPriceIndex, resolvePrice } from '../pricing/store.mjs';
-import { timezoneOffsetModifier } from '../pricing/peak.mjs';
 import { costForBucket, priceDisplay } from '../pricing/cost.mjs';
 import { normalizeModelKey, resolveModelIdentity, modelIdentityRules } from '../pricing/model-identity.mjs';
 import { addAmount, amountsObject, currencySet as currenciesOf, mergeAmounts, round4, singleCurrencyAmount } from '../pricing/amounts.mjs';
+import { addCreditUnit, creditView } from './credits.mjs';
 
 const TOKEN_FIELDS = [
   'input_tokens',
@@ -21,12 +21,9 @@ const TOKEN_FIELDS = [
 export function buildCostReport(db, { clause, params, creditClause = clause, creditParams = params, range, config, flags = {} }) {
   const priceRows = effectivePrices(db);
   const index = buildPriceIndex(priceRows);
-  const offsetModifier = timezoneOffsetModifier(config.timezone ?? 'Asia/Shanghai');
-  const modifier = offsetModifier ?? '+0 hours';
 
-  // Group by model x source x local weekday/hour: the hour bucket is what makes
-  // peak/off-peak pricing exact for a range that spans both windows. ~ models x
-  // 7 x 24 rows at most, far cheaper than pulling every event into JS.
+  // Group by UTC day/hour/minute so each rule timezone and holiday date sees
+  // an exact local bucket, including fractional-hour offsets and minute windows.
   const groups = [
     ...db
       .prepare(
@@ -36,8 +33,10 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
                 source,
                 provider,
                 COALESCE(credit_unit, '') AS credit_unit,
-                CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
-                CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                substr(ts_utc, 1, 10) AS utc_day,
+                CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
+                CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
+                MIN(ts_utc) AS ts_utc,
                 COUNT(*) AS requests,
                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
                 COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
@@ -47,9 +46,9 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
                 COALESCE(SUM(total_tokens), 0) AS total_tokens,
                 COALESCE(SUM(credits), 0) AS credits
          FROM usage_event ${clause}
-         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`,
+         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`,
       )
-      .all(modifier, modifier, ...params),
+      .all(...params),
     ...db
       .prepare(
         `SELECT COALESCE(model_display, model_raw, '(未知)') AS model_name,
@@ -58,8 +57,10 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
                 source,
                 provider,
                 COALESCE(credit_unit, '') AS credit_unit,
-                CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
-                CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                substr(ts_utc, 1, 10) AS utc_day,
+                CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
+                CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
+                MIN(ts_utc) AS ts_utc,
                 0 AS requests,
                 0 AS input_tokens,
                 0 AS cache_read_tokens,
@@ -69,14 +70,17 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
                 0 AS total_tokens,
                 COALESCE(SUM(credits), 0) AS credits
          FROM credit_event ${creditClause}
-         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`,
+         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`,
       )
-      .all(modifier, modifier, ...creditParams),
+      .all(...creditParams),
   ];
 
   const byModel = new Map();
   const missingFields = new Set();
-  const creditsBySource = {};
+  const creditsByUnit = { credits_by_unit: Object.create(null) };
+  const creditsBySourceByUnit = Object.create(null);
+  const peakCalendarVersions = new Set();
+  let peakCalendarUncovered = false;
   const identityRules = modelIdentityRules(config);
 
   for (const group of groups) {
@@ -107,6 +111,7 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
         priced_tokens: 0,
         unpriced_tokens: 0,
         credits: 0,
+        credits_by_unit: Object.create(null),
         credit_units: new Set(),
         currencies: new Set(),
         amountsByCurrency: new Map(),
@@ -129,20 +134,22 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
     agg.requests += Number(group.requests) || 0;
     for (const field of TOKEN_FIELDS) agg[field] += Number(group[field]) || 0;
     agg.credits += Number(group.credits) || 0;
-    if (group.credits) creditsBySource[group.source] = round4((creditsBySource[group.source] ?? 0) + Number(group.credits));
+    addCreditUnit(agg, group.credits, group.credit_unit);
+    addCreditUnit(creditsByUnit, group.credits, group.credit_unit);
+    if (group.credits || group.credit_unit) {
+      if (!creditsBySourceByUnit[group.source]) creditsBySourceByUnit[group.source] = { credits_by_unit: Object.create(null) };
+      addCreditUnit(creditsBySourceByUnit[group.source], group.credits, group.credit_unit);
+    }
     if (group.credit_unit) agg.credit_units.add(group.credit_unit);
-    if (price) {
-      agg.priced = true;
-      agg.priced_requests += Number(group.requests) || 0;
-      agg.priced_tokens += Number(group.total_tokens) || 0;
-    } else {
+    if (!price) {
       agg.unpriced_requests += Number(group.requests) || 0;
       agg.unpriced_tokens += Number(group.total_tokens) || 0;
       agg.unpriced_sources.add(group.source);
+      continue;
     }
-    if (!price) continue;
+    agg.priced = true;
 
-    const display = priceDisplay(price, { peakSplit: Boolean(offsetModifier) });
+    const display = priceDisplay(price);
     const variantKey = JSON.stringify([price.model_key, price.version, price.source, price.provider, price.currency]);
     if (!agg.priceVariants.has(variantKey)) agg.priceVariants.set(variantKey, display);
     if (!agg.price) {
@@ -163,11 +170,20 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
         outputTokens: group.output_tokens,
         reasoningTokens: group.reasoning_tokens,
       },
-      dow: group.dow,
-      hour: group.hour,
-      peakSplit: Boolean(offsetModifier),
+      timestamp: group.ts_utc,
+      peakSplit: true,
     });
     for (const label of cost.missing) missingFields.add(label);
+    if (cost.missing.length) {
+      agg.unpriced_requests += Number(group.requests) || 0;
+      agg.unpriced_tokens += Number(group.total_tokens) || 0;
+      agg.unpriced_sources.add(group.source);
+    } else {
+      agg.priced_requests += Number(group.requests) || 0;
+      agg.priced_tokens += Number(group.total_tokens) || 0;
+    }
+    if (cost.peakContext.calendarVersion) peakCalendarVersions.add(cost.peakContext.calendarVersion);
+    if (!cost.peakContext.calendarCovered) peakCalendarUncovered = true;
     agg.currencies.add(price.currency);
     addAmount(agg.amountsByCurrency, price.currency, cost.amount);
     const confidence = price.confidence ?? 'official';
@@ -196,6 +212,7 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
       } = row;
       return {
         ...rest,
+        ...creditView(rest),
         sources: [...row.sources].sort(),
         credit_units: [...row.credit_units].sort(),
         currencies: [...rowCurrencies].sort(),
@@ -225,6 +242,7 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
 
   const all = [...byModel.values()];
   const pricedRows = all.filter((row) => row.priced_requests > 0);
+  const amountRows = all.filter((row) => row.priced);
   const unpricedRows = all.filter((row) => row.unpriced_requests > 0);
   const totalTokens = all.reduce((sum, row) => sum + row.total_tokens, 0);
   const pricedTokens = pricedRows.reduce((sum, row) => sum + row.priced_tokens, 0);
@@ -237,17 +255,27 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
   const amountsByCurrency = new Map();
   const officialByCurrency = new Map();
   const assumedByCurrency = new Map();
-  for (const row of pricedRows) {
+  for (const row of amountRows) {
     for (const currency of row.currencies) currencySet.add(currency);
     mergeAmounts(amountsByCurrency, row.amountsByCurrency);
     mergeAmounts(officialByCurrency, row.officialByCurrency);
     mergeAmounts(assumedByCurrency, row.assumedByCurrency);
   }
   const currencies = [...currencySet].sort();
-  const variants = pricedRows.flatMap((row) => [...row.priceVariants.values()]);
+  const variants = amountRows.flatMap((row) => [...row.priceVariants.values()]);
   const versions = [...new Set(variants.map((price) => price.version).filter(Boolean))];
   const sources = [...new Set(variants.map((price) => price.source_url).filter(Boolean))];
   const fetchedAt = variants.map((price) => price.fetched_at).filter(Boolean).sort().at(-1) ?? null;
+  const summaryCredits = creditView(creditsByUnit);
+  const roundedCreditsByUnit = Object.fromEntries(Object.entries(creditsByUnit.credits_by_unit).map(([unit, amount]) => [unit, round4(amount)]));
+  const roundedCreditsBySourceByUnit = Object.fromEntries(Object.entries(creditsBySourceByUnit).map(([source, units]) => [
+    source,
+    Object.fromEntries(Object.entries(units.credits_by_unit).map(([unit, amount]) => [unit, round4(amount)])),
+  ]));
+  const displayCreditsBySource = Object.fromEntries(Object.entries(roundedCreditsBySourceByUnit).map(([source, units]) => [
+    source,
+    creditView({ credits_by_unit: units }).credits,
+  ]));
 
   return {
     kind: 'cost',
@@ -273,15 +301,19 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
       assumedAmount: singleCurrencyAmount(currenciesOf(assumedByCurrency), assumedByCurrency),
       officialAmountsByCurrency: amountsObject(officialByCurrency),
       assumedAmountsByCurrency: amountsObject(assumedByCurrency),
-      realCredits: round4(all.reduce((sum, row) => sum + row.credits, 0)),
-      creditsBySource,
+      realCredits: summaryCredits.credits === null ? null : round4(summaryCredits.credits),
+      creditsByUnit: roundedCreditsByUnit,
+      creditsBySource: displayCreditsBySource,
+      creditsBySourceByUnit: roundedCreditsBySourceByUnit,
       totalRequests,
       pricedRequests,
       unpricedRequests,
       unpricedTokens,
       unpricedModels: unpricedRows.length,
       pricedTokenRatio: totalTokens ? pricedTokens / totalTokens : null,
-      peakSplit: Boolean(offsetModifier) && variants.some((price) => price.peak_priced),
+      peakSplit: variants.some((price) => price.peak_priced),
+      peakCalendarVersions: [...peakCalendarVersions].sort(),
+      peakCalendarCovered: variants.some((price) => price.peak_priced) ? !peakCalendarUncovered : null,
       missingPriceFields: [...missingFields],
       crossCurrencySum: null,
       note: '估算金额按价目表计并标“估”；真实积分只在有记录的来源单列，不折算成金额；Qoder CN 新版实扣积分来自本地轮次库，不增加请求数；跨源 token 不直接加总；未定价 token 不参与金额合计；跨币种不提供单一合计'

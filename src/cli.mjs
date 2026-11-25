@@ -285,7 +285,23 @@ function mdTable(rows, columns) {
 function csvCell(value) {
   if (value === null || value === undefined) return '';
   const text = String(value);
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  const safe = typeof value === 'string' && /^\s*[=+\-@]/.test(text) ? `'${text}` : text;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+function flatReportRow(row) {
+  const flat = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (key === 'credits_by_unit') flat[key] = formatCreditUnits(value);
+    else if (Array.isArray(value)) flat[key] = value.join('|');
+    else if (value && typeof value === 'object') {
+      for (const [sub, subValue] of Object.entries(value)) {
+        if (subValue && typeof subValue === 'object') continue;
+        flat[`${key}_${sub}`] = subValue;
+      }
+    } else flat[key] = value;
+  }
+  return flat;
 }
 
 // One flattening rule for every kind: nested stat objects (latency summarize)
@@ -306,6 +322,7 @@ function csvRows(data) {
         total_tokens: row.total_tokens,
         estimated_amount: row.estimated_amount,
         credits: row.credits,
+        credits_by_unit: formatCreditUnits(row.credits_by_unit),
         unpriced_tokens: row.unpriced_tokens,
       };
       for (const source of sources) {
@@ -317,23 +334,14 @@ function csvRows(data) {
       return flat;
     });
   }
+  if (data.kind === 'billing') {
+    return [
+      ...(data.months ?? []).map(({ month, ...row }) => ({ period_type: 'month', period: month, ...row })),
+      ...(data.years ?? []).map(({ year, ...row }) => ({ period_type: 'year', period: year, ...row })),
+    ].map(flatReportRow);
+  }
   if (data.kind === 'cost') {
-    // Arrays (sources / credit units) are joined rather than dumped as
-    // comma-joined arrays, which would make each cell quote-escape its own
-    // delimiter; the nested price / periods objects flatten by the shared rule.
-    return (data.rows ?? []).map((row) => {
-      const flat = {};
-      for (const [key, value] of Object.entries(row)) {
-        if (Array.isArray(value)) flat[key] = value.join('|');
-        else if (value && typeof value === 'object') {
-          for (const [sub, subValue] of Object.entries(value)) {
-            if (subValue && typeof subValue === 'object') continue;
-            flat[`${key}_${sub}`] = subValue;
-          }
-        } else flat[key] = value;
-      }
-      return flat;
-    });
+    return (data.rows ?? []).map(flatReportRow);
   }
   if (data.kind === 'status') {
     const sources = data.sources ?? [];
@@ -388,6 +396,21 @@ function formatMoney(value, currency, amounts = {}) {
   return parts.length ? parts.join(' / ') : '—';
 }
 
+function escapeMd(value) {
+  return String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/[\\`*_{}[\]()#+\-.!|<>]/g, '\\$&');
+}
+
+function formatCreditUnits(byUnit = {}) {
+  const parts = Object.entries(byUnit ?? {});
+  return parts.length ? parts.map(([unit, amount]) => `${unit} ${amount}`).join(' | ') : '';
+}
+
+function formatCredits(value, byUnit = {}) {
+  const parts = Object.entries(byUnit ?? {});
+  if (parts.length) return parts.map(([unit, amount]) => `${escapeMd(unit)} ${amount}`).join(' / ');
+  return value === null || value === undefined ? '—' : String(value);
+}
+
 function renderReportMd(data) {
   if (data.kind === 'matrix') {
     const s = data.summary;
@@ -400,15 +423,16 @@ function renderReportMd(data) {
       }
       flat.total_tokens = row.total_tokens;
       flat.estimated_amount = formatMoney(row.estimated_amount, row.currencies?.length === 1 ? row.currencies[0] : null, row.estimated_amounts_by_currency);
-      flat.credits = row.credits;
+      flat.credits = formatCredits(row.credits, row.credits_by_unit);
       flat.unpriced_tokens = row.unpriced_tokens;
       return flat;
     });
     const lines = [
       '# report matrix',
       '',
-      `> 项目 × 来源 · 项目 ${s.projects} · 请求 ${s.totalRequests} · 估算金额 ${formatMoney(s.estimatedAmount, s.currency, s.estimatedAmountsByCurrency)}（official ${formatMoney(s.officialAmount, s.currency, s.officialAmountsByCurrency)} / assumed ${formatMoney(s.assumedAmount, s.currency, s.assumedAmountsByCurrency)}）· 真实积分 ${s.credits}（不折算金额）`,
+      `> 项目 × 来源 · 项目 ${s.projects} · 请求 ${s.totalRequests} · 估算金额 ${formatMoney(s.estimatedAmount, s.currency, s.estimatedAmountsByCurrency)}（official ${formatMoney(s.officialAmount, s.currency, s.officialAmountsByCurrency)} / assumed ${formatMoney(s.assumedAmount, s.currency, s.assumedAmountsByCurrency)}）· 真实积分 ${formatCredits(s.credits, s.creditsByUnit)}（不折算金额）`,
       `> 价格版本 ${s.priceVersions.join(', ') || '—'} · 抓取 ${s.priceFetchedAt ?? '—'} · 币种 ${(s.currencies ?? []).join('/') || '—'} · 未定价模型 ${s.unpricedModels}`,
+      `> 峰谷日历 ${(s.peakCalendarVersions ?? []).join(', ') || '无'}${s.peakCalendarCovered ? '' : '（未覆盖全部日期）'}`,
       `> ${s.note}`,
       '',
       '## 项目 × 来源（总 token，括号内为请求数）',
@@ -429,7 +453,7 @@ function renderReportMd(data) {
       input_tokens: row.input_tokens,
       cache_read_tokens: row.cache_read_tokens,
       output_tokens: row.output_tokens,
-      credits: row.credits,
+      credits: formatCredits(row.credits, row.credits_by_unit),
       estimated_amount: row.priced ? `${formatMoney(row.estimated_amount, row.currencies?.length === 1 ? row.currencies[0] : null, row.estimated_amounts_by_currency)}${row.partial ? '（部分定价）' : ''}` : '',
       currency: (row.currencies ?? []).join('|'),
       price_version: row.price?.version ?? '',
@@ -444,9 +468,10 @@ function renderReportMd(data) {
     const lines = [
       `# report cost`,
       '',
-      `> 估算金额合计 ${formatMoney(s.estimatedAmount, s.currency, s.estimatedAmountsByCurrency)}（official ${formatMoney(s.officialAmount, s.currency, s.officialAmountsByCurrency)} / assumed ${formatMoney(s.assumedAmount, s.currency, s.assumedAmountsByCurrency)}）· 真实积分 ${s.realCredits}（不折算金额）`,
+      `> 估算金额合计 ${formatMoney(s.estimatedAmount, s.currency, s.estimatedAmountsByCurrency)}（official ${formatMoney(s.officialAmount, s.currency, s.officialAmountsByCurrency)} / assumed ${formatMoney(s.assumedAmount, s.currency, s.assumedAmountsByCurrency)}）· 真实积分 ${formatCredits(s.realCredits, s.creditsByUnit)}（不折算金额）`,
       `> 价格版本 ${s.priceVersions.join(', ') || '—'} · 抓取 ${s.priceFetchedAt ?? '—'} · 币种 ${s.currencies.join('/') || '—'} · 未定价模型 ${s.unpricedModels}`,
       `> 价格来源 ${s.priceSources.join(' ; ') || '—'}`,
+      `> 峰谷日历 ${(s.peakCalendarVersions ?? []).join(', ') || '无'}${s.peakCalendarCovered ? '' : '（未覆盖全部日期）'}`,
       `> ${s.note}`,
       '',
       '## 按模型',
@@ -468,7 +493,7 @@ function renderReportMd(data) {
       estimated_amount: formatMoney(row.estimated_amount, row.currency, row.estimated_amounts_by_currency),
       official_amount: formatMoney(row.official_amount, row.currency, row.official_amounts_by_currency),
       assumed_amount: formatMoney(row.assumed_amount, row.currency, row.assumed_amounts_by_currency),
-      credits: row.credits || '',
+      credits: formatCredits(row.credits, row.credits_by_unit),
       priced_token_ratio: row.priced_token_ratio == null ? '' : (row.priced_token_ratio * 100).toFixed(1) + '%',
     }));
     const yearRows = (data.years ?? []).map((row) => ({
@@ -476,7 +501,7 @@ function renderReportMd(data) {
       requests: row.requests,
       total_tokens: row.total_tokens,
       estimated_amount: formatMoney(row.estimated_amount, row.currency, row.estimated_amounts_by_currency),
-      credits: row.credits || '',
+      credits: formatCredits(row.credits, row.credits_by_unit),
       priced_token_ratio: row.priced_token_ratio == null ? '' : (row.priced_token_ratio * 100).toFixed(1) + '%',
     }));
     const lines = [
@@ -484,6 +509,7 @@ function renderReportMd(data) {
       '',
       `> 预测本月 ${formatMoney(p.projected, p.currency, p.projectedAmountsByCurrency)}（按当月节奏）· 按上月节奏 ${formatMoney(p.projectedByLastMonth, p.currency, p.projectedByLastMonthAmountsByCurrency)} · 本月至今 ${formatMoney(p.monthToDate, p.currency, p.monthToDateAmountsByCurrency)} · 上月同期 ${formatMoney(p.lastMonthSamePeriod, p.currency, p.lastMonthSamePeriodAmountsByCurrency)} · 环比 ${p.momRatio == null ? '—' : (p.momRatio >= 0 ? '+' : '') + (p.momRatio * 100).toFixed(1) + '%'}`,
       `> ${s.note}`,
+      `> 峰谷日历 ${(s.peakCalendarVersions ?? []).join(', ') || '无'}${s.peakCalendarCovered ? '' : '（未覆盖全部日期）'}`,
       `> ${p.note}`,
       '',
       '## 月度账单',
@@ -504,7 +530,14 @@ function renderReportMd(data) {
     }));
     return `# report ${data.kind}\n\n${mdTable(rows, columns)}`;
   }
-  const rows = data.rows ?? data.perSource ?? [];
+  const rows = (data.rows ?? data.perSource ?? []).map((row) => {
+    const displayed = {};
+    for (const [key, value] of Object.entries(row)) {
+      if (key === 'credits_by_unit') continue;
+      displayed[key] = key === 'credits' ? formatCredits(value, row.credits_by_unit) : value;
+    }
+    return displayed;
+  });
   const columns = rows.length ? Object.keys(rows[0]) : [];
   return `# report ${data.kind}\n\n${mdTable(rows, columns)}`;
 }
@@ -634,7 +667,7 @@ function commandReport(flags, positional) {
 function renderDigestMd(digest) {
   const sourceRows = digest.perSource.map((r) => ({
     source: r.source, requests: r.requests, input_tokens: r.input_tokens, output_tokens: r.output_tokens,
-    total_tokens: r.total_tokens, credits: r.credits, estimated_ratio: r.estimated_ratio,
+    total_tokens: r.total_tokens, credits: formatCredits(r.credits, r.credits_by_unit), estimated_ratio: r.estimated_ratio,
   }));
   const projectRows = digest.topProjects.map((r) => ({
     project_key: r.project_key, display_name: r.display_name, requests: r.requests, total_tokens: r.total_tokens, sources: r.sources,

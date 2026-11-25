@@ -7,9 +7,9 @@
 //   按上月节奏 = 上月同期日均 × 当月天数
 // `now` is injectable so tests pin the calendar day.
 import { effectivePrices, buildPriceIndex, resolvePrice } from '../pricing/store.mjs';
-import { timezoneOffsetModifier } from '../pricing/peak.mjs';
 import { costForBucket } from '../pricing/cost.mjs';
 import { localDayKey } from '../time.mjs';
+import { addCreditUnit, creditView, mergeCreditUnits } from './credits.mjs';
 import { resolveModelIdentity } from '../pricing/model-identity.mjs';
 import {
   addAmount,
@@ -21,8 +21,8 @@ import {
   singleCurrencyAmount,
 } from '../pricing/amounts.mjs';
 
-// GROUP BY month x model x source x dow x hour keeps peak/off-peak pricing
-// exact per bucket (same shape as cost.mjs, plus the month column).
+// GROUP BY month x model x source x UTC day/hour/minute keeps peak/off-peak
+// pricing exact for each rule timezone, including fractional offsets.
 const BILLING_GROUP_SELECT = `SELECT substr(ts_local_day, 1, 7) AS month,
               COALESCE(model_display, model_raw, '(未知)') AS model_name,
               model_raw,
@@ -30,8 +30,10 @@ const BILLING_GROUP_SELECT = `SELECT substr(ts_local_day, 1, 7) AS month,
               source,
               provider,
               COALESCE(credit_unit, '') AS credit_unit,
-              CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
-              CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+              substr(ts_utc, 1, 10) AS utc_day,
+              CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
+              CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
+              MIN(ts_utc) AS ts_utc,
               COUNT(*) AS requests,
               COALESCE(SUM(input_tokens), 0) AS input_tokens,
               COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
@@ -49,6 +51,7 @@ function blankMonth(month) {
     output_tokens: 0,
     total_tokens: 0,
     credits: 0,
+    credits_by_unit: Object.create(null),
     priced_tokens: 0,
     unpriced_tokens: 0,
     amountsByCurrency: new Map(),
@@ -65,8 +68,11 @@ function displayAmounts(row, partial = false) {
     ...rest
   } = row;
   const currencies = [...currenciesOf(amountsByCurrency)].sort();
+  const credits = creditView(row);
   return {
     ...rest,
+    credits: credits.credits === null ? null : round4(credits.credits),
+    credits_by_unit: Object.fromEntries(Object.entries(credits.credits_by_unit).map(([unit, amount]) => [unit, round4(amount)])),
     estimated_amount: singleCurrencyAmount(currenciesOf(amountsByCurrency), amountsByCurrency),
     estimated_amounts_by_currency: amountsObject(amountsByCurrency),
     official_amount: singleCurrencyAmount(currenciesOf(officialAmountsByCurrency), officialAmountsByCurrency),
@@ -75,8 +81,8 @@ function displayAmounts(row, partial = false) {
     assumed_amounts_by_currency: amountsObject(assumedAmountsByCurrency),
     currency: currencies.length === 1 ? currencies[0] : null,
     currencies,
-    credits: round4(row.credits),
     priced_token_ratio: row.total_tokens ? row.priced_tokens / row.total_tokens : null,
+    pricing_partial: row.unpriced_tokens > 0,
     partial,
   };
 }
@@ -94,8 +100,9 @@ function previousMonthKey(monthKey) {
 export function buildBillingReport(db, { clause, params, creditClause = clause, creditParams = params, range, config, flags = {}, now = null }) {
   const priceRows = effectivePrices(db);
   const index = buildPriceIndex(priceRows);
-  const offsetModifier = timezoneOffsetModifier(config.timezone ?? 'Asia/Shanghai');
-  const modifier = offsetModifier ?? '+0 hours';
+  const peakCalendarVersions = new Set();
+  let peakCalendarUncovered = false;
+  let hasPeakRule = false;
 
   // Price one grouped bucket and fold it into a month accumulator. Identity and
   // channel resolution are shared with the cost report and project matrix.
@@ -112,6 +119,7 @@ export function buildBillingReport(db, { clause, params, creditClause = clause, 
     target.input_tokens += Number(group.input_tokens) || 0;
     target.output_tokens += Number(group.output_tokens) || 0;
     target.credits += Number(group.credits) || 0;
+    addCreditUnit(target, group.credits, group.credit_unit);
     if (!price) {
       target.unpriced_tokens += Number(group.total_tokens) || 0;
       return;
@@ -125,11 +133,14 @@ export function buildBillingReport(db, { clause, params, creditClause = clause, 
         outputTokens: group.output_tokens,
         reasoningTokens: group.reasoning_tokens,
       },
-      dow: group.dow,
-      hour: group.hour,
-      peakSplit: Boolean(offsetModifier),
+      timestamp: group.ts_utc,
+      peakSplit: true,
     });
-    target.priced_tokens += Number(group.total_tokens) || 0;
+    if (cost.missing.length) target.unpriced_tokens += Number(group.total_tokens) || 0;
+    else target.priced_tokens += Number(group.total_tokens) || 0;
+    if (cost.peakContext.calendarVersion) peakCalendarVersions.add(cost.peakContext.calendarVersion);
+    if (!cost.peakContext.calendarCovered) peakCalendarUncovered = true;
+    if (cost.rule) hasPeakRule = true;
     addAmount(target.amountsByCurrency, price.currency, cost.amount);
     const confidenceAmounts = (price.confidence ?? 'official') === 'official'
       ? target.officialAmountsByCurrency
@@ -140,23 +151,25 @@ export function buildBillingReport(db, { clause, params, creditClause = clause, 
   const months = new Map();
   const groups = [
     ...db
-      .prepare(`${BILLING_GROUP_SELECT} FROM usage_event ${clause} GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`)
-      .all(modifier, modifier, ...params),
+      .prepare(`${BILLING_GROUP_SELECT} FROM usage_event ${clause} GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10`)
+      .all(...params),
     ...db
       .prepare(
         `SELECT substr(ts_local_day, 1, 7) AS month,
                 COALESCE(model_display, model_raw, '(未知)') AS model_name,
                 model_raw, model_display, source, provider,
                 COALESCE(credit_unit, '') AS credit_unit,
-                CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
-                CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                substr(ts_utc, 1, 10) AS utc_day,
+                CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
+                CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
+                MIN(ts_utc) AS ts_utc,
                 0 AS requests, 0 AS input_tokens, 0 AS cache_read_tokens,
                 0 AS cache_write_tokens, 0 AS output_tokens, 0 AS reasoning_tokens,
                 0 AS total_tokens, COALESCE(SUM(credits), 0) AS credits
          FROM credit_event ${creditClause}
-         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`,
+         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10`,
       )
-      .all(modifier, modifier, ...creditParams),
+      .all(...creditParams),
   ];
   for (const group of groups) {
     if (!group.month) continue;
@@ -175,24 +188,26 @@ export function buildBillingReport(db, { clause, params, creditClause = clause, 
       ...db
         .prepare(
           `${BILLING_GROUP_SELECT} FROM usage_event ${clause ? `${clause} AND` : 'WHERE'} substr(ts_local_day, 1, 7) = ? AND substr(ts_local_day, 9, 2) <= ?
-           GROUP BY 2, 3, 4, 5, 6, 7, 8, 9`,
+           GROUP BY 2, 3, 4, 5, 6, 7, 8, 9, 10`,
         )
-        .all(modifier, modifier, ...params, prevKey, String(dayOfMonth).padStart(2, '0')),
+        .all(...params, prevKey, String(dayOfMonth).padStart(2, '0')),
       ...db
         .prepare(
           `SELECT substr(ts_local_day, 1, 7) AS month,
                   COALESCE(model_display, model_raw, '(未知)') AS model_name,
                   model_raw, model_display, source, provider,
                   COALESCE(credit_unit, '') AS credit_unit,
-                  CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
-                  CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                  substr(ts_utc, 1, 10) AS utc_day,
+                  CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
+                  CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
+                  MIN(ts_utc) AS ts_utc,
                   0 AS requests, 0 AS input_tokens, 0 AS cache_read_tokens,
                   0 AS cache_write_tokens, 0 AS output_tokens, 0 AS reasoning_tokens,
                   0 AS total_tokens, COALESCE(SUM(credits), 0) AS credits
            FROM credit_event ${creditClause ? `${creditClause} AND` : 'WHERE'} substr(ts_local_day, 1, 7) = ? AND substr(ts_local_day, 9, 2) <= ?
-           GROUP BY 2, 3, 4, 5, 6, 7, 8, 9`,
+           GROUP BY 2, 3, 4, 5, 6, 7, 8, 9, 10`,
         )
-        .all(modifier, modifier, ...creditParams, prevKey, String(dayOfMonth).padStart(2, '0')),
+        .all(...creditParams, prevKey, String(dayOfMonth).padStart(2, '0')),
     ];
     const bucket = blankMonth(prevKey);
     for (const group of periodGroups) priceInto(bucket, group);
@@ -213,6 +228,7 @@ export function buildBillingReport(db, { clause, params, creditClause = clause, 
       output_tokens: 0,
       total_tokens: 0,
       credits: 0,
+    credits_by_unit: Object.create(null),
       priced_tokens: 0,
       unpriced_tokens: 0,
       amountsByCurrency: new Map(),
@@ -222,6 +238,7 @@ export function buildBillingReport(db, { clause, params, creditClause = clause, 
     for (const field of ['requests', 'input_tokens', 'output_tokens', 'total_tokens', 'credits', 'priced_tokens', 'unpriced_tokens']) {
       bucket[field] += row[field];
     }
+    mergeCreditUnits(bucket, row);
     mergeAmounts(bucket.amountsByCurrency, row.amountsByCurrency);
     mergeAmounts(bucket.officialAmountsByCurrency, row.officialAmountsByCurrency);
     mergeAmounts(bucket.assumedAmountsByCurrency, row.assumedAmountsByCurrency);
@@ -283,6 +300,8 @@ export function buildBillingReport(db, { clause, params, creditClause = clause, 
     summary: {
       currency: summaryCurrencies.length === 1 ? summaryCurrencies[0] : null,
       currencies: summaryCurrencies,
+      peakCalendarVersions: [...peakCalendarVersions].sort(),
+      peakCalendarCovered: hasPeakRule ? !peakCalendarUncovered : null,
       note: '账单按本地自然月聚合；金额=按价目表估算并标“估”，真实积分单列不折算，Qoder CN 新版按轮次实扣并入且不增加请求数；未定价 token 不参与金额合计；账单窗口不受顶部时间筛选影响，来源/模型/项目筛选生效；跨币种不提供单一合计',
     },
   };

@@ -4,11 +4,12 @@
 // rotations and writes from other processes reload it from SQLite.
 
 import { localDayKey } from '../time.mjs';
+import { addCreditUnit, creditView } from '../report/credits.mjs';
 
 const ACTIVE_WINDOW_MS = 5 * 60 * 1000;
 
 function zeroTotals() {
-  return { requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: 0 };
+  return { requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: 0, credits_by_unit: Object.create(null) };
 }
 
 export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date.now }) {
@@ -40,16 +41,23 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
         output_tokens: row.output_tokens,
         total_tokens: row.total_tokens,
         credits: row.credits,
+        credits_by_unit: Object.create(null),
       });
     }
-    const creditRows = db
-      .prepare('SELECT source, COALESCE(SUM(credits), 0) AS credits FROM credit_event WHERE ts_local_day = ? GROUP BY source')
+    const usageUnits = db
+      .prepare(`SELECT source, COALESCE(credit_unit, '') AS credit_unit, COALESCE(SUM(credits), 0) AS credits
+                FROM usage_event WHERE ts_local_day = ? GROUP BY source, credit_unit`)
       .all(day);
-    for (const row of creditRows) {
+    const creditUnits = db
+      .prepare(`SELECT source, COALESCE(credit_unit, '') AS credit_unit, COALESCE(SUM(credits), 0) AS credits
+                FROM credit_event WHERE ts_local_day = ? GROUP BY source, credit_unit`)
+      .all(day);
+    for (const row of [...usageUnits, ...creditUnits]) {
       const acc = totals.get(row.source) ?? zeroTotals();
-      acc.credits += row.credits;
+      addCreditUnit(acc, row.credits, row.credit_unit);
       totals.set(row.source, acc);
     }
+    for (const [source, acc] of totals) totals.set(source, { ...acc, ...creditView(acc) });
     const since = new Date(now() - ACTIVE_WINDOW_MS).toISOString();
     window = db
       .prepare('SELECT source, session_id, project_key, total_tokens, ts_utc FROM usage_event WHERE ts_utc >= ?')
@@ -76,6 +84,8 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
     acc.output_tokens += row.output_tokens ?? 0;
     acc.total_tokens += row.total_tokens ?? 0;
     acc.credits += row.credits ?? 0;
+    addCreditUnit(acc, row.credits, row.credit_unit);
+    Object.assign(acc, creditView(acc));
     totals.set(row.source, acc);
     if (row.session_id) {
       window.push({
@@ -120,20 +130,24 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
       .map(([source, acc]) => ({ source, ...acc }))
       .sort((a, b) => b.total_tokens - a.total_tokens);
     const total = perSource.reduce(
-      (acc, row) => ({
-        requests: acc.requests + row.requests,
-        input_tokens: acc.input_tokens + row.input_tokens,
-        output_tokens: acc.output_tokens + row.output_tokens,
-        total_tokens: acc.total_tokens + row.total_tokens,
-        credits: acc.credits + row.credits,
-      }),
+      (acc, row) => {
+        for (const [unit, amount] of Object.entries(row.credits_by_unit ?? {})) addCreditUnit(acc, amount, unit);
+        return {
+          requests: acc.requests + row.requests,
+          input_tokens: acc.input_tokens + row.input_tokens,
+          output_tokens: acc.output_tokens + row.output_tokens,
+          total_tokens: acc.total_tokens + row.total_tokens,
+          credits: (acc.credits ?? 0) + (row.credits ?? 0),
+          credits_by_unit: acc.credits_by_unit,
+        };
+      },
       zeroTotals(),
     );
     return {
       generatedAt: new Date(now()).toISOString(),
       dataThrough,
       schemaVersion: schema,
-      today: { day, perSource, total },
+      today: { day, perSource, total: { ...total, ...creditView(total) } },
       activeSessions: [...bySession.values()].sort((a, b) => b.last_ts.localeCompare(a.last_ts)).slice(0, 20),
       lastRequest: last,
       recentEvents: ring ? ring.recent(50).map((item) => ({ seq: item.seq, ...item.event })) : [],

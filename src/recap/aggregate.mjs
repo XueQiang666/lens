@@ -1,4 +1,5 @@
 import { normalizeProjectKey } from '../report/project-key.mjs';
+import { addCreditUnit, creditView } from '../report/credits.mjs';
 import { TODO_RE } from './parse.mjs';
 
 // Pending-item hints are deliberately narrow: a candidate must contain one of
@@ -21,16 +22,21 @@ export function attachUsage(db, sessions, { since, until = null }) {
     `SELECT session_id, COUNT(*) AS requests, SUM(total_tokens) AS tokens, SUM(credits) AS credits
        FROM usage_event WHERE ${clause} GROUP BY session_id`,
   ).all(...params);
-  for (const row of rows) usage.set(row.session_id, row);
-  const creditRows = db.prepare(
-    `SELECT session_id, SUM(credits) AS credits
-       FROM credit_event WHERE ${clause} GROUP BY session_id`,
+  for (const row of rows) { row.credits_by_unit = Object.create(null); usage.set(row.session_id, row); }
+  const usageUnits = db.prepare(
+    `SELECT session_id, COALESCE(credit_unit, '') AS credit_unit, SUM(credits) AS credits
+       FROM usage_event WHERE ${clause} GROUP BY session_id, credit_unit`,
   ).all(...params);
-  for (const row of creditRows) {
-    const current = usage.get(row.session_id) ?? { session_id: row.session_id, requests: 0, tokens: 0, credits: 0 };
-    current.credits += row.credits ?? 0;
+  const creditUnits = db.prepare(
+    `SELECT session_id, COALESCE(credit_unit, '') AS credit_unit, SUM(credits) AS credits
+       FROM credit_event WHERE ${clause} GROUP BY session_id, credit_unit`,
+  ).all(...params);
+  for (const row of [...usageUnits, ...creditUnits]) {
+    const current = usage.get(row.session_id) ?? { session_id: row.session_id, requests: 0, tokens: 0, credits: 0, credits_by_unit: Object.create(null) };
+    addCreditUnit(current, row.credits, row.credit_unit);
     usage.set(row.session_id, current);
   }
+  for (const row of usage.values()) Object.assign(row, creditView(row));
 
   const keys = new Map();
   for (const row of db.prepare(`SELECT session_id, project_key FROM session WHERE source LIKE 'qoder%'`).all()) {
@@ -49,6 +55,7 @@ export function attachUsage(db, sessions, { since, until = null }) {
     session.requests = row?.requests ?? null;
     session.tokens = row?.tokens ?? null;
     session.credits = row?.credits ?? null;
+    session.credits_by_unit = row?.credits_by_unit ?? {};
   }
   return sessions;
 }
@@ -71,6 +78,7 @@ export function aggregateProjects(sessions) {
       requests: 0,
       tokens: 0,
       credits: 0,
+      credits_by_unit: Object.create(null),
       days: new Set(),
     };
     project.sessions += 1;
@@ -83,11 +91,12 @@ export function aggregateProjects(sessions) {
     project.requests += session.requests ?? 0;
     project.tokens += session.tokens ?? 0;
     project.credits += session.credits ?? 0;
+    for (const [unit, amount] of Object.entries(session.credits_by_unit ?? {})) addCreditUnit(project, amount, unit);
     for (const item of session.human) project.days.add(new Date(item.ts).toDateString());
     byProject.set(session.project, project);
   }
   return [...byProject.values()]
-    .map((project) => ({ ...project, files: project.files.size, days: project.days.size }))
+    .map((project) => ({ ...project, ...creditView(project), files: project.files.size, days: project.days.size }))
     .sort((a, b) => b.tools - a.tools || b.human - a.human);
 }
 
@@ -123,7 +132,7 @@ export function collectTodos(sessions, { limit = 25 } = {}) {
 }
 
 export function summarize(sessions) {
-  const totals = { sessions: sessions.length, subagentSessions: 0, human: 0, tools: 0, requests: 0, tokens: 0, credits: 0, days: 0 };
+  const totals = { sessions: sessions.length, subagentSessions: 0, human: 0, tools: 0, requests: 0, tokens: 0, credits: 0, credits_by_unit: Object.create(null), days: 0 };
   const days = new Set();
   for (const session of sessions) {
     if (session.subagent) totals.subagentSessions += 1;
@@ -132,8 +141,9 @@ export function summarize(sessions) {
     totals.requests += session.requests ?? 0;
     totals.tokens += session.tokens ?? 0;
     totals.credits += session.credits ?? 0;
+    for (const [unit, amount] of Object.entries(session.credits_by_unit ?? {})) addCreditUnit(totals, amount, unit);
     for (const item of session.human) days.add(new Date(item.ts).toDateString());
   }
   totals.days = days.size;
-  return totals;
+  return { ...totals, ...creditView(totals) };
 }

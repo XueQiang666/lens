@@ -4,8 +4,8 @@
 // computed from the same price table and peak rule as the model cost view — the
 // matrix never re-derives money from tokens by itself.
 import { normalizeProjectKey, shortNameMerges } from './project-key.mjs';
+import { addCreditUnit, creditView, mergeCreditUnits } from './credits.mjs';
 import { effectivePrices, buildPriceIndex, resolvePrice } from '../pricing/store.mjs';
-import { timezoneOffsetModifier } from '../pricing/peak.mjs';
 import { costForBucket } from '../pricing/cost.mjs';
 import { resolveModelIdentity } from '../pricing/model-identity.mjs';
 import {
@@ -30,6 +30,7 @@ function emptyCell() {
     reasoning_tokens: 0,
     total_tokens: 0,
     credits: 0,
+    credits_by_unit: Object.create(null),
     estimated_requests: 0,
     priced_tokens: 0,
     unpriced_tokens: 0,
@@ -39,16 +40,18 @@ function emptyCell() {
   };
 }
 
-function addInto(target, row, amount, period, currency) {
+function addInto(target, row, amount, period, currency, fullyPriced = true) {
   target.requests += Number(row.requests) || 0;
   for (const field of TOKEN_FIELDS) target[field] += Number(row[field]) || 0;
   target.credits += Number(row.credits) || 0;
+  addCreditUnit(target, row.credits, row.credit_unit);
   target.estimated_requests += Number(row.estimated_requests) || 0;
   if (amount === null) {
     target.unpriced_tokens += Number(row.total_tokens) || 0;
     return;
   }
-  target.priced_tokens += Number(row.total_tokens) || 0;
+  if (fullyPriced) target.priced_tokens += Number(row.total_tokens) || 0;
+  else target.unpriced_tokens += Number(row.total_tokens) || 0;
   addAmount(target.amountsByCurrency, currency, amount);
   if (period === 'peak') addAmount(target.peakAmountsByCurrency, currency, amount);
   else if (period === 'offpeak') addAmount(target.offpeakAmountsByCurrency, currency, amount);
@@ -56,12 +59,14 @@ function addInto(target, row, amount, period, currency) {
 
 function mergeCell(target, from) {
   for (const field of CELL_NUMBER_FIELDS) target[field] = (target[field] ?? 0) + (from[field] ?? 0);
+  mergeCreditUnits(target, from);
   mergeAmounts(target.amountsByCurrency, from.amountsByCurrency);
   mergeAmounts(target.peakAmountsByCurrency, from.peakAmountsByCurrency);
   mergeAmounts(target.offpeakAmountsByCurrency, from.offpeakAmountsByCurrency);
 }
 
 function displayCell(cell) {
+  const credits = creditView(cell);
   return {
     requests: cell.requests,
     input_tokens: cell.input_tokens,
@@ -70,12 +75,14 @@ function displayCell(cell) {
     output_tokens: cell.output_tokens,
     reasoning_tokens: cell.reasoning_tokens,
     total_tokens: cell.total_tokens,
-    credits: round4(cell.credits),
+    credits: credits.credits === null ? null : round4(credits.credits),
+    credits_by_unit: Object.fromEntries(Object.entries(credits.credits_by_unit).map(([unit, amount]) => [unit, round4(amount)])),
     estimated_requests: cell.estimated_requests,
     estimated_amount: singleCurrencyAmount(currenciesOf(cell.amountsByCurrency), cell.amountsByCurrency),
     estimated_amounts_by_currency: amountsObject(cell.amountsByCurrency),
     priced_tokens: cell.priced_tokens,
     unpriced_tokens: cell.unpriced_tokens,
+    partial: cell.unpriced_tokens > 0,
     peak_amount: singleCurrencyAmount(currenciesOf(cell.peakAmountsByCurrency), cell.peakAmountsByCurrency),
     peak_amounts_by_currency: amountsObject(cell.peakAmountsByCurrency),
     offpeak_amount: singleCurrencyAmount(currenciesOf(cell.offpeakAmountsByCurrency), cell.offpeakAmountsByCurrency),
@@ -86,9 +93,7 @@ function displayCell(cell) {
 export function buildMatrixReport(db, { clause, params, creditClause = clause, creditParams = params, range, config, flags = {} }) {
   const priceRows = effectivePrices(db);
   const index = buildPriceIndex(priceRows);
-  const offsetModifier = timezoneOffsetModifier(config.timezone ?? 'Asia/Shanghai');
-  const peakSplit = Boolean(offsetModifier);
-  const modifier = offsetModifier ?? '+0 hours';
+  const peakSplit = true;
 
   // Project x source x model x local hour: the hour bucket keeps peak pricing
   // exact, and model is needed because the price row is per model. Grouping
@@ -97,10 +102,13 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
     ...db
       .prepare(
         `SELECT project_key, project_path, source, provider,
+                COALESCE(credit_unit, '') AS credit_unit,
                 COALESCE(model_display, model_raw, '(未知)') AS model_name,
                 model_raw, model_display,
-                CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
-                CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                substr(ts_utc, 1, 10) AS utc_day,
+                CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
+                CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
+                MIN(ts_utc) AS ts_utc,
                 COUNT(*) AS requests,
                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
                 COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
@@ -114,16 +122,19 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
                 MAX(ts_utc) AS last_ts,
                 json_group_array(DISTINCT session_id) AS session_ids
          FROM usage_event ${clause}
-         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`,
+         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11`,
       )
-      .all(modifier, modifier, ...params),
+      .all(...params),
     ...db
       .prepare(
         `SELECT project_key, project_path, source, provider,
+                COALESCE(credit_unit, '') AS credit_unit,
                 COALESCE(model_display, model_raw, '(未知)') AS model_name,
                 model_raw, model_display,
-                CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
-                CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                substr(ts_utc, 1, 10) AS utc_day,
+                CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
+                CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
+                MIN(ts_utc) AS ts_utc,
                 0 AS requests,
                 0 AS input_tokens,
                 0 AS cache_read_tokens,
@@ -137,9 +148,9 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
                 MAX(ts_utc) AS last_ts,
                 json_group_array(DISTINCT session_id) AS session_ids
          FROM credit_event ${creditClause}
-         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`,
+         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11`,
       )
-      .all(modifier, modifier, ...creditParams),
+      .all(...creditParams),
   ];
 
   const projects = new Map();
@@ -147,7 +158,11 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
   const missingFields = new Set();
   const priceVersions = new Set();
   const priceSources = new Set();
+  const peakCalendarVersions = new Set();
+  let peakCalendarUncovered = false;
+  let hasPeakRule = false;
   const amountsByCurrency = new Map();
+  const creditsByUnit = { credits_by_unit: Object.create(null) };
   const officialAmountsByCurrency = new Map();
   const assumedAmountsByCurrency = new Map();
   let priceFetchedAt = null;
@@ -175,8 +190,9 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
     const price = resolvePrice(index, identity);
     let amount = null;
     let period = 'flat';
+    let cost = null;
     if (price) {
-      const cost = costForBucket({
+      cost = costForBucket({
         price,
         bucket: {
           inputTokens: group.input_tokens,
@@ -185,13 +201,16 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
           outputTokens: group.output_tokens,
           reasoningTokens: group.reasoning_tokens,
         },
-        dow: group.dow,
-        hour: group.hour,
+        timestamp: group.ts_utc,
         peakSplit,
       });
       amount = cost.amount;
       period = cost.period;
       for (const label of cost.missing) missingFields.add(label);
+      if (cost.missing.length) unpricedModels.add(identity.display ?? group.model_name);
+      if (cost.peakContext.calendarVersion) peakCalendarVersions.add(cost.peakContext.calendarVersion);
+      if (!cost.peakContext.calendarCovered) peakCalendarUncovered = true;
+      if (cost.rule) hasPeakRule = true;
       priceVersions.add(price.version);
       if (price.source_url) priceSources.add(price.source_url);
       if (!priceFetchedAt || String(price.fetched_at) > String(priceFetchedAt)) priceFetchedAt = price.fetched_at;
@@ -204,8 +223,9 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
       unpricedModels.add(identity.display ?? group.model_name);
     }
 
-    addInto(cell, group, amount, period, price?.currency);
-    addInto(acc.total, group, amount, period, price?.currency);
+    addInto(cell, group, amount, period, price?.currency, amount !== null && cost?.missing.length === 0);
+    addInto(acc.total, group, amount, period, price?.currency, amount !== null && cost?.missing.length === 0);
+    addCreditUnit(creditsByUnit, group.credits, group.credit_unit);
     acc.bySource.set(group.source, cell);
 
     acc.sources.add(group.source);
@@ -281,6 +301,7 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
   const estimatedAmount = singleCurrencyAmount(currenciesOf(amountsByCurrency), amountsByCurrency);
   const officialAmount = singleCurrencyAmount(currenciesOf(officialAmountsByCurrency), officialAmountsByCurrency);
   const assumedAmount = singleCurrencyAmount(currenciesOf(assumedAmountsByCurrency), assumedAmountsByCurrency);
+  const summaryCredits = creditView(creditsByUnit);
 
   return {
     kind: 'matrix',
@@ -292,7 +313,8 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
       unassignedRequests: all.filter((row) => row.unassigned).reduce((sum, row) => sum + row.requests, 0),
       totalRequests,
       totalTokens,
-      credits: round4(all.reduce((sum, row) => sum + row.credits, 0)),
+      credits: summaryCredits.credits === null ? null : round4(summaryCredits.credits),
+      creditsByUnit: Object.fromEntries(Object.entries(summaryCredits.credits_by_unit).map(([unit, amount]) => [unit, round4(amount)])),
       estimatedAmount,
       estimatedAmountsByCurrency: amountsObject(amountsByCurrency),
       officialAmount,
@@ -307,7 +329,9 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
       unpricedModels: unpricedModels.size,
       unpricedModelNames: [...unpricedModels].sort().slice(0, 12),
       pricedTokenRatio: totalTokens ? pricedTokens / totalTokens : null,
-      peakSplit,
+      peakSplit: hasPeakRule,
+      peakCalendarVersions: [...peakCalendarVersions].sort(),
+      peakCalendarCovered: hasPeakRule ? !peakCalendarUncovered : null,
       missingPriceFields: [...missingFields],
       note: '成本列与模型成本视图同口径（价目表 + 峰谷逐小时 + cache/reasoning 子集不重复计费）；无价目模型只贡献 token 与“未定价”列，不计入金额；积分单列不折算，Qoder CN 新版按轮次实扣并入且不增加请求数；跨源 token 不直接加总；跨币种不提供单一合计',
     },

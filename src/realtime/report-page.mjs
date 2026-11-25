@@ -66,7 +66,11 @@ const SCRIPT = `
     return String(n);
   }
   function pct(v) { return v == null ? '—' : (Number(v) * 100).toFixed(1) + '%'; }
-  function credits(v) { return v == null || Number(v) === 0 ? '—' : Number(v).toFixed(2); }
+  function credits(v, units) {
+    var parts = Object.keys(units || {});
+    if (parts.length) return parts.map(function (unit) { return esc(unit) + ' ' + Number(units[unit]).toFixed(2); }).join(' / ');
+    return v == null ? '—' : Number(v).toFixed(2);
+  }
   function setStatus(text, bad) {
     var el = $('status');
     el.textContent = text;
@@ -137,7 +141,7 @@ const SCRIPT = `
     $('c-priced').textContent = pct(c.pricedTokenRatio);
 
     table($('t-source'), ['来源', '请求', '输入', '输出', '总 token', '积分', '估算占比'], (source.rows || []).map(function (r) {
-      return [esc(r.source), num(r.requests), tok(r.input_tokens), tok(r.output_tokens), tok(r.total_tokens), credits(r.credits), pct(r.estimated_ratio)];
+      return [esc(r.source), num(r.requests), tok(r.input_tokens), tok(r.output_tokens), tok(r.total_tokens), credits(r.credits, r.credits_by_unit), pct(r.estimated_ratio)];
     }));
 
     table($('t-model'), ['模型', '请求', '输入', '输出', '总 token', '首字均值'], (model.rows || []).map(function (r) {
@@ -150,7 +154,7 @@ const SCRIPT = `
     }));
 
     table($('t-cost'), ['模型', '请求', '总 token', '估算金额', '可信度'], (cost.rows || []).map(function (r) {
-      var amount = r.priced ? Number(r.estimated_amount || 0).toFixed(2) : '<span class="warn">未定价</span>';
+      var amount = r.priced ? Number(r.estimated_amount || 0).toFixed(2) + (r.partial ? ' <span class="warn">部分定价</span>' : '') : '<span class="warn">未定价</span>';
       var conf = r.price && r.price.confidence ? esc(r.price.confidence) : '—';
       return [esc(r.model || '（未记录）'), num(r.requests), tok(r.total_tokens), amount, conf];
     }));

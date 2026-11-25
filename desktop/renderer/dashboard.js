@@ -56,6 +56,29 @@ function fmtInt(n) {
   return String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
+function fmtCreditValue(value, byUnit = {}) {
+  const parts = Object.entries(byUnit ?? {});
+  if (parts.length) return parts.map(([unit, amount]) => `${unit} ${Number(amount).toLocaleString('en-US', { maximumFractionDigits: 4 })}`).join(' · ');
+  if (value === null || value === undefined) return '—';
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount.toLocaleString('en-US', { maximumFractionDigits: 4 }) : String(value);
+}
+
+function fmtCredits(row) {
+  const units = row?.credits_by_unit ?? (row?.credit_unit && row?.credits != null ? { [row.credit_unit]: row.credits } : {});
+  return esc(fmtCreditValue(row?.credits, units));
+}
+
+function sumCreditUnits(rows) {
+  const byUnit = new Map();
+  for (const row of rows ?? []) {
+    for (const [unit, amount] of Object.entries(row?.credits_by_unit ?? {})) byUnit.set(unit, (byUnit.get(unit) ?? 0) + Number(amount || 0));
+  }
+  const creditsByUnit = Object.fromEntries(byUnit);
+  const units = [...byUnit.keys()];
+  return { credits: units.length > 1 ? null : units.reduce((sum, unit) => sum + byUnit.get(unit), 0), credits_by_unit: creditsByUnit };
+}
+
 function fmtMoney(n, currency = 'CNY') {
   if (n === null || n === undefined) return '—';
   const value = Number(n);
@@ -718,7 +741,7 @@ async function renderOverview() {
   state.lastReport = { source, daily };
   const totalReq = source.summary?.totalRequests ?? 0;
   const estRatio = source.summary?.estimatedRatio;
-  const totalCredits = source.rows.reduce((a, r) => a + (r.credits || 0), 0);
+  const creditTotals = sumCreditUnits(source.rows);
 
   // Token aggregates come from the same rows the charts use, so a filter change
   // moves cards and charts together.
@@ -761,7 +784,7 @@ async function renderOverview() {
     { k: '编辑器数', raw: source.rows.length, fmt: fmtInt, s: '有数据的来源' },
     { k: '模型数', raw: model.rows.length, fmt: fmtInt, s: '有调用的模型' },
     { k: '估算占比', raw: estRatio, fmt: pct, s: '按请求数（Qoder 为估算）' },
-    { k: '积分合计', raw: totalCredits, fmt: fmtInt, s: '真实积分，不折算金额', d: cardDelta(totalCredits, prevAgg?.credits) },
+    { k: '积分合计', raw: creditTotals.credits, fmt: () => fmtCreditValue(creditTotals.credits, creditTotals.credits_by_unit), s: '按积分单位分别展示，不折算金额', d: cardDelta(creditTotals.credits, prevAgg?.credits) },
     { k: '平均首字', raw: avgTtft, fmt: fmtMs, s: '按请求数加权', d: cardDelta(avgTtft, prevAgg?.avg_ttft_ms) },
   ];
   renderCards($('ov-cards'), cards);
@@ -890,20 +913,22 @@ async function renderTimeTrend() {
   const keyOf = kind === 'daily' ? (r) => r.ts_local_day : (r) => r.period;
   const rows = [...data.rows].sort((a, b) => String(keyOf(a)).localeCompare(String(keyOf(b))));
   const metric = state.metric;
-  const fmt = metric === 'requests' ? fmtInt : metric === 'credits' ? fmtInt : fmtTokens;
+  const fmt = metric === 'requests' ? fmtInt : metric === 'credits' ? fmtCreditValue : fmtTokens;
   const onItem = (row) => {
     const key = String(keyOf(row));
     const span = drillWindow(kind, key);
     openDrill(span, `${key} · 请求明细`);
   };
-  renderBarChart($('time-chart'), rows, { label: keyOf, value: (r) => r[metric], fmt, seriesName: metric, onItem });
+  const mixedCredits = metric === 'credits' && rows.some((row) => row.credits === null);
+  if (mixedCredits) $('time-chart').innerHTML = '<div class="empty">多单位积分不绘制单一合计，详见表格</div>';
+  else renderBarChart($('time-chart'), rows, { label: keyOf, value: (r) => r[metric], fmt, seriesName: metric, onItem });
   table($('time-table'), [
     { title: kind === 'daily' ? '日期' : '周期', render: (r) => esc(keyOf(r)) },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
-    { title: '积分', render: (r) => fmtInt(r.credits) },
+    { title: '积分', render: (r) => fmtCredits(r) },
   ], rows);
 }
 
@@ -916,7 +941,7 @@ async function renderSource() {
     { title: '缓存读', render: (r) => fmtTokens(r.cache_read_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
-    { title: '积分', render: (r) => fmtInt(r.credits) },
+    { title: '积分', render: (r) => fmtCredits(r) },
     { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
   ], source.rows, { onRowClick: (r) => openDrill({ source: r.source }, '编辑器 ' + srcLabel(r.source) + ' · 请求明细') });
   renderHBarChart($('source-chart'), source.rows, { label: (r) => srcLabel(r.source), value: (r) => r.requests });
@@ -948,7 +973,7 @@ async function renderCost() {
   const currency = s.currency ?? 'CNY';
   renderCards($('cost-cards'), [
     { k: '估算金额', raw: s.estimatedAmount, fmt: (n) => fmtMoney(n, currency), s: `official ${fmtMoney(s.officialAmount, currency)} · assumed ${fmtMoney(s.assumedAmount, currency)}` },
-    { k: '真实积分', raw: s.realCredits, fmt: fmtInt, s: '真实记录，不折算金额' },
+    { k: '真实积分', raw: s.realCredits, fmt: () => fmtCreditValue(s.realCredits, s.creditsByUnit), s: '按积分单位展示，不折算金额' },
     { k: '已定价 token', raw: s.pricedTokenRatio, fmt: pct, s: `${fmtInt(s.pricedRequests)}/${fmtInt(s.totalRequests)} 次请求` },
     { k: '未定价模型', raw: s.unpricedModels, fmt: fmtInt, s: '不参与金额合计' },
   ]);
@@ -958,8 +983,10 @@ async function renderCost() {
   const versionsText = s.priceVersions.length ? s.priceVersions.join(', ') : '无价目';
   const fetchedText = s.priceFetchedAt ? String(s.priceFetchedAt).slice(0, 10) : '—';
   const sourcesText = s.priceSources.length ? s.priceSources.join(' ; ') : '—';
+  const calendarText = s.peakCalendarVersions?.length ? s.peakCalendarVersions.join(', ') : '无';
+  const calendarNote = s.peakSplit ? ` · 峰谷日历 ${calendarText}${s.peakCalendarCovered ? '' : '（未覆盖全部日期）'}` : '';
   $('cost-sub').textContent = `${rangeLabel()} · ${versionsText} · 抓取 ${fetchedText}`;
-  $('cost-trace').textContent = `币种 ${currenciesText} · 价格版本 ${versionsText} · 抓取 ${fetchedText} · 来源 ${sourcesText}${s.peakSplit ? ' · 峰谷价已按本地时区拆分' : ''}`;
+  $('cost-trace').textContent = `币种 ${currenciesText} · 价格版本 ${versionsText} · 抓取 ${fetchedText} · 来源 ${sourcesText}${calendarNote}`;
 
   table($('cost-table'), [
     { title: '模型', render: (r) => `${esc(r.model)}${r.priced ? '' : '<span class="tag bad">未定价</span>'}` },
@@ -971,10 +998,10 @@ async function renderCost() {
     {
       title: '估算金额',
       render: (r) => (r.priced
-        ? `${fmtMoney(r.estimated_amount, r.price.currency)} <span class="tag est">估</span>`
+        ? `${fmtMoney(r.estimated_amount, r.price.currency)} <span class="tag est">估</span>${r.partial ? ' <span class="tag bad">部分定价</span>' : ''}`
         : '<span class="tag bad">—</span>'),
     },
-    { title: '真实积分', render: (r) => (r.credits ? fmtInt(r.credits) : '—') },
+    { title: '真实积分', render: (r) => fmtCredits(r) },
     {
       title: '单价 峰/谷（元/百万）',
       render: (r) => {
@@ -1004,7 +1031,7 @@ async function renderCost() {
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
   ], data.unpriced, { emptyText: '所有出现的模型都有定价' });
 
-  state.viewSummary = `估算 ${fmtMoney(s.estimatedAmount, currency)} · 真实积分 ${fmtInt(s.realCredits)} · 未定价 ${fmtInt(s.unpricedModels)} 个模型`;
+  state.viewSummary = `估算 ${fmtMoney(s.estimatedAmount, currency)} · 真实积分 ${fmtCreditValue(s.realCredits, s.creditsByUnit)} · 未定价 ${fmtInt(s.unpricedModels)} 个模型`;
 }
 
 // Billing fetch drops the top time-range filter (months are their own window)
@@ -1041,24 +1068,26 @@ async function renderBilling() {
     { title: '月份', render: monthCell },
     { title: '请求', render: (r) => fmtInt(r.requests) },
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
-    { title: '估算金额', render: (r) => (r.estimated_amount ? `${fmtBill(r.estimated_amount)} <span class=”tag est”>估</span>` : '<span class=”tag bad”>—</span>') },
+    { title: '估算金额', render: (r) => (r.estimated_amount ? `${fmtBill(r.estimated_amount)} <span class=”tag est”>估</span>${r.pricing_partial ? ' <span class=”tag bad”>部分定价</span>' : ''}` : '<span class=”tag bad”>—</span>') },
     { title: '官方价 / 假设价', render: (r) => (r.estimated_amount ? `${fmtBill(r.official_amount)} / ${fmtBill(r.assumed_amount)}` : '—') },
-    { title: '真实积分', render: (r) => (r.credits ? fmtInt(r.credits) : '—') },
+    { title: '真实积分', render: (r) => fmtCredits(r) },
     { title: '已定价 token', render: (r) => (r.priced_token_ratio == null ? '—' : pct(r.priced_token_ratio)) },
   ], data.months, { emptyText: '该筛选条件下没有请求' });
   table($('billing-years'), [
     { title: '年份', render: (r) => esc(r.year) },
     { title: '请求', render: (r) => fmtInt(r.requests) },
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
-    { title: '估算金额', render: (r) => (r.estimated_amount ? `${fmtBill(r.estimated_amount)} <span class=”tag est”>估</span>` : '<span class=”tag bad”>—</span>') },
-    { title: '真实积分', render: (r) => (r.credits ? fmtInt(r.credits) : '—') },
+    { title: '估算金额', render: (r) => (r.estimated_amount ? `${fmtBill(r.estimated_amount)} <span class=”tag est”>估</span>${r.pricing_partial ? ' <span class=”tag bad”>部分定价</span>' : ''}` : '<span class=”tag bad”>—</span>') },
+    { title: '真实积分', render: (r) => fmtCredits(r) },
     { title: '已定价 token', render: (r) => (r.priced_token_ratio == null ? '—' : pct(r.priced_token_ratio)) },
   ], data.years, { emptyText: '该筛选条件下没有请求' });
 
   const applied = [state.filters.source && srcLabel(state.filters.source), state.filters.model, state.filters.project && ('项目 ' + state.filters.project)].filter(Boolean);
   const projectedText = p.projected == null ? '—' : fmtBill(p.projected);
   const appliedText = applied.length ? '，其余筛选生效：' + applied.join(' / ') : '';
-  state.viewSummary = `账单窗口：全部自然月（顶部时间筛选不适用${appliedText}） · 本月预测 ${projectedText}`;
+  const calendarText = data.summary.peakCalendarVersions?.length ? data.summary.peakCalendarVersions.join(', ') : '无';
+  const calendarNote = data.summary.peakCalendarCovered ? '' : '，节假日日历未覆盖全部日期';
+  state.viewSummary = `账单窗口：全部自然月（顶部时间筛选不适用${appliedText}） · 本月预测 ${projectedText} · 峰谷日历 ${calendarText}${calendarNote}`;
 }
 
 async function renderProject() {
@@ -1094,14 +1123,16 @@ async function renderMatrix() {
   renderCards($('matrix-cards'), [
     { k: '项目数', raw: s.projects, fmt: fmtInt, s: `未归属 ${fmtInt(s.unassignedRequests)} 次请求` },
     { k: '估算金额', raw: s.estimatedAmount, fmt: (n) => fmtMoney(n, currency), s: `official ${fmtMoney(s.officialAmount, currency)} · assumed ${fmtMoney(s.assumedAmount, currency)}` },
-    { k: '真实积分', raw: s.credits, fmt: fmtInt, s: '真实记录，不折算金额' },
+    { k: '真实积分', raw: s.credits, fmt: () => fmtCreditValue(s.credits, s.creditsByUnit), s: '按积分单位展示，不折算金额' },
     { k: '已定价 token', raw: s.pricedTokenRatio, fmt: pct, s: `${fmtInt(s.unpricedModels)} 个未定价模型` },
   ]);
   const versionsText = s.priceVersions?.length ? s.priceVersions.join(', ') : '—';
   const fetchedText = s.priceFetchedAt ? String(s.priceFetchedAt).slice(0, 10) : '—';
   const sourcesText = s.priceSources?.length ? s.priceSources.join(' ; ') : '—';
+  const calendarText = s.peakCalendarVersions?.length ? s.peakCalendarVersions.join(', ') : '无';
+  const calendarNote = s.peakSplit ? ` · 峰谷日历 ${calendarText}${s.peakCalendarCovered ? '' : '（未覆盖全部日期）'}` : '';
   $('matrix-sub').textContent = `${rangeLabel()} · ${fmtInt(s.projects)} 个项目 · ${fmtInt(data.sources.length)} 个编辑器`;
-  $('matrix-trace').textContent = `币种 ${currency} · 价格版本 ${versionsText} · 抓取 ${fetchedText} · 来源 ${sourcesText}${s.peakSplit ? ' · 峰谷价按本地时区逐小时拆分' : ''}`;
+  $('matrix-trace').textContent = `币种 ${currency} · 价格版本 ${versionsText} · 抓取 ${fetchedText} · 来源 ${sourcesText}${calendarNote}`;
   renderMatrixTable(data);
   state.viewSummary = `项目 ${fmtInt(s.projects)} · 估算 ${fmtMoney(s.estimatedAmount, currency)} · 未定价 ${fmtInt(s.unpricedModels)} 个模型`;
 }
@@ -1139,7 +1170,7 @@ function renderMatrixTable(data) {
         html += `<td class="heat-td" data-source="${esc(source)}"><span class="heat-cell" style="${style}">${fmt(value)}</span></td>`;
       }
     }
-    html += `<td>${fmtTokens(row.total_tokens)}</td><td>${fmtMoney(row.estimated_amount, currency)}</td><td>${fmtInt(row.credits)}</td><td>${fmtTokens(row.unpriced_tokens)}</td></tr>`;
+    html += `<td>${fmtTokens(row.total_tokens)}</td><td>${fmtMoney(row.estimated_amount, currency)}${row.partial ? ' <span class="tag bad">部分定价</span>' : ''}</td><td>${fmtCredits(row)}</td><td>${fmtTokens(row.unpriced_tokens)}</td></tr>`;
   });
   html += '</tbody></table>';
   const finalHtml = rows.length ? html : '<div class="empty">当前筛选下没有项目</div>';
@@ -2328,7 +2359,7 @@ async function renderLive() {
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
-    { title: '积分', render: (r) => fmtInt(r.credits) },
+    { title: '积分', render: (r) => fmtCredits(r) },
   ], perSource, { emptyText: '今天还没有请求' });
   const sessions = snap.activeSessions ?? [];
   $('live-sessions').innerHTML = sessions.length
@@ -2393,25 +2424,26 @@ const DRILL_COLUMNS = [
   { title: '首字', sort: 'ttft_ms', render: (r) => fmtMs(r.ttft_ms) },
   { title: '时长', sort: 'duration_ms', render: (r) => fmtDuration(r.duration_ms) },
   { title: '速率 t/s', sort: 'output_tps', render: (r) => fmtTps(r.output_tps) },
-  { title: '积分', sort: 'credits', render: (r) => (r.credits ? fmtInt(r.credits) : '—') },
+  { title: '积分', sort: 'credits', render: (r) => fmtCredits(r) },
   { title: '状态', render: (r) => esc(r.status || '—') },
   { title: '停止原因', render: (r) => `${esc(r.stop_reason || '—')}${r.stop_reason === 'max_tokens' ? '<span class="tag bad">截断</span>' : ''}` },
 ];
 
 function csvCell(value) {
   const text = String(value ?? '');
-  return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  const safe = /^\s*[=+\-@]/.test(text) ? `'${text}` : text;
+  return /[",\n\r]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe;
 }
 
 // Export carries raw values (ISO time, plain numbers), not the 万/亿 display
 // strings, so the file stays machine-readable.
 function drillCsv(rows) {
-  const lines = [['时间(UTC)', '编辑器', '模型', '会话', '输入', '缓存读', '输出', '总 token', '首字 ms', '时长 ms', '速率 t/s', '积分', '状态', '停止原因'].join(',')];
+  const lines = [['时间(UTC)', '编辑器', '模型', '会话', '输入', '缓存读', '输出', '总 token', '首字 ms', '时长 ms', '速率 t/s', '积分', '积分单位', '状态', '停止原因'].join(',')];
   for (const r of rows) {
     lines.push([
       r.ts_utc, srcLabel(r.source), r.model_display || r.model_raw || '', r.session_id || '',
       r.input_tokens, r.cache_read_tokens, r.output_tokens, r.total_tokens,
-      r.ttft_ms, r.duration_ms, r.output_tps, r.credits, r.status, r.stop_reason,
+      r.ttft_ms, r.duration_ms, r.output_tps, r.credits, r.credit_unit, r.status, r.stop_reason,
     ].map(csvCell).join(','));
   }
   return lines.join('\n');
@@ -2473,7 +2505,7 @@ async function loadDrill() {
   d.total = agg.requests;
   const loadedNote = '已显示 ' + fmtInt(d.rows.length) + ' / ' + fmtInt(agg.requests) + ' 条';
   const searchNote = d.search ? ' · 筛选“' + d.search + '”' : '';
-  $('drill-summary').textContent = `${rangeLabel()} · ${fmtInt(agg.requests)} 次请求 · 输入 ${fmtTokens(agg.input_tokens)} / 输出 ${fmtTokens(agg.output_tokens)} · 总 ${fmtTokens(agg.total_tokens)} · 积分 ${fmtInt(agg.credits)} · ${loadedNote}${searchNote}`;
+  $('drill-summary').textContent = `${rangeLabel()} · ${fmtInt(agg.requests)} 次请求 · 输入 ${fmtTokens(agg.input_tokens)} / 输出 ${fmtTokens(agg.output_tokens)} · 总 ${fmtTokens(agg.total_tokens)} · 积分 ${fmtCreditValue(agg.credits, agg.credits_by_unit)} · ${loadedNote}${searchNote}`;
   $('drill-more').hidden = d.rows.length >= d.total;
   $('drill-note').textContent = '';
   renderDrillTable();

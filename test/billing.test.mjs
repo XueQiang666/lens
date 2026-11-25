@@ -1,26 +1,30 @@
 // Billing report: monthly/yearly folds over the cost caliber + a two-rate
 // month projection. `now` is pinned so the projection math is assertable.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { buildBillingReport } from '../src/report/billing.mjs';
+import { buildReport } from '../src/report/engine.mjs';
 import { loadCatalog } from '../src/pricing/catalog.mjs';
 import { seedCatalog, upsertPriceRow } from '../src/pricing/store.mjs';
-import { makeTempHome } from './helpers.mjs';
+import { makeTempHome, runCli } from './helpers.mjs';
 
 function insertEvent(db, row) {
   db.prepare(
     `INSERT INTO usage_event
-       (source, event_id, model_raw, model_display, provider, ts_utc, ts_local_day, input_tokens, cache_read_tokens,
+       (source, event_id, model_raw, model_display, provider, project_key, status, ts_utc, ts_local_day, input_tokens, cache_read_tokens,
         cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, token_quality, credits, credit_unit, ingested_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)`,
   ).run(
     row.source,
     row.eventId,
     row.modelRaw ?? null,
     row.modelDisplay ?? null,
     row.provider ?? null,
+    row.projectKey ?? null,
+    row.status ?? 'completed',
     row.ts,
     row.ts.slice(0, 10),
     row.input ?? 0,
@@ -39,7 +43,7 @@ function seededDb() {
   const home = makeTempHome();
   const db = openDatabase(home.dbPath);
   seedCatalog(db, loadCatalog());
-  return { db, cleanup: () => { closeDatabase(db); home.cleanup(); } };
+  return { db, dbPath: home.dbPath, env: home.env, cleanup: () => { closeDatabase(db); home.cleanup(); } };
 }
 
 const TZ = { timezone: 'Asia/Shanghai' };
@@ -65,6 +69,27 @@ test('billing folds months and years over the cost caliber (peak, credits, unpri
     assert.equal(jan.priced_token_ratio, 0, 'unpriced tokens are visible in the ratio');
     assert.ok(report.years[0].estimated_amount > 0);
     assert.equal(report.projection.currency, 'CNY');
+  } finally {
+    cleanup();
+  }
+});
+
+test('billing CSV exports both monthly and yearly rows with explicit period types', () => {
+  const { db, dbPath, env, cleanup } = seededDb();
+  try {
+    insertEvent(db, { source: 'dsh', eventId: 'csv-dec', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2025-12-05T06:00:00.000Z', input: 1_000_000, output: 100_000, total: 1_100_000 });
+    insertEvent(db, { source: 'qoder', eventId: 'csv-jan', modelRaw: 'qmodel_latest', modelDisplay: 'Qwen3.7-Max', ts: '2026-01-05T06:00:00.000Z', input: 5_000, output: 5_000, total: 10_000, credits: 12.5, creditUnit: 'qoder-credit' });
+    const out = `${dbPath}.csv`;
+    const result = runCli(['report', 'billing', '--format', 'csv', '--out', out, '--db', dbPath], { env });
+    assert.equal(result.status, 0, result.stderr);
+    const records = readFileSync(out, 'utf8').split('\n').filter((line) => line && !line.startsWith('#'));
+    assert.match(records[0], /^period_type,period,requests,/);
+    assert.equal(records.length, 5);
+    assert.ok(records.some((line) => line.startsWith('month,2025-12,')));
+    assert.ok(records.some((line) => line.startsWith('month,2026-01,')));
+    assert.ok(records.some((line) => line.startsWith('year,2025,')));
+    assert.ok(records.some((line) => line.startsWith('year,2026,')));
+    assert.ok(records.join('\n').includes('qoder-credit 12.5'));
   } finally {
     cleanup();
   }
@@ -181,6 +206,41 @@ test('billing keeps mixed currencies separate in months, years and projections',
     assert.deepEqual(report.projection.monthToDateAmountsByCurrency, { CNY: 2, USD: 5 });
     assert.deepEqual(report.projection.projectedAmountsByCurrency, { CNY: 4.1333, USD: 10.3333 });
     assert.equal(report.summary.currency, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D30 billing ignores time range while keeping source and model filters', () => {
+  const { db, dbPath, env, cleanup } = seededDb();
+  try {
+    insertEvent(db, { source: 'dsh', eventId: 'oct', projectKey: 'alpha', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-10-05T06:00:00.000Z', input: 1_000_000 });
+    insertEvent(db, { source: 'dsh', eventId: 'nov', projectKey: 'alpha', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-11-05T06:00:00.000Z', input: 1_000_000 });
+    insertEvent(db, { source: 'qoder', eventId: 'other', modelRaw: 'qmodel_latest', modelDisplay: 'Qwen3.7-Max', ts: '2026-11-06T06:00:00.000Z', input: 100 });
+
+    const report = buildReport(db, {
+      kind: 'billing', flags: { range: '7d', source: 'dsh' }, config: TZ, now: '2026-11-10T10:00:00.000Z',
+    });
+    assert.deepEqual(report.months.map((row) => row.month), ['2026-10', '2026-11']);
+    assert.equal(report.months.reduce((sum, row) => sum + row.requests, 0), 2);
+    assert.equal(report.range.label, 'all');
+    insertEvent(db, { source: 'dsh', eventId: 'nonmatching', projectKey: 'beta', status: 'error', modelRaw: 'gfmodel', modelDisplay: 'GLM-5.3-Flash', ts: '2026-11-07T06:00:00.000Z', input: 100 });
+    for (const filters of [
+      { model: 'DeepSeek-V4-Flash' },
+      { project: 'alpha' },
+      { status: 'completed' },
+      { since: '2026-11-01', until: '2026-11-10', model: 'DeepSeek-V4-Flash' },
+    ]) {
+      const filtered = buildReport(db, {
+        kind: 'billing', flags: { range: '7d', source: 'dsh', ...filters }, config: TZ, now: '2026-11-10T10:00:00.000Z',
+      });
+      assert.equal(filtered.months.reduce((sum, row) => sum + row.requests, 0), 2);
+    }
+
+    const out = `${dbPath}.billing.md`;
+    const exported = runCli(['report', 'billing', '--range', '7d', '--out', out, '--db', dbPath], { env });
+    assert.equal(exported.status, 0, exported.stderr);
+    assert.match(readFileSync(out, 'utf8'), /window=all/);
   } finally {
     cleanup();
   }

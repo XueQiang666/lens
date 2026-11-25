@@ -11,6 +11,7 @@ import { buildBillingReport } from './billing.mjs';
 import { buildMatrixReport } from './matrix.mjs';
 import { buildModelFilter, normalizeModelKey, resolveModelIdentity } from '../pricing/model-identity.mjs';
 import { parseRange, localDayKey } from '../time.mjs';
+import { addCreditUnit, creditView, mergeCreditUnits, safeCreditUnitLabel } from './credits.mjs';
 
 function flagString(flags, key) {
   return typeof flags?.[key] === 'string' ? flags[key] : null;
@@ -28,7 +29,7 @@ export const STATUS_SEMANTICS = Object.freeze({
   unknown: '源未记录状态',
 });
 
-export function buildFilters(flags, config, db = null) {
+export function buildFilters(flags, config, db = null, { includeTime = true } = {}) {
   const where = [];
   const params = [];
 
@@ -108,12 +109,14 @@ export function buildFilters(flags, config, db = null) {
     params.push(timingQuality);
   }
 
-  const range = parseRange({
-    range: flagString(flags, 'range') ?? 'all',
-    since: flagString(flags, 'since'),
-    until: flagString(flags, 'until'),
-    timezone: config.timezone,
-  });
+  const range = includeTime
+    ? parseRange({
+        range: flagString(flags, 'range') ?? 'all',
+        since: flagString(flags, 'since'),
+        until: flagString(flags, 'until'),
+        timezone: config.timezone,
+      })
+    : { label: 'all', since: null, until: null };
 
   if (range.since) {
     where.push('ts_utc >= ?');
@@ -127,49 +130,63 @@ export function buildFilters(flags, config, db = null) {
   return { clause: where.length ? `WHERE ${where.join(' AND ')}` : '', params, range };
 }
 
-function buildCreditFilter(flags, config, db) {
+function buildCreditFilter(flags, config, db, options) {
   if (flagString(flags, 'stop-reason')) return { clause: 'WHERE 0', params: [] };
   const creditFlags = { ...flags };
   delete creditFlags['stop-reason'];
-  return buildFilters(creditFlags, config, db);
+  return buildFilters(creditFlags, config, db, options);
 }
 
 function addCreditTotals(db, rows, { flags, config, groupBy, keyFields }) {
-  const { clause, params } = buildCreditFilter(flags, config, db);
-  const credits = db
-    .prepare(`SELECT ${groupBy}, COALESCE(SUM(credits), 0) AS credits,
-                     MIN(ts_utc) AS first_ts, MAX(ts_utc) AS last_ts
-              FROM credit_event ${clause} GROUP BY ${groupBy}`)
+  const { clause, params } = buildFilters(flags, config, db);
+  const keyOf = (row) => JSON.stringify(keyFields.map((field) => row[field] ?? null));
+  const byKey = new Map(rows.map((row) => [keyOf(row), row]));
+  for (const row of rows) row.credits_by_unit = Object.create(null);
+
+  const usageCredits = db
+    .prepare(`SELECT ${groupBy}, COALESCE(credit_unit, '') AS credit_unit, COALESCE(SUM(credits), 0) AS credits
+              FROM usage_event ${clause} GROUP BY ${groupBy}, credit_unit`)
     .all(...params);
-  const byKey = new Map(rows.map((row) => [JSON.stringify(keyFields.map((field) => row[field] ?? null)), row]));
-  for (const credit of credits) {
-    const key = JSON.stringify(keyFields.map((field) => credit[field] ?? null));
-    const amount = Number(credit.credits) || 0;
-    const row = byKey.get(key);
-    if (row) {
-      row.credits = (Number(row.credits) || 0) + amount;
-      continue;
-    }
-    const creditOnly = {
-      requests: 0,
-      input_tokens: 0,
-      cache_read_tokens: 0,
-      cache_write_tokens: 0,
-      output_tokens: 0,
-      reasoning_tokens: 0,
-      total_tokens: 0,
-      credits: amount,
-      estimated_requests: 0,
-      avg_ttft_ms: null,
-      avg_duration_ms: null,
-      avg_output_tps: null,
-      first_ts: credit.first_ts,
-      last_ts: credit.last_ts,
-    };
-    for (const field of keyFields) creditOnly[field] = credit[field] ?? null;
-    rows.push(creditOnly);
-    byKey.set(key, creditOnly);
+  for (const credit of usageCredits) {
+    const row = byKey.get(keyOf(credit));
+    if (row) addCreditUnit(row, credit.credits, credit.credit_unit);
   }
+
+  const { clause: creditClause, params: creditParams } = buildCreditFilter(flags, config, db);
+  const credits = db
+    .prepare(`SELECT ${groupBy}, COALESCE(credit_unit, '') AS credit_unit, COALESCE(SUM(credits), 0) AS credits,
+                     MIN(ts_utc) AS first_ts, MAX(ts_utc) AS last_ts
+              FROM credit_event ${creditClause} GROUP BY ${groupBy}, credit_unit`)
+    .all(...creditParams);
+  for (const credit of credits) {
+    const key = keyOf(credit);
+    const amount = Number(credit.credits) || 0;
+    let row = byKey.get(key);
+    if (!row) {
+      row = {
+        requests: 0,
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        total_tokens: 0,
+        credits: 0,
+        credits_by_unit: Object.create(null),
+        estimated_requests: 0,
+        avg_ttft_ms: null,
+        avg_duration_ms: null,
+        avg_output_tps: null,
+        first_ts: credit.first_ts,
+        last_ts: credit.last_ts,
+      };
+      for (const field of keyFields) row[field] = credit[field] ?? null;
+      rows.push(row);
+      byKey.set(key, row);
+    }
+    addCreditUnit(row, amount, credit.credit_unit);
+  }
+  for (const row of rows) Object.assign(row, creditView(row));
 }
 
 // Drill-down ordering: only these columns may reach the ORDER BY, so a query
@@ -212,6 +229,13 @@ export function buildQuery(db, { flags = {}, config }) {
        FROM usage_event ${queryClause}`,
     )
     .get(...queryParams);
+  aggregate.credits_by_unit = Object.create(null);
+  const creditUnits = db
+    .prepare(`SELECT COALESCE(credit_unit, '') AS credit_unit, COALESCE(SUM(credits), 0) AS credits
+              FROM usage_event ${queryClause} GROUP BY credit_unit`)
+    .all(...queryParams);
+  for (const row of creditUnits) addCreditUnit(aggregate, row.credits, row.credit_unit);
+  Object.assign(aggregate, creditView(aggregate));
 
   let rows = null;
   if (flags.rows) {
@@ -273,7 +297,8 @@ export { normalizeProjectKey };
 // exact match.
 function rawProjectKeysFor(db, normalizedKey) {
   const wanted = normalizedKey === '(未归属)' ? null : normalizedKey;
-  const rows = db.prepare('SELECT DISTINCT project_key, project_path FROM usage_event').all();
+  const rows = db.prepare(`SELECT project_key, project_path FROM usage_event
+    UNION SELECT project_key, project_path FROM credit_event`).all();
   // Normalized reading per raw key, then the same short-name merge the project
   // view and matrix apply, so the resolver and the display never disagree.
   const normalizedOf = new Map();
@@ -291,8 +316,9 @@ function rawProjectKeysFor(db, normalizedKey) {
 }
 
 export function buildReport(db, { kind = 'source', flags = {}, config }) {
-  const { clause, params, range } = buildFilters(flags, config, db);
-  const creditFilter = buildCreditFilter(flags, config, db);
+  const filterOptions = kind === 'billing' ? { includeTime: false } : undefined;
+  const { clause, params, range } = buildFilters(flags, config, db, filterOptions);
+  const creditFilter = buildCreditFilter(flags, config, db, filterOptions);
 
   if (kind === 'reconcile') {
     const perSource = db
@@ -387,31 +413,33 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
                 COALESCE(SUM(output_tokens), 0) AS output_tokens,
                 COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                COALESCE(SUM(credits), 0) AS credits
+                COALESCE(SUM(credits), 0) AS credits,
+                COALESCE(credit_unit, '') AS credit_unit
          FROM usage_event ${clause}
-         GROUP BY ts_local_day`,
+         GROUP BY ts_local_day, credit_unit`,
       )
       .all(...params);
     const creditDaily = db
       .prepare(
         `SELECT ts_local_day, 0 AS requests, 0 AS input_tokens, 0 AS output_tokens,
-                0 AS total_tokens, COALESCE(SUM(credits), 0) AS credits
-         FROM credit_event ${creditFilter.clause} GROUP BY ts_local_day`,
+                0 AS total_tokens, COALESCE(SUM(credits), 0) AS credits, COALESCE(credit_unit, '') AS credit_unit
+         FROM credit_event ${creditFilter.clause} GROUP BY ts_local_day, credit_unit`,
       )
       .all(...creditFilter.params);
     const buckets = new Map();
     for (const day of [...daily, ...creditDaily]) {
       if (!day.ts_local_day) continue;
       const key = kind === 'weekly' ? weekStart(day.ts_local_day) : monthKey(day.ts_local_day);
-      const b = buckets.get(key) ?? { period: key, requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: 0 };
+      const b = buckets.get(key) ?? { period: key, requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: 0, credits_by_unit: Object.create(null) };
       b.requests += day.requests;
       b.input_tokens += day.input_tokens;
       b.output_tokens += day.output_tokens;
       b.total_tokens += day.total_tokens;
       b.credits += day.credits;
+      addCreditUnit(b, day.credits, day.credit_unit);
       buckets.set(key, b);
     }
-    const rows = [...buckets.values()].sort((a, b) => a.period.localeCompare(b.period));
+    const rows = [...buckets.values()].sort((a, b) => a.period.localeCompare(b.period)).map((row) => ({ ...row, ...creditView(row) }));
     return { kind, range, rows };
   }
 
@@ -422,12 +450,12 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
     const events = db
       .prepare(
         `SELECT ts_utc, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens,
-                total_tokens, credits, token_quality
+                total_tokens, credits, credit_unit, token_quality
          FROM usage_event ${clause}`,
       )
       .all(...params);
     const creditEvents = db
-      .prepare(`SELECT ts_utc, credits FROM credit_event ${creditFilter.clause}`)
+      .prepare(`SELECT ts_utc, credits, credit_unit FROM credit_event ${creditFilter.clause}`)
       .all(...creditFilter.params);
     const buckets = Array.from({ length: 24 }, (_, hour) => ({
       hour,
@@ -438,6 +466,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       reasoning_tokens: 0,
       total_tokens: 0,
       credits: 0,
+      credits_by_unit: Object.create(null),
       estimated_requests: 0,
     }));
     for (const event of events) {
@@ -451,18 +480,22 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       b.reasoning_tokens += event.reasoning_tokens ?? 0;
       b.total_tokens += event.total_tokens ?? 0;
       b.credits += event.credits ?? 0;
+      addCreditUnit(b, event.credits, event.credit_unit);
       if (event.token_quality === 'estimated') b.estimated_requests += 1;
     }
     for (const event of creditEvents) {
       const hour = localHourOf(event.ts_utc, config.timezone);
-      if (hour !== null) buckets[hour].credits += event.credits ?? 0;
+      if (hour !== null) {
+        buckets[hour].credits += event.credits ?? 0;
+        addCreditUnit(buckets[hour], event.credits, event.credit_unit);
+      }
     }
     const totalRequests = buckets.reduce((a, b) => a + b.requests, 0);
     return {
       kind,
       range,
       hourCount: 24,
-      rows: buckets,
+      rows: buckets.map((row) => ({ ...row, ...creditView(row) })),
       summary: {
         totalRequests,
         estimatedRequests: buckets.reduce((a, b) => a + b.estimated_requests, 0),
@@ -498,6 +531,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
          LIMIT ?`,
       )
       .all(...params, Number(flagString(flags, 'limit') ?? 50));
+    addCreditTotals(db, rows, { flags, config, groupBy: 'source, session_id', keyFields: ['source', 'session_id'] });
     const meta = db
       .prepare('SELECT source, session_id, title, project_key, agent_role, started_at, updated_at FROM session')
       .all();
@@ -507,6 +541,8 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       row.title = m?.title ?? null;
       row.agent_role = m?.agent_role ?? null;
       row.project_key = row.project_key ?? m?.project_key ?? null;
+      row.project_count ??= 0;
+      row.estimated_requests ??= 0;
       // Normalize the project key so a session label matches the project view
       // (and so "proj_"/drive-case variants read the same everywhere).
       const projectName = normalizeProjectKey(row.project_key, null);
@@ -535,8 +571,8 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
   if (kind === 'project') {
     // Group in SQL by raw key+path, then normalize in JS: SQL cannot express
     // the adapter-specific rewrites (proj_ prefix, drive-letter case).
-    const raw = db
-      .prepare(
+    const raw = [
+      ...db.prepare(
         `SELECT source, project_key, project_path,
                 COUNT(*) AS requests,
                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
@@ -550,9 +586,31 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
                 json_group_array(DISTINCT session_id) AS session_ids,
                 SUM(CASE WHEN token_quality = 'estimated' THEN 1 ELSE 0 END) AS estimated_requests
          FROM usage_event ${clause}
-         GROUP BY source, project_key, project_path`
-      )
-      .all(...params);
+         GROUP BY source, project_key, project_path`,
+      ).all(...params),
+      ...db.prepare(
+        `SELECT source, project_key, project_path,
+                0 AS requests, 0 AS input_tokens, 0 AS cache_read_tokens, 0 AS output_tokens,
+                0 AS reasoning_tokens, 0 AS total_tokens, COALESCE(SUM(credits), 0) AS credits,
+                MIN(ts_utc) AS first_ts, MAX(ts_utc) AS last_ts, '[]' AS session_ids, 0 AS estimated_requests
+         FROM credit_event ${creditFilter.clause}
+         GROUP BY source, project_key, project_path`,
+      ).all(...creditFilter.params),
+    ];
+
+    const unitRows = [
+      ...db.prepare(`SELECT source, project_key, project_path, COALESCE(credit_unit, '') AS credit_unit, COALESCE(SUM(credits), 0) AS credits
+                     FROM usage_event ${clause} GROUP BY source, project_key, project_path, credit_unit`).all(...params),
+      ...db.prepare(`SELECT source, project_key, project_path, COALESCE(credit_unit, '') AS credit_unit, COALESCE(SUM(credits), 0) AS credits
+                     FROM credit_event ${creditFilter.clause} GROUP BY source, project_key, project_path, credit_unit`).all(...creditFilter.params),
+    ];
+    const unitsByRaw = new Map();
+    for (const row of unitRows) {
+      const key = normalizeProjectKey(row.project_key, row.project_path) ?? '(未归属)';
+      const target = unitsByRaw.get(key) ?? { credits_by_unit: Object.create(null) };
+      addCreditUnit(target, row.credits, row.credit_unit);
+      unitsByRaw.set(key, target);
+    }
 
     const merged = new Map();
     for (const row of raw) {
@@ -566,6 +624,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
         reasoning_tokens: 0,
         total_tokens: 0,
         credits: 0,
+        credits_by_unit: Object.create(null),
         estimated_requests: 0,
         sessionIds: new Set(),
         first_ts: null,
@@ -593,6 +652,8 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       merged.set(key, acc);
     }
 
+    for (const [key, acc] of merged) mergeCreditUnits(acc, unitsByRaw.get(key));
+
     // Short-name merge uses the shared rule (project-key.mjs) so the display
     // and the drill-down resolver can never disagree (D03).
     const shortToFull = shortNameMerges(merged.keys());
@@ -607,6 +668,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       to.reasoning_tokens += from.reasoning_tokens;
       to.total_tokens += from.total_tokens;
       to.credits += from.credits;
+      mergeCreditUnits(to, from);
       to.estimated_requests += from.estimated_requests;
       for (const id of from.sessionIds) to.sessionIds.add(id);
       for (const src of from.sources) to.sources.add(src);
@@ -635,12 +697,14 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
           reasoning_tokens: acc.reasoning_tokens,
           total_tokens: acc.total_tokens,
           credits: acc.credits,
+          credits_by_unit: acc.credits_by_unit,
           sources: acc.sources.size,
           sessions: acc.sessionIds.size,
           first_ts: acc.first_ts,
           last_ts: acc.last_ts,
           unassigned: acc.project_key === '(未归属)',
           estimated_ratio: ratio(acc.estimated_requests, acc.requests),
+          ...creditView(acc),
         };
       });
     const totalRequests = rows.reduce((a, r) => a + r.requests, 0);
@@ -935,8 +999,9 @@ export function listDimensions(db, config = {}) {
 // Watermark for exports: the caliber breakdown and the snapshot instant, so a
 // file that leaves the machine still says what it is and when it was true.
 export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
-  const { clause, params, range } = buildFilters(flags, config, db);
-  const creditFilter = buildCreditFilter(flags, config, db);
+  const filterOptions = kind === 'billing' ? { includeTime: false } : undefined;
+  const { clause, params, range } = buildFilters(flags, config, db, filterOptions);
+  const creditFilter = buildCreditFilter(flags, config, db, filterOptions);
   const qualityRows = db
     .prepare(`SELECT token_quality, COUNT(*) AS c FROM usage_event ${clause} GROUP BY token_quality`)
     .all(...params);
@@ -949,6 +1014,14 @@ export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
   const usageThrough = db.prepare(`SELECT MAX(ts_utc) AS m FROM usage_event ${clause}`).get(...params).m;
   const creditThrough = db.prepare(`SELECT MAX(ts_utc) AS m FROM credit_event ${creditFilter.clause}`).get(...creditFilter.params).m;
   const dataThrough = [usageThrough, creditThrough].filter(Boolean).sort().at(-1) ?? null;
+  const creditUnits = [...new Set(db
+    .prepare(`SELECT credit_unit FROM usage_event ${clause} UNION SELECT credit_unit FROM credit_event ${creditFilter.clause}`)
+    .all(...params, ...creditFilter.params)
+    .map((row) => row.credit_unit)
+    .filter(Boolean))].sort();
+  const note = kind === 'billing'
+    ? '账单窗口为全部自然月；顶部时间筛选不适用，其余筛选生效；跨源 token 不直接加总；积分按单位分列不折算；估算＝会话链尾部反推'
+    : '跨源 token 不直接加总；积分按源单列不折算；估算＝会话链尾部反推';
   return {
     kind,
     generatedAt: new Date().toISOString(),
@@ -956,8 +1029,9 @@ export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
     window: { label: range.label, since: range.since, until: range.until },
     dataThrough,
     quality,
+    creditUnits,
     estimatedRatio: ratio(quality.estimated, total),
-    note: '跨源 token 不直接加总；积分按源单列不折算；估算＝会话链尾部反推',
+    note: note + (creditUnits.length ? `；积分单位 ${creditUnits.map(safeCreditUnitLabel).join('/')}` : ''),
   };
 }
 

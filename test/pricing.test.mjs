@@ -143,6 +143,11 @@ test('peak periods follow the Beijing weekday windows', () => {
     assert.equal(periodFor(rule, 4, 20), 'offpeak');
     assert.equal(periodFor(rule, 6, 10), 'offpeak');
     assert.equal(periodFor(null, 4, 10), 'flat');
+    for (const [hour, expected] of [[8.9833, 'offpeak'], [9, 'peak'], [11.9833, 'peak'], [12, 'offpeak'], [13.9833, 'offpeak'], [14, 'peak'], [17.9833, 'peak'], [18, 'offpeak']]) {
+      assert.equal(periodFor(rule, 4, hour), expected, `boundary ${hour}`);
+    }
+    assert.equal(periodFor({ ...rule, windows: [['09:30', '10:30']] }, 4, 9.5), 'peak');
+    assert.equal(periodFor({ ...rule, windows: [['09:30', '10:30']] }, 4, 9.25), 'offpeak');
   } finally {
     cleanup();
   }
@@ -191,6 +196,97 @@ test('D06 cacheWrite inside input is never double counted, with or without its o
   assert.equal(Number(m.amount.toFixed(6)), Number(expectedM.toFixed(6)));
 });
 
+test('D27 cacheRead without an own rate falls back to input instead of free tokens', () => {
+  const result = bucketCost(
+    { inputTokens: 1_000_000, cacheReadTokens: 900_000, outputTokens: 0 },
+    { input: 2, output: 8, cacheRead: null, cacheWrite: null, reasoning: null },
+  );
+  assert.equal(result.amount, 2);
+  assert.deepEqual(result.missing, []);
+});
+
+test('D27 cost report treats cacheRead fallback tokens as fully priced', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    upsertPriceRow(db, {
+      modelKey: 'deepseek-v4.1-flash', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 2, output: 8, cacheRead: null,
+      version: 'manual-no-cache-read', fetchedAt: '2026-11-25T00:00:00.000Z', confidence: 'official',
+      aliasesJson: JSON.stringify(['dfmodel', 'DeepSeek-V4-Flash']),
+    });
+    insertEvent(db, {
+      source: 'dsh', eventId: 'cache-fallback', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash',
+      ts: '2026-11-19T02:00:00.000Z', input: 1_000_000, cacheRead: 900_000, output: 0,
+    });
+    const report = buildReport(db, { kind: 'cost', flags: {}, config: CONFIG });
+    assert.equal(report.summary.estimatedAmount, 2);
+    assert.equal(report.summary.pricedTokenRatio, 1);
+    assert.equal(report.summary.unpricedTokens, 0);
+    assert.equal(report.summary.missingPriceFields.includes('cacheRead'), false);
+    const matrix = buildReport(db, { kind: 'matrix', flags: {}, config: CONFIG });
+    const billing = buildReport(db, { kind: 'billing', flags: {}, config: CONFIG, now: '2026-11-25T00:00:00.000Z' });
+    assert.equal(matrix.summary.estimatedAmount, 2);
+    assert.equal(matrix.summary.pricedTokenRatio, 1);
+    assert.equal(billing.months[0].estimated_amount, 2);
+    assert.equal(billing.months[0].priced_token_ratio, 1);
+
+    upsertPriceRow(db, {
+      modelKey: 'deepseek-v4.1-flash', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 2, output: 8, cacheRead: 0.5,
+      version: 'manual-no-cache-read', fetchedAt: '2026-11-25T00:00:00.000Z', confidence: 'official',
+      aliasesJson: JSON.stringify(['dfmodel', 'DeepSeek-V4-Flash']),
+    });
+    assert.equal(buildReport(db, { kind: 'cost', flags: {}, config: CONFIG }).summary.estimatedAmount, 0.65);
+    assert.equal(buildReport(db, { kind: 'matrix', flags: {}, config: CONFIG }).summary.estimatedAmount, 0.65);
+    assert.equal(buildReport(db, { kind: 'billing', flags: {}, config: CONFIG, now: '2026-11-25T00:00:00.000Z' }).months[0].estimated_amount, 0.65);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D27 missing parent prices stay unpriced even when a price row exists', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    upsertPriceRow(db, {
+      modelKey: 'deepseek-v4.1-flash', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: null, output: 8, cacheRead: null,
+      version: 'manual-missing-input', fetchedAt: '2026-11-25T00:00:00.000Z', confidence: 'official',
+      aliasesJson: JSON.stringify(['dfmodel', 'DeepSeek-V4-Flash']),
+    });
+    insertEvent(db, {
+      source: 'dsh', eventId: 'missing-input', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash',
+      ts: '2026-11-19T02:00:00.000Z', input: 1_000_000, cacheRead: 900_000, output: 0,
+    });
+    const cost = buildReport(db, { kind: 'cost', flags: {}, config: CONFIG });
+    assert.equal(cost.summary.pricedTokenRatio, 0);
+    assert.equal(cost.summary.unpricedTokens, 1_000_000);
+    assert.equal(cost.rows[0].partial, true);
+    assert.ok(cost.summary.missingPriceFields.includes('input'));
+    const matrix = buildReport(db, { kind: 'matrix', flags: {}, config: CONFIG });
+    assert.equal(matrix.summary.pricedTokenRatio, 0);
+    assert.equal(matrix.summary.unpricedModels, 1);
+    assert.equal(matrix.rows[0].partial, true);
+    const billing = buildReport(db, { kind: 'billing', flags: {}, config: CONFIG, now: '2026-11-25T00:00:00.000Z' });
+    assert.equal(billing.months[0].priced_token_ratio, 0);
+    assert.equal(billing.months[0].unpriced_tokens, 1_000_000);
+    assert.equal(billing.months[0].pricing_partial, true);
+
+    upsertPriceRow(db, {
+      modelKey: 'deepseek-v4.1-flash', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 2, output: null, cacheRead: null,
+      version: 'manual-missing-input', fetchedAt: '2026-11-25T00:00:00.000Z', confidence: 'official',
+      aliasesJson: JSON.stringify(['dfmodel', 'DeepSeek-V4-Flash']),
+    });
+    db.prepare("UPDATE usage_event SET output_tokens = 100, total_tokens = 1100000 WHERE event_id = 'missing-input'").run();
+    const partial = buildReport(db, { kind: 'cost', flags: {}, config: CONFIG });
+    assert.equal(partial.summary.estimatedAmount, 2, 'known input amount is retained while coverage stays partial');
+    assert.equal(partial.summary.pricedTokenRatio, 0);
+    assert.equal(partial.summary.unpricedTokens, 1_100_000);
+  } finally {
+    cleanup();
+  }
+});
+
 test('cost report splits peak/off-peak, keeps credits separate and lists unpriced models', () => {
   const { db, cleanup } = seededDb();
   try {
@@ -220,6 +316,69 @@ test('cost report splits peak/off-peak, keeps credits separate and lists unprice
     assert.equal(report.summary.priceVersions.length, 1);
     assert.match(report.summary.priceFetchedAt, /^2026-09-23/);
     assert.ok(report.summary.priceSources.every((url) => url.startsWith('https://')));
+  } finally {
+    cleanup();
+  }
+});
+
+test('D29 peak pricing uses the rule timezone and excludes published holidays', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    insertEvent(db, {
+      source: 'dsh', eventId: 'holiday', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash',
+      ts: '2026-10-01T02:00:00.000Z', input: 1_000_000, output: 0,
+    });
+    insertEvent(db, {
+      source: 'dsh', eventId: 'weekday', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash',
+      ts: '2026-11-19T01:00:00.000Z', input: 1_000_000, output: 0,
+    });
+    const report = buildReport(db, { kind: 'cost', flags: {}, config: { timezone: 'UTC' } });
+    const row = report.rows.find((entry) => entry.model_key === 'deepseek-v4.1-flash');
+    assert.equal(row.estimated_amount, 3);
+    assert.equal(row.periods.peak_amount, 2);
+    assert.equal(row.periods.offpeak_amount, 1);
+    assert.deepEqual(report.summary.peakCalendarVersions, ['2026.11.25']);
+    assert.equal(report.summary.peakCalendarCovered, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D29 fractional-hour rule timezones keep minute buckets separate', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    upsertPriceRow(db, {
+      modelKey: 'kathmandu-model', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 1, output: 4,
+      peakRuleJson: JSON.stringify({
+        timezone: 'Asia/Kathmandu', weekdays: [1, 2, 3, 4, 5],
+        windows: [['09:00', '12:00']], peak: { input: 2, output: 8 }, offpeak: { input: 1, output: 4 },
+      }),
+      version: 'manual-kathmandu', fetchedAt: '2026-11-25T00:00:00.000Z', confidence: 'official',
+      aliasesJson: JSON.stringify(['kathmandu-model']),
+    });
+    insertEvent(db, { source: 'dsh', eventId: 'before', modelRaw: 'kathmandu-model', ts: '2026-11-19T03:00:00.000Z', input: 1_000_000 });
+    insertEvent(db, { source: 'dsh', eventId: 'after', modelRaw: 'kathmandu-model', ts: '2026-11-19T03:30:00.000Z', input: 1_000_000 });
+    const report = buildReport(db, { kind: 'cost', flags: {}, config: { timezone: 'UTC' } });
+    assert.equal(report.summary.estimatedAmount, 3);
+    assert.equal(report.rows[0].periods.offpeak_amount, 1);
+    assert.equal(report.rows[0].periods.peak_amount, 2);
+    assert.equal(report.summary.peakCalendarCovered, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D29 uncovered holiday years are marked instead of silently claimed complete', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    insertEvent(db, {
+      source: 'dsh', eventId: 'future-holiday', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash',
+      ts: '2027-10-01T02:00:00.000Z', input: 1_000_000, output: 0,
+    });
+    const report = buildReport(db, { kind: 'cost', flags: {}, config: { timezone: 'UTC' } });
+    assert.equal(report.summary.peakCalendarCovered, false);
+    assert.deepEqual(report.summary.peakCalendarVersions, []);
   } finally {
     cleanup();
   }

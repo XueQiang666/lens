@@ -379,6 +379,7 @@
 
 #### D27：缓存读缺价按 0 计却显示已定价
 
+- 状态：已完成（0.1.114）。
 - 泳道：成本与价值；严重度：P1；批次：R2；依赖：无。
 - 现状：`src/pricing/peak.mjs:115-131` 对 cacheRead 缺价记 0；`src/report/cost.mjs:134-142` 仍把全部 token 计入 priced。手工价只填 input/output 即可触发。
 - 范围：采用“cacheRead 无独立价时回落 input 价”的既定子集策略；同步 cost、matrix、billing 的 missing/priced 统计与测试。
@@ -387,9 +388,11 @@
   2. cacheRead 有独立价时按独立价计，不与 input 双计。
   3. `pricedTokenRatio`、`missingPriceFields`、partial 标记在三种价格组合下一致。
   4. 内置 catalog 与现有手工价回归金额不回退。
+- 落地：cost/matrix/billing 共用缺价回落；只有全部 token 子集有价才计入完全定价，部分缺价保留已知金额并标记 partial。
 
 #### D28：不同积分单位跨源直接相加
 
+- 状态：已完成（0.1.114）。
 - 泳道：成本与价值；严重度：P1；批次：R2；依赖：无。
 - 现状：`src/report/cost.mjs:276`、`src/report/matrix.mjs:295`、`src/report/billing.mjs:114` 忽略 `credit_unit` 直接累加。
 - 范围：API 增加按单位分桶结果；只有一个单位时保留标量合计，多单位时标量为 null；CLI/MD/CSV/UI 同步展示。
@@ -398,9 +401,11 @@
   2. 单单位场景标量值与旧值一致；纯积分行仍保留 0 请求/0 token。
   3. 导出水印与字段说明明确单位；前端不把 null 格式化为 0。
   4. cost、matrix、billing 对同一快照的分单位结果一致。
+- 落地：纯积分项目纳入项目与矩阵；项目筛选并查 usage/credit；单单位也显示单位标签；动态单位键使用无原型对象，CLI/桌面 CSV 防公式前缀，Markdown 清除控制字符。
 
 #### D29：峰谷规则时区与节假日口径失效
 
+- 状态：已完成（0.1.114）。
 - 泳道：成本与价值；严重度：P1；批次：R2；依赖：D27。
 - 现状：`pricing/catalog.json:28-32` 指定 Asia/Shanghai 与不含法定节假日；`src/pricing/peak.mjs:65-73` 只按星期/小时，`src/report/cost.mjs:24,39-40` 使用报表时区。
 - 范围：按每条 peakRule 的 timezone 分桶；引入可评审节假日数据；无法覆盖的年份明确标注估算限制。
@@ -409,9 +414,11 @@
   2. 2026-10-01 北京 10:00 按价目表“不含法定节假日”归 offpeak，不按周四高峰计。
   3. 工作日 09:00/12:00、14:00/18:00 边界逐分钟测试，区间仍为左闭右开。
   4. 无节假日数据或其他规则时区不静默套用；输出标注实际采用的日历版本。
+- 落地：`pricing/holidays.json` 收录 2026 年法定节假日及调休；`excludeHolidays` 默认开启，仅 Asia/Shanghai 且发布年份内判定假日，其他时区或年份返回未覆盖。日历来源：[国务院办公厅 2026 年部分节假日安排](https://www.scanju.gov.cn/gongkai/show/a1d717b45ce2a1665171c75d924488a5.html)。
 
 #### D30：账单受时间筛选却声明不受影响
 
+- 状态：已完成（0.1.114）。
 - 泳道：成本与价值；严重度：P1；批次：R2；依赖：无。
 - 现状：`src/report/engine.mjs:810-817` 传含时间 clause，`src/report/billing.mjs:143-159` 执行过滤，`:286` 却声明不受顶部时间筛选影响。桌面只是主动去掉 range。
 - 范围：billing 统一忽略时间范围；source/model/project/status 等维度过滤保留。CLI/API 对冲突参数给明确行为说明。
@@ -420,6 +427,7 @@
   2. 上月同期、当月预测、环比使用相同完整月度口径。
   3. source/model/project/status 过滤仍逐项生效。
   4. CLI JSON、MD、CSV 与 API metadata 的 range/note 不互相矛盾。
+- 落地：engine 对 billing 使用 `includeTime:false`，usage/credit 共用维度过滤；导出水印同步为 all；CSV 以 `period_type=month/year` 和 `period` 展平两类账单。
 
 #### D31：CLI 与 serve 并发复盘双计
 

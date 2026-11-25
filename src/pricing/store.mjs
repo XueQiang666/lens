@@ -109,6 +109,7 @@ function peakRuleJson(entry) {
   if (!entry.peak && !entry.offpeak) return null;
   const rule = {
     timezone: entry.peakRule?.timezone ?? 'Asia/Shanghai',
+    excludeHolidays: entry.peakRule?.excludeHolidays ?? true,
     weekdays: entry.peakRule?.weekdays ?? [1, 2, 3, 4, 5],
     windows: entry.peakRule?.windows ?? [['09:00', '12:00'], ['14:00', '18:00']],
     peak: entry.peak ?? entry,

@@ -2,47 +2,28 @@
 // weekdays 09:00-12:00 and 14:00-18:00 are peak, everything else is off-peak.
 // The split is applied per event hour, not to the daily total, so a range that
 // straddles both windows is priced correctly.
-const formatterCache = new Map();
+const peakFormatterCache = new Map();
+const DOW_INDEX = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
-function offsetHours(date, timezone) {
-  let formatter = formatterCache.get(timezone);
+export function peakContext(iso, timezone = 'Asia/Shanghai') {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) throw new Error('invalid peak timestamp');
+  let formatter = peakFormatterCache.get(timezone);
   if (!formatter) {
-    formatter = new Intl.DateTimeFormat('en-US', {
+    formatter = new Intl.DateTimeFormat('en-GB', {
       timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
     });
-    formatterCache.set(timezone, formatter);
+    peakFormatterCache.set(timezone, formatter);
   }
   const parts = Object.fromEntries(formatter.formatToParts(date).map((part) => [part.type, part.value]));
-  const asUtc = Date.UTC(
-    Number(parts.year),
-    Number(parts.month) - 1,
-    Number(parts.day),
-    Number(parts.hour) % 24,
-    Number(parts.minute),
-    Number(parts.second),
-  );
-  return Math.round((asUtc - date.getTime()) / 3600000);
-}
-
-// SQLite's strftime can only shift by a fixed offset. Asia/Shanghai has no DST,
-// so the offset is constant; a DST timezone is reported as unsupported rather
-// than silently priced against the wrong hour.
-export function timezoneOffsetModifier(timezone = 'Asia/Shanghai') {
-  try {
-    const winter = offsetHours(new Date('2026-01-15T00:00:00Z'), timezone);
-    const summer = offsetHours(new Date('2026-07-15T00:00:00Z'), timezone);
-    if (winter !== summer) return null;
-    return `${winter >= 0 ? '+' : '-'}${Math.abs(winter)} hours`;
-  } catch {
-    return null;
-  }
+  const localDate = `${parts.year}-${parts.month}-${parts.day}`;
+  return {
+    date: localDate,
+    dow: DOW_INDEX[parts.weekday],
+    hour: Number(parts.hour) % 24 + Number(parts.minute) / 60,
+  };
 }
 
 export function parsePeakRule(row) {
@@ -120,11 +101,12 @@ export function bucketCost({ inputTokens = 0, cacheReadTokens = 0, cacheWriteTok
     }
     return (tokens / perMillion) * Number(price);
   };
+  const cacheReadRate = Number.isFinite(prices.cacheRead) ? prices.cacheRead : prices.input;
   const cacheWriteRate = Number.isFinite(prices.cacheWrite) ? prices.cacheWrite : prices.input;
   const reasoningRate = Number.isFinite(prices.reasoning) ? prices.reasoning : prices.output;
   const amount =
     charge(freshInput, prices.input, 'input') +
-    charge(cacheRead, prices.cacheRead, 'cacheRead') +
+    charge(cacheRead, cacheReadRate, 'cacheRead') +
     charge(cacheWrite, cacheWriteRate, 'cacheWrite') +
     charge(freshOutput, prices.output, 'output') +
     charge(reasoning, reasoningRate, 'reasoning');

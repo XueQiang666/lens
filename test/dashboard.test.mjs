@@ -148,6 +148,50 @@ test('settings exposes a working model-mapping and channel-pricing editor', () =
   assert.ok(cells['price-table'].html.includes('data-price-delete="0"'));
 });
 
+test('credit displays keep mixed units explicit instead of formatting null as zero', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  assert.match(js, /function fmtCreditValue\(/);
+  assert.match(js, /function fmtCredits\(/);
+  assert.ok(js.includes('creditsByUnit'));
+  assert.ok(js.includes('credits_by_unit'));
+  assert.ok(js.includes('peakCalendarVersions'));
+  assert.doesNotMatch(js, /真实积分 \$\{fmtInt\(s\.realCredits\)\}/);
+  const source = js.match(/function fmtCreditValue[\s\S]*?(?=function fmtMoney)/)?.[0];
+  assert.ok(source);
+  const fmtInt = (value) => String(value);
+  const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+  const html = new Function('fmtInt', 'esc', `${source}\nreturn fmtCredits({ credits: null, credits_by_unit: { '<img src=x>': 5 } });`)(fmtInt, esc);
+  assert.equal(html.includes('<img'), false);
+  assert.ok(html.includes('&lt;img src=x&gt;'));
+  const single = new Function('fmtInt', 'esc', `${source}\nreturn fmtCredits({ credits: 12.5, credits_by_unit: { 'qoder-credit': 12.5 } });`)(fmtInt, esc);
+  assert.equal(single, 'qoder-credit 12.5');
+  assert.match(js, /metric === 'credits' \? fmtCreditValue/);
+  const creditColumn = js.match(/\{ title: '积分', sort: 'credits', render: \(r\) => [^\n]+,/)?.[0];
+  assert.ok(creditColumn);
+  const fmtCredits = new Function('fmtCreditValue', 'esc', `${source}\nreturn fmtCredits;`)(new Function(`${source}\nreturn fmtCreditValue;`)(), (value) => value);
+  const renderCredit = new Function('fmtCredits', `return (${creditColumn.replace(/,$/, '')}).render;`)(fmtCredits);
+  assert.equal(renderCredit({ credits: 4.36, credit_unit: 'codebuddy-credit' }), 'codebuddy-credit 4.36');
+  assert.equal(renderCredit({ credits: 0, credit_unit: 'qoder-credit' }), 'qoder-credit 0');
+});
+
+test('drill CSV keeps headers aligned and neutralizes formula prefixes', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const source = js.match(/function csvCell[\s\S]*?(?=function renderDrillTable)/)?.[0];
+  assert.ok(source);
+  const csv = new Function('srcLabel', 'rows', `${source}\nreturn drillCsv(rows);`)((source) => source, [{
+    ts_utc: '2026-11-20T10:00:00.000Z', source: '=cmd', model_display: 'Model', session_id: 's1',
+    input_tokens: 100, cache_read_tokens: 20, output_tokens: 30, total_tokens: 150,
+    ttft_ms: 40, duration_ms: 500, output_tps: 60, credits: 5,
+    credit_unit: '@unit', status: 'completed', stop_reason: 'end_turn',
+  }]);
+  const lines = csv.split('\n');
+  assert.equal(lines[0].split(',').length, 15);
+  assert.ok(lines[0].includes('积分单位'));
+  assert.ok(lines[1].includes("'=cmd"));
+  assert.ok(lines[1].includes("'@unit"));
+  assert.ok(lines[1].endsWith(',completed,end_turn'));
+});
+
 test('main window is a normal focusable window and the shell stays decoupled from the collector', () => {
   const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
   assert.ok(main.includes('createMainWindow'), 'main process must create the dashboard window');

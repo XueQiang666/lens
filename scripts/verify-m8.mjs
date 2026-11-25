@@ -4,7 +4,7 @@
 // recomputes report numbers from SQLite, and launches Electron with a live
 // serve to assert the renderer actually connects (SSE clients > 0).
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -14,6 +14,7 @@ import electronPath from 'electron';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { defaultConfig } from '../src/config.mjs';
 import { normalizeModelKey, resolveModelIdentity } from '../src/pricing/model-identity.mjs';
+import { listAdapters } from '../src/adapters/index.mjs';
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
@@ -63,11 +64,21 @@ let port = 0;
 
 try {
   cli(['init', '--json', '--db', dbPath], env);
+  const defaults = defaultConfig();
+  const frozenSources = {};
+  for (const id of ['qoder', 'qoder-desktop']) {
+    const sourceDir = defaults.sources[id]?.projectsDir;
+    if (!sourceDir || !existsSync(sourceDir)) continue;
+    const frozenDir = join(home, `${id}-projects`);
+    cpSync(sourceDir, frozenDir, { recursive: true });
+    frozenSources[id] = { projectsDir: frozenDir };
+  }
+  writeFileSync(join(home, 'lens.config.json'), JSON.stringify({ sources: frozenSources }), 'utf8');
   cli(['ingest', '--json', '--db', dbPath], env);
   // Freeze the temp database for the three-way comparison: the real source
   // files keep growing while this script runs (the user's own agents are
   // logging), so serve's collector must not ingest during the checks.
-  const allSources = ['fixture', 'workbuddy', 'workbuddy-intl', 'zcode', 'qoder', 'qoder-desktop', 'raccoon', 'dsh', 'codex'];
+  const allSources = listAdapters();
   writeFileSync(join(home, 'lens.config.json'), JSON.stringify({ sources: Object.fromEntries(allSources.map((id) => [id, { enabled: false }])) }), 'utf8');
 
   serve = spawn(process.execPath, [CLI_PATH, 'serve', '--port', '0', '--db', dbPath], { env: { ...process.env, ...env } });
@@ -105,14 +116,27 @@ try {
   const apiModel = JSON.parse((await get(port, '/api/report?kind=model&limit=1000')).body);
   const sqlModels = db.prepare('SELECT model_display, model_raw, COUNT(*) requests, COALESCE(SUM(total_tokens),0) total, COALESCE(SUM(credits),0) credits FROM usage_event GROUP BY model_display, model_raw').all();
   const sqlCreditModels = db.prepare('SELECT model_display, model_raw, COALESCE(SUM(credits),0) credits FROM credit_event GROUP BY model_display, model_raw').all();
+  const sqlUsageCreditUnits = db.prepare('SELECT model_display, model_raw, credit_unit, COALESCE(SUM(credits),0) credits FROM usage_event GROUP BY model_display, model_raw, credit_unit').all();
+  const sqlCreditUnits = db.prepare('SELECT model_display, model_raw, credit_unit, COALESCE(SUM(credits),0) credits FROM credit_event GROUP BY model_display, model_raw, credit_unit').all();
   const modelKey = (row) => JSON.stringify([row.model_display ?? null, row.model_raw ?? null]);
   const expectedModelKeys = new Set([...sqlModels, ...sqlCreditModels].map(modelKey));
   const modelMatch = apiModel.rows.length === expectedModelKeys.size && apiModel.rows.every((row) => {
     const usage = sqlModels.find((item) => modelKey(item) === modelKey(row));
-    const credit = sqlCreditModels.find((item) => modelKey(item) === modelKey(row));
+    const expectedUnits = {};
+    for (const item of [...sqlUsageCreditUnits, ...sqlCreditUnits]) {
+      if (modelKey(item) !== modelKey(row)) continue;
+      if (!item.credit_unit && !item.credits) continue;
+      const unit = item.credit_unit || '(未标注)';
+      expectedUnits[unit] = (expectedUnits[unit] ?? 0) + item.credits;
+    }
+    const units = Object.keys(expectedUnits);
+    const expectedScalar = units.length > 1 ? null : units.reduce((sum, unit) => sum + expectedUnits[unit], 0);
+    const actualUnits = Object.fromEntries(Object.entries(row.credits_by_unit ?? {}).sort());
+    const sortedExpected = Object.fromEntries(Object.entries(expectedUnits).sort());
     return row.requests === (usage?.requests ?? 0)
       && row.total_tokens === (usage?.total ?? 0)
-      && Math.abs((row.credits ?? 0) - ((usage?.credits ?? 0) + (credit?.credits ?? 0))) < 1e-9;
+      && row.credits === expectedScalar
+      && JSON.stringify(actualUnits) === JSON.stringify(sortedExpected);
   });
   check('M8-4 API model report matches independent SQL', modelMatch, { apiModels: apiModel.rows.length, sqlModels: sqlModels.length, creditOnlyModels: sqlCreditModels.filter((row) => !sqlModels.some((item) => modelKey(item) === modelKey(row))).length });
 

@@ -1,16 +1,43 @@
 // One cost formula shared by the model cost report (M16) and the project
 // attribution matrix (M17): the matrix must not grow its own arithmetic or the
 // two views would disagree on the same tokens.
-import { parsePeakRule, periodFor, unitPricesFor, bucketCost } from './peak.mjs';
+import { parsePeakRule, periodFor, unitPricesFor, bucketCost, peakContext } from './peak.mjs';
+import { holidayStatus } from './holidays.mjs';
 
-// dow/hour come from SQLite strftime in the configured timezone. Without a
-// peak rule (or without a trustworthy offset) everything is a flat rate.
-export function costForBucket({ price, bucket, dow = null, hour = null, peakSplit = true }) {
+// The UTC day/hour/minute bucket is interpreted in each price rule's own
+// timezone. Holiday calendars are applied only when their coverage is known.
+export function costForBucket({ price, bucket, timestamp = null, dow = null, hour = null, peakSplit = true }) {
   const rule = parsePeakRule(price);
-  const period = rule && peakSplit && dow !== null && hour !== null ? periodFor(rule, dow, hour) : 'flat';
+  let context = { date: null, dow, hour };
+  let timezoneSupported = true;
+  if (rule && timestamp) {
+    try {
+      context = peakContext(timestamp, rule.timezone ?? 'Asia/Shanghai');
+    } catch {
+      timezoneSupported = false;
+    }
+  }
+  const holiday = rule ? holidayStatus(rule, context.date) : { isHoliday: false, covered: true, version: null };
+  const canSplit = Boolean(rule && peakSplit && timezoneSupported && context.dow !== null && context.hour !== null);
+  const period = canSplit ? (holiday.isHoliday ? 'offpeak' : periodFor(rule, context.dow, context.hour)) : 'flat';
   const prices = unitPricesFor(price, period);
   const { amount, missing } = bucketCost(bucket, prices);
-  return { amount, missing, period, prices, rule };
+  return {
+    amount,
+    missing,
+    period,
+    prices,
+    rule,
+    peakContext: {
+      timezone: rule?.timezone ?? 'Asia/Shanghai',
+      date: context.date,
+      dow: context.dow,
+      hour: context.hour,
+      timezoneSupported,
+      calendarCovered: holiday.covered,
+      calendarVersion: holiday.version,
+    },
+  };
 }
 
 // Display-side price shape: base (off-peak / flat) rates plus the peak band, so
@@ -26,8 +53,8 @@ export function priceDisplay(price, { peakSplit = true } = {}) {
     cache_read: base.base.cacheRead ?? null,
     cache_write: base.base.cacheWrite ?? null,
     reasoning: base.reasoning ?? null,
-    peak_priced: Boolean(rule) && peakSplit,
-    peak: rule ? { peak: rule.peak, offpeak: rule.offpeak, note: rule.note ?? null } : null,
+    peak_priced: Boolean(rule),
+    peak: rule ? { peak: rule.peak, offpeak: rule.offpeak, timezone: rule.timezone ?? 'Asia/Shanghai', excludeHolidays: rule.excludeHolidays !== false, note: rule.note ?? null } : null,
     version: price.version,
     fetched_at: price.fetched_at,
     source_url: price.source_url,
