@@ -20,6 +20,9 @@
       "enabled": true,
       "projectsDir": "~/.qoder-cn/projects"
     },
+    "qoder-credits": {
+      "enabled": true
+    },
     "codebuddy": {
       "enabled": true,
       "logsDir": "~/AppData/Local/CodeBuddyExtension/Logs/CodeBuddyIDE"
@@ -27,6 +30,10 @@
     "minimax": {
       "enabled": true,
       "sessionsDir": "~/.minimax/v2/sessions"
+    },
+    "codearts": {
+      "enabled": true,
+      "sessionsDir": "~/.codearts/kernel/sessions"
     },
     "codex": {
       "enabled": false,

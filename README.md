@@ -68,6 +68,7 @@ node src/cli.mjs ingest --source raccoon
 node src/cli.mjs ingest --source dsh
 node src/cli.mjs ingest --source codebuddy
 node src/cli.mjs ingest --source minimax
+node src/cli.mjs ingest --source codearts
 ```
 
 确认采到了什么：
@@ -158,11 +159,12 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 |---|---|---|
 | WorkBuddy（国内版 / 国际版） | 能，字段最全 | 两个独立安装分别采集：国内 `~/.workbuddy/logs/**/*.log`、国际 `~/.workbuddy-ai/logs/**/*.log`，均解析 `qua.end` 请求指标行，含 TTFT、总时长、输入/输出 token、分片间隔；数据库只有会话级上下文占用与积分 |
 | ZCode | 能，精确 | `~/.zcode/cli/db/db.sqlite` 的 `model_usage`，含首 token 时间、耗时、四类 token、错误与子代理 |
-| Qoder CN | 能，但 token 是估算 | 会话 JSONL 只有积分真实，token 靠上下文估算；首字与时长只能近似 |
+| Qoder CN | 能，token 估算 + 新版实扣积分 | 旧版会话 JSONL 的 `usage.credits` 是真实积分；0.5.12+ 改读本地 `main.sqlite` 的 `chat_session_messages.turn_credits`，按轮记录真实实扣积分。token 始终靠上下文估算，首字与时长只能近似 |
 | 小浣熊（office-raccoon） | 能，token 精确、时序近似 | `~/.office-raccoon/agent/sessions/**/session.jsonl` 的 `assistant/message.usage` 是服务端真实计数；首字/时长由 step 与流式片段推导；中断步显式报差额 |
 | dsh（deepseek harness） | 能，字段最全 | `~/.dsh/sessions/**/session.v4.jsonl.zstd` 为多帧 zstd（每追加一批一帧，需逐帧解压）；请求级 `usage` 含 cacheRead/cacheWrite，自带按天聚合与成本分桶；口径需换算（dsh 的 input 不含缓存） |
 | CodeBuddy | 能，token 精确 + 真实积分 | `%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<日期>\<workspace>__<hash>.log` 的 `notifyStepEnd` 行含 input/output/cache/thinking/credit（cache 是 input 子集，credit 单列）；会话/模型/子代理由同文件上下文行补齐；无首字标记，时长按 step 起止差；**日志只保留 2-3 天，必须常驻** |
 | MiniMax Code（MCode） | 能，token 精确 | `~/.minimax/v2/sessions/<年>/<月>/<日>/<会话>/messages.jsonl` 每条 assistant 记录带 `usage`；`totalTokens = input + output + cacheRead + cacheWrite`（实测 2953/2953），input 不含缓存，入库时折算为 `input+cacheRead+cacheWrite`；`cost` 全 0 不是真实价格，积分留空；只有完成时间戳，时序记 unknown；会话里没有工作区字段，项目维度归未归属 |
+| 华为码道（CodeArts） | 能，token 精确 | `~/.codearts/kernel/sessions/**/history.jsonl` 每条 Assistant 记录带 `token_usage`；`prompt_tokens` 含缓存、`reasoning_tokens` 是输出子集，`total = prompt + completion`；`meta.json` 提供会话与工作区；只有完成时间戳，时序记 unknown |
 | Codex | 能，精确但量小 | rollout 里的 `token_usage_record`；10-19 后已停更 |
 | Trae | 第一阶段不做 | 会话库是加密或私有格式，日志没有用量字段；官方用量接口需要登录态，粒度未知 |
 | Claude Code / QWork / Qoder 国际版 | 本机暂无数据 | 留适配器位 |
@@ -218,10 +220,12 @@ claude mcp add --transport http lens-usage http://127.0.0.1:8787/mcp
 - 采集 WorkBuddy（只读日志，增量幂等）：`node src/cli.mjs ingest --source workbuddy`
 - 采集 ZCode（只读数据库，水位增量）：`node src/cli.mjs ingest --source zcode`
 - 采集 Qoder CN（只读 JSONL，估算 + 校准）：`node src/cli.mjs ingest --source qoder`
+- 采集 Qoder CN 新版轮次实扣积分（只读本地 SQLite）：`node src/cli.mjs ingest --source qoder-credits`
 - 采集小浣熊（只读会话 JSONL，真实 token + 近似时序）：`node src/cli.mjs ingest --source raccoon`
 - 采集 dsh（只读多帧 zstd 会话，真实 token + 缓存 + 成本）：`node src/cli.mjs ingest --source dsh`
 - 采集 CodeBuddy（只读 IDE 扩展日志，真实 token + 积分 + step 时长）：`node src/cli.mjs ingest --source codebuddy`
 - 采集 MiniMax Code（只读 MCode 会话 JSONL，真实 token + 缓存分列）：`node src/cli.mjs ingest --source minimax`
+- 采集华为码道（只读会话 JSONL，真实 token + 缓存/推理子集）：`node src/cli.mjs ingest --source codearts`
 - 采集 fixture（合成验收源）：`node src/cli.mjs ingest --source fixture`
 - 查询：`node src/cli.mjs query --range 7d --json`
 - 报表：`node src/cli.mjs report source --json`（kind 可选 hourly/daily/weekly/monthly/source/model/project/session/agent/reconcile/latency）

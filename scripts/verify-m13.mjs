@@ -8,9 +8,9 @@
 // from the documented caliber so a parser bug cannot hide behind shared code.
 // Source files are only read; ingestion runs against temp databases.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const CLI_PATH = 'D:/workspace/lens/src/cli.mjs';
@@ -182,11 +182,27 @@ const close = (a, b) => (a === null && b === null) || (Number.isFinite(a) && Num
 const pairKey = (p) => `${p[0]}|${p[1]}`;
 const sortedKeys = (pairs) => (pairs ?? []).map(pairKey).sort();
 
-// ---- independent scan of both live sources ----
-const roots = {
+// ---- frozen snapshots of both live sources ----
+const sourceRoots = {
   qoder: join(homedir(), '.qoder-cn', 'projects'),
   'qoder-desktop': join(homedir(), '.qoder', 'projects'),
 };
+const liveHome = mkdtempSync(join(tmpdir(), 'lens-verify-m13-'));
+const roots = {};
+const sourceConfig = {};
+for (const [source, root] of Object.entries(sourceRoots)) {
+  const snapshotRoot = join(liveHome, 'sources', source);
+  mkdirSync(snapshotRoot, { recursive: true });
+  for (const file of walkJsonl(root)) {
+    const target = join(snapshotRoot, relative(root, file));
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(file, target);
+  }
+  roots[source] = snapshotRoot;
+  sourceConfig[source] = { enabled: true, projectsDir: snapshotRoot };
+}
+const configPath = join(liveHome, 'lens.config.json');
+writeFileSync(configPath, JSON.stringify({ sources: sourceConfig }), 'utf8');
 const scan = {};
 const mtimesBefore = new Map();
 for (const [source, root] of Object.entries(roots)) {
@@ -204,13 +220,12 @@ for (const [source, root] of Object.entries(roots)) {
 }
 
 // ---- Part A: temp ingestion of both sources ----
-const liveHome = mkdtempSync(join(tmpdir(), 'lens-verify-m13-'));
 const liveDb = join(liveHome, 'lens.db');
 const env = { LENS_HOME: liveHome };
-cli(['init', '--json', '--db', liveDb], env);
+cli(['init', '--json', '--db', liveDb, '--config', configPath], env);
 const ingests = {};
 for (const source of Object.keys(roots)) {
-  ingests[source] = cli(['ingest', '--source', source, '--json', '--db', liveDb], env);
+  ingests[source] = cli(['ingest', '--source', source, '--json', '--db', liveDb, '--config', configPath], env);
 }
 
 const db = new DatabaseSync(liveDb, { readOnly: true });
@@ -284,7 +299,7 @@ check('M13-4 calibration factors/samples/deviations match independent recompute 
 });
 
 // M13-5: reconcile report exposes the same metadata plus estimated models.
-const reconcile = cli(['report', 'reconcile', '--range', 'all', '--json', '--db', liveDb], env);
+const reconcile = cli(['report', 'reconcile', '--range', 'all', '--json', '--db', liveDb, '--config', configPath], env);
 const dbCal = JSON.parse(JSON.stringify(calRows));
 const estModels = db.prepare("SELECT model_raw, COUNT(*) AS requests FROM usage_event WHERE token_quality = 'estimated' GROUP BY model_raw ORDER BY requests DESC").all();
 check('M13-5 reconcile report carries calibration rows and estimated models', JSON.stringify(reconcile.calibration) === JSON.stringify(dbCal) && JSON.stringify(reconcile.estimatedModels) === JSON.stringify(JSON.parse(JSON.stringify(estModels))), {
@@ -310,7 +325,7 @@ check('M13-7 source file mtimes unchanged (read-only collection)', mtimeChanged 
 // M13-8: rerun is idempotent, compact events do not duplicate.
 const reruns = {};
 for (const source of Object.keys(roots)) {
-  reruns[source] = cli(['ingest', '--source', source, '--json', '--db', liveDb], env);
+  reruns[source] = cli(['ingest', '--source', source, '--json', '--db', liveDb, '--config', configPath], env);
 }
 const db2 = new DatabaseSync(liveDb, { readOnly: true });
 const compactAfter = db2.prepare("SELECT COUNT(*) c FROM usage_event WHERE source IN ('qoder','qoder-desktop') AND token_quality = 'recorded'").get().c;
@@ -319,6 +334,7 @@ check('M13-8 second ingest idempotent, compact events stable', Object.values(rer
   rowsNew: Object.fromEntries(Object.entries(reruns).map(([s, r]) => [s, r.totals.rowsNew])), compactAfter,
 });
 
+rmSync(liveHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 const failed = results.filter((r) => !r.pass);
 process.stdout.write(`${JSON.stringify({ ok: failed.length === 0, results }, null, 2)}\n`);
 process.exit(failed.length === 0 ? 0 : 1);

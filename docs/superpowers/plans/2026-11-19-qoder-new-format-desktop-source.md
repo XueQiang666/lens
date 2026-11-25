@@ -1089,5 +1089,5 @@ kom log "0.1.23：Qoder 1.1.86 无 usage 断流修复（stop_reason 链尾估算
 - `compactUsage` 压缩边界真实 token 的采集/校准（待用户拍板）。
 - WorkBuddy 双目录 A/B/C 决策（另一条在途事项，不碰）。
 - schema 迁移（parserVersion 走游标，无需动 schema）。
-- Desktop `main.sqlite` / 缓冲库（usage 恒 0，无采集价值）。
+- Desktop `main.sqlite` / 缓冲库（当时的 usage 恒 0，无采集价值）；Qoder CN 0.5.12+ 的 `turn_credits` 已由 `qoder-credits` 适配器另行接入，见 `docs/01-token-usage-analysis.md` §3.4。
 - git push（等用户明确指令）。

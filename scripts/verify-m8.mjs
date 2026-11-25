@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import electronPath from 'electron';
 
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { defaultConfig } from '../src/config.mjs';
+import { normalizeModelKey, resolveModelIdentity } from '../src/pricing/model-identity.mjs';
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
@@ -101,12 +103,18 @@ try {
 
   // M8-4: model dimension matches independent SQL group-by.
   const apiModel = JSON.parse((await get(port, '/api/report?kind=model&limit=1000')).body);
-  const sqlModels = db.prepare('SELECT model_display, model_raw, COUNT(*) requests, COALESCE(SUM(total_tokens),0) total FROM usage_event GROUP BY model_display, model_raw').all();
-  const modelMatch = apiModel.rows.length === sqlModels.length && apiModel.rows.every((row) => {
-    const sql = sqlModels.find((s) => s.model_display === row.model_display && s.model_raw === row.model_raw);
-    return sql && row.requests === sql.requests && row.total_tokens === sql.total;
+  const sqlModels = db.prepare('SELECT model_display, model_raw, COUNT(*) requests, COALESCE(SUM(total_tokens),0) total, COALESCE(SUM(credits),0) credits FROM usage_event GROUP BY model_display, model_raw').all();
+  const sqlCreditModels = db.prepare('SELECT model_display, model_raw, COALESCE(SUM(credits),0) credits FROM credit_event GROUP BY model_display, model_raw').all();
+  const modelKey = (row) => JSON.stringify([row.model_display ?? null, row.model_raw ?? null]);
+  const expectedModelKeys = new Set([...sqlModels, ...sqlCreditModels].map(modelKey));
+  const modelMatch = apiModel.rows.length === expectedModelKeys.size && apiModel.rows.every((row) => {
+    const usage = sqlModels.find((item) => modelKey(item) === modelKey(row));
+    const credit = sqlCreditModels.find((item) => modelKey(item) === modelKey(row));
+    return row.requests === (usage?.requests ?? 0)
+      && row.total_tokens === (usage?.total ?? 0)
+      && Math.abs((row.credits ?? 0) - ((usage?.credits ?? 0) + (credit?.credits ?? 0))) < 1e-9;
   });
-  check('M8-4 API model report matches independent SQL', modelMatch, { apiModels: apiModel.rows.length, sqlModels: sqlModels.length });
+  check('M8-4 API model report matches independent SQL', modelMatch, { apiModels: apiModel.rows.length, sqlModels: sqlModels.length, creditOnlyModels: sqlCreditModels.filter((row) => !sqlModels.some((item) => modelKey(item) === modelKey(row))).length });
 
   // M8-5: filtered drill-down count matches aggregate (source + model filters).
   const drillSource = apiSource.rows[0]?.source;
@@ -125,7 +133,22 @@ try {
   // M8-7: dimensions endpoint lists real sources/models.
   const dims = JSON.parse((await get(port, '/api/dimensions')).body);
   const dimSources = db.prepare('SELECT DISTINCT source FROM usage_event ORDER BY source').all().map((r) => r.source);
-  check('M8-7 dimensions endpoint matches SQL distinct', JSON.stringify(dims.sources) === JSON.stringify(dimSources) && dims.models.length === sqlModels.length, { sources: dims.sources, models: dims.models.length });
+  const dimRows = db.prepare('SELECT source, provider, model_display, model_raw, COUNT(*) AS requests FROM usage_event GROUP BY source, provider, model_display, model_raw').all();
+  const expectedModels = new Map();
+  for (const row of dimRows) {
+    const identity = resolveModelIdentity(defaultConfig(), {
+      source: row.source, provider: row.provider, modelRaw: row.model_raw, modelDisplay: row.model_display,
+    });
+    const key = normalizeModelKey(identity.modelKey) ?? normalizeModelKey(identity.display) ?? '(未知)';
+    expectedModels.set(key, (expectedModels.get(key) ?? 0) + row.requests);
+  }
+  const actualModels = new Map(dims.models.map((row) => [
+    normalizeModelKey(row.model_key) ?? normalizeModelKey(row.model_display) ?? normalizeModelKey(row.model_raw) ?? '(未知)',
+    row.requests,
+  ]));
+  const dimModelsOk = expectedModels.size === actualModels.size
+    && [...expectedModels].every(([key, requests]) => actualModels.get(key) === requests);
+  check('M8-7 dimensions endpoint matches SQL distinct', JSON.stringify(dims.sources) === JSON.stringify(dimSources) && dimModelsOk, { sources: dims.sources, models: dims.models.length, expectedModels: expectedModels.size, rawModelGroups: sqlModels.length });
 
   // M8-8: unknown kind is a 400, existing endpoints untouched.
   const bad = await get(port, '/api/report?kind=bogus');

@@ -6,6 +6,11 @@ import { fileURLToPath } from 'node:url';
 
 const desktopDir = fileURLToPath(new URL('../desktop', import.meta.url));
 
+test('source labels include CodeArts as a recorded source', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  assert.ok(js.includes("codearts: '华为码道'"));
+});
+
 test('main window renderer escapes dynamic strings and never renders message bodies', () => {
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
@@ -65,7 +70,7 @@ test('About panel unwraps the snapshot bridge envelope', async () => {
       getAppInfo: async () => ({ version: '0.1.104', commit: 'abc1234', builtAt: '2026-11-24T06:00:00.000Z', packaged: true, electron: '45.3.4', node: '24.22.1' }),
       api: async (path) => {
         assert.equal(path, '/snapshot');
-        return { ok: true, status: 200, json: { dataThrough: '2026-11-20T05:00:00.000Z', schemaVersion: 9 } };
+        return { ok: true, status: 200, json: { dataThrough: '2026-11-20T05:00:00.000Z', schemaVersion: 10 } };
       },
     },
   };
@@ -73,7 +78,7 @@ test('About panel unwraps the snapshot bridge envelope', async () => {
   await new AsyncFunction('window', '$', `${source}\nreturn loadAboutPanel();`)(window, $);
   assert.equal($('app-version').textContent, '0.1.104');
   assert.equal($('app-commit').textContent, 'abc1234');
-  assert.equal($('app-snapshot').textContent, '数据截至 2026-11-20 05:00:00 UTC · schema v9');
+  assert.equal($('app-snapshot').textContent, '数据截至 2026-11-20 05:00:00 UTC · schema v10');
 });
 
 test('caliber view exposes calibration factors, deviation intervals and unknown-deviation markers', () => {
@@ -212,13 +217,14 @@ test('charts render through the locally bundled ECharts build without remote loa
   }
 });
 
-test('overview merges daily/hourly trend and fills the lower row with heatmap and live data', () => {
+test('overview merges daily/hourly trend and fills the lower row with heatmap and model calls', () => {
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
-  for (const id of ['ov-trend-chart', 'ov-heatmap-grid', 'ov-heatmap-cell', 'ov-live', 'ov-recent']) {
+  for (const id of ['ov-trend-chart', 'ov-heatmap-grid', 'ov-heatmap-cell', 'ov-model-chart', 'ov-recent']) {
     assert.ok(html.includes(`id="${id}"`), `overview must contain ${id}`);
   }
   assert.ok(!html.includes('id="ov-daily-chart"') && !html.includes('id="ov-hourly-chart"'), 'old split trend charts must be removed');
+  assert.ok(!html.includes('今日实时') && !js.includes('renderLiveStrip'), 'the live overview strip must be removed');
   const cardsAt = html.indexOf('id="ov-token-cards"');
   const metricAt = html.indexOf('id="ov-trend-metric"');
   const panelAt = html.indexOf('<div class="panel-row">', metricAt);
@@ -228,6 +234,11 @@ test('overview merges daily/hourly trend and fills the lower row with heatmap an
   assert.ok(html.includes('class="overview-metric-row"'), 'overview metric row must be a standalone full-width row');
   assert.ok(js.includes("api(`/api/report?kind=heatmap&${q}`)"), 'overview must load the filtered heatmap');
   assert.ok(js.includes("renderHeatmapGrid(heatmap"), 'overview must render the shared heatmap grid');
+  assert.ok(js.includes("renderHBarChart($('ov-model-chart')"), 'overview model calls use the shared horizontal bar renderer');
+  assert.ok(js.includes('const modelRows = [...model.rows].sort'), 'overview models must be sorted by the active metric');
+  assert.match(js, /renderHBarChart\(\$\('ov-model-chart'\), topModels, \{[\s\S]*?value: \(r\) => r\[metric\]/, 'overview model calls must follow the requests/token metric switch');
+  assert.ok(js.includes('按${metricName}'), 'overview model chart subtitle must name the active metric');
+  assert.match(js, /openDrill\(\{ model: row\.model_raw \|\| row\.model_display \}/, 'overview model bars drill into model requests');
   assert.ok(js.includes('renderRecentRequests'), 'overview must render recent requests');
   assert.match(js, /padStart\(2, '0'\)/, 'hour labels are padded');
   assert.ok(js.includes("renderBarChart($('ov-trend-chart')"), 'merged trend uses the shared ECharts renderer');

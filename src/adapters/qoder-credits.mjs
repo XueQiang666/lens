@@ -1,0 +1,142 @@
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { defineAdapter } from './base.mjs';
+
+const APP_ID = 'com.qodercn.app.stable';
+const OVERLAP_MS = 1000;
+
+export function defaultQoderCreditsDbPath() {
+  if (process.platform === 'win32' && process.env.APPDATA) {
+    return path.join(process.env.APPDATA, APP_ID, 'main.sqlite');
+  }
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', APP_ID, 'main.sqlite');
+  }
+  const configHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  return path.join(configHome, APP_ID, 'main.sqlite');
+}
+
+function projectKeyFromCwd(cwd) {
+  if (!cwd) return null;
+  return String(cwd)
+    .replace(/[^A-Za-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || null;
+}
+
+function openSource(dbPath) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const columns = new Set(db.prepare('PRAGMA table_info(chat_session_messages)').all().map((row) => row.name));
+  const required = ['session_id', 'message_id', 'turn_id', 'created_at', 'updated_at', 'turn_credits'];
+  const missing = required.filter((column) => !columns.has(column));
+  if (missing.length > 0) {
+    db.close();
+    throw new Error(`chat_session_messages missing columns: ${missing.join(', ')}`);
+  }
+  return db;
+}
+
+function normalizeTurn(raw) {
+  const sessionId = raw.sessionId == null ? null : String(raw.sessionId);
+  const turnId = raw.turnId == null ? null : String(raw.turnId);
+  const createdAt = Number(raw.createdAt);
+  const credits = Number(raw.credits);
+  if (!sessionId || !turnId || !Number.isFinite(createdAt) || createdAt <= 0 || !Number.isFinite(credits) || credits < 0) {
+    return null;
+  }
+  const model = typeof raw.sessionModel === 'string' && raw.sessionModel && raw.sessionModel !== 'auto'
+    ? raw.sessionModel
+    : null;
+  return {
+    source: 'qoder',
+    event_id: `turn:${sessionId}:${turnId}`,
+    session_id: sessionId,
+    turn_id: turnId,
+    project_key: projectKeyFromCwd(raw.cwd),
+    project_path: raw.cwd ?? null,
+    model_raw: model,
+    model_display: model,
+    provider: 'qoder-cn',
+    ts_utc: new Date(createdAt).toISOString(),
+    credits,
+    credit_unit: 'qoder-credit',
+    agent_role: 'turn',
+    status: 'completed',
+    token_quality: 'unknown',
+    timing_quality: 'unknown',
+    raw_ref: `main.sqlite:chat_session_messages:${raw.messageId ?? turnId}`,
+  };
+}
+
+export const qoderCreditsAdapter = defineAdapter({
+  id: 'qoder-credits',
+  chunked: false,
+  label: 'Qoder CN 轮次实扣积分',
+
+  async discover(sourceConfig = {}) {
+    const dbPath = sourceConfig.dbPath || defaultQoderCreditsDbPath();
+    try {
+      const stat = await fs.stat(dbPath);
+      if (!stat.isFile()) return { available: false, reason: 'dbPath is not a file', dbPath };
+      const db = openSource(dbPath);
+      db.close();
+      return { available: true, dbPath };
+    } catch (error) {
+      return {
+        available: false,
+        reason: error?.code === 'ENOENT' ? 'Qoder CN app database not found' : String(error?.message ?? error),
+        dbPath,
+      };
+    }
+  },
+
+  async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
+    const dbPath = discovery.dbPath || sourceConfig.dbPath || defaultQoderCreditsDbPath();
+    const db = openSource(dbPath);
+    try {
+      const previous = Number(cursor?.lastUpdatedAt) || 0;
+      const since = previous > 0 ? Math.max(0, previous - OVERLAP_MS) : null;
+      const rows = since === null
+        ? db.prepare(
+            `SELECT m.session_id AS sessionId, m.turn_id AS turnId, m.message_id AS messageId,
+                    m.created_at AS createdAt, m.updated_at AS updatedAt, m.turn_credits AS credits,
+                    s.cwd AS cwd, s.model AS sessionModel
+               FROM chat_session_messages m
+               LEFT JOIN chat_sessions s ON s.session_id = m.session_id
+              WHERE m.turn_credits IS NOT NULL AND m.turn_id IS NOT NULL
+              ORDER BY m.updated_at`,
+          ).all()
+        : db.prepare(
+            `SELECT m.session_id AS sessionId, m.turn_id AS turnId, m.message_id AS messageId,
+                    m.created_at AS createdAt, m.updated_at AS updatedAt, m.turn_credits AS credits,
+                    s.cwd AS cwd, s.model AS sessionModel
+               FROM chat_session_messages m
+               LEFT JOIN chat_sessions s ON s.session_id = m.session_id
+              WHERE m.turn_credits IS NOT NULL AND m.turn_id IS NOT NULL AND m.updated_at >= ?
+              ORDER BY m.updated_at`,
+          ).all(since);
+      const validCount = rows.filter((row) => normalizeTurn(row) !== null).length;
+      const maxUpdatedAt = rows.reduce((max, row) => Math.max(max, Number(row.updatedAt) || 0), previous);
+      return {
+        creditEvents: rows,
+        cursor: { lastUpdatedAt: maxUpdatedAt, parserVersion: 1 },
+        filesScanned: 1,
+        bytesRead: 0,
+        badLines: rows.length - validCount,
+        coverage: {
+          rowsScanned: rows.length,
+          turnsProduced: validCount,
+          invalidRows: rows.length - validCount,
+          incremental: since !== null,
+        },
+      };
+    } finally {
+      db.close();
+    }
+  },
+
+  normalize(raw) {
+    return normalizeTurn(raw);
+  },
+});

@@ -91,7 +91,7 @@ function previousMonthKey(monthKey) {
   return month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, '0')}`;
 }
 
-export function buildBillingReport(db, { clause, params, range, config, flags = {}, now = null }) {
+export function buildBillingReport(db, { clause, params, creditClause = clause, creditParams = params, range, config, flags = {}, now = null }) {
   const priceRows = effectivePrices(db);
   const index = buildPriceIndex(priceRows);
   const offsetModifier = timezoneOffsetModifier(config.timezone ?? 'Asia/Shanghai');
@@ -138,9 +138,26 @@ export function buildBillingReport(db, { clause, params, range, config, flags = 
   };
 
   const months = new Map();
-  const groups = db
-    .prepare(`${BILLING_GROUP_SELECT} FROM usage_event ${clause} GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`)
-    .all(modifier, modifier, ...params);
+  const groups = [
+    ...db
+      .prepare(`${BILLING_GROUP_SELECT} FROM usage_event ${clause} GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`)
+      .all(modifier, modifier, ...params),
+    ...db
+      .prepare(
+        `SELECT substr(ts_local_day, 1, 7) AS month,
+                COALESCE(model_display, model_raw, '(未知)') AS model_name,
+                model_raw, model_display, source, provider,
+                COALESCE(credit_unit, '') AS credit_unit,
+                CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
+                CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                0 AS requests, 0 AS input_tokens, 0 AS cache_read_tokens,
+                0 AS cache_write_tokens, 0 AS output_tokens, 0 AS reasoning_tokens,
+                0 AS total_tokens, COALESCE(SUM(credits), 0) AS credits
+         FROM credit_event ${creditClause}
+         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`,
+      )
+      .all(modifier, modifier, ...creditParams),
+  ];
   for (const group of groups) {
     if (!group.month) continue;
     priceInto(months.get(group.month) ?? months.set(group.month, blankMonth(group.month)).get(group.month), group);
@@ -154,12 +171,29 @@ export function buildBillingReport(db, { clause, params, range, config, flags = 
   let lastMonthSamePeriod = null;
   if (currentMonth && dayOfMonth > 0) {
     const prevKey = previousMonthKey(currentMonth);
-    const periodGroups = db
-      .prepare(
-        `${BILLING_GROUP_SELECT} FROM usage_event ${clause ? `${clause} AND` : 'WHERE'} substr(ts_local_day, 1, 7) = ? AND substr(ts_local_day, 9, 2) <= ?
-         GROUP BY 2, 3, 4, 5, 6, 7, 8, 9`,
-      )
-      .all(modifier, modifier, ...params, prevKey, String(dayOfMonth).padStart(2, '0'));
+    const periodGroups = [
+      ...db
+        .prepare(
+          `${BILLING_GROUP_SELECT} FROM usage_event ${clause ? `${clause} AND` : 'WHERE'} substr(ts_local_day, 1, 7) = ? AND substr(ts_local_day, 9, 2) <= ?
+           GROUP BY 2, 3, 4, 5, 6, 7, 8, 9`,
+        )
+        .all(modifier, modifier, ...params, prevKey, String(dayOfMonth).padStart(2, '0')),
+      ...db
+        .prepare(
+          `SELECT substr(ts_local_day, 1, 7) AS month,
+                  COALESCE(model_display, model_raw, '(未知)') AS model_name,
+                  model_raw, model_display, source, provider,
+                  COALESCE(credit_unit, '') AS credit_unit,
+                  CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
+                  CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                  0 AS requests, 0 AS input_tokens, 0 AS cache_read_tokens,
+                  0 AS cache_write_tokens, 0 AS output_tokens, 0 AS reasoning_tokens,
+                  0 AS total_tokens, COALESCE(SUM(credits), 0) AS credits
+           FROM credit_event ${creditClause ? `${creditClause} AND` : 'WHERE'} substr(ts_local_day, 1, 7) = ? AND substr(ts_local_day, 9, 2) <= ?
+           GROUP BY 2, 3, 4, 5, 6, 7, 8, 9`,
+        )
+        .all(modifier, modifier, ...creditParams, prevKey, String(dayOfMonth).padStart(2, '0')),
+    ];
     const bucket = blankMonth(prevKey);
     for (const group of periodGroups) priceInto(bucket, group);
     lastMonthSamePeriod = bucket;
@@ -249,7 +283,7 @@ export function buildBillingReport(db, { clause, params, range, config, flags = 
     summary: {
       currency: summaryCurrencies.length === 1 ? summaryCurrencies[0] : null,
       currencies: summaryCurrencies,
-      note: '账单按本地自然月聚合；金额=按价目表估算并标“估”，真实积分单列不折算，未定价 token 不参与金额合计；账单窗口不受顶部时间筛选影响，来源/模型/项目筛选生效；跨币种不提供单一合计',
+      note: '账单按本地自然月聚合；金额=按价目表估算并标“估”，真实积分单列不折算，Qoder CN 新版按轮次实扣并入且不增加请求数；未定价 token 不参与金额合计；账单窗口不受顶部时间筛选影响，来源/模型/项目筛选生效；跨币种不提供单一合计',
     },
   };
 }

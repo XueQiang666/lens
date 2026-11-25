@@ -809,8 +809,8 @@ async function commandServe(flags) {
     ring,
     onEvents: (item) => server.broadcast(item),
     onAlert: (item) => server.broadcastAlert(item),
-    onCommit: ({ events, reset }) => {
-      if (reset) snapshotState.reload();
+    onCommit: ({ events, creditEvents, reset }) => {
+      if (reset || creditEvents?.length) snapshotState.reload();
       else for (const event of events) snapshotState.apply(event);
       dataVersion.bump();
     },

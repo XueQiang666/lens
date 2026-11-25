@@ -153,7 +153,7 @@ function timingTag(q) {
   return '';
 }
 
-const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-desktop': 'Qoder Desktop', codebuddy: 'CodeBuddy', minimax: 'MiniMax Code' };
+const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-credits': 'Qoder CN 轮次积分', 'qoder-desktop': 'Qoder Desktop', codebuddy: 'CodeBuddy', minimax: 'MiniMax Code', codearts: '华为码道' };
 const STATUS_LABELS = { completed: '完成', error: '失败', interrupt: '中断', cancelled: '取消', manualStop: '手动停止', unknown: '未知' };
 function statusLabel(id) {
   return STATUS_LABELS[id] ?? id;
@@ -822,7 +822,15 @@ async function renderOverview() {
     metric,
   });
 
-  await renderLiveStrip();
+  const modelRows = [...model.rows].sort((a, b) => (Number(b[metric]) || 0) - (Number(a[metric]) || 0));
+  const topModels = modelRows.slice(0, 8);
+  $('ov-model-sub').textContent = `${rangeLabel()} · 按${metricName}${modelRows.length > topModels.length ? ` · Top ${topModels.length}` : ''}`;
+  renderHBarChart($('ov-model-chart'), topModels, {
+    label: (r) => r.model_display || r.model_raw || '(未知)',
+    value: (r) => r[metric],
+    fmt: metricFmt,
+    onItem: (row) => openDrill({ model: row.model_raw || row.model_display }, '模型 ' + (row.model_display || row.model_raw) + ' · 请求明细'),
+  });
   state.recentFromDb = recent.rows ?? [];
   renderRecentRequests();
 }
@@ -843,25 +851,6 @@ function renderRecentRequests(extraRows = null) {
     { title: '时长', render: (r) => fmtDuration(r.duration_ms) },
     { title: '速率 t/s', render: (r) => fmtTps(r.output_tps) },
   ], rows, { emptyText: '暂无新请求（有人发请求后会即时出现在这里）' });
-}
-
-async function renderLiveStrip() {
-  try {
-    const snap = await api('/snapshot');
-    const t = snap.today?.total;
-    const lr = snap.lastRequest;
-    const items = [
-      { k: '今日请求', v: fmtInt(t?.requests ?? 0) },
-      { k: '今日 token（分源见实时页）', v: fmtTokens(t?.total_tokens ?? 0) },
-      { k: '活跃会话', v: String(snap.activeSessions?.length ?? 0) },
-      { k: '最近请求', v: lr ? `${esc(lr.model_display || lr.model_raw || '—')} · ${fmtTime(lr.ts_utc)}` : '—' },
-    ];
-    $('ov-live').innerHTML = items.map((it) => `<div class="item"><span class="k">${esc(it.k)}</span><span class="v">${it.v}</span></div>`).join('');
-    $('ov-live-sub').textContent = `数据时刻 ${fmtTime(snap.generatedAt)}`;
-    setConn(true);
-  } catch {
-    setConn(false);
-  }
 }
 
 // Drill window for one time bucket, in local days: daily keys are the day
@@ -949,7 +938,7 @@ async function renderCost() {
   const currency = s.currency ?? 'CNY';
   renderCards($('cost-cards'), [
     { k: '估算金额', raw: s.estimatedAmount, fmt: (n) => fmtMoney(n, currency), s: `official ${fmtMoney(s.officialAmount, currency)} · assumed ${fmtMoney(s.assumedAmount, currency)}` },
-    { k: '真实积分', raw: s.realCredits, fmt: fmtInt, s: 'Qoder 记录值，不折算金额' },
+    { k: '真实积分', raw: s.realCredits, fmt: fmtInt, s: '真实记录，不折算金额' },
     { k: '已定价 token', raw: s.pricedTokenRatio, fmt: pct, s: `${fmtInt(s.pricedRequests)}/${fmtInt(s.totalRequests)} 次请求` },
     { k: '未定价模型', raw: s.unpricedModels, fmt: fmtInt, s: '不参与金额合计' },
   ]);
@@ -1095,7 +1084,7 @@ async function renderMatrix() {
   renderCards($('matrix-cards'), [
     { k: '项目数', raw: s.projects, fmt: fmtInt, s: `未归属 ${fmtInt(s.unassignedRequests)} 次请求` },
     { k: '估算金额', raw: s.estimatedAmount, fmt: (n) => fmtMoney(n, currency), s: `official ${fmtMoney(s.officialAmount, currency)} · assumed ${fmtMoney(s.assumedAmount, currency)}` },
-    { k: '真实积分', raw: s.credits, fmt: fmtInt, s: 'Qoder 记录值，不折算金额' },
+    { k: '真实积分', raw: s.credits, fmt: fmtInt, s: '真实记录，不折算金额' },
     { k: '已定价 token', raw: s.pricedTokenRatio, fmt: pct, s: `${fmtInt(s.unpricedModels)} 个未定价模型` },
   ]);
   const versionsText = s.priceVersions?.length ? s.priceVersions.join(', ') : '—';
@@ -2794,7 +2783,6 @@ function connectStream() {
         pushStream(item);
         if (state.view === 'live') renderStream();
         if (state.view === 'overview') {
-          renderLiveStrip();
           // Keep the newest 12 for the overview table.
           state.recentFromDb = [item, ...(state.recentFromDb ?? [])].slice(0, 12);
           renderRecentRequests();

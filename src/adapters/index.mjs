@@ -2,10 +2,12 @@ import { fixtureAdapter } from './fixture.mjs';
 import { workbuddyAdapter, workbuddyIntlAdapter } from './workbuddy.mjs';
 import { zcodeAdapter } from './zcode.mjs';
 import { qoderAdapter, qoderDesktopAdapter } from './qoder.mjs';
+import { qoderCreditsAdapter } from './qoder-credits.mjs';
 import { raccoonAdapter } from './raccoon.mjs';
 import { dshAdapter } from './dsh.mjs';
 import { codebuddyAdapter } from './codebuddy.mjs';
 import { minimaxAdapter } from './minimax.mjs';
+import { codeartsAdapter } from './codearts.mjs';
 
 const registry = new Map();
 
@@ -42,8 +44,10 @@ registerAdapter(workbuddyAdapter);
 registerAdapter(workbuddyIntlAdapter);
 registerAdapter(zcodeAdapter);
 registerAdapter(qoderAdapter);
+registerAdapter(qoderCreditsAdapter);
 registerAdapter(qoderDesktopAdapter);
 registerAdapter(raccoonAdapter);
 registerAdapter(dshAdapter);
 registerAdapter(codebuddyAdapter);
 registerAdapter(minimaxAdapter);
+registerAdapter(codeartsAdapter);

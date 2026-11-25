@@ -33,7 +33,7 @@ export function saveSourceState(db, source, { cursor = null, error = null, cover
 // source_state.last_ok_at already expresses "alive and current", and at a 1s
 // cadence idle rows would outgrow the event table within days (D10).
 export function recordIngestRun(db, run) {
-  const activity = (run.rowsNew ?? 0) + (run.rowsDup ?? 0) + (run.rowsBad ?? 0) + (run.rowsRemoved ?? 0);
+  const activity = (run.rowsNew ?? 0) + (run.rowsUpdated ?? 0) + (run.rowsDup ?? 0) + (run.rowsBad ?? 0) + (run.rowsRemoved ?? 0);
   if (!run.error && activity === 0) return null;
   const result = db.prepare(
     `INSERT INTO ingest_run(source, started_at, finished_at, files_scanned, bytes_read, rows_new, rows_dup, rows_bad, error)

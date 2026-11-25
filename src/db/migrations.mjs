@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 9;
+export const CURRENT_SCHEMA_VERSION = 10;
 
 export const migrations = [
   {
@@ -324,6 +324,47 @@ SELECT id, model_key, '', '',
   FROM model_price_v8;
 DROP TABLE model_price_v8;
 CREATE INDEX idx_model_price_scope ON model_price(source, provider, model_key);
+`);
+    },
+  },
+  {
+    version: 10,
+    name: 'qoder-turn-credits',
+    // Qoder CN 0.5.12+ moved actual charged Credits out of transcripts and
+    // into the app database. A turn is not a model request: keep it separate
+    // so credit sync never inflates request counts or fabricates tokens.
+    up(db) {
+      db.exec(`
+CREATE TABLE credit_event (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  session_id TEXT,
+  turn_id TEXT,
+  project_key TEXT,
+  project_path TEXT,
+  model_raw TEXT,
+  model_display TEXT,
+  provider TEXT,
+  ts_utc TEXT NOT NULL,
+  ts_local_day TEXT NOT NULL,
+  credits REAL NOT NULL,
+  credit_unit TEXT NOT NULL,
+  agent_role TEXT,
+  status TEXT,
+  token_quality TEXT NOT NULL DEFAULT 'unknown',
+  timing_quality TEXT NOT NULL DEFAULT 'unknown',
+  raw_ref TEXT,
+  ingested_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(source, event_id)
+);
+CREATE INDEX idx_credit_event_ts ON credit_event(ts_utc);
+CREATE INDEX idx_credit_event_day ON credit_event(ts_local_day);
+CREATE INDEX idx_credit_event_source_ts ON credit_event(source, ts_utc);
+CREATE INDEX idx_credit_event_project_ts ON credit_event(project_key, ts_utc);
+CREATE INDEX idx_credit_event_model_ts ON credit_event(model_display, model_raw);
+CREATE INDEX idx_credit_event_session ON credit_event(session_id);
 `);
     },
   },

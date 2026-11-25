@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.108 — 2026-11-25
+
+总览页“今日实时”替换为“模型调用量”统计图。
+
+- **统计图**：按当前筛选展示请求数 Top 8 模型的横向条形图，点击条形可下钻该模型请求；保留现有主题、图表动效与空态。
+- **口径联动**：跟随总览“请求数 / 总 token”切换，同步更新模型排序、Top 8、条形数值、数字格式与副标题。
+- **验收稳定性**：M3 活日志验收改为核对当前仍可回放的快照子集，过期快照单列而不误判；M13 改为先冻结 Qoder 源快照再验收，避免活写入造成只读/幂等假红；Windows 临时目录清理失败只告警，不掩盖验收结果。
+- **验证**：`npm test` 381/381，全部 29 个 `verify:*` 脚本通过；dashboard 契约 23/23，真实 Electron `verify:m20` 11/11，新增图表渲染、旧面板移除与口径切换断言，18 个视图无运行异常。
+
+## 0.1.107 — 2026-11-24
+
+接入 Qoder CN 0.5.12+ 本地轮次实扣积分，补上新版转录不再携带 `usage` 后的真实 Credits 来源。
+
+- **只读数据源**：新增 `qoder-credits` 适配器，读取 `%APPDATA%/com.qodercn.app.stable/main.sqlite` 的 `chat_session_messages.turn_credits`；按 `session + turn` 去重，增量游标带 1 秒重叠以捕获同毫秒更新，不读 `payload_json`，不写 Qoder 数据库。
+- **独立口径**：schema v10 新增 `credit_event`，轮次积分不伪装成模型请求，不增加请求数、不伪造 token；0 积分轮次照常保留。成本、来源、项目矩阵、账单、趋势与周报合并真实积分，仍不折算成金额；纯积分维度保留为 0 请求行，`--stop-reason` 保持请求级过滤，不查询积分表不存在的列。
+- **配置与验收**：默认启用，可用 `sources.qoder-credits.dbPath` 覆盖路径；新增 `npm run verify:qoder-credits`，核对真实数据库轮次、积分、0 值、幂等、报表合并、隐私列与源文件只读。
+
+## 0.1.106 — 2026-11-24
+
+新增华为码道（CodeArts）编辑器的请求级用量采集。
+
+- **数据源**：新增独立源 `codearts`，只读 `~/.codearts/kernel/sessions/**/history.jsonl`，从同目录 `meta.json` 获取会话与工作区；默认启用，可在配置或采集器页面关闭。
+- **用量口径**：Assistant 记录的 `token_usage` 是服务端真实计数；`prompt_tokens` 已含 `cached_tokens`，`reasoning_tokens` 是输出子集，`total_tokens` 统一复算为 input + output。真实会话 6 条请求与会话汇总逐项一致。
+- **时序与维度**：只有完成时间戳，首字与时长留空并标 `timing_quality=unknown`；保留实际 `model_ref.model_id` / `provider_id`、会话、工作区、代理名和结束原因，不采集正文。游标保存文件身份、头锚点与完整旧前缀哈希，同路径替换即使新文件大于旧偏移也会从零重扫。
+- **接入与验证**：补来源标签、示例配置、README/口径文档、11 项单测与 `npm run verify:codearts` 独立验收；覆盖真实源逐条对账、meta 汇总、增量、半行重试、轮转清理、幂等、只读与隐私。
+
 ## 0.1.105 — 2026-11-24
 
 新增实际模型身份解析与渠道定价，成本、账单、项目矩阵和模型筛选共用同一口径。

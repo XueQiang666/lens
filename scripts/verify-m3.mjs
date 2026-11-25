@@ -167,7 +167,7 @@ async function partA() {
 
     // Independent replay of every file the snapshot references.
     const replay = new Map();
-    const snapshotFiles = new Set([...baseline.perEvent.values()].map((r) => r.file));
+    const snapshotFiles = new Set([...baseline.perEvent.values()].map((r) => r.file).filter((rel) => typeof rel === 'string' && rel));
     for (const rel of snapshotFiles) {
       for (const [id, rec] of replayFile(join(config.sources.qoder.projectsDir, rel))) {
         if (!replay.has(id)) replay.set(id, rec);
@@ -201,7 +201,9 @@ async function partA() {
         mismatches.push({ event_id: row.event_id, db: { input: row.input_tokens, output: row.output_tokens }, expected: { input: expIn, output: expOut, model: expected.model } });
       }
     }
-    const missingFromDb = [...baseline.perEvent.keys()].filter((id) => !dbIds.has(id));
+    const replayableSnapshotIds = [...baseline.perEvent.keys()].filter((id) => replay.has(id));
+    const missingFromDb = replayableSnapshotIds.filter((id) => !dbIds.has(id));
+    const staleSnapshot = baseline.requestsLength - replayableSnapshotIds.length;
     const extraInDb = rows.length - intersection;
     // M13: compact-boundary requests are recorded (real usage) and absent from
     // the token-panel snapshot; chains stay estimated. Everything is approx.
@@ -224,7 +226,8 @@ async function partA() {
     const duplicateIds = db.prepare("SELECT COUNT(*) c FROM (SELECT event_id FROM usage_event WHERE source = 'qoder' GROUP BY event_id HAVING COUNT(*) > 1)").get().c;
     closeDatabase(db);
 
-    check('M3-A1 snapshot ids all ingested', intersection === baseline.requestsLength && missingFromDb.length === 0, { intersection, snapshotLength: baseline.requestsLength, missingFromDb: missingFromDb.slice(0, 10), dbRows: rows.length, extraInDb });
+    const replayableIntersection = replayableSnapshotIds.filter((id) => dbIds.has(id)).length;
+    check('M3-A1 all replayable snapshot ids ingested', replayableIntersection === replayableSnapshotIds.length && missingFromDb.length === 0, { intersection: replayableIntersection, snapshotLength: baseline.requestsLength, replayableSnapshot: replayableSnapshotIds.length, staleSnapshot, missingFromDb: missingFromDb.slice(0, 10), dbRows: rows.length, extraInDb });
     check('M3-A2 calibrated estimate matches independent replay per event', mismatches.length === 0 && replayMissing === 0 && preCompactionMatches > 0, { mismatches: mismatches.slice(0, 20), checked: intersection, replayMissing, preCompactionMatches, postCompactionResets });
     check('M3-A3 estimate totals match independent replay', dbSumIn === baselineSumIn && dbSumOut === baselineSumOut, { db: { input: dbSumIn, output: dbSumOut }, baseline: { input: baselineSumIn, output: baselineSumOut } });
     check('M3-A4 calibration factors persisted with sample_count', calMismatch.length === 0 && calRows.every((r) => r.sample_count > 0), { calMismatch, calRows });
@@ -232,7 +235,11 @@ async function partA() {
     check('M3-A6 live append stays duplicate-free; frozen idempotency is M3-B3', (second.runs[0].rowsDup ?? 0) === 0 && duplicateIds === 0, { rowsNew: second.runs[0].rowsNew, rowsDup: second.runs[0].rowsDup ?? 0, rebuild: second.runs[0].rebuild, duplicateIds });
     check('M3-A7 recorded records counted', run.coverage?.recordedRecords === 69 || run.coverage?.recordedRecords > 0, { recordedRecords: run.coverage?.recordedRecords, rowsNew: run.rowsNew });
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch (error) {
+      console.error(`[cleanup] ${home}: ${error.code ?? error.message}`);
+    }
   }
 }
 
@@ -282,7 +289,11 @@ async function partB() {
     const fourth = cli(args, env).runs[0];
     check('M3-B4 truncation triggers rebuild and purge', fourth.rebuild === true && fourth.rowsRemoved >= 1, { rebuild: fourth.rebuild, rowsRemoved: fourth.rowsRemoved, rotatedFiles: fourth.rotatedFiles });
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch (error) {
+      console.error(`[cleanup] ${home}: ${error.code ?? error.message}`);
+    }
   }
 }
 

@@ -18,7 +18,7 @@ const TOKEN_FIELDS = [
   'total_tokens',
 ];
 
-export function buildCostReport(db, { clause, params, range, config, flags = {} }) {
+export function buildCostReport(db, { clause, params, creditClause = clause, creditParams = params, range, config, flags = {} }) {
   const priceRows = effectivePrices(db);
   const index = buildPriceIndex(priceRows);
   const offsetModifier = timezoneOffsetModifier(config.timezone ?? 'Asia/Shanghai');
@@ -27,28 +27,52 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
   // Group by model x source x local weekday/hour: the hour bucket is what makes
   // peak/off-peak pricing exact for a range that spans both windows. ~ models x
   // 7 x 24 rows at most, far cheaper than pulling every event into JS.
-  const groups = db
-    .prepare(
-      `SELECT COALESCE(model_display, model_raw, '(未知)') AS model_name,
-              model_raw,
-              model_display,
-              source,
-              provider,
-              COALESCE(credit_unit, '') AS credit_unit,
-              CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
-              CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
-              COUNT(*) AS requests,
-              COALESCE(SUM(input_tokens), 0) AS input_tokens,
-              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
-              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-              COALESCE(SUM(output_tokens), 0) AS output_tokens,
-              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-              COALESCE(SUM(total_tokens), 0) AS total_tokens,
-              COALESCE(SUM(credits), 0) AS credits
-       FROM usage_event ${clause}
-       GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`,
-    )
-    .all(modifier, modifier, ...params);
+  const groups = [
+    ...db
+      .prepare(
+        `SELECT COALESCE(model_display, model_raw, '(未知)') AS model_name,
+                model_raw,
+                model_display,
+                source,
+                provider,
+                COALESCE(credit_unit, '') AS credit_unit,
+                CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
+                CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                COUNT(*) AS requests,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(credits), 0) AS credits
+         FROM usage_event ${clause}
+         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`,
+      )
+      .all(modifier, modifier, ...params),
+    ...db
+      .prepare(
+        `SELECT COALESCE(model_display, model_raw, '(未知)') AS model_name,
+                model_raw,
+                model_display,
+                source,
+                provider,
+                COALESCE(credit_unit, '') AS credit_unit,
+                CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
+                CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                0 AS requests,
+                0 AS input_tokens,
+                0 AS cache_read_tokens,
+                0 AS cache_write_tokens,
+                0 AS output_tokens,
+                0 AS reasoning_tokens,
+                0 AS total_tokens,
+                COALESCE(SUM(credits), 0) AS credits
+         FROM credit_event ${creditClause}
+         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`,
+      )
+      .all(modifier, modifier, ...creditParams),
+  ];
 
   const byModel = new Map();
   const missingFields = new Set();
@@ -260,7 +284,7 @@ export function buildCostReport(db, { clause, params, range, config, flags = {} 
       peakSplit: Boolean(offsetModifier) && variants.some((price) => price.peak_priced),
       missingPriceFields: [...missingFields],
       crossCurrencySum: null,
-      note: '估算金额按价目表计并标“估”；真实积分只在有记录的来源（Qoder 系）单列，不折算成金额；跨源 token 不直接加总；未定价 token 不参与金额合计；跨币种不提供单一合计'
+      note: '估算金额按价目表计并标“估”；真实积分只在有记录的来源单列，不折算成金额；Qoder CN 新版实扣积分来自本地轮次库，不增加请求数；跨源 token 不直接加总；未定价 token 不参与金额合计；跨币种不提供单一合计'
         + (identityRules.length ? `；模型映射 ${identityRules.length} 条生效（同名行是折叠后的口径）` : ''),
     },
   };

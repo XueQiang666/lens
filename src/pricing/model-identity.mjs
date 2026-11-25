@@ -54,11 +54,19 @@ export function buildModelFilter(config, selected, { source = null, provider = n
   const wanted = normalizeModelKey(selected);
   const rules = modelIdentityRules(config);
   if (db && rules.length) {
-    const rows = db.prepare(
-      `SELECT source, provider, model_raw, model_display
-       FROM usage_event
-       GROUP BY source, provider, model_raw, model_display`,
-    ).all();
+    const dimensions = [
+      ...db.prepare(
+        `SELECT source, provider, model_raw, model_display
+         FROM usage_event
+         GROUP BY source, provider, model_raw, model_display`,
+      ).all(),
+      ...db.prepare(
+        `SELECT source, provider, model_raw, model_display
+         FROM credit_event
+         GROUP BY source, provider, model_raw, model_display`,
+      ).all(),
+    ];
+    const rows = [...new Map(dimensions.map((row) => [JSON.stringify([row.source, row.provider, row.model_raw, row.model_display]), row])).values()];
     const parts = [];
     const params = [];
     const seen = new Set();

@@ -406,10 +406,6 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 /* ---------- 总览下半部 ---------- */
 
 .side-panel { width: 300px; min-width: 260px; }
-.live-strip { display: flex; flex-direction: column; gap: 11px; font-size: 12px; }
-.live-strip .item { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-.live-strip .item .k { color: var(--muted); font-size: 11px; }
-.live-strip .item .v { font-size: 15px; font-weight: 600; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
 .compact table { font-size: 11px; }
 .compact th, .compact td { padding: 4px 7px; }
 

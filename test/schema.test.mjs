@@ -16,6 +16,7 @@ const EXPECTED_TABLES = [
   'model_price',
   'calibration',
   'alert',
+  'credit_event',
   'schema_version',
 ];
 
@@ -30,6 +31,12 @@ const EXPECTED_INDEXES = [
   'idx_alert_ts',
   'idx_alert_kind_source',
   'idx_model_price_scope',
+  'idx_credit_event_ts',
+  'idx_credit_event_day',
+  'idx_credit_event_source_ts',
+  'idx_credit_event_project_ts',
+  'idx_credit_event_model_ts',
+  'idx_credit_event_session',
 ];
 
 test('migrations create the full schema', () => {
@@ -41,7 +48,7 @@ test('migrations create the full schema', () => {
 
     for (const table of EXPECTED_TABLES) assert.ok(tables.includes(table), `missing table ${table}`);
     for (const index of EXPECTED_INDEXES) assert.ok(indexes.includes(index), `missing index ${index}`);
-    assert.equal(schemaVersion(db), 9);
+    assert.equal(schemaVersion(db), 10);
 
     const unique = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
@@ -59,8 +66,8 @@ test('migrations are idempotent across reopens', () => {
   closeDatabase(first);
   const second = openDatabase(dbPath);
   try {
-    assert.equal(schemaVersion(second), 9);
-    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 9);
+    assert.equal(schemaVersion(second), 10);
+    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 10);
   } finally {
     closeDatabase(second);
     cleanup();

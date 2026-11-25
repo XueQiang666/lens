@@ -60,9 +60,16 @@ const configMtimeBefore = existsSync(configPath) ? statSync(configPath).mtimeMs 
 const db = new DatabaseSync(liveDb, { readOnly: true });
 const sourceSql = db.prepare('SELECT source, COUNT(*) requests, COALESCE(SUM(total_tokens), 0) total_tokens FROM usage_event GROUP BY source').all();
 const statusCount = db.prepare("SELECT COUNT(DISTINCT COALESCE(status, 'unknown')) c FROM usage_event").get().c;
-const weekSql = db.prepare('SELECT source, COUNT(*) requests, COALESCE(SUM(input_tokens), 0) input_tokens, COALESCE(SUM(output_tokens), 0) output_tokens, COALESCE(SUM(total_tokens), 0) total_tokens, COALESCE(SUM(credits), 0) credits FROM usage_event WHERE ts_local_day >= ? AND ts_local_day <= ? GROUP BY source').all(weekStart, sunday);
+const weekSql = db.prepare(`SELECT source, COUNT(*) requests,
+  COALESCE(SUM(input_tokens), 0) input_tokens,
+  COALESCE(SUM(output_tokens), 0) output_tokens,
+  COALESCE(SUM(total_tokens), 0) total_tokens,
+  COALESCE(SUM(credits), 0) + COALESCE((SELECT SUM(credits) FROM credit_event WHERE source=usage_event.source AND ts_local_day >= ? AND ts_local_day <= ?), 0) credits
+  FROM usage_event WHERE ts_local_day >= ? AND ts_local_day <= ? GROUP BY source`).all(weekStart, sunday, weekStart, sunday);
 const weekTotal = db.prepare('SELECT COUNT(*) c FROM usage_event WHERE ts_local_day >= ? AND ts_local_day <= ?').get(weekStart, sunday).c;
-const weekThrough = db.prepare('SELECT MAX(ts_utc) m FROM usage_event WHERE ts_local_day >= ? AND ts_local_day <= ?').get(weekStart, sunday).m;
+const usageThrough = db.prepare('SELECT MAX(ts_utc) m FROM usage_event WHERE ts_local_day >= ? AND ts_local_day <= ?').get(weekStart, sunday).m;
+const creditThrough = db.prepare('SELECT MAX(ts_utc) m FROM credit_event WHERE ts_local_day >= ? AND ts_local_day <= ?').get(weekStart, sunday).m;
+const weekThrough = [usageThrough, creditThrough].filter(Boolean).sort().at(-1) ?? null;
 const schemaSql = db.prepare('SELECT MAX(version) v FROM schema_version').get().v;
 db.close();
 

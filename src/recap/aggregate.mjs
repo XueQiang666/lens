@@ -22,6 +22,15 @@ export function attachUsage(db, sessions, { since, until = null }) {
        FROM usage_event WHERE ${clause} GROUP BY session_id`,
   ).all(...params);
   for (const row of rows) usage.set(row.session_id, row);
+  const creditRows = db.prepare(
+    `SELECT session_id, SUM(credits) AS credits
+       FROM credit_event WHERE ${clause} GROUP BY session_id`,
+  ).all(...params);
+  for (const row of creditRows) {
+    const current = usage.get(row.session_id) ?? { session_id: row.session_id, requests: 0, tokens: 0, credits: 0 };
+    current.credits += row.credits ?? 0;
+    usage.set(row.session_id, current);
+  }
 
   const keys = new Map();
   for (const row of db.prepare(`SELECT session_id, project_key FROM session WHERE source LIKE 'qoder%'`).all()) {

@@ -52,6 +52,7 @@
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` 与 `archived_sessions` | 23 个文件；15 个会话；547 条请求 | 2026-09-04 至 10-19 | 精确 | 近似（事件时间差） | JSONL tail，可选 |
 | CodeBuddy | `%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<日期>\<workspace>__<hash>.log` | 9 个日志文件；1,346 条 step；7 个会话（11-20 复测） | 2026-11-18 至 11-20（仅保留 2-3 天） | 精确（含 cache / thinking / credit） | 近似（step 起止时间差） | 日志 tail，需常驻 |
 | MiniMax Code | `~/.minimax/v2/sessions/<日>/<会话>/messages.jsonl` | 39 个会话文件；2,953 条请求（11-20 复测） | 2026-09-02 至 11-20 | 精确（input/output/cache 分列） | 不可得（只有完成时间戳） | JSONL tail，可选 |
+| 华为码道（CodeArts） | `~/.codearts/kernel/sessions/**/history.jsonl` | 1 个会话文件；6 条请求（11-24 实测） | 2026-11-24 起 | 精确（prompt/completion/cache/reasoning） | 不可得（只有完成时间戳） | JSONL tail，独立源 `codearts` |
 | Trae | `%APPDATA%\Trae CN\ModularData\ai-agent\database.db` | 915 MB，非 SQLite 格式 | — | 不可得 | 不可得 | 不可采 |
 | Qoder CLI | `~/.qoder-cli/ai-stats/` | 8 个项目、若干快照 | 2026-09 起 | 无（代码行归因） | 无 | 本阶段不采 |
 | Claude Code | `~/.claude/` | 只有 skills / commands | 无 | 无 | 无 | 留适配器位 |
@@ -91,11 +92,13 @@
 
 ### 3.4 Qoder CN：量最大，但只有积分是真的
 
-> **2026-11-19 订正（格式断流与新源）**：Qoder 1.1.86 起会话 JSONL 的 assistant 条目不再携带 `message.usage`（CN 与 Desktop 皆然），真实 token/积分落盘断供；链尾仍带非空 `stop_reason`，解析器据此发射纯估算记录，CN 源恢复采集（估算口径、无新增校准样本）。Qoder Desktop（当前编辑器，数据根 `~/.qoder/projects`）新增为独立源 `qoder-desktop`，与 CN 同管线同口径；其目录内早期旧格式会话的历史 credits 照常保留。偶发的真实 token 仅见于压缩边界 `compactUsage`，暂未采集。自 0.1.24 起，重建只清除在盘文件对应的事件；上游已删除会话文件的历史在库中保留。
+> **2026-11-24 订正（新版积分来源）**：Qoder CN 0.5.12 起会话 JSONL 不再携带 `message.usage`，但桌面应用把每轮实扣 Credits 写入 `%APPDATA%/com.qodercn.app.stable/main.sqlite` 的 `chat_session_messages.turn_credits`。Lens 新增 `qoder-credits` 只读适配器，按 `session + turn` 幂等入库到独立 `credit_event` 表；轮次积分不增加请求数、不伪造 token，报表合并时仍与 API 价目估算金额分列。
+
+> **2026-11-19 订正（格式断流与新源）**：Qoder 1.1.86 起会话 JSONL 的 assistant 条目不再携带 `message.usage`（CN 与 Desktop 皆然），转录中的真实 token/积分断供；链尾仍带非空 `stop_reason`，解析器据此发射纯估算记录，CN 源恢复采集（估算口径、无新增校准样本）。Qoder Desktop（当前编辑器，数据根 `~/.qoder/projects`）新增为独立源 `qoder-desktop`，与 CN 同管线同口径；其目录内早期旧格式会话的历史 credits 照常保留。偶发的真实 token 仅见于压缩边界 `compactUsage`，暂未采集。自 0.1.24 起，重建只清除在盘文件对应的事件；上游已删除会话文件的历史在库中保留。
 
 - 会话文件在 `~/.qoder-cn/projects` 下，一个项目一个目录，一个会话一个 jsonl，追加写。
 - 一次模型请求会拆成 thinking、text、tool_use 多个 assistant 片段，只有链尾带 `message.usage`；需要按 `parentUuid` 合并。
-- 旧版本（≤1.1.79）`input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens` 恒为 0；`credits`、`original_credits`、`context_usage_ratio` 是真实值。1.1.86 起整个 `message.usage` 不再落盘（见上方订正）。
+- 旧版本（≤1.1.79）`input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens` 恒为 0；`credits`、`original_credits`、`context_usage_ratio` 是真实值。1.1.86 起整个 `message.usage` 不再落盘；0.5.12+ 的真实积分改由本地应用数据库按轮提供（见上方订正）。
 - token 靠上下文估算：ASCII 约 4 字符/token、CJK 约 1.6 字符/token；估算不含系统提示与工具定义，天然偏低。
 - 现有索引里有 69 条历史请求带真实 token，`token-panel` 用它们按模型学习校准因子；目前只有 `group/auto-deepseek-v4-1-flash` 有因子：输入 1.662、输出 1.233。
 - 实测：36,675 条请求、177 个会话、9 个项目；估算输入 29,063,805,429（约 290.6 亿）、估算输出 21,760,503（约 2,176 万）、credits 25,201.6。
@@ -134,14 +137,23 @@
 - 停止原因：`stop` → end_turn、`toolUse` → tool_use（新增共享别名）、`aborted` 记录标为 aborted。
 - 隐私：同一文件里有完整提示词、思考与工具输出；适配器只读 id / 模型 / 用量 / 时间戳，正文不出模块。
 
-### 3.8 Trae：当前版本本地采不到
+### 3.8 华为码道（CodeArts）：Assistant 记录自带真实 usage
+
+- 落盘位置：`~/.codearts/kernel/sessions/<工作区>/<会话id>/history.jsonl`，同目录 `meta.json` 保存 `session_id`、`working_directory`、`current_model` 与会话级 token 汇总；`index.v2.json` 只是会话索引，不重复采集。
+- 一次模型调用对应一条 `role=Assistant` 的完整 JSONL 记录，`token_usage` 含 `prompt_tokens`、`completion_tokens`、`total_tokens`、`reasoning_tokens`、`cached_tokens`；`model_ref` 给出实际 `provider_id` 与 `model_id`。
+- 口径：实测 6/6 条满足 `total_tokens = prompt_tokens + completion_tokens`；会话汇总 input 73,524 / output 1,192 / reasoning 310 与逐条求和一致。`cached_tokens` 是 prompt 子集，`reasoning_tokens` 是 completion 子集，都不重复计入 total。
+- 时序：记录只有完成时间戳，没有首字与请求时长；`ttft_ms`、`duration_ms`、`generation_ms` 留空，`timing_quality=unknown`，不用相邻消息差估算。
+- 维度：`session_id` 与 `working_directory` 取自 `meta.json`；项目键按现有路径规则归一化。日志只在核字段时读取，采集器不依赖 `%APPDATA%/codearts/app-logs`。
+- 隐私：`history.jsonl` 含完整提示词、思考与工具输出；适配器只取 id、模型、用量、时间戳、结束原因与代理名，正文不进入游标或中心库。
+
+### 3.9 Trae：当前版本本地采不到
 
 - 会话库在 `%APPDATA%\Trae CN\ModularData\ai-agent\database.db`，915 MB，文件头不是 SQLite，只读打开报 `file is not a database`；是加密或私有格式。
 - `%APPDATA%\Trae CN\User\globalStorage\state.vscdb` 与各 `workspaceStorage\*/state.vscdb` 只有模型选择、UI 状态、会话元数据，没有消息体和 usage；`ChatStore` 也只是界面状态。
 - 日志里没有 token 字段。唯一线索是主日志里调用了 `https://api.trae.cn/trae/api/v2/pay/ide_user_ent_usage`，但只记录 URL 和 200，没有响应体；这个接口大概率是账号级额度或积分，不是逐请求明细，调用还需要登录态。
 - 结论：第一阶段不采。后续若要接，先做官方接口调研；不建议逆向加密库。
 
-### 3.9 其他方向
+### 3.10 其他方向
 
 - **Qoder CLI**：`~/.qoder-cli/ai-stats` 是 AI 新增/删除代码行的提交归因，不是 token；可作为后续“AI 贡献度”数据域。
 - **Claude Code**：本机只有技能和命令，没有 `projects` 会话，实际 0 用量；格式已知，后续加适配器即可。

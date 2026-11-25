@@ -51,11 +51,13 @@ export function defaultConfig() {
       'workbuddy-intl': { enabled: true, logsDir: expand('~/.workbuddy-ai/logs') },
       zcode: { enabled: true, dbPath: expand('~/.zcode/cli/db/db.sqlite') },
       qoder: { enabled: true, projectsDir: expand('~/.qoder-cn/projects') },
+      'qoder-credits': { enabled: true, dbPath: null },
       'qoder-desktop': { enabled: true, projectsDir: expand('~/.qoder/projects') },
       raccoon: { enabled: true, sessionsDir: expand('~/.office-raccoon/agent/sessions') },
       dsh: { enabled: true, sessionsDir: expand('~/.dsh/sessions') },
       codebuddy: { enabled: true, logsDir: codebuddyLogsDir() },
       minimax: { enabled: true, sessionsDir: expand('~/.minimax/v2/sessions') },
+      codearts: { enabled: true, sessionsDir: expand('~/.codearts/kernel/sessions') },
       codex: {
         enabled: false,
         sessionsDir: expand('~/.codex/sessions'),

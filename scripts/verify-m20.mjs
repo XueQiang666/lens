@@ -223,6 +223,47 @@ try {
       heroReady, bridgeOk: bridgeSnap?.ok, bridgeTotal, httpTotal,
     });
 
+    await evaluate(`document.querySelector('[data-ovmetric="requests"]').click()`);
+    const modelChartReady = await waitFor(async () => {
+      const ready = await evaluate(`document.querySelector('#ov-model-chart canvas') !== null
+        && (document.getElementById('ov-model-sub')?.textContent ?? '').includes('按请求数')`);
+      return ready;
+    }, 15000);
+    const modelChart = await evaluate(`(() => {
+      const el = document.getElementById('ov-model-chart');
+      const option = typeof echarts !== 'undefined' && el ? echarts.getInstanceByDom(el)?.getOption() : null;
+      return {
+        sub: document.getElementById('ov-model-sub')?.textContent ?? '',
+        livePanel: Boolean(document.getElementById('ov-live')),
+        bars: option?.series?.[0]?.data?.length ?? 0,
+        categories: option?.yAxis?.[0]?.data ?? [],
+        values: option?.series?.[0]?.data?.map((item) => item.value) ?? [],
+      };
+    })()`);
+    check('M20-4c overview renders the model-call chart in place of the live strip', modelChartReady
+      && !modelChart?.livePanel && (modelChart?.bars ?? 0) > 0 && (modelChart?.categories?.length ?? 0) > 0, modelChart);
+
+    await evaluate(`document.querySelector('[data-ovmetric="total_tokens"]').click()`);
+    const tokenChartReady = await waitFor(async () => {
+      const ready = await evaluate(`(document.getElementById('ov-model-sub')?.textContent ?? '').includes('按总 token')`);
+      return ready;
+    }, 15000);
+    const tokenChart = await evaluate(`(() => {
+      const el = document.getElementById('ov-model-chart');
+      const option = typeof echarts !== 'undefined' && el ? echarts.getInstanceByDom(el)?.getOption() : null;
+      return {
+        sub: document.getElementById('ov-model-sub')?.textContent ?? '',
+        values: option?.series?.[0]?.data?.map((item) => item.value) ?? [],
+      };
+    })()`);
+    check('M20-4d overview model calls follow the requests/token metric switch', tokenChartReady
+      && JSON.stringify(tokenChart?.values) !== JSON.stringify(modelChart?.values), {
+      before: modelChart?.values,
+      after: tokenChart?.values,
+      sub: tokenChart?.sub,
+    });
+    await evaluate(`document.querySelector('[data-ovmetric="requests"]').click()`);
+
     // M20-5: mutating POST goes through the same bridge and reaches serve.
     const muteOn = await evaluate(`window.lens.api('/api/alerts/mute', { method: 'POST', body: { muted: true } })`);
     const mutedState = JSON.parse((await get(port, '/api/alerts')).body).muted;

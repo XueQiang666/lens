@@ -88,7 +88,12 @@ try {
   // M7-6: reconcile per-source matches SQL.
   const reconcileMismatch = [];
   for (const row of reconcile.perSource) {
-    const sql = db.prepare('SELECT COUNT(*) requests, COALESCE(SUM(input_tokens),0) input, COALESCE(SUM(cache_read_tokens),0) cache, COALESCE(SUM(output_tokens),0) output, COALESCE(SUM(credits),0) credits FROM usage_event WHERE source=?').get(row.source);
+    const sql = db.prepare(`SELECT COUNT(*) requests,
+      COALESCE(SUM(input_tokens),0) input,
+      COALESCE(SUM(cache_read_tokens),0) cache,
+      COALESCE(SUM(output_tokens),0) output,
+      COALESCE(SUM(credits),0) + COALESCE((SELECT SUM(credits) FROM credit_event WHERE source=?),0) credits
+      FROM usage_event WHERE source=?`).get(row.source, row.source);
     if (row.requests !== sql.requests || row.input_tokens !== sql.input || row.cache_read_tokens !== sql.cache || row.output_tokens !== sql.output || Math.abs(row.credits - sql.credits) > 1e-6) reconcileMismatch.push({ source: row.source, report: row, sql });
   }
   check('M7-6 reconcile per-source matches SQL', reconcileMismatch.length === 0, { reconcileMismatch });

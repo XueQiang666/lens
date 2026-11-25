@@ -6,6 +6,7 @@
 import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, upsertProject, upsertSession } from './events.mjs';
 import { loadSourceState, recordIngestRun, saveSourceState } from './state.mjs';
 import { upsertCalibration } from './calibration.mjs';
+import { upsertCreditEvents } from './credits.mjs';
 
 // Session/project dimension upserts from normalized events. Single copy shared
 // by the CLI and the collector (D09). Both callers pass the INSERTED rows only:
@@ -57,6 +58,7 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     filesScanned: 0,
     bytesRead: 0,
     rowsNew: 0,
+    rowsUpdated: 0,
     rowsDup: 0,
     rowsBad: 0,
     rowsRemoved: 0,
@@ -105,6 +107,18 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     run.rowsNew = inserted.inserted;
     run.rowsDup = inserted.duplicates;
     run.rowsBad = inserted.bad.length + Number(result?.badLines ?? 0);
+    let changedCredits = [];
+    if (Array.isArray(result?.creditEvents)) {
+      const creditEvents = result.creditEvents
+        .map((raw) => (typeof adapter.normalize === 'function' ? adapter.normalize(raw, sourceCfg) : raw))
+        .filter(Boolean);
+      const credits = upsertCreditEvents(db, creditEvents, { timezone });
+      run.rowsNew += credits.inserted;
+      run.rowsUpdated += credits.updated;
+      run.rowsDup += credits.duplicates;
+      run.rowsBad += credits.bad.length;
+      changedCredits = credits.changedEvents;
+    }
     run.filesScanned = Number(result?.filesScanned ?? 0);
     run.bytesRead = Number(result?.bytesRead ?? 0);
     run.coverage = result?.coverage ?? null;
@@ -115,10 +129,10 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
 
     const reset = Boolean(result?.rebuild) || (result?.rotatedFiles?.length ?? 0) > 0;
     // Calibration writes change reconcile reports without adding events.
-    if (hooks.onCommit && (inserted.inserted > 0 || reset || run.calibrationWritten > 0)) {
-      hooks.onCommit({ events: inserted.insertedEvents, reset });
+    if (hooks.onCommit && (inserted.inserted > 0 || changedCredits.length > 0 || reset || run.calibrationWritten > 0)) {
+      hooks.onCommit({ events: inserted.insertedEvents, creditEvents: changedCredits, reset });
     }
-    deriveDimensions(db, inserted.insertedEvents);
+    deriveDimensions(db, [...inserted.insertedEvents, ...changedCredits]);
     for (const row of inserted.insertedEvents) {
       const seq = hooks.ring ? hooks.ring.push(row) : null;
       hooks.onEvent?.({ seq, event: row });

@@ -127,6 +127,51 @@ export function buildFilters(flags, config, db = null) {
   return { clause: where.length ? `WHERE ${where.join(' AND ')}` : '', params, range };
 }
 
+function buildCreditFilter(flags, config, db) {
+  if (flagString(flags, 'stop-reason')) return { clause: 'WHERE 0', params: [] };
+  const creditFlags = { ...flags };
+  delete creditFlags['stop-reason'];
+  return buildFilters(creditFlags, config, db);
+}
+
+function addCreditTotals(db, rows, { flags, config, groupBy, keyFields }) {
+  const { clause, params } = buildCreditFilter(flags, config, db);
+  const credits = db
+    .prepare(`SELECT ${groupBy}, COALESCE(SUM(credits), 0) AS credits,
+                     MIN(ts_utc) AS first_ts, MAX(ts_utc) AS last_ts
+              FROM credit_event ${clause} GROUP BY ${groupBy}`)
+    .all(...params);
+  const byKey = new Map(rows.map((row) => [JSON.stringify(keyFields.map((field) => row[field] ?? null)), row]));
+  for (const credit of credits) {
+    const key = JSON.stringify(keyFields.map((field) => credit[field] ?? null));
+    const amount = Number(credit.credits) || 0;
+    const row = byKey.get(key);
+    if (row) {
+      row.credits = (Number(row.credits) || 0) + amount;
+      continue;
+    }
+    const creditOnly = {
+      requests: 0,
+      input_tokens: 0,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      output_tokens: 0,
+      reasoning_tokens: 0,
+      total_tokens: 0,
+      credits: amount,
+      estimated_requests: 0,
+      avg_ttft_ms: null,
+      avg_duration_ms: null,
+      avg_output_tps: null,
+      first_ts: credit.first_ts,
+      last_ts: credit.last_ts,
+    };
+    for (const field of keyFields) creditOnly[field] = credit[field] ?? null;
+    rows.push(creditOnly);
+    byKey.set(key, creditOnly);
+  }
+}
+
 // Drill-down ordering: only these columns may reach the ORDER BY, so a query
 // string can never smuggle SQL into it. NULLs are fine: SQLite sorts them last
 // for DESC and first for ASC, which reads naturally for "biggest first".
@@ -247,6 +292,7 @@ function rawProjectKeysFor(db, normalizedKey) {
 
 export function buildReport(db, { kind = 'source', flags = {}, config }) {
   const { clause, params, range } = buildFilters(flags, config, db);
+  const creditFilter = buildCreditFilter(flags, config, db);
 
   if (kind === 'reconcile') {
     const perSource = db
@@ -265,6 +311,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
          ORDER BY requests DESC`,
       )
       .all(...params);
+    addCreditTotals(db, perSource, { flags, config, groupBy: 'source', keyFields: ['source'] });
     const quality = db
       .prepare(
         `SELECT source, token_quality, timing_quality, COUNT(*) AS requests
@@ -345,8 +392,15 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
          GROUP BY ts_local_day`,
       )
       .all(...params);
+    const creditDaily = db
+      .prepare(
+        `SELECT ts_local_day, 0 AS requests, 0 AS input_tokens, 0 AS output_tokens,
+                0 AS total_tokens, COALESCE(SUM(credits), 0) AS credits
+         FROM credit_event ${creditFilter.clause} GROUP BY ts_local_day`,
+      )
+      .all(...creditFilter.params);
     const buckets = new Map();
-    for (const day of daily) {
+    for (const day of [...daily, ...creditDaily]) {
       if (!day.ts_local_day) continue;
       const key = kind === 'weekly' ? weekStart(day.ts_local_day) : monthKey(day.ts_local_day);
       const b = buckets.get(key) ?? { period: key, requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: 0 };
@@ -372,6 +426,9 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
          FROM usage_event ${clause}`,
       )
       .all(...params);
+    const creditEvents = db
+      .prepare(`SELECT ts_utc, credits FROM credit_event ${creditFilter.clause}`)
+      .all(...creditFilter.params);
     const buckets = Array.from({ length: 24 }, (_, hour) => ({
       hour,
       requests: 0,
@@ -395,6 +452,10 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       b.total_tokens += event.total_tokens ?? 0;
       b.credits += event.credits ?? 0;
       if (event.token_quality === 'estimated') b.estimated_requests += 1;
+    }
+    for (const event of creditEvents) {
+      const hour = localHourOf(event.ts_utc, config.timezone);
+      if (hour !== null) buckets[hour].credits += event.credits ?? 0;
     }
     const totalRequests = buckets.reduce((a, b) => a + b.requests, 0);
     return {
@@ -743,17 +804,17 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
   if (kind === 'cost') {
     // Cost joins the price table to per-hour token buckets; the module owns the
     // peak/off-peak split and the price-provenance fields.
-    return buildCostReport(db, { clause, params, range, config, flags });
+    return buildCostReport(db, { clause, params, creditClause: creditFilter.clause, creditParams: creditFilter.params, range, config, flags });
   }
 
   if (kind === 'billing') {
-    return buildBillingReport(db, { clause, params, range, config, flags });
+    return buildBillingReport(db, { clause, params, creditClause: creditFilter.clause, creditParams: creditFilter.params, range, config, flags });
   }
 
   if (kind === 'matrix') {
     // Project x source cross table with cost attribution; same price table and
     // peak rule as the cost report.
-    return buildMatrixReport(db, { clause, params, range, config, flags });
+    return buildMatrixReport(db, { clause, params, creditClause: creditFilter.clause, creditParams: creditFilter.params, range, config, flags });
   }
 
   const groupBy = {
@@ -787,6 +848,16 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
        LIMIT ?`,
     )
     .all(...params, limit);
+
+  const creditKeyFields = {
+    daily: ['ts_local_day'],
+    source: ['source'],
+    model: ['model_display', 'model_raw'],
+    project: ['project_key'],
+    session: ['source', 'session_id'],
+    agent: ['agent_role'],
+  }[kind];
+  addCreditTotals(db, rows, { flags, config, groupBy, keyFields: creditKeyFields });
 
   let summary = null;
   if (kind === 'source') {
@@ -865,6 +936,7 @@ export function listDimensions(db, config = {}) {
 // file that leaves the machine still says what it is and when it was true.
 export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
   const { clause, params, range } = buildFilters(flags, config, db);
+  const creditFilter = buildCreditFilter(flags, config, db);
   const qualityRows = db
     .prepare(`SELECT token_quality, COUNT(*) AS c FROM usage_event ${clause} GROUP BY token_quality`)
     .all(...params);
@@ -874,7 +946,9 @@ export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
     quality[row.token_quality] = (quality[row.token_quality] ?? 0) + row.c;
     total += row.c;
   }
-  const dataThrough = db.prepare(`SELECT MAX(ts_utc) AS m FROM usage_event ${clause}`).get(...params).m;
+  const usageThrough = db.prepare(`SELECT MAX(ts_utc) AS m FROM usage_event ${clause}`).get(...params).m;
+  const creditThrough = db.prepare(`SELECT MAX(ts_utc) AS m FROM credit_event ${creditFilter.clause}`).get(...creditFilter.params).m;
+  const dataThrough = [usageThrough, creditThrough].filter(Boolean).sort().at(-1) ?? null;
   return {
     kind,
     generatedAt: new Date().toISOString(),
@@ -917,6 +991,7 @@ export function buildDigest(db, { flags = {}, config }) {
        ORDER BY requests DESC`,
     )
     .all(...params);
+  addCreditTotals(db, perSource, { flags: windowFlags, config, groupBy: 'source', keyFields: ['source'] });
   const topProjects = buildReport(db, { kind: 'project', flags: { ...windowFlags, limit: flagString(flags, 'limit') ?? '5' }, config }).rows;
   const totalRequests = perSource.reduce((a, r) => a + r.requests, 0);
   const estimatedRequests = perSource.reduce((a, r) => a + r.estimated_requests, 0);

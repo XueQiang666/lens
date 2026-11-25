@@ -83,7 +83,7 @@ function displayCell(cell) {
   };
 }
 
-export function buildMatrixReport(db, { clause, params, range, config, flags = {} }) {
+export function buildMatrixReport(db, { clause, params, creditClause = clause, creditParams = params, range, config, flags = {} }) {
   const priceRows = effectivePrices(db);
   const index = buildPriceIndex(priceRows);
   const offsetModifier = timezoneOffsetModifier(config.timezone ?? 'Asia/Shanghai');
@@ -93,29 +93,54 @@ export function buildMatrixReport(db, { clause, params, range, config, flags = {
   // Project x source x model x local hour: the hour bucket keeps peak pricing
   // exact, and model is needed because the price row is per model. Grouping
   // here (not per event) keeps a 60k-row database to a few thousand groups.
-  const groups = db
-    .prepare(
-      `SELECT project_key, project_path, source, provider,
-              COALESCE(model_display, model_raw, '(未知)') AS model_name,
-              model_raw, model_display,
-              CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
-              CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
-              COUNT(*) AS requests,
-              COALESCE(SUM(input_tokens), 0) AS input_tokens,
-              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
-              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-              COALESCE(SUM(output_tokens), 0) AS output_tokens,
-              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-              COALESCE(SUM(total_tokens), 0) AS total_tokens,
-              COALESCE(SUM(credits), 0) AS credits,
-              SUM(CASE WHEN token_quality = 'estimated' THEN 1 ELSE 0 END) AS estimated_requests,
-              MIN(ts_utc) AS first_ts,
-              MAX(ts_utc) AS last_ts,
-              json_group_array(DISTINCT session_id) AS session_ids
-       FROM usage_event ${clause}
-       GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`,
-    )
-    .all(modifier, modifier, ...params);
+  const groups = [
+    ...db
+      .prepare(
+        `SELECT project_key, project_path, source, provider,
+                COALESCE(model_display, model_raw, '(未知)') AS model_name,
+                model_raw, model_display,
+                CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
+                CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                COUNT(*) AS requests,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(credits), 0) AS credits,
+                SUM(CASE WHEN token_quality = 'estimated' THEN 1 ELSE 0 END) AS estimated_requests,
+                MIN(ts_utc) AS first_ts,
+                MAX(ts_utc) AS last_ts,
+                json_group_array(DISTINCT session_id) AS session_ids
+         FROM usage_event ${clause}
+         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`,
+      )
+      .all(modifier, modifier, ...params),
+    ...db
+      .prepare(
+        `SELECT project_key, project_path, source, provider,
+                COALESCE(model_display, model_raw, '(未知)') AS model_name,
+                model_raw, model_display,
+                CAST(strftime('%w', ts_utc, ?) AS INTEGER) AS dow,
+                CAST(strftime('%H', ts_utc, ?) AS INTEGER) AS hour,
+                0 AS requests,
+                0 AS input_tokens,
+                0 AS cache_read_tokens,
+                0 AS cache_write_tokens,
+                0 AS output_tokens,
+                0 AS reasoning_tokens,
+                0 AS total_tokens,
+                COALESCE(SUM(credits), 0) AS credits,
+                0 AS estimated_requests,
+                MIN(ts_utc) AS first_ts,
+                MAX(ts_utc) AS last_ts,
+                json_group_array(DISTINCT session_id) AS session_ids
+         FROM credit_event ${creditClause}
+         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`,
+      )
+      .all(modifier, modifier, ...creditParams),
+  ];
 
   const projects = new Map();
   const unpricedModels = new Set();
@@ -284,7 +309,7 @@ export function buildMatrixReport(db, { clause, params, range, config, flags = {
       pricedTokenRatio: totalTokens ? pricedTokens / totalTokens : null,
       peakSplit,
       missingPriceFields: [...missingFields],
-      note: '成本列与模型成本视图同口径（价目表 + 峰谷逐小时 + cache/reasoning 子集不重复计费）；无价目模型只贡献 token 与“未定价”列，不计入金额；积分单列不折算；跨源 token 不直接加总；跨币种不提供单一合计',
+      note: '成本列与模型成本视图同口径（价目表 + 峰谷逐小时 + cache/reasoning 子集不重复计费）；无价目模型只贡献 token 与“未定价”列，不计入金额；积分单列不折算，Qoder CN 新版按轮次实扣并入且不增加请求数；跨源 token 不直接加总；跨币种不提供单一合计',
     },
   };
 }

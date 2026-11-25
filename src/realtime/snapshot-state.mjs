@@ -42,12 +42,23 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
         credits: row.credits,
       });
     }
+    const creditRows = db
+      .prepare('SELECT source, COALESCE(SUM(credits), 0) AS credits FROM credit_event WHERE ts_local_day = ? GROUP BY source')
+      .all(day);
+    for (const row of creditRows) {
+      const acc = totals.get(row.source) ?? zeroTotals();
+      acc.credits += row.credits;
+      totals.set(row.source, acc);
+    }
     const since = new Date(now() - ACTIVE_WINDOW_MS).toISOString();
     window = db
       .prepare('SELECT source, session_id, project_key, total_tokens, ts_utc FROM usage_event WHERE ts_utc >= ?')
       .all(since);
     last = db.prepare('SELECT * FROM usage_event ORDER BY ts_utc DESC, id DESC LIMIT 1').get() ?? null;
-    dataThrough = db.prepare('SELECT MAX(ts_utc) AS ts FROM usage_event').get()?.ts ?? null;
+    dataThrough = [
+      db.prepare('SELECT MAX(ts_utc) AS ts FROM usage_event').get()?.ts,
+      db.prepare('SELECT MAX(ts_utc) AS ts FROM credit_event').get()?.ts,
+    ].filter(Boolean).sort().at(-1) ?? null;
     schema = db.prepare('SELECT MAX(version) AS version FROM schema_version').get()?.version ?? null;
   }
 

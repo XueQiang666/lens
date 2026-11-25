@@ -17,6 +17,15 @@ export function todayTotals(db, timezone = 'Asia/Shanghai', now = new Date()) {
        FROM usage_event WHERE ts_local_day = ? GROUP BY source ORDER BY total_tokens DESC`,
     )
     .all(today);
+  const creditRows = db
+    .prepare('SELECT source, COALESCE(SUM(credits), 0) AS credits FROM credit_event WHERE ts_local_day = ? GROUP BY source')
+    .all(today);
+  for (const credit of creditRows) {
+    const row = perSource.find((item) => item.source === credit.source);
+    if (row) row.credits += credit.credits;
+    else perSource.push({ source: credit.source, requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: credit.credits });
+  }
+  perSource.sort((a, b) => b.total_tokens - a.total_tokens);
   const total = perSource.reduce(
     (acc, row) => ({
       requests: acc.requests + row.requests,
@@ -53,7 +62,10 @@ export function buildSnapshot(db, { timezone, ring }) {
     generatedAt: new Date().toISOString(),
     // The About page shows which snapshot the numbers come from; both reads are
     // index/pragma lookups, cheap enough for the 5s snapshot cadence.
-    dataThrough: db.prepare('SELECT MAX(ts_utc) AS ts FROM usage_event').get()?.ts ?? null,
+    dataThrough: [
+      db.prepare('SELECT MAX(ts_utc) AS ts FROM usage_event').get()?.ts,
+      db.prepare('SELECT MAX(ts_utc) AS ts FROM credit_event').get()?.ts,
+    ].filter(Boolean).sort().at(-1) ?? null,
     schemaVersion: db.prepare('SELECT MAX(version) AS version FROM schema_version').get()?.version ?? null,
     today: todayTotals(db, timezone),
     activeSessions: activeSessions(db),
