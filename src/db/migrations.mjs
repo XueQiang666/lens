@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 11;
+export const CURRENT_SCHEMA_VERSION = 12;
 
 export const migrations = [
   {
@@ -381,6 +381,17 @@ UPDATE ingest_run SET active = 0 WHERE error IS NULL;
 CREATE INDEX idx_ingest_source_finished ON ingest_run(source, finished_at, id);
 CREATE UNIQUE INDEX idx_ingest_active_error ON ingest_run(source, error_fingerprint)
   WHERE active = 1 AND error_fingerprint IS NOT NULL;
+`);
+    },
+  },
+  {
+    version: 12,
+    name: 'repair-ingest-audit-state',
+    up(db) {
+      db.exec(`
+ALTER TABLE ingest_run ADD COLUMN rows_updated INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE ingest_run ADD COLUMN state_transition INTEGER NOT NULL DEFAULT 0;
+UPDATE ingest_run SET active = 0 WHERE error IS NULL OR error_fingerprint IS NULL;
 `);
     },
   },

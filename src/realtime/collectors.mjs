@@ -41,6 +41,7 @@ function mapRun(run) {
     filesScanned: run.files_scanned,
     bytesRead: run.bytes_read,
     rowsNew: run.rows_new,
+    rowsUpdated: run.rows_updated ?? 0,
     rowsDup: run.rows_dup,
     rowsBad: run.rows_bad,
     rowsRemoved: run.rows_removed ?? 0,
@@ -48,6 +49,7 @@ function mapRun(run) {
     errorCount: run.error_count ?? 1,
     errorFingerprint: run.error_fingerprint ?? null,
     active: run.active === 1,
+    stateTransition: run.state_transition === 1,
   };
 }
 

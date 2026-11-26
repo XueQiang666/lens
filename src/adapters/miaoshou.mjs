@@ -75,13 +75,26 @@ function openSource(dbPath) {
   }
 }
 
-function safeFailure(file, stage, error) {
-  let reason = String(error?.message ?? error ?? 'unknown error');
-  reason = reason
-    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
-    .replace(/\b(authorization|token|password|secret|api[_-]?key)\b\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+function redactFailureText(value) {
+  return String(value)
+    .replace(/\bBearer\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;]+)/gi, 'Bearer [redacted]')
+    .replace(/(["']?(?:authorization|token|password|secret|api[_-]?key)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
+      (_match, prefix, value) => {
+        const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
+        return `${prefix}${quote}[redacted]${quote}`;
+      })
+    .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1[redacted]@')
+    .replace(/([?&](?:authorization|token|password|secret|api[_-]?key)=)([^&#\s]+)/gi, '$1[redacted]')
     .slice(0, 300);
-  return { file: file ?? null, stage, reason };
+}
+
+const failureFileKeys = new WeakMap();
+
+function safeFailure(file, stage, error) {
+  const reason = redactFailureText(error?.message ?? error ?? 'unknown error');
+  const failure = { file: file == null ? null : redactFailureText(file), stage, reason };
+  if (file != null) failureFileKeys.set(failure, file);
+  return failure;
 }
 
 async function walkDatabases(rootDir) {
@@ -373,8 +386,9 @@ export const miaoshouAdapter = defineAdapter({
     }
 
     for (const error of errors) {
-      if (error.file && prevFiles[error.file] && !Object.hasOwn(nextFiles, error.file)) {
-        nextFiles[error.file] = { ...prevFiles[error.file] };
+      const fileKey = failureFileKeys.get(error) ?? error.file;
+      if (fileKey && prevFiles[fileKey] && !Object.hasOwn(nextFiles, fileKey)) {
+        nextFiles[fileKey] = { ...prevFiles[fileKey] };
       }
     }
     const outcome = databases === 0 ? (errors.length ? 'unavailable' : 'empty')

@@ -71,7 +71,7 @@ test('About panel unwraps the snapshot bridge envelope', async () => {
       getAppInfo: async () => ({ version: '0.1.104', commit: 'abc1234', builtAt: '2026-11-24T06:00:00.000Z', packaged: true, electron: '45.3.4', node: '24.22.1' }),
       api: async (path) => {
         assert.equal(path, '/snapshot');
-        return { ok: true, status: 200, json: { dataThrough: '2026-11-20T05:00:00.000Z', schemaVersion: 11 } };
+        return { ok: true, status: 200, json: { dataThrough: '2026-11-20T05:00:00.000Z', schemaVersion: 12 } };
       },
     },
   };
@@ -79,7 +79,7 @@ test('About panel unwraps the snapshot bridge envelope', async () => {
   await new AsyncFunction('window', '$', `${source}\nreturn loadAboutPanel();`)(window, $);
   assert.equal($('app-version').textContent, '0.1.104');
   assert.equal($('app-commit').textContent, 'abc1234');
-  assert.equal($('app-snapshot').textContent, '数据截至 2026-11-20 05:00:00 UTC · schema v11');
+  assert.equal($('app-snapshot').textContent, '数据截至 2026-11-20 05:00:00 UTC · schema v12');
 });
 
 test('caliber view exposes calibration factors, deviation intervals and unknown-deviation markers', () => {
@@ -113,6 +113,53 @@ test('collectors management view exposes per-source switches wired to the toggle
   assert.ok(css.includes('.card.cpu-warn .v'), 'CPU warning tone is styled');
   assert.ok(css.includes('.switch.on'));
   assert.ok(css.includes('.mgr-card'));
+});
+
+test('float collector summary includes partial failures', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  const source = js.match(/function renderCollectors\(data\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(source, 'float renderCollectors must exist');
+  const cells = new Map();
+  const $ = (id) => {
+    if (!cells.has(id)) cells.set(id, { innerHTML: '', textContent: '', className: '' });
+    return cells.get(id);
+  };
+  const data = {
+    collectors: [],
+    summary: { enabled: 3, total: 3, ok: 0, error: 1, partial: 1, unavailable: 1, idle: 0 },
+  };
+  new Function('$', 'esc', 'fmtAgo', 'collectorCard', 'data', `${source}\nrenderCollectors(data);`)(
+    $, String, () => '从未', () => '', data,
+  );
+  assert.match($('col-summary').innerHTML, /1 错误/);
+  assert.match($('col-summary').innerHTML, /1 部分失败/);
+  assert.match($('col-summary').innerHTML, /1 不可用/);
+});
+
+test('dashboard collector anomaly card includes partial failures', async () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const source = js.match(/async function renderCollectors\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(source, 'dashboard renderCollectors must exist');
+  const data = {
+    collectors: [],
+    summary: { enabled: 3, total: 3, ok: 0, error: 1, partial: 1, unavailable: 1, idle: 0, requests: 0 },
+  };
+  const grid = { replaceChildren() {}, appendChild() {}, innerHTML: '' };
+  const $ = (id) => (id === 'col-grid' ? grid : (id === 'collector-idle' ? null : {}));
+  let cards = [];
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  await new AsyncFunction(
+    'api', 'collectorCpu', 'renderCards', '$', 'fmtInt', 'fmtAgo', 'collectorRow',
+    `let collectorsCache; let state = {}; ${source}\nreturn renderCollectors();`,
+  )(
+    async (path) => path === '/api/collectors' ? data : null,
+    () => null,
+    (_host, value) => { cards = value; },
+    $, String, () => '从未', () => ({}),
+  );
+  const anomaly = cards.find((card) => card.k === '异常');
+  assert.equal(anomaly.raw, 3);
+  assert.equal(anomaly.s, '1 错误 · 1 部分失败 · 1 不可用');
 });
 
 test('settings exposes a working model-mapping and channel-pricing editor', () => {

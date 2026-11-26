@@ -91,6 +91,7 @@ function renderCollectors(data) {
   const total = Number(sum.total) || 0;
   const ok = Number(sum.ok) || 0;
   const errors = Number(sum.error) || 0;
+  const partial = Number(sum.partial) || 0;
   const unavailable = Number(sum.unavailable) || 0;
   const idle = Number(sum.idle) || 0;
   const collector = sum.collector ?? null;
@@ -98,6 +99,7 @@ function renderCollectors(data) {
   const lastTickAt = collector?.lastTickAt ?? null;
   const parts = [`${enabled}/${total} 启用`, `${ok} 正常`];
   if (errors) parts.push(`${errors} 错误`);
+  if (partial) parts.push(`${partial} 部分失败`);
   if (unavailable) parts.push(`${unavailable} 不可用`);
   if (idle) parts.push(`${idle} 待采集`);
   const summaryText = parts.join(' · ');

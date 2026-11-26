@@ -7,6 +7,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,16 +137,31 @@ check('M20-3 bridge whitelist blocks foreign paths/methods/senders', blocked.len
 const home = mkdtempSync(join(tmpdir(), 'lens-m20-'));
 const dbPath = join(home, 'lens.db');
 const logsDir = join(home, 'logs');
+const miaoshouDir = join(home, 'miaoshou');
 const logFile = join(logsDir, '2026-11-20', 'bridge-probe__m20.log');
 mkdirSync(dirname(logFile), { recursive: true });
+mkdirSync(miaoshouDir, { recursive: true });
 writeFileSync(logFile, quaLine(nowStamp(), 'm20-seed') + '\n', 'utf8');
+const goodMiaoshou = new DatabaseSync(join(miaoshouDir, 'conversation-good.db'));
+goodMiaoshou.exec(`
+  CREATE TABLE chat_conversations (conversation_id TEXT, workspace_id TEXT, parent_conversation_id TEXT);
+  CREATE TABLE chat_messages (conversation_id TEXT, seq INTEGER, message_id TEXT, updated_at_ms INTEGER, payload TEXT);
+`);
+goodMiaoshou.close();
+const badMiaoshou = new DatabaseSync(join(miaoshouDir, 'conversation-bad.db'));
+badMiaoshou.exec('CREATE TABLE chat_messages (wrong TEXT)');
+badMiaoshou.close();
 // Derived from the registry: a hardcoded disable list went stale when new
 // adapters landed, letting real-machine scans starve the collector loop and
 // push the synthetic workbuddy append past the M20-6 assertion window.
-const disabled = Object.fromEntries(listAdapters().filter((id) => id !== 'workbuddy').map((id) => [id, { enabled: false }]));
+const disabled = Object.fromEntries(listAdapters().filter((id) => id !== 'workbuddy' && id !== 'miaoshou').map((id) => [id, { enabled: false }]));
 writeFileSync(join(home, 'lens.config.json'), JSON.stringify({
   timezone: 'Asia/Shanghai',
-  sources: { ...disabled, workbuddy: { enabled: true, logsDir } },
+  sources: {
+    ...disabled,
+    workbuddy: { enabled: true, logsDir },
+    miaoshou: { enabled: true, dbDir: miaoshouDir },
+  },
 }, null, 2), 'utf8');
 const env = { LENS_HOME: home };
 
@@ -286,6 +302,19 @@ try {
       && resizedChart?.shownWidth === resizedChart?.clientWidth, resizedChart);
     await evaluate(`document.querySelector('[data-ovmetric="requests"]').click()`);
 
+    await evaluate(`document.querySelector('.nav-item[data-view="collectors"]').click()`);
+    const partialReady = await waitFor(async () => evaluate(`document.getElementById('view-collectors')?.innerText.includes('1 部分失败')`), 15000);
+    const partialCard = await evaluate(`(() => {
+      const card = [...document.querySelectorAll('#col-cards .card')].find((el) => el.querySelector('.k')?.textContent === '异常');
+      return card ? { value: card.querySelector('.v')?.textContent, detail: card.querySelector('.s')?.textContent } : null;
+    })()`);
+    const partialSource = await evaluate(`document.querySelector('#col-grid .mgr-card.partial')?.textContent ?? ''`);
+    check('M20-4f dashboard collector summary includes partial failures', partialReady
+      && partialCard?.value === '1' && partialCard?.detail === '0 错误 · 1 部分失败 · 0 不可用'
+      && partialSource.includes('部分失败') && partialSource.includes('库 1/2') && partialSource.includes('conversation-bad.db'), {
+      partialReady, partialCard, partialSource,
+    });
+
     // M20-5: mutating POST goes through the same bridge and reaches serve.
     const muteOn = await evaluate(`window.lens.api('/api/alerts/mute', { method: 'POST', body: { muted: true } })`);
     const mutedState = JSON.parse((await get(port, '/api/alerts')).body).muted;
@@ -346,6 +375,12 @@ try {
   try {
     const value = await floatProbe.evaluate(`document.getElementById('th-value')?.textContent ?? ''`);
     const status = await floatProbe.evaluate(`document.getElementById('status')?.textContent ?? ''`);
+    const floatPartial = await floatProbe.evaluate(`(async () => {
+      const response = await window.lens.api('/api/collectors');
+      renderCollectors(response.json);
+      return document.getElementById('col-summary')?.textContent ?? '';
+    })()`);
+    check('M20-8a float collector summary includes partial failures', floatPartial.includes('1 部分失败'), { floatPartial });
     check('M20-8 float renders live data and no security warnings/exceptions appear', value && value !== '—'
       && (status === '活跃' || status === '空闲')
       && floatProbe.exceptions.length === 0 && floatProbe.warnings.length === 0

@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
-import { closeDatabase, listIndexes, listTables, openDatabase, schemaVersion } from '../src/db/index.mjs';
+import { closeDatabase, listIndexes, listTables, openDatabase, runMigrations, schemaVersion } from '../src/db/index.mjs';
 import { migrations } from '../src/db/migrations.mjs';
 import { upsertPriceRow } from '../src/pricing/store.mjs';
+import { recordIngestRun } from '../src/store/state.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 const EXPECTED_TABLES = [
@@ -50,7 +51,7 @@ test('migrations create the full schema', () => {
 
     for (const table of EXPECTED_TABLES) assert.ok(tables.includes(table), `missing table ${table}`);
     for (const index of EXPECTED_INDEXES) assert.ok(indexes.includes(index), `missing index ${index}`);
-    assert.equal(schemaVersion(db), 11);
+    assert.equal(schemaVersion(db), 12);
 
     const unique = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
@@ -68,10 +69,100 @@ test('migrations are idempotent across reopens', () => {
   closeDatabase(first);
   const second = openDatabase(dbPath);
   try {
-    assert.equal(schemaVersion(second), 11);
-    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 11);
+    assert.equal(schemaVersion(second), 12);
+    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 12);
   } finally {
     closeDatabase(second);
+    cleanup();
+  }
+});
+
+test('migration v12 deactivates legacy errors and adds retention audit fields', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`);
+    for (const migration of migrations.filter((entry) => entry.version <= 11)) {
+      migration.up(db);
+      db.prepare('INSERT INTO schema_version(version, name, applied_at) VALUES (?, ?, ?)').run(
+        migration.version,
+        migration.name,
+        '2026-11-26T00:00:00.000Z',
+      );
+    }
+    const insert = db.prepare(
+      `INSERT INTO ingest_run
+        (source, started_at, finished_at, files_scanned, bytes_read, rows_new, rows_dup, rows_bad, error, error_fingerprint, active)
+       VALUES (?, '2026-11-26T00:00:00.000Z', '2026-11-26T00:00:01.000Z', 1, 1, ?, 0, 0, ?, ?, ?)`,
+    );
+    insert.run('legacy-ok', 0, null, null, 0);
+    insert.run('legacy-error', 0, 'old failure', null, 1);
+    insert.run('current-error', 0, 'current failure', 'a'.repeat(64), 1);
+
+    runMigrations(db);
+
+    assert.equal(schemaVersion(db), 12);
+    const columnInfo = db.prepare('PRAGMA table_info(ingest_run)').all();
+    const columns = columnInfo.map((column) => column.name);
+    assert.ok(columns.includes('rows_updated'));
+    assert.ok(columns.includes('state_transition'));
+    for (const name of ['rows_updated', 'state_transition']) {
+      const column = columnInfo.find((item) => item.name === name);
+      assert.equal(column.notnull, 1);
+      assert.equal(column.dflt_value, '0');
+    }
+    const rows = db.prepare('SELECT source, active, error_fingerprint FROM ingest_run ORDER BY id').all();
+    assert.deepEqual(rows.map(({ source, active }) => ({ source, active })), [
+      { source: 'legacy-ok', active: 0 },
+      { source: 'legacy-error', active: 0 },
+      { source: 'current-error', active: 1 },
+    ]);
+    assert.equal(rows[2].error_fingerprint, 'a'.repeat(64));
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('migration v12 repairs large legacy error history without touching business tables', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`);
+    for (const migration of migrations.filter((entry) => entry.version <= 11)) {
+      migration.up(db);
+      db.prepare('INSERT INTO schema_version(version, name, applied_at) VALUES (?, ?, ?)').run(
+        migration.version, migration.name, '2026-11-26T00:00:00.000Z',
+      );
+    }
+    db.prepare("INSERT INTO usage_event(source,event_id,ts_utc,ingested_at) VALUES('legacy','e1','2026-11-26T00:00:00Z','2026-11-26T00:00:00Z')").run();
+    db.prepare("INSERT INTO credit_event(source,event_id,ts_utc,ts_local_day,credits,credit_unit,ingested_at,updated_at) VALUES('legacy','c1','2026-11-26T00:00:00Z','2026-11-26',1,'credit','2026-11-26T00:00:00Z','2026-11-26T00:00:00Z')").run();
+    db.prepare("INSERT INTO source_state(source,cursor_json,updated_at) VALUES('legacy','{}','2026-11-26T00:00:00Z')").run();
+    const insert = db.prepare(`INSERT INTO ingest_run
+      (source,started_at,finished_at,files_scanned,bytes_read,rows_new,rows_dup,rows_bad,error)
+      VALUES ('legacy','2026-11-26T00:00:00Z','2026-11-26T00:00:01Z',1,1,0,0,0,'old failure')`);
+    db.exec('BEGIN');
+    for (let i = 0; i < 10000; i += 1) insert.run();
+    db.exec('COMMIT');
+
+    runMigrations(db);
+
+    const legacy = db.prepare("SELECT COUNT(*) c, SUM(active) active, SUM(rows_updated) updated, SUM(state_transition) transitions FROM ingest_run WHERE source='legacy'").get();
+    assert.equal(legacy.c, 10000);
+    assert.equal(legacy.active, 0);
+    assert.equal(legacy.updated, 0);
+    assert.equal(legacy.transitions, 0);
+    recordIngestRun(db, {
+      source: 'legacy', startedAt: '2026-11-26T00:00:02Z', finishedAt: '2026-11-26T00:00:03Z', error: 'new failure',
+    });
+    assert.equal(db.prepare("SELECT COUNT(*) c FROM ingest_run WHERE source='legacy'").get().c, 200);
+    assert.equal(db.prepare("SELECT COUNT(*) c FROM ingest_run WHERE source='legacy' AND active=0").get().c, 199);
+    assert.equal(db.prepare("SELECT COUNT(*) c FROM ingest_run WHERE source='legacy' AND active=1 AND error='new failure'").get().c, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM usage_event').get().c, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM credit_event').get().c, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM source_state').get().c, 1);
+  } finally {
+    closeDatabase(db);
     cleanup();
   }
 });

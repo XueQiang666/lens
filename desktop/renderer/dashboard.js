@@ -1883,6 +1883,7 @@ async function renderCollectors() {
   const total = Number(sum.total) || 0;
   const ok = Number(sum.ok) || 0;
   const errors = Number(sum.error) || 0;
+  const partial = Number(sum.partial) || 0;
   const unavailable = Number(sum.unavailable) || 0;
   const idle = Number(sum.idle) || 0;
   const requests = Number(sum.requests) || 0;
@@ -1891,7 +1892,7 @@ async function renderCollectors() {
   renderCards($('col-cards'), [
     { k: '启用采集器', raw: enabled, fmt: fmtInt, s: `共 ${fmtInt(total)} 个注册适配器` },
     { k: '正常', raw: ok, fmt: fmtInt, s: '最近一轮成功' },
-    { k: '异常', raw: errors + unavailable, fmt: fmtInt, s: `${fmtInt(errors)} 错误 · ${fmtInt(unavailable)} 不可用` },
+    { k: '异常', raw: errors + partial + unavailable, fmt: fmtInt, s: `${fmtInt(errors)} 错误 · ${fmtInt(partial)} 部分失败 · ${fmtInt(unavailable)} 不可用` },
     { k: '待采集', raw: idle, fmt: fmtInt, s: '启用但尚未成功过' },
     { k: '在库请求', raw: requests, fmt: fmtInt, s: '全部来源累计' },
     { k: '采集轮次', raw: ticks, fmt: fmtInt, s: poll },

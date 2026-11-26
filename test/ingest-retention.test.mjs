@@ -46,13 +46,15 @@ test('D40 repeated identical failures update one active fingerprint instead of i
   const db = openDatabase(dbPath);
   try {
     const first = recordIngestRun(db, run('zcode', 1, { error: 'source unavailable' }));
-    for (let i = 2; i < 1002; i += 1) recordIngestRun(db, run('zcode', i, { error: 'source unavailable' }));
+    db.exec('BEGIN');
+    for (let i = 2; i < 10002; i += 1) recordIngestRun(db, run('zcode', i, { error: 'source unavailable' }));
+    db.exec('COMMIT');
     const rows = db.prepare("SELECT * FROM ingest_run WHERE source='zcode'").all();
     assert.equal(rows.length, 1);
     assert.equal(rows[0].id, first);
-    assert.equal(rows[0].error_count, 1001);
+    assert.equal(rows[0].error_count, 10001);
     assert.equal(rows[0].active, 1);
-    assert.equal(rows[0].finished_at, run('zcode', 1001).finishedAt);
+    assert.equal(rows[0].finished_at, run('zcode', 10001).finishedAt);
     assert.match(rows[0].error_fingerprint, /^[a-f0-9]{64}$/);
   } finally {
     closeDatabase(db);
@@ -97,6 +99,7 @@ test('D40 changed errors, recovery and recurrence preserve state transitions', (
     rows = db.prepare("SELECT * FROM ingest_run WHERE source='zcode' ORDER BY id").all();
     assert.equal(rows.length, 4);
     assert.equal(rows[3].active, 1);
+    assert.deepEqual(rows.map((row) => row.state_transition), [1, 1, 1, 1]);
   } finally {
     closeDatabase(db);
     cleanup();
@@ -150,14 +153,93 @@ test('D40 retention enforces a hard per-source cap and is idempotent', () => {
     recordIngestRun(db, run('zcode', 1, { error: 'old failure' }));
     for (let i = 2; i < 302; i += 1) recordIngestRun(db, run('zcode', i, { rowsDup: 1 }));
     for (let i = 0; i < 10; i += 1) recordIngestRun(db, run('dsh', i, { rowsDup: 1 }));
-    assert.equal(db.prepare('SELECT COUNT(*) c FROM ingest_run').get().c, 312);
-    assert.equal(pruneIngestRuns(db, { keep: RUN_KEEP_PER_SOURCE }), 102);
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM ingest_run').get().c, 210);
+    assert.equal(pruneIngestRuns(db, { keep: RUN_KEEP_PER_SOURCE }), 0);
     assert.equal(db.prepare("SELECT COUNT(*) c FROM ingest_run WHERE source='zcode'").get().c, RUN_KEEP_PER_SOURCE);
     assert.equal(db.prepare("SELECT COUNT(*) c FROM ingest_run WHERE source='dsh'").get().c, 10);
     assert.equal(pruneIngestRuns(db, { keep: RUN_KEEP_PER_SOURCE }), 0);
     const recent = recentIngestRuns(db, { limit: 5, source: 'zcode' });
     assert.equal(recent.length, 5);
     assert.ok(recent[0].finished_at >= recent[4].finished_at);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D43 recordIngestRun enforces the hard cap without an explicit prune', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    for (let i = 0; i < 201; i += 1) recordIngestRun(db, run('zcode', i, { rowsDup: 1 }));
+    assert.equal(db.prepare("SELECT COUNT(*) c FROM ingest_run WHERE source='zcode'").get().c, RUN_KEEP_PER_SOURCE);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D43 updated rows are audited and outrank duplicate-only runs', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    recordIngestRun(db, run('qoder-credits', 0, { rowsUpdated: 4 }));
+    for (let i = 1; i < 301; i += 1) recordIngestRun(db, run('qoder-credits', i, { rowsDup: 1 }));
+    const rows = db.prepare("SELECT * FROM ingest_run WHERE source='qoder-credits'").all();
+    assert.equal(rows.length, RUN_KEEP_PER_SOURCE);
+    assert.equal(rows.find((row) => row.rows_updated === 4)?.rows_updated, 4);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D43 meaningful runs outrank duplicate-only runs under the hard cap', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    recordIngestRun(db, run('zcode', 0, { rowsNew: 9 }));
+    for (let i = 1; i < 301; i += 1) recordIngestRun(db, run('zcode', i, { rowsDup: 1 }));
+    const rows = db.prepare("SELECT * FROM ingest_run WHERE source='zcode'").all();
+    assert.equal(rows.length, RUN_KEEP_PER_SOURCE);
+    assert.equal(rows.filter((row) => row.rows_new === 9).length, 1);
+    assert.equal(rows.filter((row) => row.rows_dup === 1).length, RUN_KEEP_PER_SOURCE - 1);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D43 active errors survive newer duplicate-only records', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const activeId = recordIngestRun(db, run('zcode', 0, { error: 'still failing' }));
+    const insert = db.prepare(`INSERT INTO ingest_run
+      (source,started_at,finished_at,files_scanned,bytes_read,rows_new,rows_dup,rows_bad,error,active)
+      VALUES ('zcode',?,?,1,1,0,1,0,NULL,0)`);
+    for (let i = 1; i < 251; i += 1) {
+      const at = new Date(Date.parse('2026-11-21T00:00:00.000Z') + i * 1000).toISOString();
+      insert.run(at, at);
+    }
+    recordIngestRun(db, run('zcode', 251, { error: 'still failing' }));
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM ingest_run').get().c, RUN_KEEP_PER_SOURCE);
+    assert.equal(db.prepare('SELECT active FROM ingest_run WHERE id = ?').get(activeId).active, 1);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D43 meaningful records older than the cap are evicted by recency', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    for (let i = 0; i < 201; i += 1) recordIngestRun(db, run('zcode', i, { rowsNew: 1 }));
+    const rows = db.prepare("SELECT started_at FROM ingest_run WHERE source='zcode' ORDER BY started_at").all();
+    assert.equal(rows.length, RUN_KEEP_PER_SOURCE);
+    assert.equal(rows[0].started_at, run('zcode', 1).startedAt);
+    assert.equal(rows.at(-1).started_at, run('zcode', 200).startedAt);
   } finally {
     closeDatabase(db);
     cleanup();

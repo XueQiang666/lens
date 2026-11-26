@@ -334,9 +334,143 @@ test('D39 schema drift in one database is partial failure while healthy rows sti
     const collector = collectors.collectors.find((item) => item.id === 'miaoshou');
     assert.equal(collector.status, 'partial');
     assert.equal(collector.coverage.outcome, 'partial');
+    assert.equal(collectors.summary.partial, 1);
     assert.equal(JSON.stringify(run).includes('miaoshou-secret-prompt'), false);
   } finally {
     closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D44 redacts credentials in failed database names and SQLite reasons', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const secretName = 'conversation-api_key=sk-secret.db';
+    const bad = new DatabaseSync(path.join(dir, secretName));
+    bad.exec('CREATE VIEW chat_messages AS SELECT * FROM "missing_""api_key"": ""sk-secret"""');
+    bad.close();
+
+    const { run } = await ingestSource(db, miaoshouAdapter, { dbDir: dir });
+    assert.equal(run.coverage.outcome, 'unavailable');
+    assert.equal(run.errors.length, 1);
+    assert.match(run.errors[0].file, /\[redacted\]/);
+    assert.match(run.errors[0].reason, /\[redacted\]/);
+    assert.doesNotMatch(run.error, /sk-secret/);
+    assert.doesNotMatch(loadSourceState(db, 'miaoshou').lastError, /sk-secret/);
+    assert.doesNotMatch(db.prepare("SELECT error FROM ingest_run WHERE source='miaoshou'").get().error, /sk-secret/);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D44 redaction does not change the failed database cursor identity', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const secretName = 'conversation-api_key=sk-secret.db';
+    const healthyName = 'conversation-healthy.db';
+    createSource(path.join(dir, secretName));
+    createSource(path.join(dir, healthyName));
+    await ingestSource(db, miaoshouAdapter, { dbDir: dir });
+    assert.ok(loadSourceState(db, 'miaoshou').cursor.files[secretName]);
+
+    rmSync(path.join(dir, secretName), { force: true });
+    const bad = new DatabaseSync(path.join(dir, secretName));
+    bad.exec('CREATE TABLE chat_messages (wrong TEXT)');
+    bad.close();
+    const { run } = await ingestSource(db, miaoshouAdapter, { dbDir: dir });
+
+    assert.equal(run.coverage.outcome, 'partial');
+    assert.doesNotMatch(run.error, /sk-secret/);
+    assert.ok(loadSourceState(db, 'miaoshou').cursor.files[secretName], 'redacted display name must not replace the cursor key');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D44 redacts quoted secret values containing spaces and punctuation', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const bad = new DatabaseSync(path.join(dir, 'conversation-quoted.db'));
+    bad.exec('CREATE VIEW chat_messages AS SELECT * FROM "missing_""password"": ""correct horse battery staple, ok; done"""');
+    bad.close();
+
+    const discovery = await miaoshouAdapter.discover({ dbDir: dir });
+    const reason = discovery.errors[0]?.reason ?? '';
+    assert.match(reason, /password/);
+    assert.match(reason, /\[redacted\]/);
+    assert.doesNotMatch(reason, /correct horse|battery staple|ok; done/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D44 redacts the full Bearer value even when it contains spaces', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const bad = new DatabaseSync(path.join(dir, 'conversation-bearer.db'));
+    bad.exec('CREATE VIEW chat_messages AS SELECT * FROM "missing_Authorization: Bearer correct horse battery staple"');
+    bad.close();
+
+    const discovery = await miaoshouAdapter.discover({ dbDir: dir });
+    const reason = discovery.errors[0]?.reason ?? '';
+    assert.match(reason, /\[redacted\]/);
+    assert.doesNotMatch(reason, /correct horse|battery staple/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D44 redacts URL userinfo and query credentials from failure reasons', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const bad = new DatabaseSync(path.join(dir, 'conversation-url.db'));
+    bad.exec('CREATE VIEW chat_messages AS SELECT * FROM "missing_https://user:pass@example.test/?token=sk-secret"');
+    bad.close();
+
+    const discovery = await miaoshouAdapter.discover({ dbDir: dir });
+    const reason = discovery.errors[0]?.reason ?? '';
+    assert.match(reason, /\[redacted\]/);
+    assert.doesNotMatch(reason, /user:pass|sk-secret/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D44 probe-stage failures are redacted and preserve the raw cursor key', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const secretName = 'conversation-token=probe-secret.db';
+    const { dbDir, paths } = setupSources(dir, [DB_NAME, secretName]);
+    const discovery = await miaoshouAdapter.discover({ dbDir });
+    rmSync(paths[1], { force: true });
+    writeFileSync(paths[1], 'not sqlite', 'utf8');
+    const result = await miaoshouAdapter.readIncremental({ files: { [secretName]: { watermark: 123 } } }, { dbDir }, discovery);
+    const failure = result.errors.find((error) => error.stage === 'probe');
+    assert.ok(failure);
+    assert.match(failure.file, /\[redacted\]/);
+    assert.doesNotMatch(JSON.stringify(result.errors), /probe-secret/);
+    assert.equal(result.cursor.files[secretName].watermark, 123);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D44 redacts unquoted sensitive keys without hiding the reason', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const bad = new DatabaseSync(path.join(dir, 'conversation-keys.db'));
+    bad.exec('CREATE VIEW chat_messages AS SELECT * FROM "missing_token=token-secret password=password-secret secret=secret-secret authorization=auth-secret"');
+    bad.close();
+
+    const discovery = await miaoshouAdapter.discover({ dbDir: dir });
+    const reason = discovery.errors[0]?.reason ?? '';
+    assert.match(reason, /no such table/);
+    assert.doesNotMatch(reason, /token-secret|password-secret|secret-secret|auth-secret/);
+  } finally {
     cleanup();
   }
 });
@@ -349,11 +483,24 @@ test('D39 read-stage failure preserves the failed database cursor and healthy re
     const config = { dbDir };
     const discovery = await miaoshouAdapter.discover(config);
     rmSync(paths[1], { force: true });
-    writeFileSync(paths[1], 'not sqlite', 'utf8');
+    const bad = new DatabaseSync(paths[1]);
+    bad.exec(`
+      CREATE TABLE chat_messages (
+        conversation_id TEXT, seq INTEGER, message_id TEXT, updated_at_ms INTEGER, payload TEXT
+      );
+      CREATE TABLE conversation_rows (
+        conversation_id TEXT, workspace_id TEXT, parent_conversation_id TEXT, doc TEXT
+      );
+      INSERT INTO conversation_rows VALUES ('conv', 'workspace', NULL, '{');
+      CREATE VIEW chat_conversations AS
+        SELECT conversation_id, workspace_id, parent_conversation_id FROM conversation_rows
+        WHERE json_extract(doc, '$') IS NOT NULL;
+    `);
+    bad.close();
     const result = await miaoshouAdapter.readIncremental({ files: { 'conversation-bad.db': { watermark: 123 } } }, config, discovery);
     assert.equal(result.events.length, 1);
     assert.equal(result.coverage.outcome, 'partial');
-    assert.ok(result.errors.some((error) => error.file === 'conversation-bad.db' && error.stage === 'probe'));
+    assert.ok(result.errors.some((error) => error.file === 'conversation-bad.db' && error.stage === 'read'), JSON.stringify(result.errors));
     assert.equal(result.cursor.files['conversation-bad.db'].watermark, 123);
   } finally {
     cleanup();
