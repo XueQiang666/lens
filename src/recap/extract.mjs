@@ -31,7 +31,10 @@ export async function extractSessions({ projectsDir, since, until = Date.now() }
       continue;
     }
     const session = {
-      sessionId: file.sessionId,
+      sessionId: file.recapSessionId,
+      displaySessionId: file.sessionId,
+      recapSessionId: file.recapSessionId,
+      usageSessionId: file.sessionId,
       relPath: file.relPath,
       // Subagent transcripts often carry no workspace row; the first path
       // segment (project slug) is the last-resort project key.

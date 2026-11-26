@@ -796,6 +796,7 @@ async function commandRecap(flags) {
       todos: window.todos,
       sessions: window.sessions.map((session) => ({
         session_id: session.sessionId,
+        display_session_id: session.displaySessionId,
         project: session.project,
         subagent: session.subagent,
         model: session.model,

@@ -49,6 +49,28 @@ export async function readBoundaryAnchor(filePath, offset) {
   }
 }
 
+export async function readPrefixDigest(filePath, length) {
+  if (!Number.isSafeInteger(length) || length < 0) throw new Error('invalid prefix length');
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const stat = await handle.stat();
+    if (length > stat.size) throw new Error('file shrank before prefix read');
+    const hash = createHash('sha256');
+    const buffer = Buffer.alloc(Math.min(65536, length || 1));
+    let position = 0;
+    while (position < length) {
+      const wanted = Math.min(buffer.length, length - position);
+      const bytesRead = await readExact(handle, buffer, position, wanted);
+      if (!bytesRead) throw new Error('short prefix read');
+      hash.update(buffer.subarray(0, bytesRead));
+      position += bytesRead;
+    }
+    return hash.digest('base64');
+  } finally {
+    await handle.close();
+  }
+}
+
 export function hasFileTracking(prev) {
   return Boolean(prev?.identity && prev.head !== undefined && Object.hasOwn(prev, 'anchor'));
 }
@@ -61,10 +83,10 @@ export function isReplacement(prev, file) {
   return prev.anchor === undefined && (file.size !== prev.size || file.mtimeMs !== prev.mtimeMs);
 }
 
-async function readExact(handle, buffer, offset) {
+async function readExact(handle, buffer, offset, length = buffer.length) {
   let position = 0;
-  while (position < buffer.length) {
-    const { bytesRead } = await handle.read(buffer, position, buffer.length - position, offset + position);
+  while (position < length) {
+    const { bytesRead } = await handle.read(buffer, position, length - position, offset + position);
     if (!bytesRead) break;
     position += bytesRead;
   }

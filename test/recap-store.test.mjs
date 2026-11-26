@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { openDatabase } from '../src/db/index.mjs';
 import { collectRecap } from '../src/recap/store.mjs';
+import { attachUsage } from '../src/recap/aggregate.mjs';
+import { saveSourceState } from '../src/store/state.mjs';
 import { queryRecap, recapDayKeys } from '../src/recap/query.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
@@ -105,13 +107,14 @@ test('collectRecap stores session, day and todo rows from a transcript', async (
   const ctx = setup();
   try {
     const stats = await ctx.collect();
+    assert.equal(stats.errors, 0, stats.lastError);
     assert.equal(stats.filesRead, 1);
     assert.equal(stats.errors, 0);
     assert.equal(stats.rowsBad, 0);
     assert.equal(stats.skills, 1);
 
     const session = ctx.db.prepare('SELECT * FROM recap_session').get();
-    assert.equal(session.session_id, 'sess-a');
+    assert.equal(session.session_id, 'qoder:D--workspace-demo/sess-a.jsonl');
     assert.equal(session.model, 'model-a');
     assert.equal(session.project_key, 'd-workspace-demo');
 
@@ -182,6 +185,187 @@ test('collectRecap rebuilds a shrunk file and ignores a half-written tail', asyn
     assert.equal(day.messages, 1);
     assert.equal(day.tools, 0);
     assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM recap_session').get().n, 1);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('D32 same-name transcripts in different directories keep separate sessions', async () => {
+  const ctx = setup();
+  try {
+    const otherDir = path.join(ctx.projectsDir, 'D--workspace-other');
+    mkdirSync(otherDir, { recursive: true });
+    writeFileSync(path.join(otherDir, 'sess-a.jsonl'), `${userRow(NOW - 2 * HOUR, '另一个项目的同名会话')}\n`);
+    await ctx.collect();
+    const rows = ctx.db.prepare('SELECT session_id, project_key FROM recap_session ORDER BY project_key').all();
+    assert.equal(rows.length, 2);
+    assert.notEqual(rows[0].session_id, rows[1].session_id);
+    assert.deepEqual(rows.map((row) => row.project_key), ['d-workspace-demo', 'd-workspace-other']);
+    const window = queryRecap(ctx.db, { days: 1, timezone: 'Asia/Shanghai', now: new Date(NOW) });
+    assert.equal(window.sessions.length, 2);
+    assert.equal(new Set(window.sessions.map((session) => session.recapSessionId)).size, 2);
+    assert.ok(window.sessions.every((session) => session.human.length === 1));
+    assert.ok(window.sessions.every((session) => session.sessionId === session.recapSessionId));
+    assert.ok(window.sessions.every((session) => session.displaySessionId === 'sess-a'));
+  } finally {
+    ctx.close();
+  }
+});
+
+test('D32 equal-size replacement rebuilds instead of skipping the file', async () => {
+  const ctx = setup();
+  try {
+    await ctx.collect();
+    const original = readFileSync(ctx.file, 'utf8');
+    const replacement = `${userRow(NOW - 2 * HOUR, '等长替换后的新消息')}\n${userRow(NOW - 2 * HOUR, '第二条新消息')}`;
+    const padding = Buffer.byteLength(original) - Buffer.byteLength(`${replacement}\n`);
+    assert.ok(padding >= 0, 'fixture must leave room for equal-size padding');
+    writeFileSync(ctx.file, `${replacement}${' '.repeat(padding)}\n`);
+    assert.equal(Buffer.byteLength(readFileSync(ctx.file, 'utf8')), Buffer.byteLength(original));
+    const rebuilt = await ctx.collect();
+    assert.equal(rebuilt.filesRebuilt, 1);
+    const day = ctx.db.prepare('SELECT messages, tools FROM recap_day').get();
+    assert.equal(day.messages, 2);
+    assert.equal(day.tools, 0);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('D32 larger replacement with an unchanged head rebuilds from byte zero', async () => {
+  const ctx = setup();
+  try {
+    const prefix = `${JSON.stringify({ type: 'runtime-config', model: `model-${'x'.repeat(400)}` })}\n`;
+    writeFileSync(ctx.file, `${prefix}${userRow(NOW - 2 * HOUR, '旧正文')}\n${toolRow(NOW - 2 * HOUR, 'Edit', 'D:\\workspace\\demo\\old.mjs')}\n`);
+    await ctx.collect();
+    const oldSize = readFileSync(ctx.file).length;
+    writeFileSync(ctx.file, `${prefix}${userRow(NOW - 2 * HOUR, '新正文一')}\n${userRow(NOW - 2 * HOUR, '新正文二')}\n${userRow(NOW - 2 * HOUR, '新正文三')}\n`);
+    assert.ok(readFileSync(ctx.file).length > oldSize);
+    const rebuilt = await ctx.collect();
+    assert.equal(rebuilt.filesRebuilt, 1);
+    const day = ctx.db.prepare('SELECT messages, tools FROM recap_day').get();
+    assert.equal(day.messages, 3);
+    assert.equal(day.tools, 0);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('D32 legacy cursor triggers one clean rebuild under file-based session ids', async () => {
+  const ctx = setup();
+  try {
+    await ctx.collect();
+    const state = ctx.db.prepare("SELECT cursor_json FROM source_state WHERE source = 'recap'").get();
+    const cursor = JSON.parse(state.cursor_json);
+    ctx.db.prepare("UPDATE source_state SET cursor_json = ? WHERE source = 'recap'").run(JSON.stringify({ ...cursor, version: 1 }));
+    const rebuilt = await ctx.collect();
+    assert.equal(rebuilt.filesRead, 1);
+    assert.equal(rebuilt.filesRebuilt, 1);
+    assert.equal(rebuilt.migration.migratedSessions, 1);
+    assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM recap_session').get().n, 1);
+    assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM recap_day').get().n, 1);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('D32 larger rewrite that preserves head and boundary anchor is caught by prefix hash', async () => {
+  const ctx = setup();
+  try {
+    const prefix = `${JSON.stringify({ type: 'runtime-config', model: `model-${'x'.repeat(400)}` })}\n`;
+    const oldLine = userRow(NOW - 2 * HOUR, `OLD-MIDDLE-${'x'.repeat(100)}`);
+    const newLine = toolRow(NOW - 2 * HOUR, 'Edit', 'D:\\workspace\\demo\\new.mjs');
+    const padding = Buffer.byteLength(oldLine) - Buffer.byteLength(newLine);
+    assert.ok(padding >= 0);
+    const tail = Array.from({ length: 40 }, (_, index) => userRow(NOW - 2 * HOUR, `tail-${index}`)).join('\n');
+    writeFileSync(ctx.file, `${prefix}${oldLine}\n${tail}\n`);
+    await ctx.collect();
+    const oldSize = readFileSync(ctx.file).length;
+    writeFileSync(ctx.file, `${prefix}${newLine}${' '.repeat(padding)}\n${tail}\n${userRow(NOW - 2 * HOUR, 'appended')}\n`);
+    assert.ok(readFileSync(ctx.file).length > oldSize);
+    const rebuilt = await ctx.collect();
+    assert.equal(rebuilt.filesRebuilt, 1);
+    const day = ctx.db.prepare('SELECT messages, tools FROM recap_day').get();
+    assert.equal(day.messages, 41);
+    assert.equal(day.tools, 1);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('D32 legacy collisions are preserved for audit and excluded from double-counted results', async () => {
+  const ctx = setup();
+  try {
+    const otherDir = path.join(ctx.projectsDir, 'D--workspace-other');
+    mkdirSync(otherDir, { recursive: true });
+    const otherFile = path.join(otherDir, 'sess-a.jsonl');
+    writeFileSync(otherFile, `${userRow(NOW - HOUR, '另一个同名会话')}\n`);
+    const relA = 'D--workspace-demo/sess-a.jsonl';
+    const relB = 'D--workspace-other/sess-a.jsonl';
+    ctx.db.prepare("DELETE FROM recap_day WHERE source = 'qoder'").run();
+    ctx.db.prepare("DELETE FROM recap_todo WHERE source = 'qoder'").run();
+    ctx.db.prepare("DELETE FROM recap_session WHERE source = 'qoder'").run();
+    ctx.db.prepare(`INSERT INTO recap_session(source, session_id, project_key, first_ts, last_ts, meta_json)
+      VALUES ('qoder', 'sess-a', 'legacy-collision', ?, ?, NULL)`).run(new Date(NOW).toISOString(), new Date(NOW).toISOString());
+    ctx.db.prepare(`INSERT INTO recap_day(source, session_id, day_key, project_key, messages, tools)
+      VALUES ('qoder', 'sess-a', '2026-11-20', 'legacy-collision', 2, 0)`).run();
+    const cursor = { version: 1, files: {
+      [relA]: { sessionId: 'sess-a', offset: readFileSync(ctx.file).length, size: readFileSync(ctx.file).length },
+      [relB]: { sessionId: 'sess-a', offset: readFileSync(otherFile).length, size: readFileSync(otherFile).length },
+    } };
+    saveSourceState(ctx.db, 'recap', { cursor });
+    const stats = await ctx.collect();
+    assert.deepEqual(stats.migration.collisions, [{ sessionId: 'sess-a', relPaths: [relA, relB], preserved: true }]);
+    assert.deepEqual(stats.migration.preservedSessions, ['sess-a']);
+    const legacy = ctx.db.prepare("SELECT meta_json FROM recap_session WHERE session_id = 'sess-a'").get();
+    assert.equal(JSON.parse(legacy.meta_json).legacyAmbiguous, true);
+    const window = queryRecap(ctx.db, { days: 1, timezone: 'Asia/Shanghai', now: new Date(NOW) });
+    assert.equal(window.sessions.length, 2);
+    assert.ok(window.sessions.every((session) => session.human.length === 1));
+  } finally {
+    ctx.close();
+  }
+});
+
+test('D32 missing unique legacy files keep their history under the new identity', async () => {
+  const ctx = setup();
+  try {
+    await ctx.collect();
+    const relPath = 'D--workspace-demo/sess-a.jsonl';
+    ctx.db.prepare("UPDATE recap_session SET session_id = 'sess-a', meta_json = NULL WHERE source = 'qoder'").run();
+    ctx.db.prepare("UPDATE recap_day SET session_id = 'sess-a' WHERE source = 'qoder'").run();
+    ctx.db.prepare("UPDATE recap_todo SET session_id = 'sess-a' WHERE source = 'qoder'").run();
+    const current = JSON.parse(ctx.db.prepare("SELECT cursor_json FROM source_state WHERE source = 'recap'").get().cursor_json);
+    ctx.db.prepare("UPDATE source_state SET cursor_json = ? WHERE source = 'recap'").run(JSON.stringify({
+      version: 1, files: { [relPath]: { ...current.files[relPath], sessionId: 'sess-a' } },
+    }));
+    rmSync(ctx.file);
+    const stats = await ctx.collect();
+    assert.deepEqual(stats.migration.missingFiles, [relPath]);
+    assert.equal(stats.migration.migratedSessions, 1);
+    const window = queryRecap(ctx.db, { days: 1, timezone: 'Asia/Shanghai', now: new Date(NOW) });
+    assert.equal(window.sessions.length, 1);
+    assert.equal(window.sessions[0].sessionId, `qoder:${relPath}`);
+    assert.equal(window.sessions[0].human.length, 1);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('D32 usage is not attached when a same-name file exists outside the current window', async () => {
+  const ctx = setup();
+  try {
+    const otherDir = path.join(ctx.projectsDir, 'D--workspace-other');
+    mkdirSync(otherDir, { recursive: true });
+    writeFileSync(path.join(otherDir, 'sess-a.jsonl'), `${userRow(NOW - 48 * HOUR, '窗口外的同名会话')}\n`);
+    await ctx.collect();
+    ctx.db.prepare(`INSERT INTO usage_event(source, event_id, session_id, ts_utc, ts_local_day, total_tokens, ingested_at)
+      VALUES ('qoder', 'u1', 'sess-a', ?, '2026-11-20', 120, ?)`).run(new Date(NOW).toISOString(), new Date(NOW).toISOString());
+    const window = queryRecap(ctx.db, { days: 1, timezone: 'Asia/Shanghai', now: new Date(NOW) });
+    assert.equal(window.sessions.length, 1);
+    attachUsage(ctx.db, window.sessions, { since: window.sinceMs, until: window.untilMs });
+    assert.equal(window.sessions[0].requests, null);
+    assert.equal(window.sessions[0].tokens, null);
   } finally {
     ctx.close();
   }

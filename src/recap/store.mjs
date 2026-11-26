@@ -1,7 +1,7 @@
-import { promises as fs } from 'node:fs';
 import { readFileSync } from 'node:fs';
 
 import { scanSessionFiles } from '../qoder/scan.mjs';
+import { assertFileSnapshot, hasFileTracking, isReplacement, readBoundaryAnchor, readFileSnapshot, readPrefixDigest } from '../adapters/file-state.mjs';
 import { loadSourceState, saveSourceState } from '../store/state.mjs';
 import { normalizeProjectKey } from '../report/project-key.mjs';
 import { localDayKey } from '../time.mjs';
@@ -9,7 +9,7 @@ import { EDIT_TOOLS, TODO_RE, parseTranscriptRow } from './parse.mjs';
 
 export const RECAP_SOURCE = 'qoder';
 export const RECAP_STATE_SOURCE = 'recap';
-const CURSOR_VERSION = 1;
+const CURSOR_VERSION = 2;
 
 function emptyCursor() {
   return { version: CURSOR_VERSION, files: {} };
@@ -19,21 +19,75 @@ function loadCursor(db) {
   const state = loadSourceState(db, RECAP_STATE_SOURCE);
   const cursor = state?.cursor;
   if (!cursor || cursor.version !== CURSOR_VERSION || typeof cursor.files !== 'object' || !cursor.files) {
-    return emptyCursor();
+    return { cursor: emptyCursor(), needsReset: Boolean(cursor) };
   }
-  return cursor;
+  return { cursor, needsReset: false };
 }
 
-async function readSlice(filePath, offset) {
-  const handle = await fs.open(filePath, 'r');
+function migrateLegacyCursor(db, files) {
+  if (loadSourceState(db, RECAP_STATE_SOURCE)?.cursor?.version === CURSOR_VERSION) return null;
+  let began = false;
   try {
-    const { size } = await handle.stat();
-    if (size <= offset) return Buffer.alloc(0);
-    const buffer = Buffer.alloc(size - offset);
-    await handle.read(buffer, 0, buffer.length, offset);
-    return buffer;
-  } finally {
-    await handle.close();
+    db.exec('BEGIN IMMEDIATE');
+    began = true;
+    const state = loadSourceState(db, RECAP_STATE_SOURCE);
+    const old = state?.cursor;
+    if (!old || old.version === CURSOR_VERSION) {
+      db.exec('ROLLBACK');
+      return null;
+    }
+    const report = { collisions: [], missingFiles: [], migratedSessions: 0, preservedSessions: [] };
+    const currentPaths = new Set(files.map((file) => file.relPath));
+    const entries = old.files && typeof old.files === 'object' ? Object.entries(old.files) : [];
+    const groups = new Map();
+    for (const [relPath, prev] of entries) {
+      const sessionId = prev?.sessionId;
+      if (!sessionId) continue;
+      const group = groups.get(sessionId) ?? [];
+      group.push(relPath);
+      groups.set(sessionId, group);
+    }
+    const next = emptyCursor();
+    const migratedIds = new Set();
+    for (const [sessionId, relPaths] of groups) {
+      if (relPaths.length > 1) {
+        report.collisions.push({ sessionId, relPaths, preserved: true });
+        report.preservedSessions.push(sessionId);
+        db.prepare('UPDATE recap_session SET meta_json = ? WHERE source = ? AND session_id = ?')
+          .run(JSON.stringify({ sessionId, legacyAmbiguous: true }), RECAP_SOURCE, sessionId);
+        continue;
+      }
+      const relPath = relPaths[0];
+      const prev = old.files[relPath];
+      const nextId = `qoder:${relPath}`;
+      const meta = JSON.stringify({ sessionId, relPath });
+      for (const table of ['recap_day', 'recap_todo']) {
+        db.prepare(`UPDATE ${table} SET session_id = ? WHERE source = ? AND session_id = ?`).run(nextId, RECAP_SOURCE, sessionId);
+      }
+      db.prepare('UPDATE recap_session SET session_id = ?, meta_json = ? WHERE source = ? AND session_id = ?')
+        .run(nextId, meta, RECAP_SOURCE, sessionId);
+      if (!currentPaths.has(relPath)) report.missingFiles.push(relPath);
+      next.files[relPath] = { ...prev, sessionId: nextId, ...(currentPaths.has(relPath) ? { rebuild: true } : {}) };
+      migratedIds.add(nextId);
+      report.migratedSessions += 1;
+    }
+    const preservedIds = new Set(report.preservedSessions);
+    const rows = db.prepare('SELECT session_id, meta_json FROM recap_session WHERE source = ?').all(RECAP_SOURCE);
+    for (const row of rows) {
+      if (migratedIds.has(row.session_id) || preservedIds.has(row.session_id)) continue;
+      let meta = {};
+      try { meta = JSON.parse(row.meta_json) ?? {}; } catch { /* keep legacy rows auditable */ }
+      db.prepare('UPDATE recap_session SET meta_json = ? WHERE source = ? AND session_id = ?')
+        .run(JSON.stringify({ ...meta, legacyAmbiguous: true }), RECAP_SOURCE, row.session_id);
+      report.preservedSessions.push(row.session_id);
+      preservedIds.add(row.session_id);
+    }
+    saveSourceState(db, RECAP_STATE_SOURCE, { cursor: next });
+    db.exec('COMMIT');
+    return report;
+  } catch (error) {
+    if (began) db.exec('ROLLBACK');
+    throw error;
   }
 }
 
@@ -62,7 +116,7 @@ function isoOf(ts) {
   return new Date(ts).toISOString();
 }
 
-function applyRows(db, { rows, sessionId, projectSlug, timezone, reset, stats }) {
+function applyRows(db, { rows, sessionId, displaySessionId, relPath, projectSlug, timezone, reset, stats }) {
   const existing = reset
     ? null
     : db.prepare('SELECT * FROM recap_session WHERE source = ? AND session_id = ?').get(RECAP_SOURCE, sessionId);
@@ -139,7 +193,7 @@ function applyRows(db, { rows, sessionId, projectSlug, timezone, reset, stats })
        last_ts = excluded.last_ts`,
   ).run(
     RECAP_SOURCE, sessionId, state.projectKey, state.projectPath, state.model,
-    state.subagent ? 1 : 0, state.firstTs, state.lastTs, null,
+    state.subagent ? 1 : 0, state.firstTs, state.lastTs, JSON.stringify({ sessionId: displaySessionId, relPath }),
   );
 
   const selectDay = db.prepare('SELECT * FROM recap_day WHERE source = ? AND session_id = ? AND day_key = ?');
@@ -208,79 +262,162 @@ function collectSkills(db, skillUsagePath, now) {
   return count;
 }
 
+function sameCursorEntry(a, b) {
+  if (!a || !b) return a === b;
+  return a.offset === b.offset && a.sessionId === b.sessionId && a.size === b.size
+    && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.identity === b.identity
+    && a.head === b.head && a.anchor === b.anchor && a.prefixHash === b.prefixHash && a.rebuild === b.rebuild;
+}
+
 // Incremental collector: one transaction per file keeps the cursor and the
-// rows it covers consistent. A shrunken file means a rewrite, so the session
-// is cleared and re-read from byte 0.
+// rows it covers consistent. File identity, head and boundary anchors detect
+// same-size and larger rewrites as well as truncation.
 export async function collectRecap({
   db, projectsDir, skillUsagePath = null, timezone = 'Asia/Shanghai', rescan = false, now = Date.now(),
 }) {
   if (!projectsDir) throw new Error('qoder projectsDir is not configured');
+  const files = await scanSessionFiles(projectsDir);
+  let migration = null;
+  let cursor;
   if (rescan) {
-    db.exec('BEGIN');
+    let began = false;
     try {
+      db.exec('BEGIN IMMEDIATE');
+      began = true;
       for (const table of ['recap_day', 'recap_session', 'recap_todo']) {
         db.prepare(`DELETE FROM ${table} WHERE source = ?`).run(RECAP_SOURCE);
       }
-      saveSourceState(db, RECAP_STATE_SOURCE, { cursor: emptyCursor() });
+      cursor = emptyCursor();
+      saveSourceState(db, RECAP_STATE_SOURCE, { cursor });
       db.exec('COMMIT');
     } catch (error) {
-      db.exec('ROLLBACK');
+      if (began) db.exec('ROLLBACK');
       throw error;
     }
+  } else {
+    migration = migrateLegacyCursor(db, files);
+    cursor = loadCursor(db).cursor;
   }
-
-  const files = await scanSessionFiles(projectsDir);
-  const cursor = loadCursor(db);
   const stats = {
     filesSeen: files.length, filesRead: 0, filesSkipped: 0, filesRebuilt: 0,
     bytesRead: 0, rowsBad: 0, sessions: 0, errors: 0, skills: 0,
-    lastError: null,
+    lastError: null, migration,
   };
 
   for (const file of files) {
-    const prev = cursor.files[file.relPath];
-    const rebuild = Boolean(prev) && file.size < prev.offset;
-    const offset = rebuild ? 0 : (prev?.offset ?? 0);
-    if (!rebuild && file.size === offset) {
-      stats.filesSkipped += 1;
-      continue;
+    let prev = cursor.files[file.relPath];
+    let finished = false;
+    for (let attempt = 0; attempt < 3 && !finished; attempt += 1) {
+      let rebuild = prev?.rebuild === true || isReplacement(prev, file);
+      if (!rebuild && prev?.anchor && prev.offset > 0) {
+        try {
+          rebuild = await readBoundaryAnchor(file.path, prev.offset) !== prev.anchor;
+        } catch (error) {
+          stats.errors += 1;
+          stats.lastError = `${file.relPath}: ${error?.message}`;
+          finished = true;
+          break;
+        }
+      }
+      if (!rebuild && prev?.prefixHash && prev.offset > 0 && file.size !== prev.size) {
+        try {
+          rebuild = await readPrefixDigest(file.path, prev.offset) !== prev.prefixHash;
+        } catch (error) {
+          stats.errors += 1;
+          stats.lastError = `${file.relPath}: ${error?.message}`;
+          finished = true;
+          break;
+        }
+      }
+      if (!rebuild && prev && file.size === prev.size
+        && (file.mtimeMs !== prev.mtimeMs || file.ctimeMs !== prev.ctimeMs)) rebuild = true;
+      const unchanged = hasFileTracking(prev) && file.size === prev.offset
+        && file.identity === prev.identity && file.head === prev.head
+        && file.mtimeMs === prev.mtimeMs && file.ctimeMs === prev.ctimeMs;
+      if (!rebuild && unchanged) {
+        stats.filesSkipped += 1;
+        finished = true;
+        break;
+      }
+      const offset = rebuild ? 0 : (prev?.offset ?? 0);
+      let chunk;
+      try {
+        chunk = await readFileSnapshot(file, offset);
+      } catch (error) {
+        stats.errors += 1;
+        stats.lastError = `${file.relPath}: ${error?.message}`;
+        finished = true;
+        break;
+      }
+      const { lines, consumed } = completeLines(chunk.buffer);
+      if (!lines.length) {
+        finished = true;
+        break;
+      }
+      const nextOffset = offset + consumed;
+      let anchor;
+      let prefixHash;
+      try {
+        anchor = await readBoundaryAnchor(file.path, nextOffset);
+        prefixHash = await readPrefixDigest(file.path, nextOffset);
+        assertFileSnapshot(file, chunk);
+      } catch (error) {
+        stats.errors += 1;
+        stats.lastError = `${file.relPath}: ${error?.message}`;
+        finished = true;
+        break;
+      }
+      let began = false;
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        began = true;
+        const latest = loadCursor(db).cursor;
+        const latestPrev = latest.files[file.relPath];
+        if (!sameCursorEntry(prev, latestPrev)) {
+          db.exec('ROLLBACK');
+          prev = latestPrev;
+          continue;
+        }
+        assertFileSnapshot(file, chunk);
+        if (rebuild) {
+          clearSession(db, file.recapSessionId);
+          if (prev?.sessionId && prev.sessionId !== file.recapSessionId) clearSession(db, prev.sessionId);
+        }
+        applyRows(db, {
+          rows: lines,
+          sessionId: file.recapSessionId,
+          displaySessionId: file.sessionId,
+          relPath: file.relPath,
+          projectSlug: file.project,
+          timezone,
+          reset: rebuild || !prev,
+          stats,
+        });
+        latest.files[file.relPath] = {
+          size: chunk.stat.size, offset: nextOffset, sessionId: file.recapSessionId,
+          mtimeMs: chunk.stat.mtimeMs, ctimeMs: chunk.stat.ctimeMs, identity: chunk.identity,
+          head: chunk.head, anchor, prefixHash,
+        };
+        saveSourceState(db, RECAP_STATE_SOURCE, { cursor: latest });
+        db.exec('COMMIT');
+        stats.filesRead += 1;
+        if (rebuild) stats.filesRebuilt += 1;
+        stats.bytesRead += consumed;
+        stats.sessions += 1;
+        finished = true;
+      } catch (error) {
+        if (began) db.exec('ROLLBACK');
+        stats.errors += 1;
+        stats.lastError = `${file.relPath}: ${error?.message}`;
+        finished = true;
+      }
     }
-    let text;
-    try {
-      text = await readSlice(file.path, offset);
-    } catch (error) {
+    if (!finished) {
       stats.errors += 1;
-      stats.lastError = `${file.relPath}: ${error?.message}`;
-      continue;
-    }
-    const { lines, consumed } = completeLines(text);
-    if (!lines.length) continue;
-    stats.filesRead += 1;
-    if (rebuild) stats.filesRebuilt += 1;
-    db.exec('BEGIN');
-    try {
-      if (rebuild) clearSession(db, file.sessionId);
-      applyRows(db, {
-        rows: lines,
-        sessionId: file.sessionId,
-        projectSlug: file.project,
-        timezone,
-        reset: rebuild || !prev,
-        stats,
-      });
-      cursor.files[file.relPath] = { size: file.size, offset: offset + consumed, sessionId: file.sessionId };
-      saveSourceState(db, RECAP_STATE_SOURCE, { cursor });
-      db.exec('COMMIT');
-      stats.bytesRead += consumed;
-      stats.sessions += 1;
-    } catch (error) {
-      db.exec('ROLLBACK');
-      stats.errors += 1;
-      stats.lastError = `${file.relPath}: ${error?.message}`;
+      stats.lastError = `${file.relPath}: cursor changed repeatedly during collection`;
     }
   }
 
-  saveSourceState(db, RECAP_STATE_SOURCE, { cursor });
   stats.skills = collectSkills(db, skillUsagePath, now);
   return stats;
 }

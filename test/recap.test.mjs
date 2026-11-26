@@ -81,7 +81,7 @@ test('extractSessions parses humans, tools, subagents and skips stale files', as
     assert.equal(result.skippedByMtime, 1);
     assert.equal(result.badLines, 1);
 
-    const main = result.sessions.find((s) => s.sessionId === 'sess-1');
+    const main = result.sessions.find((s) => s.displaySessionId === 'sess-1');
     assert.equal(main.model, 'model-a');
     assert.equal(main.projectPath, 'D:\\workspace\\demo');
     assert.equal(main.tools, 2);
@@ -90,7 +90,7 @@ test('extractSessions parses humans, tools, subagents and skips stale files', as
     assert.equal(main.human.filter((item) => item.clean).length, 2);
     assert.equal(main.subagent, false);
 
-    const sub = result.sessions.find((s) => s.sessionId === 'agent-review');
+    const sub = result.sessions.find((s) => s.displaySessionId === 'agent-review');
     assert.equal(sub.subagent, true);
     assert.equal(sub.tools, 1);
 
@@ -106,6 +106,22 @@ test('extractSessions parses humans, tools, subagents and skips stale files', as
     assert.equal(todos.length, 1);
     assert.match(todos[0].quote, /先不做这个/);
     assert.equal(summarize(sessions).human, 4);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('D32 on-the-fly extraction gives same-name files stable distinct identities', async () => {
+  const root = makeFixture();
+  try {
+    const other = path.join(root, 'D--workspace-other');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(path.join(other, 'sess-1.jsonl'), userRow({ ts: NOW - HOUR, text: '另一个同名会话' }));
+    const result = await extractSessions({ projectsDir: root, since: NOW - 24 * HOUR, until: NOW });
+    const sameName = result.sessions.filter((session) => session.displaySessionId === 'sess-1');
+    assert.equal(sameName.length, 2);
+    assert.equal(new Set(sameName.map((session) => session.recapSessionId)).size, 2);
+    assert.ok(sameName.every((session) => session.recapSessionId.startsWith('qoder:')));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

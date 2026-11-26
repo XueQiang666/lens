@@ -43,15 +43,30 @@ export function attachUsage(db, sessions, { since, until = null }) {
     keys.set(row.session_id, row.project_key);
   }
 
+  const usageKeyCounts = new Map();
+  for (const session of sessions) {
+    const key = session.usageSessionId ?? session.sessionId;
+    if (key) usageKeyCounts.set(key, (usageKeyCounts.get(key) ?? 0) + 1);
+  }
+  const storedUsageCounts = new Map();
+  for (const row of db.prepare("SELECT meta_json FROM recap_session WHERE source = 'qoder'").all()) {
+    try {
+      const key = JSON.parse(row.meta_json)?.sessionId;
+      if (key) storedUsageCounts.set(key, (storedUsageCounts.get(key) ?? 0) + 1);
+    } catch { /* legacy metadata without a usage key */ }
+  }
+
   for (const session of sessions) {
     // On-the-fly sessions have no project yet; store-mode sessions already
     // carry the normalized key and must not be recomputed (that would land
     // them in 未归属 whenever the usage table has no matching row).
+    const usageKey = session.usageSessionId ?? session.sessionId;
+    const uniqueUsageKey = usageKeyCounts.get(usageKey) === 1 && (storedUsageCounts.get(usageKey) ?? 0) <= 1 ? usageKey : null;
     if (!session.project) {
-      const raw = keys.get(session.sessionId) || session.projectSlug || session.projectPath || null;
+      const raw = keys.get(uniqueUsageKey) || session.projectSlug || session.projectPath || null;
       session.project = normalizeProjectKey(raw, session.projectPath) || '未归属';
     }
-    const row = usage.get(session.sessionId);
+    const row = uniqueUsageKey ? usage.get(uniqueUsageKey) : null;
     session.requests = row?.requests ?? null;
     session.tokens = row?.tokens ?? null;
     session.credits = row?.credits ?? null;
@@ -123,6 +138,7 @@ export function collectTodos(sessions, { limit = 25 } = {}) {
         ts: item.ts,
         project: session.project,
         sessionId: session.sessionId,
+        displaySessionId: session.displaySessionId,
         quote: item.text.slice(0, 60),
       });
     }

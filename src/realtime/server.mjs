@@ -36,6 +36,7 @@ function buildRecapReport(db, { days, config }) {
   const latest = db.prepare('SELECT MAX(last_ts) AS ts FROM recap_day').get();
   const sessions = window.sessions.slice(0, 200).map((session) => ({
     session_id: session.sessionId,
+    display_session_id: session.displaySessionId,
     project: session.project,
     subagent: session.subagent,
     model: session.model,

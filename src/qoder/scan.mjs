@@ -38,6 +38,7 @@ async function walk(rootDir, dir, depth, results) {
         ...inspected,
         project: parts.length > 1 ? parts[0] : 'unknown',
         sessionId: entry.name.replace(/\.jsonl$/i, ''),
+        recapSessionId: `qoder:${relPath}`,
       });
     } catch {
       continue;

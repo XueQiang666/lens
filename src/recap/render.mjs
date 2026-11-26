@@ -112,7 +112,7 @@ export function renderRecapMd({
   lines.push(head('待办候选（规则命中，未确认）'), '');
   if (!todos.length) lines.push('（无命中）');
   for (const todo of todos) {
-    lines.push(`- [ ] ${todo.quote} · ${shortTime(todo.ts, timezone)} · ${todo.project} · \`${todo.sessionId.slice(0, 8)}\``);
+    lines.push(`- [ ] ${todo.quote} · ${shortTime(todo.ts, timezone)} · ${todo.project} · \`${(todo.displaySessionId ?? todo.sessionId).slice(0, 8)}\``);
   }
   lines.push('');
 

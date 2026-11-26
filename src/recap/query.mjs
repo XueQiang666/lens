@@ -50,7 +50,10 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
   const dayKeys = recapDayKeys(days, timezone, now);
   const { sinceIso, untilIso } = boundsOf(dayKeys, timezone);
   const placeholders = dayKeys.map(() => '?').join(',');
-  const dayRows = db.prepare(`SELECT * FROM recap_day WHERE day_key IN (${placeholders})`).all(...dayKeys);
+  const ambiguousIds = new Set(db.prepare('SELECT session_id, meta_json FROM recap_session WHERE source = ?').all('qoder')
+    .filter((row) => safeParse(row.meta_json).legacyAmbiguous).map((row) => row.session_id));
+  const dayRows = db.prepare(`SELECT * FROM recap_day WHERE day_key IN (${placeholders})`).all(...dayKeys)
+    .filter((row) => !ambiguousIds.has(row.session_id));
 
   const sessionIds = [...new Set(dayRows.map((row) => row.session_id))];
   const metaById = new Map();
@@ -66,8 +69,12 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
     const cached = sessions.get(id);
     if (cached) return cached;
     const meta = metaById.get(id);
+    const metaData = safeParse(meta?.meta_json);
     const session = {
       sessionId: id,
+      displaySessionId: metaData.sessionId ?? id,
+      recapSessionId: id,
+      usageSessionId: metaData.sessionId ?? null,
       projectSlug: null,
       project: meta?.project_key ?? '未归属',
       subagent: Boolean(meta?.subagent),
@@ -106,10 +113,11 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
   const todos = db.prepare(
     `SELECT ts_utc, project_key, session_id, quote FROM recap_todo
       WHERE ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc`,
-  ).all(sinceIso, untilIso).map((row) => ({
+  ).all(sinceIso, untilIso).filter((row) => !ambiguousIds.has(row.session_id)).map((row) => ({
     ts: Date.parse(row.ts_utc),
     project: row.project_key,
     sessionId: row.session_id,
+    displaySessionId: safeParse(metaById.get(row.session_id)?.meta_json).sessionId ?? row.session_id,
     quote: row.quote,
   }));
 
