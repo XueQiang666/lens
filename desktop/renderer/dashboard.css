@@ -126,6 +126,7 @@ body::after {
   border: 1px solid var(--line); border-radius: 12px;
 }
 .filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.credit-filters { margin: 10px 0 14px; }
 .filters label {
   display: flex; align-items: center; gap: 6px; color: var(--muted);
   font-size: 10px; letter-spacing: 0.12em; font-family: var(--font-data);

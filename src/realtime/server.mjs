@@ -18,6 +18,7 @@ import { canonicalQueryKey, createDataVersion, createResultCache } from './cache
 import { createSnapshotState } from './snapshot-state.mjs';
 import { renderReportPage } from './report-page.mjs';
 import { queryRecap, assertRecapDays } from '../recap/query.mjs';
+import { queryCreditLedger, CreditLedgerInputError } from '../credits/ledger.mjs';
 import { aggregateProjects, attachUsage, rankFiles, summarize } from '../recap/aggregate.mjs';
 import { RangeInputError } from '../time.mjs';
 import { createBootToken, requestAuthenticated, trustedLoopbackSource } from './http-auth.mjs';
@@ -196,6 +197,7 @@ export function createRealtimeServer({
         return cachedJson(url, res, () => buildRecapReport(db, { days, config }));
       }
       if (url.pathname === '/api/query') return cachedJson(url, res, () => buildQuery(db, { flags, config }));
+      if (url.pathname === '/api/credits') return cachedJson(url, res, () => queryCreditLedger(db, { flags, config }));
       if (url.pathname === '/api/dimensions') return cachedJson(url, res, () => listDimensions(db, config));
       if (url.pathname === '/api/pricing') {
         return sendJson(res, {
@@ -230,7 +232,7 @@ export function createRealtimeServer({
       }
     } catch (error) {
       const message = String(error?.message ?? error);
-      const badInput = error instanceof RangeInputError || message.startsWith('unknown report kind') || message.startsWith('invalid days');
+      const badInput = error instanceof RangeInputError || error instanceof CreditLedgerInputError || message.startsWith('unknown report kind') || message.startsWith('invalid days');
       return sendJson(res, { error: message }, badInput ? 400 : 500);
     }
     return sendJson(res, { error: 'not found' }, 404);

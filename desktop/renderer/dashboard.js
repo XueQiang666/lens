@@ -18,6 +18,10 @@ const state = {
   filters: { range: '7d', source: '', model: '', project: '', status: '', quality: '' },
   mmMetric: 'total_tokens',
   matrixData: null,
+  credits: null,
+  creditsSeq: 0,
+  creditUnit: '',
+  creditSession: '',
   activitySnapshot: null,
   drill: null,
   alertsMuted: false,
@@ -998,6 +1002,134 @@ async function renderModel() {
     a: (r) => r.input_tokens,
     b: (r) => r.output_tokens,
   });
+}
+
+function creditCsv(rows, meta = {}) {
+  const lines = [
+    '# lens export kind=credits generated=' + String(meta.generatedAt ?? '') + ' filter=' + String(meta.filter ?? '') + ' dataThrough=' + String(meta.dataThrough ?? '') + ' schema=' + String(meta.schemaVersion ?? ''),
+    '# caliber recorded=' + String(meta.entries ?? rows.length) + ' estimated=0 mixed=0 estimatedRatio=0',
+    '# note Qoder CN 轮次实扣；仅 credit_event，不与请求积分合并，不增加请求数或 token；不跨单位加总',
+    ['时间(UTC)', '编辑器', '事件 ID', '会话', '轮次', '项目', '模型', '积分', '积分单位', '记录类型', '状态'].join(','),
+  ];
+  for (const row of rows) {
+    lines.push([
+      row.ts_utc, srcLabel(row.source), row.event_id, row.session_id || '', row.turn_id || '',
+      row.project_key || '', row.model_display || row.model_raw || '', row.credits, row.credit_unit,
+      '轮次实扣', row.status || '',
+    ].map(csvCell).join(','));
+  }
+  return lines.join('\n');
+}
+
+function renderCreditsTable(data) {
+  table($('credits-table'), [
+    { title: '时间', render: (row) => esc(fmtTime(row.ts_utc)) },
+    { title: '编辑器', render: (row) => esc(srcLabel(row.source)) },
+    { title: '模型', render: (row) => esc(row.model_display || row.model_raw || '—') },
+    { title: '会话', render: (row) => esc(row.session_id ? String(row.session_id).slice(0, 16) : '—') },
+    { title: '轮次', render: (row) => esc(row.turn_id || '—') },
+    { title: '项目', render: (row) => esc(row.project_key || '—') },
+    { title: '积分', render: (row) => fmtCredits(row) },
+    { title: '状态', render: (row) => esc(row.status || '—') },
+  ], data.rows ?? [], {
+    emptyText: '尚无已采集的 Qoder CN 轮次积分',
+    onRowClick: (row) => {
+      $('credits-note').textContent = [
+        '事件 ' + String(row.event_id ?? '—'),
+        '会话 ' + String(row.session_id ?? '—'),
+        '轮次 ' + String(row.turn_id ?? '—'),
+        '项目路径 ' + String(row.project_path ?? '—'),
+        '来源 credit_event',
+      ].join(' · ');
+    },
+  });
+}
+
+function creditQuery(extra = {}) {
+  const params = new URLSearchParams(filterQuery(extra));
+  if (state.creditUnit) params.set('credit-unit', state.creditUnit);
+  if (state.creditSession) params.set('session', state.creditSession);
+  return params.toString();
+}
+
+async function renderCredits() {
+  const seq = ++state.creditsSeq;
+  const query = creditQuery({ rows: 1, limit: 100 });
+  const data = await api(`/api/credits?${query}`);
+  if (seq !== state.creditsSeq) return;
+  state.credits = { ...data, rows: data.rows ?? [], query };
+  const summary = data.summary;
+  renderCards($('credits-cards'), [
+    { k: '本期消费', raw: summary.credits, fmt: (value) => fmtCreditValue(value, summary.credits_by_unit), s: '按积分单位展示 · 不折算金额' },
+    { k: '今日消费', raw: summary.today_credits, fmt: (value) => fmtCreditValue(value, summary.today_credits_by_unit), s: '本地自然日' },
+    { k: '流水笔数', raw: summary.entries, fmt: fmtInt, s: `数据截至 ${fmtTime(data.coverage.dataThrough)}` },
+  ]);
+  renderCreditsTable(state.credits);
+  $('credits-more').hidden = data.page?.has_more !== true;
+  $('credits-export').disabled = state.credits.rows.length === 0;
+  $('credits-note').textContent = '仅读取本地 credit_event；不与请求积分合并，不增加请求数或 token。账号余额与签到未接入。';
+  state.viewSummary = `${fmtInt(summary.entries)} 笔轮次实扣 · 数据截至 ${fmtTime(data.coverage.dataThrough)}`;
+}
+
+async function loadMoreCredits() {
+  const current = state.credits;
+  if (!current?.page?.next_cursor) return;
+  const button = $('credits-more');
+  button.disabled = true;
+  try {
+    const data = await api('/api/credits?' + current.query + '&cursor=' + encodeURIComponent(current.page.next_cursor));
+    if (state.credits !== current) return;
+    const seen = new Set(current.rows.map((row) => row.ledger_id));
+    current.rows.push(...(data.rows ?? []).filter((row) => !seen.has(row.ledger_id)));
+    current.page = data.page;
+    renderCreditsTable(current);
+    button.hidden = current.page?.has_more !== true;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function fetchAllCredits(current) {
+  const params = new URLSearchParams(current.query);
+  params.set('rows', '1');
+  params.set('limit', '10000');
+  const first = await api('/api/credits?' + params.toString());
+  const rows = [...(first.rows ?? [])];
+  let page = first.page;
+  const seenCursors = new Set();
+  while (page?.next_cursor) {
+    if (seenCursors.has(page.next_cursor)) throw new Error('积分导出分页游标重复');
+    seenCursors.add(page.next_cursor);
+    params.set('cursor', page.next_cursor);
+    const next = await api('/api/credits?' + params.toString());
+    rows.push(...(next.rows ?? []));
+    page = next.page;
+  }
+  return { rows, summary: first.summary, coverage: first.coverage };
+}
+
+async function exportCredits() {
+  const current = state.credits;
+  if (!current?.summary?.entries) return;
+  const button = $('credits-export');
+  button.disabled = true;
+  try {
+    const exported = await fetchAllCredits(current);
+    if (state.credits !== current) return;
+    const csv = creditCsv(exported.rows, {
+      generatedAt: new Date().toISOString(),
+      filter: current.query,
+      dataThrough: exported.coverage.dataThrough,
+      entries: exported.summary.entries,
+      schemaVersion: current.schemaVersion,
+    });
+    const result = await window.lens.exportCsv({ name: 'credits', csv });
+    $('credits-note').textContent = result?.ok
+      ? '已导出 ' + fmtInt(exported.rows.length) + ' 笔（当前筛选）→ ' + String(result.path)
+      : '导出失败：' + (result?.error ?? '未知错误');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function renderCost() {
@@ -2656,6 +2788,8 @@ function saveUiState() {
       ovMetric: state.ovMetric,
       rMetric: state.rMetric,
       mmMetric: state.mmMetric,
+      creditUnit: state.creditUnit,
+      creditSession: state.creditSession,
       autoRefresh: { enabled: $('f-autorefresh').checked, interval: $('f-interval').value },
     }));
   } catch {
@@ -2682,6 +2816,10 @@ function restoreUiState() {
   state.filters.quality = QUALITIES.includes(f.quality) ? f.quality : '';
   state.filters.since = typeof f.since === 'string' ? f.since : null;
   state.filters.until = typeof f.until === 'string' ? f.until : null;
+  state.creditUnit = typeof f.creditUnit === 'string' ? f.creditUnit : '';
+  state.creditSession = typeof f.creditSession === 'string' ? f.creditSession : '';
+  if ($('credits-unit')) $('credits-unit').value = state.creditUnit;
+  if ($('credits-session')) $('credits-session').value = state.creditSession;
   $('f-range').value = state.filters.range;
   $('f-quality').value = state.filters.quality;
   if ($('f-status').querySelector('option[value="' + state.filters.status + '"]')) $('f-status').value = state.filters.status;
@@ -2829,6 +2967,7 @@ const RENDERERS = {
   dist: renderDist,
   cost: renderCost,
   billing: renderBilling,
+  credits: renderCredits,
   quality: renderQuality,
   collectors: renderCollectors,
   live: renderLive,
@@ -3036,6 +3175,10 @@ async function main() {
   // burst of requests. There is no apply button by design.
   const applyFiltersSoon = () => {
     readFilters();
+    if (state.view === 'credits') {
+      state.credits = null;
+      state.creditsSeq += 1;
+    }
     saveUiState();
     if (state.filterTimer !== null) clearTimeout(state.filterTimer);
     state.filterTimer = setTimeout(() => {
@@ -3043,11 +3186,20 @@ async function main() {
       refreshView();
     }, 220);
   };
-  for (const id of ['f-range', 'f-source', 'f-model', 'f-project', 'f-status', 'f-quality', 'f-since', 'f-until']) {
+  for (const id of ['f-range', 'f-source', 'f-model', 'f-project', 'f-status', 'f-quality', 'f-since', 'f-until', 'credits-unit', 'credits-session']) {
     const el = $(id);
     if (!el) continue;
-    el.addEventListener('change', applyFiltersSoon);
-    if (el.tagName === 'INPUT') el.addEventListener('input', applyFiltersSoon);
+    const apply = () => {
+      if (id === 'credits-unit' || id === 'credits-session') {
+        state.credits = null;
+        state.creditsSeq += 1;
+      }
+      if (id === 'credits-unit') state.creditUnit = el.value.trim();
+      else if (id === 'credits-session') state.creditSession = el.value.trim();
+      applyFiltersSoon();
+    };
+    el.addEventListener('change', apply);
+    if (el.tagName === 'INPUT') el.addEventListener('input', apply);
   }
   $('drill-back').addEventListener('click', () => {
     state.view = state.drill?.from ?? 'dist';
@@ -3072,6 +3224,8 @@ async function main() {
     loadDrill();
   });
   $('drill-export').addEventListener('click', exportDrill);
+  $('credits-export').addEventListener('click', exportCredits);
+  $('credits-more').addEventListener('click', loadMoreCredits);
   $('alerts-mute').addEventListener('click', async () => {
     const btn = $('alerts-mute');
     btn.disabled = true;

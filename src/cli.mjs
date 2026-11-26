@@ -26,6 +26,7 @@ import { createRealtimeServer } from './realtime/server.mjs';
 import { createDataVersion, createResultCache } from './realtime/cache.mjs';
 import { createSnapshotState } from './realtime/snapshot-state.mjs';
 import { buildQuery, buildReport, buildDigest, buildExportMeta } from './report/engine.mjs';
+import { queryCreditLedgerAll, buildCreditExportMeta } from './credits/ledger.mjs';
 import { ALERT_DEFAULTS, alertThresholds, assertAlertWindow } from './alerts/rules.mjs';
 import { listAlerts } from './store/alerts.mjs';
 import { recentIngestRuns, pruneIngestRuns } from './store/state.mjs';
@@ -382,7 +383,7 @@ function serializeCsv(data) {
 function watermarkComments(meta) {
   const w = meta.window;
   return [
-    `# lens export kind=${meta.kind} generated=${meta.generatedAt} window=${w.label} since=${w.since ?? ''} until=${w.until ?? ''} dataThrough=${meta.dataThrough ?? ''} schema=${meta.schemaVersion}`,
+    `# lens export kind=${meta.kind} generated=${meta.generatedAt} window=${w.label} since=${w.since ?? ''} until=${w.until ?? ''} dataThrough=${meta.dataThrough ?? ''} schema=${meta.schemaVersion}${meta.filters ? ` filters=${meta.filters}` : ''}`,
     `# caliber recorded=${meta.quality.recorded} estimated=${meta.quality.estimated} mixed=${meta.quality.mixed} estimatedRatio=${meta.estimatedRatio ?? ''}`,
     `# note ${meta.note}`,
   ].join('\n');
@@ -391,7 +392,7 @@ function watermarkComments(meta) {
 function watermarkQuote(meta) {
   const w = meta.window;
   const span = w.since || w.until ? `（${w.since ?? '…'} → ${w.until ?? '…'}）` : '';
-  return `> lens export · generated=${meta.generatedAt} · window=${w.label}${span} · dataThrough=${meta.dataThrough ?? '—'} · schema=${meta.schemaVersion}\n> caliber：recorded ${meta.quality.recorded} / estimated ${meta.quality.estimated} / mixed ${meta.quality.mixed} · estimatedRatio=${meta.estimatedRatio ?? '—'} · ${meta.note}`;
+  return `> lens export · generated=${meta.generatedAt} · window=${w.label}${span} · dataThrough=${meta.dataThrough ?? '—'} · schema=${meta.schemaVersion}${meta.filters ? ` · filters=${meta.filters}` : ''}\n> caliber：recorded ${meta.quality.recorded} / estimated ${meta.quality.estimated} / mixed ${meta.quality.mixed} · estimatedRatio=${meta.estimatedRatio ?? '—'} · ${meta.note}`;
 }
 
 function formatMoney(value, currency, amounts = {}) {
@@ -646,7 +647,9 @@ function outputReport(data, flags, db, config) {
   const out = flagString(flags, 'out');
   if (out) {
     const format = flagString(flags, 'format') ?? (out.toLowerCase().endsWith('.csv') ? 'csv' : 'md');
-    const meta = buildExportMeta(db, { kind: data.kind, flags, config });
+    const meta = data.kind === 'credits'
+      ? buildCreditExportMeta(db, { flags, config })
+      : buildExportMeta(db, { kind: data.kind, flags, config });
     const text = format === 'csv'
       ? `${watermarkComments(meta)}\n${serializeCsv(data)}`
       : renderReportMd(data).replace('\n\n', `\n\n${watermarkQuote(meta)}\n\n`);
@@ -665,7 +668,10 @@ function outputReport(data, flags, db, config) {
 function commandReport(flags, positional) {
   const kind = flagString(flags, 'kind') ?? positional[0] ?? 'source';
   return withDatabase(flags, (db, config) => {
-    outputReport(buildReport(db, { kind, flags, config }), flags, db, config);
+    const data = kind === 'credits'
+      ? queryCreditLedgerAll(db, { flags: { ...flags, rows: flags.rows === undefined ? true : flags.rows }, config })
+      : buildReport(db, { kind, flags, config });
+    outputReport(data, flags, db, config);
   });
 }
 
@@ -1004,7 +1010,7 @@ async function commandServe(flags) {
     dataDir: config.dataDir,
   });
   backupWorker.start();
-  output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/mcp', '/api/report', '/api/query', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
+  output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/mcp', '/api/report', '/api/query', '/api/credits', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
   const shutdown = async () => {
     backupWorker.stop();
     collector.stop();
@@ -1072,7 +1078,7 @@ Commands:
   init                         create or migrate the local database
   ingest [--source id] [--rebuild] run enabled adapters and write events; --rebuild requires --source <id> and forces a full recovery rescan
   query [filters]              aggregate usage events
-  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost|billing|matrix|activity); activity is DoubaoWork session-level visible-transcript replay estimation, not requests/credits/billing; --out <path> exports csv/md with caliber + snapshot watermark; --project accepts the normalized key shown in reports (drill-down matches raw adapter keys)
+  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost|billing|matrix|activity|credits); credits is Qoder CN turn-level actual charges from credit_event, not requests/tokens; activity is DoubaoWork session-level visible-transcript replay estimation, not requests/credits/billing; --out <path> exports csv/md with caliber + snapshot watermark; --project accepts the normalized key shown in reports (drill-down matches raw adapter keys)
   digest                       weekly digest (requests/tokens/credits/top projects); --week YYYY-MM-DD picks the ISO week (default: current); --out <path> writes md
   recap [--days N]             capture Qoder transcripts into recap_* (incremental; --rescan rebuilds, --no-collect reads only) then render a work skeleton; --out <path> writes md; --llm adds a local Ollama narration (bodies read on the fly, never stored)
   alerts [list|mute|set]       alert history + thresholds; mute on|off; set <key> <value> (requestTokens/ttftMs/errorRate/errorRateWindow/errorRateMinSample/cooldownMinutes/dailyTokenBudget.<source>)

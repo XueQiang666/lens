@@ -145,7 +145,7 @@ mkdirSync(dirname(logFile), { recursive: true });
 mkdirSync(miaoshouDir, { recursive: true });
 mkdirSync(doubaoSystemDir, { recursive: true });
 writeFileSync(logFile, quaLine(nowStamp(), 'm20-seed') + '\n', 'utf8');
-writeFileSync(join(doubaoSystemDir, 'assignment.md'), '# Assignment\n- Agent ID: agent-ui\n- Role: main\n- Created: 2026-11-20T00:00:00.000Z\n', 'utf8');
+writeFileSync(join(doubaoSystemDir, 'assignment.md'), '# Assignment\n- Agent ID: agent-ui\n- Role: main\n- Created: ' + new Date().toISOString() + '\n', 'utf8');
 writeFileSync(join(doubaoSystemDir, 'trajectory.jsonl'), [
   JSON.stringify({ role: 'user', content: 'ui probe' }),
   JSON.stringify({ role: 'assistant', content: 'answer', tool_calls: [{ id: 'ui-call', type: 'function', function: { name: 'Bash', arguments: { command: 'echo ui' } } }] }),
@@ -179,6 +179,18 @@ let serve = null;
 let electron = null;
 try {
   cli(['init'], env);
+  const creditNow = new Date();
+  const creditDb = new DatabaseSync(dbPath);
+  creditDb.prepare(`INSERT INTO credit_event
+    (source, event_id, session_id, turn_id, project_key, project_path, model_raw, model_display, provider,
+     ts_utc, ts_local_day, credits, credit_unit, agent_role, status, token_quality, timing_quality, raw_ref, ingested_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run('qoder', 'turn:m20:turn-1', 'm20-session', 'turn-1', 'm20-project', 'D:\\workspace\\m20',
+      'dfmodel', 'dfmodel', 'qoder-cn', creditNow.toISOString(),
+      new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(creditNow),
+      12.5, 'qoder-credit', 'turn', 'completed', 'unknown', 'unknown', 'main.sqlite:chat_session_messages:m20',
+      creditNow.toISOString(), creditNow.toISOString());
+  creditDb.close();
   cli(['ingest', '--source', 'workbuddy'], env);
   cli(['ingest', '--source', 'doubaowork'], env);
   serve = await startServe(home, dbPath);
@@ -326,6 +338,23 @@ try {
       partialReady, partialCard, partialSource,
     });
 
+    const creditUi = await evaluate(`(async () => {
+      document.querySelector('.nav-item[data-view="credits"]').click();
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      const response = await window.lens.api('/api/credits?range=all&rows=1&source=qoder');
+      return {
+        text: document.getElementById('view-credits')?.innerText ?? '',
+        rows: document.querySelectorAll('#credits-table tbody tr').length,
+        response,
+      };
+    })()`);
+    check('M20-4g credits view renders Qoder turn charges through the bridge', creditUi?.response?.ok === true
+      && creditUi.response.json.summary.credits === 12.5
+      && creditUi.response.json.summary.requests === 0
+      && creditUi.rows === 1
+      && creditUi.text.includes('轮次实扣')
+      && creditUi.text.includes('12.5'), creditUi);
+
     // M20-5: mutating POST goes through the same bridge and reaches serve.
     const muteOn = await evaluate(`window.lens.api('/api/alerts/mute', { method: 'POST', body: { muted: true } })`);
     const mutedState = JSON.parse((await get(port, '/api/alerts')).body).muted;
@@ -374,7 +403,7 @@ try {
       }
     }
     const renderedViews = Object.values(viewReport).filter((v) => v && v.text > 0 && v.height > 0).length;
-    check('M20-7 all nav views and merged faces render through the bridge (9 views + faces)', (navViews?.length ?? 0) === 9
+    check('M20-7 all nav views and merged faces render through the bridge (10 views + faces)', (navViews?.length ?? 0) === 10
       && renderedViews === Object.keys(viewReport).length && probe.exceptions.length === exceptionsBefore, {
       navViews: navViews?.length, renderedViews, report: viewReport, exceptions: probe.exceptions.slice(-3),
     });
@@ -389,11 +418,15 @@ try {
     check('M20-7b DoubaoWork estimates merge into existing source/composition reports without a standalone menu', activityUi?.text.includes('豆包工作')
       && activityUi.text.includes('活动粗估') && activityUi.composition.includes('活动粗估') && activityUi.rows >= 1, activityUi);
     appendFileSync(join(doubaoSystemDir, 'trajectory.jsonl'), JSON.stringify({ role: 'user', content: 'refresh delta probe' }) + '\n', 'utf8');
-    await wait(900);
     await evaluate(`document.querySelector('.nav-item[data-view="overview"]').click()`);
-    await wait(700);
+    const deltaReady = await waitFor(async () => {
+      const note = await evaluate(`document.getElementById('filter-note')?.textContent ?? ''`);
+      return note.includes('豆包粗估') && note.includes('本次刷新 +1 条');
+    }, 12000);
+    await wait(300);
     const deltaUi = await evaluate(`document.getElementById('filter-note')?.textContent ?? ''`);
-    check('M20-7c overview shows the activity increment on the next refresh', deltaUi.includes('豆包粗估')
+    check('M20-7c overview shows the activity increment on the next refresh', deltaReady
+      && deltaUi.includes('豆包粗估')
       && deltaUi.includes('本次刷新 +1 条'), deltaUi);
     await evaluate(`document.querySelector('.nav-item[data-view="time"]').click()`);
     await evaluate(`document.querySelector('[data-ttab="trend"]').click()`);
