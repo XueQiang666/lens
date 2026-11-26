@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-M9 小浣熊适配器已完成：只读 `~/.office-raccoon/agent/sessions/**/session.jsonl`，按 `request/header` + `assistant/message` 还原每次请求，token 取服务端真实 `usage`（recorded），时序由 `step/start` 与流式片段推导（approx）；中断的 step 显式报告差额，半行写入下轮整文件重读去重。主界面与 CLI 报表经共用引擎自动多出“小浣熊”维度，界面零改动。
+当前发布：**0.1.125**。功能主干覆盖本地用量、积分流水、实时桌面与只读 MCP；当前维护重点是数据可信与可恢复发布：采集重建/轮转同事务、部分失败可见、WAL 快照原子发布、迁移串行回滚、开库完整性守卫、CLI 恢复演练与统一发布门禁。
 
 M8 完整程序界面：`npm run desktop` 启动即开主窗口（总览 / 时间 / 编辑器 / 模型 / 项目 / 会话 / 时延 / 实时八视图），按时间 × 编辑器 × 模型 × 口径筛选，行点击下钻到请求级明细；实时页 SSE 秒级推送请求流。总览页以 token 为主视角：卡片给出总 token / 输入 / 输出（缓存按数据是否存在显示），可切换请求数或总 token 口径查看图表；筛选条件一改即查询（无需点「应用」）。底部还有今日分时趋势与最近请求明细；图表使用**本地内置**的 Apache ECharts（`desktop/renderer/vendor/echarts.min.js`，不走 CDN）；筛选条带自动刷新开关与 1 秒 / 5 秒 / 30 秒 / 1 分钟 / 5 分钟间隔，默认勾选 5 秒（1 秒刷新走版本化缓存与内存快照，空闲轮询不重复查库）。主界面与 CLI 共用 `src/report/engine.mjs` 报表引擎，serve 提供只读 `/api/report`、`/api/query`、`/api/dimensions`，界面数字与 `lens report` 同口径永不漂移。53 项单元测试与 M6（含 live 连接断言）/ M7 / M8 / M9 四套自动化验收全绿。剩可选的 M4 Codex（10-19 后已停更）。M6 悬浮框的透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 仍需手工验证（`npm run desktop`）。
 
@@ -153,7 +153,16 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 
 快照是 `VACUUM INTO` 产物：单文件、无 `-wal` 依赖、生成后自动 `integrity_check`，顺带压缩（实测 36MB → 32.8MB）。同一秒内多次备份会加 `-N` 序号，绝不覆盖旧档；保留策略只删自家命名的快照，不碰目录里的其他文件。
 
-恢复：停掉 serve/桌面，把选中的 `lens-YYYY-MM-DD-HHmmss.db` 复制成 `~/.lens/lens.db` 即可。
+恢复前先停掉 serve / 桌面。CLI 默认只检查快照与目标库，不落盘；确认后再 `--apply`：
+
+```bash
+node src/cli.mjs backup restore --from D:/lens-backups/lens-2026-11-27-040327.db --dry-run
+node src/cli.mjs backup restore --from D:/lens-backups/lens-2026-11-27-040327.db --apply
+```
+
+`--apply` 会拒绝在线 serve 或写锁，自动保留 `lens-pre-restore-*` 安全快照，替换后复核 integrity、事件数与关键聚合；坏档或未来 schema 直接拒绝。真实演练记录见 `docs/restore-drill.md`。
+
+发布前运行 `npm run gate`（`--fast` 跳过 Electron 渲染冒烟）；正式发布用 `npm run release`，门禁失败不会进入打包。
 
 ## 数据源结论
 

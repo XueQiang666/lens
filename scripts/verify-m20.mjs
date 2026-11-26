@@ -16,6 +16,7 @@ import electronPath from 'electron';
 import { isTrustedSenderUrl, validateRequest } from '../desktop/ipc-bridge.mjs';
 import { listAdapters } from '../src/adapters/index.mjs';
 import { readServeAuth } from '../src/realtime/auth-token.mjs';
+import { assertRenderHealth } from './render-health.mjs';
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
@@ -219,6 +220,7 @@ try {
     const pending = new Map();
     const exceptions = [];
     const warnings = [];
+    const consoleErrors = [];
     // Bounded round-trips: a dead Electron must fail the run, not hang it
     // forever on an evaluate whose response will never arrive.
     const send = (method, params = {}) => new Promise((res) => {
@@ -234,6 +236,7 @@ try {
       if (msg.method === 'Runtime.consoleAPICalled') {
         const text = (msg.params.args ?? []).map((a) => a.value ?? a.description ?? '').join(' ');
         if (/security warning/i.test(text)) warnings.push(text.slice(0, 200));
+        if (msg.params.type === 'error') consoleErrors.push(text.slice(0, 200));
       }
       if (msg.method === 'Log.entryAdded' && /security warning/i.test(msg.params.entry?.text ?? '')) {
         warnings.push(msg.params.entry.text.slice(0, 200));
@@ -248,7 +251,7 @@ try {
       if (out?.exceptionDetails) exceptions.push(out.exceptionDetails.text ?? 'evaluate failed');
       return out?.result?.value;
     };
-    return { evaluate, exceptions, warnings, close: () => ws.close() };
+    return { evaluate, exceptions, warnings, consoleErrors, close: () => ws.close() };
   };
 
   const probe = await openProbe(dash);
@@ -398,14 +401,20 @@ try {
         const key = face ? `${view}:${face}` : view;
         viewReport[key] = await evaluate(`(() => {
           const section = document.getElementById('view-${view}');
-          return section ? { text: section.innerText.trim().length, height: Math.round(section.getBoundingClientRect().height) } : null;
+          return section ? {
+            text: section.innerText.trim().length,
+            height: Math.round(section.getBoundingClientRect().height),
+            overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+          } : null;
         })()`);
       }
     }
     const renderedViews = Object.values(viewReport).filter((v) => v && v.text > 0 && v.height > 0).length;
+    const renderHealth = assertRenderHealth({ viewReport, exceptionsBefore, exceptions: probe.exceptions, consoleErrors: probe.consoleErrors });
     check('M20-7 all nav views and merged faces render through the bridge (10 views + faces)', (navViews?.length ?? 0) === 10
-      && renderedViews === Object.keys(viewReport).length && probe.exceptions.length === exceptionsBefore, {
+      && renderHealth.ok, {
       navViews: navViews?.length, renderedViews, report: viewReport, exceptions: probe.exceptions.slice(-3),
+      consoleErrors: probe.consoleErrors.slice(-3), renderHealth,
     });
     await evaluate(`document.querySelector('.nav-item[data-view="dist"]').click()`);
     await evaluate(`document.querySelector('[data-distdim="source"]').click()`);

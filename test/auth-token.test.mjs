@@ -11,9 +11,10 @@ const TOKEN = 'token-0123456789abcdef0123456789abcdef';
 test('D35 boot credential file is local, port-bound and cleared only by its owner', () => {
   const dir = mkdtempSync(join(tmpdir(), 'lens-auth-token-'));
   try {
-    const path = writeServeAuth(dir, { version: 1, port: 8787, token: TOKEN, bootId: 'boot-a', pid: process.pid });
+    const path = writeServeAuth(dir, { version: 1, port: 8787, token: TOKEN, bootId: 'boot-a', pid: process.pid, dbPath: join(dir, 'lens.db') });
     assert.equal(path, join(dir, 'serve-auth.json'));
     assert.equal(readServeAuth(dir, { port: 8787 }).token, TOKEN);
+    assert.equal(readServeAuth(dir, { port: 8787 }).dbPath, join(dir, 'lens.db'));
     assert.equal(readServeAuth(dir, { port: 8788 }), null);
     if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600);
     assert.equal(clearServeAuth(dir, 'other-token'), false);

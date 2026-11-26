@@ -113,7 +113,7 @@ test('api perf includes live collector status when a collector is attached', asy
     const res = await get(port, '/api/perf');
     assert.equal(res.status, 200);
     const data = JSON.parse(res.body);
-    assert.deepEqual(data.collector, { ticking: false, ticks: 0, lastNew: 0, lastTickAt: null, lastError: null, stopped: false, activeIntervalMs: 1000, idleIntervalMs: 5000 });
+    assert.deepEqual(data.collector, { ticking: false, ticks: 0, lastNew: 0, lastTickAt: null, lastError: null, lastSourceError: null, stopped: false, activeIntervalMs: 1000, idleIntervalMs: 5000 });
   } finally {
     await server.close();
     await stopCollector(collector);

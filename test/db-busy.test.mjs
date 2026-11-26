@@ -31,9 +31,9 @@ test('D11 a second writer waits out a held transaction instead of failing with S
       holder.on('exit', (code) => reject(new Error(`holder exited early: ${code}`)));
       setTimeout(() => reject(new Error('holder never signalled')), 5000);
     });
+    const started = Date.now();
     const db = openDatabase(dbPath);
     try {
-      const started = Date.now();
       const result = insertEvents(db, [{ source: 'fixture', event_id: 'waiter', ts_utc: '2026-11-21T00:00:01.000Z', input_tokens: 1, output_tokens: 1 }]);
       const waited = Date.now() - started;
       assert.equal(result.inserted, 1, 'the waiting writer must succeed, not throw SQLITE_BUSY');
@@ -57,6 +57,31 @@ test('D11 write connections carry a busy_timeout pragma', () => {
     assert.ok(timeout >= 5000, `write connection busy_timeout should be >= 5000ms, got ${timeout}`);
   } finally {
     closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('two processes can migrate a new database concurrently without duplicate or partial schema', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const script = `
+    import { openDatabase, closeDatabase, schemaVersion } from ${JSON.stringify(new URL('../src/db/index.mjs', import.meta.url).href)};
+    const db = openDatabase(process.argv[1]);
+    console.log(JSON.stringify({ version: schemaVersion(db), rows: db.prepare('SELECT COUNT(*) AS n FROM schema_version').get().n }));
+    closeDatabase(db);
+  `;
+  const children = [0, 1].map(() => spawn(process.execPath, ['--input-type=module', '-e', script, dbPath], { stdio: ['ignore', 'pipe', 'pipe'] }));
+  try {
+    const outputs = await Promise.all(children.map((child) => new Promise((resolve, reject) => {
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => { stdout += chunk; });
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+      child.on('error', reject);
+      child.on('exit', (code) => code === 0 ? resolve(JSON.parse(stdout.trim())) : reject(new Error(stderr || `exit ${code}`)));
+    })));
+    assert.deepEqual(outputs, [{ version: 16, rows: 16 }, { version: 16, rows: 16 }]);
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill();
     cleanup();
   }
 });

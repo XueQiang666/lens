@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.125 — 2026-11-27
+
+完成“可信数据与可恢复发布”维护批次，不新增账号额度、签到或网关能力。
+
+- **备份与恢复**：快照先写临时文件、独立完整性校验、fsync 后原子发布，失败不残留；新增 `backup restore --from <file>`，默认 dry-run，`--apply` 拒绝在线 serve / 写锁并自动保留恢复前安全快照。
+- **迁移与开库**：迁移改为 `BEGIN IMMEDIATE` 整批串行，失败全量回滚；开库校验必需表、未来 schema 与 `quick_check`，双进程首次迁移不再竞态。
+- **采集可观测**：resident collector 将逐源 `run.error` 汇总进 `lastError`，部分失败不再被顶层健康状态隐藏；重建/轮转事务与源快照保护保持不变。
+- **发布门禁**：新增 `npm run gate` / `gate:fast` / `release`，串联单测、真实源回归、M10/M44 恢复验收、M20 渲染冒烟、Qoder 积分回归与文档一致性；build-info 增加 schema，版本/配置/MCP 工具面漂移会直接红。
+- **验证**：`npm test` 588/588；`npm run gate` 全绿（196.1 秒，含 Electron 真窗冒烟），`gate:fast` 通过；`verify:m21` 8/8；`verify:m44` 6/6、`verify:m45` 13/13；真实快照恢复到临时库耗时 1,273 ms，逐表计数、独立 SQL 复算与关键聚合一致，记录见 `docs/restore-drill.md`。
+
 ## 0.1.124 — 2026-11-27
 
 完成 M52 账号、凭据与审计安全基座；只建立本地授权与安全管理能力，不接入额度、签到或网关转发。

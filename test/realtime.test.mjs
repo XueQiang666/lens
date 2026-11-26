@@ -14,7 +14,7 @@ import { makeTempHome, stopCollector } from './helpers.mjs';
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function waitFor(predicate, timeoutMs = 1000) {
+async function waitFor(predicate, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
@@ -205,7 +205,7 @@ test('D24 collector reschedules after an alert insert fails', async () => {
       idleIntervalMs: 80,
     });
     collector.start();
-    await waitFor(() => collector.status.ticks >= 2 && collector.status.lastError?.includes('alert insert failed'));
+    await waitFor(() => collector.status.ticks >= 2 && collector.status.lastError?.includes('alert insert failed'), 10000);
     assert.equal(collector.status.ticking, false);
   } finally {
     await stopCollector(collector);

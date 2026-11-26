@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { join } from 'node:path';
 
 import { getAdapter } from '../src/adapters/index.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
@@ -110,6 +111,29 @@ test('D09 the resident collector path produces the same rows as the CLI', async 
   } finally {
     a.cleanup();
     b.cleanup();
+  }
+});
+
+test('resident collector surfaces per-source failures in lastError', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const { createCollector } = await import('../src/realtime/collector.mjs');
+    const { stopCollector } = await import('./helpers.mjs');
+    const config = {
+      timezone: 'Asia/Shanghai',
+      sources: { zcode: { enabled: true, dbPath: join(dir, 'missing.sqlite') } },
+      alerts: {},
+    };
+    const collector = createCollector({ config, dbPath, db, only: 'zcode', activeIntervalMs: 50, idleIntervalMs: 50 });
+    collector.start();
+    for (let i = 0; i < 100 && collector.status.ticks < 1; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    await stopCollector(collector);
+    assert.match(collector.status.lastError ?? '', /zcode/i);
+    assert.match(collector.status.lastSourceError ?? '', /zcode/i);
+  } finally {
+    closeDatabase(db);
+    cleanup();
   }
 });
 

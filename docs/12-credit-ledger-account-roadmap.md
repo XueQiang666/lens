@@ -1,8 +1,8 @@
 # 积分账单、账号额度与签到需求排期设计
 
-> 状态：M49–M52 已于 2026-11-27 交付（0.1.124）；M53–M56 未开始。账号余额与签到未实现。
+> 状态：M49–M52 已于 2026-11-27 交付（0.1.124）；M53 已完成官方文档只读核查，但因缺少明确授权的测试账号、个人接口限流与签到幂等证据，整体未通过，M54–M56 暂停。账号余额与签到未实现。
 >
-> 日期：2026-11-27；代码基线：0.1.124；数据库基线：schema v16。
+> 日期：2026-11-27；代码基线：0.1.125；数据库基线：schema v16。
 >
 > 权威口径：本 Markdown 为本次需求的唯一排期源，不生成配套 HTML，不修改 04 / 11 阶段既有里程碑编号。新里程碑从 M49 起顺延。
 >
@@ -358,7 +358,7 @@ CLI 建议增加：
 
 | 来源 | 现有真实消费 | 账号额度 | 签到 | 本期处置 |
 |---|---|---|---|---|
-| Qoder CN | 新版轮次实扣已接入 | 未验证 | 未验证 | 唯一官方接口试点候选 |
+| Qoder CN | 新版轮次实扣已接入 | 官方 Agent SDK `getUsageInfo()` 已文档化，未真机验证 | 无公开 API，未通过 | M54 / M55 暂停；保留 SDK 方案，待用户授权测试账号后复核 |
 | CodeBuddy | step 实扣已接入 | 未验证 | 未验证 | 本地流水支持；账号功能后续另立卡 |
 | WorkBuddy / WorkBuddy AI | 当前请求记录不填积分；`credit_json` 语义未验证 | 未知 | 未知 | 不把 `credit_json` 当余额，先做只读语义调研 |
 | Trae CN | 当前无适配器 | 日志只有接口线索 | 未知 | 不纳入本期；此前已拍板不逆向私有库，官方接口需单独授权 |
@@ -468,12 +468,22 @@ G2 不通过时，M54 / M55 顺延并回到需求评审，不占用工期用私�
 
 ### M53 Qoder CN 官方额度 / 签到接口限时验证
 
+- 状态：**未通过（2026-11-27）**。官方文档核查完成；未使用或提取任何账号凭据，未发起账号请求。
 - 范围：只读调研与测试账号验证，最多 1.5 人日；不实现正式适配器。
+- 官方证据：
+  - 个人额度：Agent SDK 提供 `getUsageInfo()` / `get_usage_info()`，可用不启动 Agent turn 的 `noPrompt` 会话查询；CLI `/usage` 展示套餐、Plan / Add-on / Org 资源包。企业 Usage API 只接受组织 API Key，不能作为个人账号接口。
+  - 授权：官方支持 PAT（`QODERCN_PERSONAL_ACCESS_TOKEN`）、浏览器登录与本机 CLI 登录态；Lens 只能使用用户显式授权的 PAT，不读取 Cookie 或客户端登录态。
+  - 字段：`userQuota` 含 `total / used / remaining / percentage / unit`；`addOnQuota` 可选；`orgResourcePackage` 含 `cap / used / remaining / percentage / available / unit`；另有 `totalUsagePercentage`、`isQuotaExceeded`。缺失或服务不可用返回 `null / None`，不能按 0 处理。
+  - 限流：个人 SDK / CLI 官方文档未披露调用频率、429 或退避参数；企业接口的 7 天时间窗与分页上限不适用于个人额度，无法证明个人接口限流。
+  - 签到：官方活动仅说明桌面端、移动端、IDE 主动领取，每账号每轮一次，每日 10:00 开放，奖励 30 天有效；未提供公开签到 API、幂等键或“已签到”查询接口。
+  - 本机可行性：`qodercn` 1.1.65 已安装；`@qodercn-ai/qodercn-agent-sdk` npm 当前 1.0.61、Node >=18。仅证明依赖可获得，不等于账号真机验收。
 - 验收：
   1. 输出接口来源、授权方式、额度字段语义、限流和签到幂等证据。
   2. 测试请求使用用户明确授权的账号，不记录认证头或响应正文。
   3. 通过则给出 M54 / M55 实施清单；不通过则明确停止，不改私有接口。
   4. 结论同步到厂商接入矩阵，不把“未验证”写成“不支持”。
+- 结论与恢复条件：M53 整体未通过，按闸门停止 M54 / M55。若后续用户明确授权测试账号，仅可补跑 PAT + `getUsageInfo()` 只读验证，记录字段语义、空值、错误码与保守退避；签到在官方公开 API 与幂等证据出现前保持“不支持”。
+- 来源：[SDK 成本和用量](https://docs.qoder.cn/cli/sdk/cost-usage)、[SDK 认证](https://docs.qoder.cn/cli/sdk/authentication)、[CLI 查看用量与额度](https://docs.qoder.cn/cli/usage)、[每日领取 100 Credits](https://docs.qoder.cn/events/100credits)、[企业 Usage APIs](https://docs.qoder.cn/enterprise/usage-api)、[官方文档索引](https://docs.qoder.cn/llms.txt)。
 
 ### M54 账号额度快照与账号卡片
 

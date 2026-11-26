@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 import { listAdapters } from '../src/adapters/index.mjs';
+import { CURRENT_SCHEMA_VERSION } from '../src/db/migrations.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI = join(ROOT, 'src', 'cli.mjs');
@@ -63,9 +64,10 @@ const identityPath = join(home, 'build-info.json');
 execFileSync(process.execPath, [join(ROOT, 'scripts', 'build-info.mjs'), '--out', identityPath], { cwd: ROOT });
 const freshIdentity = JSON.parse(readFileSync(identityPath, 'utf8'));
 const head = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
-check('M21-1 build identity carries version + real HEAD + timestamp', freshIdentity.version === pkg.version
+check('M21-1 build identity carries version + real HEAD + timestamp + schema', freshIdentity.version === pkg.version
   && freshIdentity.commit === head && !Number.isNaN(Date.parse(freshIdentity.builtAt))
-  && Object.keys(freshIdentity).sort().join() === 'builtAt,commit,version', { freshIdentity, head });
+  && freshIdentity.schemaVersion === CURRENT_SCHEMA_VERSION
+  && Object.keys(freshIdentity).sort().join() === 'builtAt,commit,schemaVersion,version', { freshIdentity, head });
 
 // M21-2: a real installer exists. If this checkout has not been packaged for
 // the current version yet, build into a fresh temp output dir (never deleting an

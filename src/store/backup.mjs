@@ -9,7 +9,8 @@
 // files matching that pattern, so unrelated files in the backups directory
 // (notes, exports, snapshots of other tools) are never touched.
 
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { DatabaseSync } from 'node:sqlite';
@@ -105,6 +106,7 @@ export function runBackup({ dbPath, backupsDir, keep = null, now = new Date(), p
     attempt += 1;
     target = join(backupsDir, snapshotName(now, prefix).replace('.db', `-${attempt}.db`));
   }
+  const temp = join(backupsDir, `.${snapshotName(now, prefix)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
 
   const db = new DatabaseSync(dbPath);
   // L-3（审计 2026-11-22）同款口径：独立短命连接必须自带 busy_timeout，否则
@@ -113,10 +115,10 @@ export function runBackup({ dbPath, backupsDir, keep = null, now = new Date(), p
   let rows = null;
   let integrity = null;
   try {
-    db.exec(`VACUUM INTO '${target.replaceAll('\\', '/').replaceAll("'", "''")}'`);
+    db.exec(`VACUUM INTO '${temp.replaceAll('\\', '/').replaceAll("'", "''")}'`);
     // Verify the copy in its own read-only connection: a snapshot that cannot
     // be opened (or fails integrity_check) must be reported, not silently kept.
-    const snap = new DatabaseSync(target, { readOnly: true });
+    const snap = new DatabaseSync(temp, { readOnly: true });
     try {
       const check = snap.prepare('PRAGMA integrity_check').get();
       integrity = Object.values(check ?? {})[0] ?? null;
@@ -124,12 +126,21 @@ export function runBackup({ dbPath, backupsDir, keep = null, now = new Date(), p
     } finally {
       snap.close();
     }
+  } catch (error) {
+    if (existsSync(temp)) unlinkSync(temp);
+    throw error;
   } finally {
     db.close();
   }
 
-  if (integrity !== 'ok') {
-    throw new Error(`backup integrity check failed: ${integrity}`);
+  try {
+    if (integrity !== 'ok') throw new Error(`backup integrity check failed: ${integrity}`);
+    const fd = openSync(temp, 'r+');
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(temp, target);
+  } catch (error) {
+    if (existsSync(temp)) unlinkSync(temp);
+    throw error;
   }
 
   const bytes = statSync(target).size;

@@ -10,6 +10,10 @@
     },
     "workbuddy": {
       "enabled": true,
+      "logsDir": "~/.workbuddy/logs"
+    },
+    "workbuddy-intl": {
+      "enabled": true,
       "logsDir": "~/.workbuddy-ai/logs"
     },
     "zcode": {
@@ -22,6 +26,18 @@
     },
     "qoder-credits": {
       "enabled": true
+    },
+    "qoder-desktop": {
+      "enabled": true,
+      "projectsDir": "~/.qoder/projects"
+    },
+    "raccoon": {
+      "enabled": true,
+      "sessionsDir": "~/.office-raccoon/agent/sessions"
+    },
+    "dsh": {
+      "enabled": true,
+      "sessionsDir": "~/.dsh/sessions"
     },
     "codebuddy": {
       "enabled": true,
@@ -38,6 +54,10 @@
     "miaoshou": {
       "enabled": true,
       "dbDir": "~/AppData/Roaming/catpaw-moon/conversation-appserver-v3"
+    },
+    "doubaowork": {
+      "enabled": false,
+      "sessionsDir": "~/AppData/Local/DoubaoWork/User Data/Default/.doubaowork/agent_mode/workspace/.sessions"
     },
     "codex": {
       "enabled": false,

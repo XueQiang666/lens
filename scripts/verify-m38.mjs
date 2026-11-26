@@ -1,5 +1,6 @@
 // M38 验收：用量 MCP 工具面 + A-6 适配器契约收尾（09 卡）。独立复算纪律：
 // MCP 工具值 vs CLI 报表 vs 引擎直出三方对齐；fixture 夹具隔离，不碰真实源。
+import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,7 @@ import { defineAdapter } from '../src/adapters/base.mjs';
 import { getAdapter } from '../src/adapters/index.mjs';
 import { buildQuery, buildReport } from '../src/report/engine.mjs';
 import { openDatabase } from '../src/db/index.mjs';
+import { readServeAuth } from '../src/realtime/auth-token.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const checks = [];
@@ -82,8 +84,12 @@ try {
   check('C3 serve booted with the fixture usage db', port !== null && child.exitCode === null, `port=${port}`);
 
   if (port) {
+    const auth = readServeAuth(home, { port });
+    assert.ok(auth?.token, 'serve auth token was not written');
     const client = new Client({ name: 'verify-m38', version: '1.0.0' });
-    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`));
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${auth.token}` } },
+    });
     await client.connect(transport);
     for (let i = 0; i < 50 && !transport.sessionId; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
 

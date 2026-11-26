@@ -36,6 +36,7 @@ export function createCollector({
   let ticking = false;
   let lastTickAt = null;
   let lastError = null;
+  let lastSourceError = null;
   // Retention runs on a slow cadence (every N ticks), never per tick: pruning
   // is a windowed scan and the idle-CPU promise forbids per-tick table work.
   let ticksSincePrune = 0;
@@ -47,6 +48,7 @@ export function createCollector({
     ticks += 1;
     let totalNew = 0;
     const freshEvents = [];
+    const sourceErrors = [];
 
     try {
       const targets = resolveAdapters(config, { only });
@@ -57,7 +59,10 @@ export function createCollector({
         });
         freshEvents.push(...insertedEvents);
         totalNew += run.rowsNew;
+        if (run.error) sourceErrors.push(`${adapter.id}: ${run.error}`);
       }
+      lastSourceError = sourceErrors.length ? sourceErrors.join(' | ') : null;
+      if (lastSourceError) lastError = lastSourceError;
 
       if (totalNew > 0) {
         const drafts = evaluateAlerts(db, { config, newEvents: freshEvents, now: new Date().toISOString() });
@@ -115,7 +120,7 @@ export function createCollector({
       return { activeIntervalMs: activeMs, idleIntervalMs: idleMs };
     },
     get status() {
-      return { ticking, ticks, lastNew, lastTickAt, lastError, stopped, activeIntervalMs: activeMs, idleIntervalMs: idleMs };
+      return { ticking, ticks, lastNew, lastTickAt, lastError, lastSourceError, stopped, activeIntervalMs: activeMs, idleIntervalMs: idleMs };
     },
     get db() {
       return db;

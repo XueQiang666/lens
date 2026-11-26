@@ -207,6 +207,18 @@ test('listBackups orders same-second twins by sequence, not bytewise name', () =
   }
 });
 
+test('runBackup removes an unpublished temporary snapshot when verification fails', () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    seed(dbPath, 1);
+    const backupsDir = join(dir, 'backups');
+    assert.throws(() => runBackup({ dbPath, backupsDir, countQuery: 'missing_table' }), /missing_table/);
+    assert.deepEqual(readdirSync(backupsDir), []);
+  } finally {
+    cleanup();
+  }
+});
+
 test('cli backup writes a snapshot, applies retention and reports JSON', () => {
   const { dbPath, env, cleanup } = makeTempHome();
   try {
@@ -268,6 +280,41 @@ test('D26 cli backup reports invalid keep without touching snapshots and preserv
     assert.equal(out.kept, 0);
     assert.deepEqual(readdirSync(backupsDir), ['notes.txt']);
     assert.equal(readFileSync(join(backupsDir, 'notes.txt'), 'utf8'), 'unrelated notes');
+  } finally {
+    cleanup();
+  }
+});
+
+test('cli backup restore defaults to dry-run and applies only with --apply', () => {
+  const { dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+    const backup = runCli(['backup', '--json', '--db', dbPath], { env });
+    assert.equal(backup.status, 0, backup.stderr);
+    const snapshot = JSON.parse(backup.stdout).path;
+
+    const db = openDatabase(dbPath);
+    insertEvents(db, [{ source: 'fixture', event_id: 'after-backup', ts_utc: '2026-11-27T00:00:00.000Z', input_tokens: 1, output_tokens: 1 }], { timezone: 'Asia/Shanghai' });
+    closeDatabase(db);
+
+    const dry = runCli(['backup', 'restore', '--from', snapshot, '--db', dbPath, '--json'], { env });
+    assert.equal(dry.status, 0, dry.stderr);
+    const dryOut = JSON.parse(dry.stdout);
+    assert.equal(dryOut.applied, false);
+    assert.equal(dryOut.backup.summary.counts.usage_event, 10);
+    assert.equal(dryOut.current.summary.counts.usage_event, 11);
+
+    const applied = runCli(['backup', 'restore', '--from', snapshot, '--db', dbPath, '--apply', '--json'], { env });
+    assert.equal(applied.status, 0, applied.stderr);
+    const appliedOut = JSON.parse(applied.stdout);
+    assert.equal(appliedOut.applied, true);
+    assert.equal(appliedOut.verified, true);
+    assert.ok(existsSync(appliedOut.safetyBackup));
+
+    const restored = openDatabase(dbPath, { readOnly: true });
+    assert.equal(restored.prepare('SELECT COUNT(*) c FROM usage_event').get().c, 10);
+    closeDatabase(restored);
   } finally {
     cleanup();
   }

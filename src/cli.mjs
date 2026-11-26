@@ -31,6 +31,7 @@ import { ALERT_DEFAULTS, alertThresholds, assertAlertWindow } from './alerts/rul
 import { listAlerts } from './store/alerts.mjs';
 import { recentIngestRuns, pruneIngestRuns } from './store/state.mjs';
 import { DEFAULT_KEEP, listBackups, parseRetention, runBackup } from './store/backup.mjs';
+import { restoreBackup } from './store/restore.mjs';
 import { DEFAULT_CATALOG_PATH, loadCatalog } from './pricing/catalog.mjs';
 import { latestPriceSummary, seedCatalog, upsertPriceRow } from './pricing/store.mjs';
 import { RECAP_DEFAULT_DAYS, extractSessions } from './recap/extract.mjs';
@@ -999,7 +1000,7 @@ async function commandServe(flags) {
   try {
     writeServeAuth(config.dataDir, {
       version: 1, port: actualPort, token: bootToken, bootId: server.bootId,
-      pid: process.pid, createdAt: new Date().toISOString(),
+      pid: process.pid, dbPath, createdAt: new Date().toISOString(),
     });
   } catch (error) {
     await server.close();
@@ -1033,10 +1034,25 @@ async function commandServe(flags) {
   process.on('SIGTERM', shutdown);
 }
 
-function commandBackup(flags) {
+async function commandBackup(flags, positional) {
   const config = loadConfig(flagString(flags, 'config'));
   const dbPath = databasePath(config, flagString(flags, 'db'));
   const backupsDir = flagString(flags, 'dir') ?? join(config.dataDir, 'backups');
+
+  if (positional[0] === 'restore') {
+    const from = flagString(flags, 'from');
+    if (!from) throw new Error('backup restore requires --from <snapshot>');
+    if (flags.apply === true && flags['dry-run'] === true) throw new Error('backup restore accepts either --dry-run or --apply');
+    const result = await restoreBackup({
+      backupPath: resolve(from),
+      dbPath,
+      backupsDir,
+      dataDir: config.dataDir,
+      apply: flags.apply === true,
+    });
+    output(result, flags);
+    return;
+  }
 
   if (flags.list) {
     output({ ok: true, dir: backupsDir, backups: listBackups({ backupsDir }) }, flags);
@@ -1126,6 +1142,7 @@ Commands:
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   mcp [--port N]               stdio MCP proxy; reads the local serve credential and injects Authorization
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
+  backup restore --from FILE    inspect a snapshot; add --apply to replace the configured database after stopping serve
 
 Common flags:
   --json                       machine-readable output
@@ -1181,7 +1198,7 @@ async function main() {
       await commandMcp(flags);
       break;
     case 'backup':
-      commandBackup(flags);
+      await commandBackup(flags, positional);
       break;
     case 'help':
     case '--help':

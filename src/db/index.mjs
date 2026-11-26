@@ -1,45 +1,77 @@
 import { DatabaseSync } from 'node:sqlite';
 import { migrations, CURRENT_SCHEMA_VERSION } from './migrations.mjs';
 
+const REQUIRED_TABLES = ['usage_event', 'source_state', 'ingest_run', 'schema_version'];
+
+function databaseError(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+export function validateDatabase(db, { readOnly = false } = {}) {
+  const tables = new Set(listTables(db));
+  if (!tables.has('schema_version')) throw databaseError('database_schema_invalid', 'database schema_version table is missing');
+  const version = schemaVersion(db);
+  if (version > CURRENT_SCHEMA_VERSION) {
+    throw databaseError('database_schema_newer', `database schema ${version} is newer than supported schema ${CURRENT_SCHEMA_VERSION}`);
+  }
+  const missing = REQUIRED_TABLES.filter((table) => !tables.has(table));
+  if (missing.length) throw databaseError('database_schema_invalid', `database is missing required tables: ${missing.join(', ')}`);
+  if (!readOnly) {
+    const checks = db.prepare('PRAGMA quick_check').all();
+    if (checks.length !== 1 || checks[0].quick_check !== 'ok') {
+      throw databaseError('database_integrity_failed', 'database quick_check failed');
+    }
+  }
+}
+
 export function openDatabase(dbPath, { readOnly = false } = {}) {
   const db = new DatabaseSync(dbPath, { readOnly });
-  if (!readOnly) {
-    db.exec('PRAGMA journal_mode = WAL');
-    // serve writes continuously while the user runs CLI writers (recap, price
-    // set, ingest, backup). Without a busy timeout the second writer throws
-    // SQLITE_BUSY immediately; wait out short competing transactions instead.
-    db.exec('PRAGMA busy_timeout = 5000');
-    runMigrations(db);
+  try {
+    if (!readOnly) {
+      db.exec('PRAGMA busy_timeout = 5000');
+      db.exec('PRAGMA journal_mode = WAL');
+      runMigrations(db);
+    }
+    validateDatabase(db, { readOnly });
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
   }
-  return db;
 }
 
 export function runMigrations(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS schema_version (
-    version INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    applied_at TEXT NOT NULL
-  )`);
-
-  const applied = new Set(
-    db.prepare('SELECT version FROM schema_version').all().map((row) => row.version),
-  );
-
-  for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
-    if (applied.has(migration.version)) continue;
-    db.exec('BEGIN');
-    try {
+  const hasVersionTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").get();
+  if (hasVersionTable) {
+    const current = db.prepare('SELECT MAX(version) AS version FROM schema_version').get()?.version ?? 0;
+    if (current >= CURRENT_SCHEMA_VERSION) return;
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS schema_version (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    )`);
+    const applied = new Set(
+      db.prepare('SELECT version FROM schema_version').all().map((row) => row.version),
+    );
+    for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
+      if (applied.has(migration.version)) continue;
       migration.up(db);
       db.prepare('INSERT INTO schema_version(version, name, applied_at) VALUES (?, ?, ?)').run(
         migration.version,
         migration.name,
         new Date().toISOString(),
       );
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
+      applied.add(migration.version);
     }
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
   }
 }
 

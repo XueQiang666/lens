@@ -308,6 +308,50 @@ test('migration v16 adds account safety tables without touching business rows', 
   }
 });
 
+test('openDatabase rejects future schemas and incomplete current schemas', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = openDatabase(dbPath);
+    db.prepare('INSERT INTO schema_version(version, name, applied_at) VALUES (999, ?, ?)').run('future-schema', '2026-11-27T00:00:00.000Z');
+    closeDatabase(db);
+    assert.throws(() => openDatabase(dbPath), (error) => error.code === 'database_schema_newer');
+
+    const incompletePath = dbPath.replace('.db', '-incomplete.db');
+    const complete = openDatabase(incompletePath);
+    closeDatabase(complete);
+    const raw = new DatabaseSync(incompletePath);
+    raw.exec('DROP TABLE usage_event');
+    raw.close();
+    assert.throws(() => openDatabase(incompletePath), (error) => error.code === 'database_schema_invalid');
+  } finally {
+    cleanup();
+  }
+});
+
+test('a failed migration rolls back the whole batch and preserves the prior schema', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec('CREATE TABLE schema_version (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+    for (const migration of migrations.filter((entry) => entry.version <= 15)) {
+      migration.up(db);
+      db.prepare('INSERT INTO schema_version(version, name, applied_at) VALUES (?, ?, ?)').run(
+        migration.version, migration.name, '2026-11-27T00:00:00.000Z',
+      );
+    }
+    db.exec('CREATE TABLE credit_account (account_id TEXT PRIMARY KEY)');
+    assert.throws(() => runMigrations(db), /already exists/);
+    assert.equal(db.prepare('SELECT MAX(version) AS version FROM schema_version').get().version, 15);
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name);
+    assert.ok(!tables.includes('account_sync_state'));
+    assert.ok(!tables.includes('account_audit'));
+    assert.ok(tables.includes('credit_account'));
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('source_state carries a coverage snapshot column', () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);

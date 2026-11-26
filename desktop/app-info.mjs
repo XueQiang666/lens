@@ -6,6 +6,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { CURRENT_SCHEMA_VERSION } from '../src/db/migrations.mjs';
+
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 function readJson(file) {
@@ -23,6 +25,7 @@ export function loadBuildInfo(root = ROOT, { packaged = false } = {}) {
       version: String(baked.version),
       commit: String(baked.commit ?? 'unknown'),
       builtAt: baked.builtAt ?? null,
+      schemaVersion: Number.isSafeInteger(baked.schemaVersion) ? baked.schemaVersion : CURRENT_SCHEMA_VERSION,
       source: 'build',
     };
   }
@@ -37,7 +40,7 @@ export function loadBuildInfo(root = ROOT, { packaged = false } = {}) {
       }).trim() || 'unknown';
     } catch { /* no git in a packaged app: stay unknown rather than guess */ }
   }
-  return { version: String(pkg.version ?? '0.0.0'), commit, builtAt: null, source: 'dev' };
+  return { version: String(pkg.version ?? '0.0.0'), commit, builtAt: null, schemaVersion: CURRENT_SCHEMA_VERSION, source: 'dev' };
 }
 
 export function getAppInfo({ root = ROOT, packaged = false, electron = null, node = null, serveRuntime = null } = {}) {
@@ -50,6 +53,7 @@ export function getAppInfo({ root = ROOT, packaged = false, electron = null, nod
   return {
     ...info,
     sourceVersion: pkgVersion ? String(pkgVersion) : null,
+    versionMatchesSource: info.version === String(pkgVersion ?? ''),
     packaged: Boolean(packaged),
     electron: electron ?? null,
     node: node ?? null,

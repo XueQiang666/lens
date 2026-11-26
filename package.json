@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.124",
+  "version": "0.1.125",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -52,7 +52,13 @@
     "verify:accounts": "node scripts/verify-accounts.mjs",
     "verify:doubaowork": "node scripts/verify-doubaowork.mjs",
     "verify:m38": "node scripts/verify-m38.mjs",
-    "verify:m39": "node scripts/verify-m39.mjs"
+    "verify:m39": "node scripts/verify-m39.mjs",
+    "verify:m44": "node scripts/verify-m44.mjs",
+    "verify:m45": "node scripts/verify-m45.mjs",
+    "verify:restore-drill": "node scripts/restore-drill.mjs",
+    "gate": "node scripts/gate.mjs",
+    "gate:fast": "node scripts/gate.mjs --fast",
+    "release": "npm run gate && npm run dist"
   },
   "build": {
     "appId": "com.lens.usage",

@@ -7,6 +7,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { CURRENT_SCHEMA_VERSION } from '../src/db/migrations.mjs';
+
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
@@ -23,6 +25,7 @@ const info = {
   // CI can pin the commit explicitly; local builds read HEAD.
   commit: process.env.LENS_COMMIT || git(['rev-parse', '--short', 'HEAD']) || 'unknown',
   builtAt: new Date().toISOString(),
+  schemaVersion: CURRENT_SCHEMA_VERSION,
 };
 
 // `--out <path>` lets tests generate the identity without touching the file the
