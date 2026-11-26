@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import { defaultMiaoshouDbDir } from './adapters/miaoshou.mjs';
 
@@ -97,58 +99,81 @@ export function loadConfig(explicitPath) {
   return base;
 }
 
-// Runtime source toggles persist as a minimal override file so a restart keeps
-// the user's choice; the atomic rename avoids a half-written config.
-export function saveSourceEnabled(explicitPath, source, enabled) {
-  const path = resolveConfigPath(explicitPath);
-  const user = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-  const sources = { ...(user.sources ?? {}) };
-  sources[source] = { ...(sources[source] ?? {}), enabled };
-  user.sources = sources;
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.lens.config.tmp-${process.pid}`);
-  writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, 'utf8');
-  renameSync(tmp, path);
-  return path;
+function readConfigObject(path) {
+  if (!existsSync(path)) return {};
+  try {
+    const value = JSON.parse(readFileSync(path, 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('expected an object');
+    return value;
+  } catch (error) {
+    throw new Error(`invalid config JSON: ${path}: ${String(error?.message ?? error)}`);
+  }
 }
 
-// Alert thresholds and the mute flag persist the same way; per-source daily
-// budgets merge key by key so setting one source never drops the others.
-export function saveRealtimeConfig(explicitPath, patch) {
+function mutateConfig(explicitPath, mutate) {
   const path = resolveConfigPath(explicitPath);
-  const user = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-  user.realtime = { ...(user.realtime ?? {}), ...patch };
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.lens.config.tmp-${process.pid}`);
-  writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, 'utf8');
-  renameSync(tmp, path);
-  return path;
+  const lockDb = new DatabaseSync(`${path}.lock.sqlite`);
+  let began = false;
+  let tmp;
+  try {
+    lockDb.exec('PRAGMA busy_timeout = 5000');
+    lockDb.exec('CREATE TABLE IF NOT EXISTS config_lock (id INTEGER PRIMARY KEY CHECK(id = 1))');
+    lockDb.exec('BEGIN IMMEDIATE');
+    began = true;
+    const user = readConfigObject(path);
+    mutate(user);
+    tmp = join(dirname(path), `.lens.config.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
+    writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameSync(tmp, path);
+        break;
+      } catch (error) {
+        if (error?.code !== 'EPERM' || attempt >= 5) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
+    lockDb.exec('COMMIT');
+    began = false;
+    return path;
+  } catch (error) {
+    if (began) lockDb.exec('ROLLBACK');
+    throw error;
+  } finally {
+    if (tmp && existsSync(tmp)) unlinkSync(tmp);
+    lockDb.close();
+  }
+}
+
+export function saveSourceEnabled(explicitPath, source, enabled) {
+  return mutateConfig(explicitPath, (user) => {
+    const sources = { ...(user.sources ?? {}) };
+    sources[source] = { ...(sources[source] ?? {}), enabled };
+    user.sources = sources;
+  });
+}
+
+export function saveRealtimeConfig(explicitPath, patch) {
+  return mutateConfig(explicitPath, (user) => {
+    user.realtime = { ...(user.realtime ?? {}), ...patch };
+  });
 }
 
 export function saveModelMappings(explicitPath, mappings) {
-  const path = resolveConfigPath(explicitPath);
-  const user = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-  user.modelMappings = mappings;
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.lens.config.tmp-${process.pid}`);
-  writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, 'utf8');
-  renameSync(tmp, path);
-  return path;
+  return mutateConfig(explicitPath, (user) => {
+    user.modelMappings = mappings;
+  });
 }
 
 export function saveAlertsConfig(explicitPath, patch) {
-  const path = resolveConfigPath(explicitPath);
-  const user = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-  const alerts = { ...(user.alerts ?? {}), ...patch };
-  if (patch.dailyTokenBudget) {
-    alerts.dailyTokenBudget = { ...(user.alerts?.dailyTokenBudget ?? {}), ...patch.dailyTokenBudget };
-  }
-  user.alerts = alerts;
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = join(dirname(path), `.lens.config.tmp-${process.pid}`);
-  writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, 'utf8');
-  renameSync(tmp, path);
-  return path;
+  return mutateConfig(explicitPath, (user) => {
+    const alerts = { ...(user.alerts ?? {}), ...patch };
+    if (patch.dailyTokenBudget) {
+      alerts.dailyTokenBudget = { ...(user.alerts?.dailyTokenBudget ?? {}), ...patch.dailyTokenBudget };
+    }
+    user.alerts = alerts;
+  });
 }
 
 function mergeConfig(base, override) {

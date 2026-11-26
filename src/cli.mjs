@@ -40,8 +40,11 @@ import { queryRecap, assertRecapDays } from './recap/query.mjs';
 import { resolveConfigPath } from './config.mjs';
 import { createBackupWorker } from './store/backup-worker.mjs';
 import { createUsageMcpHandler, closeAllMcpSessions } from './mcp/usage.mjs';
+import { runUsageMcpStdio } from './mcp/stdio.mjs';
+import { createBootToken } from './realtime/http-auth.mjs';
+import { clearServeAuth, writeServeAuth } from './realtime/auth-token.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'status', 'serve', 'backup', 'help'];
+const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'status', 'serve', 'mcp', 'backup', 'help'];
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -904,6 +907,7 @@ async function commandServe(flags) {
   const config = loadConfig(flagString(flags, 'config'));
   const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
   const port = Number(flagString(flags, 'port') ?? config.realtime?.port ?? 8787);
+  const bootToken = createBootToken();
   const ring = new RingBuffer(Number(flagString(flags, 'buffer') ?? 500));
   // One connection serves collector and HTTP so the collector's own commits do
   // not look like external writes; PRAGMA data_version then only moves for
@@ -914,6 +918,7 @@ async function commandServe(flags) {
   const usageMcpHandler = createUsageMcpHandler({
     usageDb: db,
     usageConfig: config,
+    authToken: bootToken,
     // D18/D20：真清理只由这个定时器发起（名册阈值 10 分钟，真清理 60 分钟）。
     // 刻意不挂在 /health 上——GET 必须是只读的。unref 让它不拖住进程退出。
     reapIntervalMs: 5 * 60 * 1000,
@@ -968,6 +973,7 @@ async function commandServe(flags) {
     dataVersion,
     cache,
     usageMcp: usageMcpHandler,
+    authToken: bootToken,
     mcpStatus: () => ({
       sessions: usageMcpHandler.sessionCount?.() ?? null,
       sessionTotal: usageMcpHandler.sessionTotal?.() ?? null,
@@ -978,6 +984,15 @@ async function commandServe(flags) {
     backupStatus: () => backupWorker?.status() ?? null,
   });
   const actualPort = await server.listen();
+  try {
+    writeServeAuth(config.dataDir, {
+      version: 1, port: actualPort, token: bootToken, bootId: server.bootId,
+      pid: process.pid, createdAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    await server.close();
+    throw error;
+  }
   collector.start();
   recapCollector.start();
   // M39 备份自动化：默认关（backup.enabled），开启后定时快照，配置热生效
@@ -999,6 +1014,7 @@ async function commandServe(flags) {
     }
     await closeAllMcpSessions(usageMcpHandler);
     await server.close();
+    clearServeAuth(config.dataDir, bootToken);
     process.exit(0);
   };
   process.on('SIGINT', shutdown);
@@ -1041,6 +1057,12 @@ function commandBackup(flags) {
   }
 }
 
+function commandMcp(flags) {
+  const config = loadConfig(flagString(flags, 'config'));
+  const port = Number(flagString(flags, 'port') ?? config.realtime?.port ?? 8787);
+  return runUsageMcpStdio({ port, dataDir: config.dataDir });
+}
+
 function commandHelp() {
   console.log(`lens — cross-agent usage collector
 
@@ -1055,13 +1077,14 @@ Commands:
   price [list|seed|set]        price table: list effective rows; seed the bundled catalog (pricing/catalog.json); set <model_key> --input N --output N --version V [--cache-read N --cache-write N --reasoning N --currency CNY --confidence official|assumed --source-url URL --aliases a,b --note text]
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
+  mcp [--port N]               stdio MCP proxy; reads the local serve credential and injects Authorization
   backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
 
 Common flags:
   --json                       machine-readable output
   --db PATH                    override database path
   --config PATH                override config file
-  --range today|7d|30d|all     time range (local timezone); any Nd (e.g. 14d) = last N local days
+  --range today|7d|30d|all     time range (local timezone); any Nd 1..3650 = last N local days
   --since DATE --until DATE    custom range
   --source|--model|--project|--session|--agent|--status   filters
   --quality|--timing-quality   filter by token/timing caliber
@@ -1103,6 +1126,9 @@ async function main() {
       break;
     case 'serve':
       await commandServe(flags);
+      break;
+    case 'mcp':
+      await commandMcp(flags);
       break;
     case 'backup':
       commandBackup(flags);

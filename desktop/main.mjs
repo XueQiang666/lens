@@ -11,6 +11,7 @@ import { checkForUpdate, normalizeFeedUrl } from './update-check.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
 import { isTrustedSenderUrl, parseSseFrame, requestLoopback } from './ipc-bridge.mjs';
 import { restartServe } from './serve-control.mjs';
+import { readServeAuth } from '../src/realtime/auth-token.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let settings = loadSettings();
@@ -33,6 +34,10 @@ let alertStream = null;
 let alertRetry = null;
 // D16: last usage seq seen on the SSE stream, for Last-Event-ID resume.
 let lastEventSeq = 0;
+
+function currentAuthToken() {
+  return readServeAuth(process.env.LENS_HOME || path.join(homedir(), '.lens'), { port: settings.port })?.token ?? null;
+}
 
 const ASSETS = path.join(__dirname, 'assets');
 const APP_ICON = path.join(ASSETS, 'icon.ico');
@@ -292,8 +297,20 @@ function startAlertStream() {
   // prefill the renderers already do. Alert frames carry no seq — their gap is
   // covered by the /api/alerts pull in renderAlerts.
   const headers = { Accept: 'text/event-stream' };
+  const token = currentAuthToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  else {
+    scheduleAlertRetry();
+    return;
+  }
   if (lastEventSeq > 0) headers['Last-Event-ID'] = String(lastEventSeq);
   const req = http.get({ host: '127.0.0.1', port: settings.port, path: '/events', headers }, (res) => {
+    if (res.statusCode === 401) {
+      res.resume();
+      setStreamState(false);
+      scheduleAlertRetry();
+      return;
+    }
     setStreamState(true);
     let buf = '';
     res.setEncoding('utf8');
@@ -323,7 +340,7 @@ function startAlertStream() {
 }
 
 function alertApi(method, path, payload, onDone) {
-  requestLoopback({ port: settings.port, payload: { path, method, body: payload } })
+  requestLoopback({ port: settings.port, token: currentAuthToken(), payload: { path, method, body: payload } })
     .then((result) => onDone(result.ok ? result.json : null));
 }
 
@@ -440,7 +457,7 @@ ipcMain.handle('restart-serve', async (event) => {
 ipcMain.handle('api-request', (event, payload) => {
   const senderUrl = event.senderFrame?.url ?? event.sender?.getURL?.() ?? '';
   if (!isTrustedSenderUrl(senderUrl, RENDERER_ROOT)) return { ok: false, status: 0, error: 'untrusted sender' };
-  return requestLoopback({ port: settings.port, payload });
+  return requestLoopback({ port: settings.port, token: currentAuthToken(), payload });
 });
 // CSV export from the drill view: the renderer owns the formatted rows and
 // sends the text; the main process lands it under ~/.lens/exports. A fixed

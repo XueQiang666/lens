@@ -17,6 +17,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 import { listAdapters } from '../src/adapters/index.mjs';
+import { readServeAuth } from '../src/realtime/auth-token.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const IDLE_CPU_MAX_PCT = 1;      // M5 promise: idle polling < 1% of one core
@@ -35,8 +36,10 @@ function check(name, pass, evidence) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const mb = (bytes) => bytes / (1024 * 1024);
 
+let authToken = null;
+
 async function perf(port) {
-  const res = await fetch(`http://127.0.0.1:${port}/api/perf`);
+  const res = await fetch(`http://127.0.0.1:${port}/api/perf`, { headers: { Authorization: `Bearer ${authToken}` } });
   if (!res.ok) throw new Error(`/api/perf HTTP ${res.status}`);
   return res.json();
 }
@@ -123,6 +126,8 @@ let serve = null;
 try {
   serve = await startServe({ configPath, dbPath, env: { LENS_HOME: tmp } });
   const { port } = serve;
+  authToken = readServeAuth(tmp, { port })?.token;
+  if (!authToken) throw new Error('serve auth credential missing');
   await sleep(2000); // let the first discovery tick settle
 
   // M15-1: endpoint contract + collector attached.
@@ -163,7 +168,7 @@ try {
   const activeB = await perf(port);
   const activeCpu = cpuPct(activeA, activeB);
   const activeTicks = activeB.collector.ticks - activeA.collector.ticks;
-  const query = await (await fetch(`http://127.0.0.1:${port}/api/query?source=workbuddy&rows=0`)).json();
+  const query = await (await fetch(`http://127.0.0.1:${port}/api/query?source=workbuddy&rows=0`, { headers: { Authorization: `Bearer ${authToken}` } })).json();
   const roDb = new DatabaseSync(dbPath, { readOnly: true });
   const dbCount = roDb.prepare("SELECT COUNT(*) c FROM usage_event WHERE source='workbuddy'").get().c;
   const integrity = roDb.prepare('PRAGMA integrity_check').get();

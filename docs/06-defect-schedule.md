@@ -481,6 +481,7 @@
 
 #### D35：回环 HTTP 接口缺少统一来源校验
 
+- 状态：已完成（0.1.116）。
 - 泳道：安全边界；严重度：P1（中危）；批次：R4；依赖：无。
 - 现状：`src/realtime/server.mjs:261-269` 仅保护定价写接口；`:392-473` 的读取与 collectors/interval/mute 写接口未统一校验。DNS rebinding 或跨源简单 POST 在浏览器策略允许时可读敏感标识或改变监控配置。
 - 范围：所有非静态路由统一 Host/Origin/Sec-Fetch-Site 校验；引入每 boot 随机 token，由桌面主进程安全传递；MCP 接入同步升级，token 不进 URL、日志和导出文件。
@@ -490,9 +491,11 @@
   3. 桌面悬浮框、设置页、独立 report 与 MCP 的已授权路径功能不回退。
   4. token 轮换后旧 token 失效；错误日志不回显 token。
   5. 在隔离 loopback 环境完成 DNS rebinding 场景验证，不以静态扫描代替利用验证。
+- 落地：路由入口先做来源守卫；受保护路由以 timing-safe Bearer 或 HttpOnly Cookie 校验 boot token。`/health` 保持公开但不含 token；`/report` 下发同源 Cookie；桌面从 `serve-auth.json` 动态读取，`lens mcp` stdio 代理为编辑器注入 Header。真实 Electron/CDP 将 `evil.example` 映射至 loopback 并观测 403。
 
 #### D36：超大 Nd 静默退化为全量查询
 
+- 状态：已完成（0.1.116）。
 - 泳道：产品化；严重度：P2；批次：R4；依赖：无。
 - 现状：`src/time.mjs:33-38` 接受任意数字串，`startOfLocalDay` 在日期溢出后返回 null，`since=null` 等价于 all。
 - 范围：Nd 限制为安全整数且不超过统一上限；转换结果必须有效；CLI/API 返回明确错误。
@@ -501,6 +504,7 @@
   2. 合法 1d/7d/30d/3650d 边界保持本地自然日语义。
   3. CLI 非零退出，API 400，错误信息包含 range。
   4. 非法 since/until 与非法 Nd 使用同一错误分类。
+- 落地：`RangeInputError` 统一承载 Nd、日期、顺序、时区与 DST 空档错误；无时区墙钟时间转换后回读本地分量，避免不存在的本地时间被归一化。
 
 #### D37：导出路径可覆盖活跃数据库
 
@@ -516,6 +520,7 @@
 
 #### D38：配置跨进程读改写丢更新
 
+- 状态：已完成（0.1.116）。
 - 泳道：工程硬化；严重度：P2；批次：R4；依赖：无。
 - 现状：`src/config.mjs:102-151` 四个保存函数均为跨进程“读—改—rename”；并发修改不同字段时后写覆盖先写。
 - 范围：集中配置写入路径，加跨进程锁或 CAS 重试；锁内重读、合并、原子写。
@@ -524,6 +529,7 @@
   2. 修改不同 source、不同模型映射与 realtime 字段不互相覆盖。
   3. 进程在锁持有期间退出后，锁可恢复且不永久卡死。
   4. 半写配置不会被当成完整配置发布；损坏文件保留可诊断信息。
+- 落地：`mutateConfig` 用 `lens.config.json.lock.sqlite` 的 `BEGIN IMMEDIATE` 作跨进程写锁，锁内重读合并并原子 rename；SQLite 在进程退出后释放 OS 锁，坏 JSON 在写临时文件前拒绝并保留原字节。
 
 #### D39：妙手部分库失败被吞掉
 
@@ -549,6 +555,7 @@
 
 #### D41：IPC 编码点段绕过路由白名单
 
+- 状态：已完成（0.1.116）。
 - 泳道：安全边界；严重度：P2（低危）；批次：R4；依赖：D35。
 - 现状：`desktop/ipc-bridge.mjs:34-46` 只拒绝字面 `..`；`/api/%2e%2e/events` 经 `src/realtime/server.mjs:432-445` 的 URL 归一化命中 `/events`，越过桥的 `/api` 边界。
 - 范围：桥先解码并标准化路径，再执行白名单；拒绝编码点段、编码斜杠、反斜杠与双重编码。
@@ -557,6 +564,7 @@
   2. 合法 `/api/report?kind=cost` 等现有路径不受影响。
   3. 白名单判断与最终转发路径一致，不存在“校验一套、归一化另一套”。
   4. 回归测试覆盖 GET 与 POST，不依赖真实 Electron 窗口。
+- 落地：桥接层对 pathname 做最多三轮解码，任何路径编码变化、点段、反斜杠或坏编码均拒绝，再验白名单并转发规范 pathname＋原 query。
 
 ### 7.5 待验证候选（不占 D 编号、不计入工时）
 

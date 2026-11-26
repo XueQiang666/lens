@@ -7,13 +7,16 @@ import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { insertEvents } from '../src/store/events.mjs';
-import { makeTempHome } from './helpers.mjs';
+import { TEST_AUTH_TOKEN, authHeaders, makeTempHome } from './helpers.mjs';
 
 async function request(port, path, payload) {
-  const response = await fetch(`http://127.0.0.1:${port}${path}`, payload === undefined ? {} : {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+  const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+    headers: authHeaders(),
+    ...(payload === undefined ? {} : {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify(payload),
+    }),
   });
   return { status: response.status, json: await response.json() };
 }
@@ -29,7 +32,7 @@ async function withPricingServer(fn) {
     token_quality: 'recorded', timing_quality: 'exact',
   }], { timezone: 'Asia/Shanghai' });
   const config = { timezone: 'Asia/Shanghai', sources: { raccoon: { enabled: true } }, modelMappings: [] };
-  const server = createRealtimeServer({ db, config, configPath, ring: new RingBuffer(100), port: 0 });
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, db, config, configPath, ring: new RingBuffer(100), port: 0 });
   const port = await server.listen();
   try {
     await fn({ port, db, configPath, config });
@@ -122,7 +125,7 @@ test('pricing mutations reject cross-origin and non-JSON browser requests', asyn
 
     const plainText = await fetch(`http://127.0.0.1:${port}/api/model-mappings`, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
+      headers: { 'Content-Type': 'text/plain', ...authHeaders() },
       body: JSON.stringify({ mappings: [] }),
     });
     assert.equal(plainText.status, 415);

@@ -15,6 +15,7 @@ import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { defaultConfig } from '../src/config.mjs';
 import { normalizeModelKey, resolveModelIdentity } from '../src/pricing/model-identity.mjs';
 import { listAdapters } from '../src/adapters/index.mjs';
+import { readServeAuth } from '../src/realtime/auth-token.mjs';
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
@@ -33,7 +34,7 @@ function cli(args, env) {
 
 function get(port, path) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path }, (res) => {
+    http.get({ host: '127.0.0.1', port, path, headers: { Authorization: `Bearer ${authToken}` } }, (res) => {
       let body = '';
       res.on('data', (chunk) => (body += chunk));
       res.on('end', () => resolve({ status: res.statusCode, body }));
@@ -61,6 +62,7 @@ const env = { LENS_HOME: home };
 let serve = null;
 let electron = null;
 let port = 0;
+let authToken = null;
 
 try {
   cli(['init', '--json', '--db', dbPath], env);
@@ -87,6 +89,7 @@ try {
   const serveReady = await waitFor(() => /port: \d+/.test(serveOut), 15000);
   const portMatch = serveOut.match(/port: (\d+)/);
   port = portMatch ? Number(portMatch[1]) : 0;
+  authToken = readServeAuth(home, { port })?.token ?? null;
   check('M8-1 serve starts with analysis API endpoints', serveReady && port > 0 && serveOut.includes('/api/report'), { port, ready: serveReady });
 
   const db = openDatabase(dbPath);

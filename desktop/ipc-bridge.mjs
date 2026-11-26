@@ -35,15 +35,26 @@ export function validateRequest(payload) {
   if (!rawPath.startsWith('/') || rawPath.startsWith('//')) throw new Error('path must be loopback-relative');
   if (/[\\\s\u0000-\u001f]/.test(rawPath)) throw new Error('bad path');
   if (rawPath.includes('#') || rawPath.includes('://')) throw new Error('bad path');
-  if (rawPath.includes('..')) throw new Error('path traversal');
 
   const queryAt = rawPath.indexOf('?');
-  const pathname = queryAt >= 0 ? rawPath.slice(0, queryAt) : rawPath;
+  const rawPathname = queryAt >= 0 ? rawPath.slice(0, queryAt) : rawPath;
+  const query = queryAt >= 0 ? rawPath.slice(queryAt) : '';
+  let pathname = rawPathname;
+  for (let depth = 0; depth < 3; depth += 1) {
+    let decoded;
+    try { decoded = decodeURIComponent(pathname); } catch { throw new Error('bad path encoding'); }
+    if (decoded === pathname) break;
+    pathname = decoded;
+  }
+  if (pathname !== rawPathname) throw new Error('encoded path not allowed');
+  if (!pathname.startsWith('/') || pathname.startsWith('//')) throw new Error('bad path');
+  if (pathname.split('/').some((segment) => segment === '.' || segment === '..')) throw new Error('path traversal');
+
   const allowed = ALLOWED_EXACT.has(pathname) || pathname.startsWith(API_PREFIX);
   if (!allowed) throw new Error('path not allowed');
   if (method === 'POST' && !pathname.startsWith(API_PREFIX)) throw new Error('read-only endpoint');
 
-  return { path: rawPath, method };
+  return { path: pathname + query, method };
 }
 
 /**
@@ -51,7 +62,7 @@ export function validateRequest(payload) {
  * transport errors: the renderer gets `{ ok:false, status:0, error }` so a
  * stopped serve degrades to the existing "重连中" UI instead of an IPC throw.
  */
-export function requestLoopback({ port, host = '127.0.0.1', payload, timeoutMs = 10000 }) {
+export function requestLoopback({ port, host = '127.0.0.1', token = null, payload, timeoutMs = 10000 }) {
   return new Promise((resolve) => {
     let target;
     try {
@@ -72,8 +83,8 @@ export function requestLoopback({ port, host = '127.0.0.1', payload, timeoutMs =
     }
 
     const headers = body === undefined
-      ? {}
-      : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) };
+      ? (token ? { Authorization: `Bearer ${token}` } : {})
+      : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...(token ? { Authorization: `Bearer ${token}` } : {}) };
 
     const req = http.request({ host, port, path: target.path, method: target.method, headers }, (res) => {
       let text = '';

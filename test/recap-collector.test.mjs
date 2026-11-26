@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { listAdapters } from '../src/adapters/index.mjs';
 import { openDatabase } from '../src/db/index.mjs';
 import { createRecapCollector } from '../src/realtime/recap-collector.mjs';
+import { readServeAuth } from '../src/realtime/auth-token.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
@@ -108,16 +109,18 @@ test('serve wires automatic recap capture into the live API', async () => {
       throw new Error(`${error.message}\nstdout: ${stdout}\nstderr: ${stderr}`);
     });
     const port = Number(stdout.match(/"port":\s*(\d+)/)?.[1]);
+    const authToken = readServeAuth(root, { port })?.token;
+    assert.ok(authToken, 'serve must publish its local boot credential');
     assert.ok(port > 0, stderr || stdout);
     await waitFor(async () => {
-      const response = await fetch(`http://127.0.0.1:${port}/api/recap?days=1`);
+      const response = await fetch(`http://127.0.0.1:${port}/api/recap?days=1`, { headers: { Authorization: `Bearer ${authToken}` } });
       if (!response.ok) return false;
       const data = await response.json();
       return data.totals?.sessions === 1;
     });
     appendFileSync(file, `${userRow('自动采集第二条')}\n`);
     await waitFor(async () => {
-      const response = await fetch(`http://127.0.0.1:${port}/api/recap?days=1`);
+      const response = await fetch(`http://127.0.0.1:${port}/api/recap?days=1`, { headers: { Authorization: `Bearer ${authToken}` } });
       if (!response.ok) return false;
       const data = await response.json();
       return data.totals?.human === 2;

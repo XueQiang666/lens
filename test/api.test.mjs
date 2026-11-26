@@ -10,13 +10,13 @@ import { createCollector } from '../src/realtime/collector.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { insertAlert } from '../src/store/alerts.mjs';
-import { makeTempHome, stopCollector } from './helpers.mjs';
+import { TEST_AUTH_TOKEN, authHeaders, makeTempHome, stopCollector } from './helpers.mjs';
 
 const TZ = 'Asia/Shanghai';
 
 function get(port, path) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path }, (res) => {
+    http.get({ host: '127.0.0.1', port, path, headers: authHeaders() }, (res) => {
       let body = '';
       res.on('data', (chunk) => (body += chunk));
       res.on('end', () => resolve({ status: res.statusCode, body }));
@@ -27,7 +27,7 @@ function get(port, path) {
 function post(port, path, payload) {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(payload);
-    const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), ...authHeaders() } }, (res) => {
       let body = '';
       res.on('data', (chunk) => (body += chunk));
       res.on('end', () => resolve({ status: res.statusCode, body }));
@@ -42,7 +42,7 @@ async function withServer(events, fn) {
   const db = openDatabase(dbPath);
   insertEvents(db, events, { timezone: TZ });
   closeDatabase(db);
-  const server = createRealtimeServer({ dbPath, config: { timezone: TZ }, ring: new RingBuffer(100), port: 0 });
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, config: { timezone: TZ }, ring: new RingBuffer(100), port: 0 });
   const port = await server.listen();
   try {
     await fn(port, dbPath);
@@ -107,7 +107,7 @@ test('api perf includes live collector status when a collector is attached', asy
   const config = { timezone: TZ, sources: { fixture: { enabled: true } } };
   const ring = new RingBuffer(100);
   const collector = createCollector({ config, dbPath, ring });
-  const server = createRealtimeServer({ dbPath, config, ring, port: 0, collector });
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, config, ring, port: 0, collector });
   const port = await server.listen();
   try {
     const res = await get(port, '/api/perf');
@@ -152,7 +152,12 @@ test('api report rejects unknown kind with 400 and keeps existing endpoints inta
     assert.ok(JSON.parse(bad.body).error);
     const badRange = await get(port, '/api/report?kind=source&since=not-a-date');
     assert.equal(badRange.status, 400);
-    assert.match(JSON.parse(badRange.body).error, /Invalid time value/);
+    assert.match(JSON.parse(badRange.body).error, /invalid range/i);
+    for (const range of ['999999999999999999999d', '3651d', '01d']) {
+      const response = await get(port, `/api/report?kind=source&range=${range}`);
+      assert.equal(response.status, 400);
+      assert.match(JSON.parse(response.body).error, /invalid range/i);
+    }
     const health = JSON.parse((await get(port, '/health')).body);
     assert.equal(health.ok, true);
     const snap = JSON.parse((await get(port, '/snapshot')).body);
@@ -205,7 +210,7 @@ test('api alerts exposes history, defaults and a persisting mute toggle', async 
   // would persist into the real ~/.lens/lens.config.json.
   writeFileSync(configPath, '{}\n', 'utf8');
   const config = { timezone: TZ };
-  const server = createRealtimeServer({ dbPath, config, ring: new RingBuffer(10), port: 0, configPath });
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, config, ring: new RingBuffer(10), port: 0, configPath });
   const port = await server.listen();
   try {
     const res = await get(port, '/api/alerts');

@@ -8,7 +8,7 @@ import { createSnapshotState } from '../src/realtime/snapshot-state.mjs';
 import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
-import { makeTempHome } from './helpers.mjs';
+import { TEST_AUTH_TOKEN, authHeaders, makeTempHome } from './helpers.mjs';
 
 const TZ = 'Asia/Shanghai';
 
@@ -186,39 +186,39 @@ test('server caches reports between writes and invalidates on external commits',
   };
   const config = { timezone: TZ, sources: {}, alerts: {} };
   const ring = new RingBuffer(10);
-  const server = createRealtimeServer({ dbPath, db: counted, config, ring, port: 0 });
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, db: counted, config, ring, port: 0 });
   let other = null;
   try {
     const port = await server.listen();
     const url = `http://127.0.0.1:${port}/api/report?kind=reconcile&range=today`;
-    const first = await (await fetch(url)).json();
+    const first = await (await fetch(url, { headers: authHeaders() })).json();
     assert.equal(first.kind, 'reconcile');
     assert.equal(first.perSource.length, 1);
     const afterFirst = prepares;
 
-    const second = await (await fetch(url)).json();
+    const second = await (await fetch(url, { headers: authHeaders() })).json();
     assert.deepEqual(second, first);
     assert.equal(prepares, afterFirst, 'a cached hit runs no SQL');
 
     const snapUrl = `http://127.0.0.1:${port}/snapshot`;
-    await (await fetch(snapUrl)).json();
+    await (await fetch(snapUrl, { headers: authHeaders() })).json();
     const afterSnap = prepares;
-    const snapAgain = await (await fetch(snapUrl)).json();
+    const snapAgain = await (await fetch(snapUrl, { headers: authHeaders() })).json();
     assert.equal(prepares, afterSnap, 'snapshot polling is served from memory');
     assert.equal(snapAgain.today.total.requests, 1);
 
     // The resident collectors view re-reads cursors but must not re-scan
     // usage_event on every refresh.
     const collectorUrl = `http://127.0.0.1:${port}/api/collectors`;
-    await (await fetch(collectorUrl)).json();
+    await (await fetch(collectorUrl, { headers: authHeaders() })).json();
     const collectorStart = sqls.length;
-    await (await fetch(collectorUrl)).json();
+    await (await fetch(collectorUrl, { headers: authHeaders() })).json();
     const rescans = sqls.slice(collectorStart).filter((sql) => sql.includes('FROM usage_event GROUP BY source'));
     assert.equal(rescans.length, 0, 'collector stats stay version-cached');
 
     other = openDatabase(dbPath);
     insertEvents(other, [event({ source: 'qoder', event_id: 'e2', ts_utc: new Date().toISOString(), total_tokens: 70 })]);
-    const third = await (await fetch(url)).json();
+    const third = await (await fetch(url, { headers: authHeaders() })).json();
     assert.ok(prepares > afterFirst, 'external commit invalidates the cache');
     assert.equal(third.perSource.length, 2);
   } finally {

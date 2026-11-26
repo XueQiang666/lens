@@ -187,17 +187,18 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 
 ## 用量 MCP（serve 内置，只读）
 
-`lens serve` 在 `http://127.0.0.1:8787/mcp` 挂 MCP Streamable HTTP 服务（仅绑回环，校验 Origin/Host）。工具面只有两个只读工具：`usage_report`（按项目 / 模型 / 编辑器 / 时间段汇总 token、成本、时延）与 `usage_query`（下钻到单条请求明细）。两者与 `/api/report`、`/api/query`、CLI `report` / `query` 共用同一报表引擎，参数与数字同口径。
+`lens serve` 在 `http://127.0.0.1:8787/mcp` 挂 MCP Streamable HTTP 服务（仅绑回环，统一校验 Host / Origin / Sec-Fetch-Site，并要求每 boot 随机 Bearer token）。工具面只有两个只读工具：`usage_report`（按项目 / 模型 / 编辑器 / 时间段汇总 token、成本、时延）与 `usage_query`（下钻到单条请求明细）。两者与 `/api/report`、`/api/query`、CLI `report` / `query` 共用同一报表引擎，参数与数字同口径。
 
-**编辑器接入（mcpServers 片段，URL 固定）**：
+**编辑器接入（推荐 stdio 代理）**：
 
-通用 JSON 配置（Qoder / CodeBuddy / 大多数支持 MCP 的编辑器）：
+`lens mcp` 读取本机 `~/.lens/serve-auth.json`，在每次上游请求时注入 `Authorization: Bearer`；token 不进 URL、日志或导出文件。先运行 `lens serve`，再配置：
 
 ```json
 {
   "mcpServers": {
     "lens-usage": {
-      "url": "http://127.0.0.1:8787/mcp"
+      "command": "lens",
+      "args": ["mcp", "--port", "8787"]
     }
   }
 }
@@ -206,8 +207,10 @@ node src/cli.mjs backup --list                  # 列出快照（最新在前）
 Claude Code（终端执行）：
 
 ```bash
-claude mcp add --transport http lens-usage http://127.0.0.1:8787/mcp
+claude mcp add lens-usage -- lens mcp --port 8787
 ```
+
+高级用户也可直连 `/mcp`，但客户端必须从本机 `serve-auth.json` 读取当前 token 并放入 `Authorization: Bearer` 请求头；不要把 token 拼进 URL。服务重启后 token 自动轮换，旧 token 失效。
 
 服务只读，不写任何客户端数据；数字带来源口径（recorded / estimated），跨来源 token 不相加。
 

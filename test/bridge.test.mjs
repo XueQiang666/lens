@@ -59,6 +59,46 @@ test('bridge rejects schemes, traversal, unknown paths and non-GET/POST', () => 
   }
 });
 
+test('D41 encoded traversal, separators and double encoding are rejected for GET and POST', () => {
+  const bad = [
+    '/api/%2e%2e/events',
+    '/api/%2E%2E/events',
+    '/api/%252e%252e/events',
+    '/api/%2e%2e%2fevents',
+    '/api/%2F..%2Fevents',
+    '/api/%5c..%5cevents',
+    '/api\\..\\events',
+    '/api/%c0%ae%c0%ae/events',
+    '/api/%',
+  ];
+  for (const path of bad) {
+    assert.throws(() => validateRequest({ path }), Error, `GET must reject ${path}`);
+    assert.throws(() => validateRequest({ path, method: 'POST' }), Error, `POST must reject ${path}`);
+  }
+  assert.deepEqual(validateRequest({ path: '/api/report?kind=cost&project=a%2Fb' }), {
+    path: '/api/report?kind=cost&project=a%2Fb', method: 'GET',
+  });
+});
+
+test('D35 requestLoopback forwards the boot token without putting it in the URL', async () => {
+  let seen = null;
+  const server = http.createServer((req, res) => {
+    seen = { url: req.url, authorization: req.headers.authorization };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const token = 'bridge-token-0123456789abcdef0123456789abcdef';
+    const result = await requestLoopback({ port: server.address().port, token, payload: { path: '/api/query?range=7d' } });
+    assert.equal(result.ok, true);
+    assert.deepEqual(seen, { url: '/api/query?range=7d', authorization: `Bearer ${token}` });
+    assert.equal(seen.url.includes(token), false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test('requestLoopback resolves transport failures instead of throwing', async () => {
   const server = http.createServer((req, res) => {
     if (req.url === '/api/collectors' && req.method === 'POST') {

@@ -12,6 +12,7 @@ import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
 import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
+import { requestAuthenticated } from '../realtime/http-auth.mjs';
 
 const INSTRUCTIONS = [
   'lens usage: read-only token / cost / latency reports over this machine\'s local usage library.',
@@ -129,7 +130,7 @@ function registerTools(server, { usageDb, usageConfig }) {
 }
 
 // reapAfterMs 只为验收可注入（默认 10 分钟）。它同时决定名册阈值，真清理窗口 = 6 倍。
-export function createUsageMcpHandler({ usageDb, usageConfig, reapAfterMs = null, reapIntervalMs = null } = {}) {
+export function createUsageMcpHandler({ usageDb, usageConfig, authToken = null, reapAfterMs = null, reapIntervalMs = null } = {}) {
   if (!usageDb) throw new TypeError('createUsageMcpHandler requires usageDb');
   if (!usageConfig) throw new TypeError('createUsageMcpHandler requires usageConfig');
   const sessions = new Map();
@@ -226,6 +227,11 @@ export function createUsageMcpHandler({ usageDb, usageConfig, reapAfterMs = null
     return closed;
   }
   const handler = async function handleMcp(req, res) {
+    if (authToken && !requestAuthenticated(req, authToken)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'unauthorized' }, id: null }));
+      return;
+    }
     if (!validateMcpOrigin(req)) {
       res.writeHead(403, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32600, message: 'forbidden origin/host' }, id: null }));

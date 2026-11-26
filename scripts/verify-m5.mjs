@@ -12,6 +12,7 @@ import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+const AUTH_TOKEN = 'verify-m5-token-0123456789abcdef0123456789abcdef';
 const results = [];
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -36,7 +37,7 @@ function logLine(time, messageId) {
 
 function sseClient(port, lastEventId) {
   return new Promise((resolve, reject) => {
-    const headers = {};
+    const headers = { Authorization: `Bearer ${AUTH_TOKEN}` };
     if (lastEventId !== undefined) headers['Last-Event-ID'] = String(lastEventId);
     const req = http.get({ host: '127.0.0.1', port, path: '/events', headers }, (res) => {
       let buffer = '';
@@ -66,7 +67,7 @@ function sseClient(port, lastEventId) {
 
 function getJson(port, path) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path }, (res) => {
+    http.get({ host: '127.0.0.1', port, path, headers: { Authorization: `Bearer ${AUTH_TOKEN}` } }, (res) => {
       let body = '';
       res.on('data', (chunk) => (body += chunk));
       res.on('end', () => resolve(JSON.parse(body)));
@@ -103,7 +104,7 @@ const config = {
 const env = { LENS_HOME: home };
 
 const ring = new RingBuffer(500);
-const server = createRealtimeServer({ dbPath, config, ring, port: 0 });
+const server = createRealtimeServer({ authToken: AUTH_TOKEN, dbPath, config, ring, port: 0 });
 const collector = createCollector({ config, dbPath, ring, onEvents: (item) => server.broadcast(item), activeIntervalMs: 200, idleIntervalMs: 1000 });
 
 try {

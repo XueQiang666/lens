@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.116 — 2026-11-26
+
+修复回环鉴权、范围输入、配置并发与 IPC 编码路径边界。
+
+- **D35 回环鉴权**：所有非静态路由统一校验 Host / Origin / Sec-Fetch-Site；`/events`、`/snapshot`、`/mcp` 与 `/api/*` 要求每 boot 随机 Bearer token 或 `/report` 下发的 HttpOnly Cookie。token 写入本机受限 `serve-auth.json`，桌面主进程动态读取，MCP 提供 `lens mcp` stdio 代理；token 不进 URL、health、日志或导出。
+- **D36 范围输入**：Nd 限安全整数 `1..3650` 且禁前导零；非法日期、反向区间、非法时区与 DST 空档统一抛 `RangeInputError`，CLI 退出 1、API 返回 400。
+- **D38 配置并发**：四个保存函数统一走 SQLite `BEGIN IMMEDIATE` 跨进程写锁，锁内重读合并、唯一临时文件原子发布；进程崩溃由 SQLite 释放锁，损坏 JSON 保留且拒绝覆盖。
+- **D41 IPC 路径**：桥接层有界解码并规范化 pathname，拒绝编码点段、编码斜杠/反斜杠、双重编码与坏编码，再执行白名单并转发同一规范路径。
+- **回归**：覆盖无 token/恶意来源/DNS rebinding 浏览器请求、token 轮换、MCP stdio 代理、配置双进程并发与锁主崩溃、范围极值/DST、GET/POST 编码绕过矩阵。
+- **验证**：`npm test` 481/481；`verify:m5`、`verify:m6`、`verify:m8`、`verify:m15`、`verify:m18`、`verify:m20` 全部通过。M15 空闲 CPU 0.63%、活跃 CPU 0.35%；M20 十八个视图与 Electron 悬浮框无异常。
+
 ## 0.1.115 — 2026-11-26
 
 修复复盘会话串号、文件替换漏读和跨进程重复计数。

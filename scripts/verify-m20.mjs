@@ -14,10 +14,12 @@ import electronPath from 'electron';
 
 import { isTrustedSenderUrl, validateRequest } from '../desktop/ipc-bridge.mjs';
 import { listAdapters } from '../src/adapters/index.mjs';
+import { readServeAuth } from '../src/realtime/auth-token.mjs';
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
 const results = [];
+let authToken = null;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function check(name, pass, evidence) {
@@ -25,7 +27,7 @@ function check(name, pass, evidence) {
 }
 function get(port, path) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path }, (res) => {
+    http.get({ host: '127.0.0.1', port, path, headers: { Authorization: `Bearer ${authToken}` } }, (res) => {
       let body = '';
       res.on('data', (c) => { body += c; });
       res.on('end', () => resolve({ status: res.statusCode, body }));
@@ -154,6 +156,8 @@ try {
   cli(['ingest', '--source', 'workbuddy'], env);
   serve = await startServe(home, dbPath);
   const { port } = serve;
+  authToken = readServeAuth(home, { port })?.token ?? null;
+  if (!authToken) throw new Error('serve auth credential missing');
   writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: false, port }), 'utf8');
 
   const httpSnapshot = JSON.parse((await get(port, '/snapshot')).body);

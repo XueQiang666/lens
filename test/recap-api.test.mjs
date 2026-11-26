@@ -5,13 +5,13 @@ import { test } from 'node:test';
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
-import { makeTempHome } from './helpers.mjs';
+import { TEST_AUTH_TOKEN, authHeaders, makeTempHome } from './helpers.mjs';
 
 const TZ = 'Asia/Shanghai';
 
 function get(port, path) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path }, (res) => {
+    http.get({ host: '127.0.0.1', port, path, headers: authHeaders() }, (res) => {
       let body = '';
       res.on('data', (chunk) => (body += chunk));
       res.on('end', () => resolve({ status: res.statusCode, body }));
@@ -48,7 +48,7 @@ test('/api/recap serves the captured window with counts, todos and skills', asyn
   ).run('demo-skill', 3, lastIso, lastIso);
   closeDatabase(db);
 
-  const server = createRealtimeServer({ dbPath, config: { timezone: TZ }, ring: new RingBuffer(10), port: 0 });
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, config: { timezone: TZ }, ring: new RingBuffer(10), port: 0 });
   const port = await server.listen();
   try {
     const res = await get(port, '/api/recap?days=7');

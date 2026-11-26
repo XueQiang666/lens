@@ -15,6 +15,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 
 import { openDatabase } from '../src/db/index.mjs';
 import { closeAllMcpSessions, createUsageMcpHandler } from '../src/mcp/usage.mjs';
+import { TEST_AUTH_TOKEN, authHeaders } from './helpers.mjs';
 
 function makeHome() {
   const dir = mkdtempSync(join(tmpdir(), 'lens-mcp-session-'));
@@ -28,6 +29,7 @@ async function start({ reapAfterMs = 1000, reapIntervalMs = null } = {}) {
   const handler = createUsageMcpHandler({
     usageDb: db,
     usageConfig: { timezone: 'UTC' },
+    authToken: TEST_AUTH_TOKEN,
     reapAfterMs,
     reapIntervalMs,
   });
@@ -47,7 +49,7 @@ async function start({ reapAfterMs = 1000, reapIntervalMs = null } = {}) {
 
 async function connect(url, name) {
   const client = new Client({ name, version: '1.0.0' });
-  const transport = new StreamableHTTPClientTransport(new URL(url));
+  const transport = new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: authHeaders() } });
   await client.connect(transport);
   for (let i = 0; i < 50 && !transport.sessionId; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -56,7 +58,7 @@ async function connect(url, name) {
   return { client, transport, sessionId: transport.sessionId };
 }
 
-function post(url, body, sessionId) {
+function post(url, body, sessionId, { authorized = true } = {}) {
   const target = new URL(url);
   return new Promise((resolve, reject) => {
     const req = httpRequest({
@@ -67,6 +69,7 @@ function post(url, body, sessionId) {
       headers: {
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
+        ...(authorized ? authHeaders() : {}),
         ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
       },
     }, (res) => {
@@ -80,6 +83,20 @@ function post(url, body, sessionId) {
 }
 
 const REPORT_CALL = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'usage_report', arguments: { kind: 'source' } } };
+
+test('D35 MCP rejects tokenless requests and accepts the boot token', async () => {
+  const ctx = await start();
+  try {
+    const denied = await post(ctx.url, REPORT_CALL, undefined, { authorized: false });
+    assert.equal(denied.status, 401);
+    const { client } = await connect(ctx.url, 'd35-authorized');
+    const result = await client.callTool({ name: 'usage_report', arguments: { kind: 'source' } });
+    assert.ok(result.content.length > 0);
+    await client.close();
+  } finally {
+    await ctx.close();
+  }
+});
 
 test('D18: a session idle past the roster threshold keeps working on the same session id', async () => {
   const ctx = await start({ reapAfterMs: 60 });
@@ -185,7 +202,7 @@ test('D20: DELETE still reaps and keeps its own error code for unknown sessions'
     // DELETE 的未知会话错误码是 -32601（与 POST 的 -32000 不同源，不得混同）
     const target = new URL(ctx.url);
     const res = await new Promise((resolve, reject) => {
-      const req = httpRequest({ host: target.hostname, port: target.port, path: '/mcp', method: 'DELETE', headers: { 'mcp-session-id': 'ghost-session' } }, (response) => {
+      const req = httpRequest({ host: target.hostname, port: target.port, path: '/mcp', method: 'DELETE', headers: { 'mcp-session-id': 'ghost-session', ...authHeaders() } }, (response) => {
         let text = '';
         response.on('data', (chunk) => { text += chunk; });
         response.on('end', () => resolve({ status: response.statusCode, text }));

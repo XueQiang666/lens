@@ -1,5 +1,14 @@
 const formatterCache = new Map();
 
+export const MAX_RANGE_DAYS = 3650;
+
+export class RangeInputError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'RangeInputError';
+  }
+}
+
 export function localDayKey(iso, timezone = 'Asia/Shanghai') {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
@@ -17,49 +26,96 @@ export function localDayKey(iso, timezone = 'Asia/Shanghai') {
 }
 
 export function parseRange({ range = 'all', since = null, until = null, timezone = 'Asia/Shanghai' } = {}) {
-  const now = new Date();
-  if (since || until) {
-    return {
-      label: 'custom',
-      since: since ? parseWall(since, timezone, 'start') : null,
-      until: until ? parseWall(until, timezone, 'end') : null,
-    };
-  }
-  if (range === 'today') return { label: 'today', since: startOfLocalDay(now, timezone), until: null };
-  if (range === 'all') return { label: 'all', since: null, until: null };
-  // Any positive integer Nd: the last N local days (today included), same
-  // semantics as the historical 7d/30d enums. recap --days and CLI report
-  // both rely on this; an unknown value is an error, never a silent "all".
-  const nd = /^(\d+)d$/.exec(range);
-  if (nd) {
-    const days = Number(nd[1]);
-    if (days >= 1) {
-      return { label: `${days}d`, since: startOfLocalDay(shiftDays(now, -(days - 1)), timezone), until: null };
+  try {
+    if (since !== null || until !== null) {
+      const sinceIso = since === null ? null : parseWall(since, timezone, 'start');
+      const untilIso = until === null ? null : parseWall(until, timezone, 'end');
+      if (sinceIso && untilIso && Date.parse(sinceIso) > Date.parse(untilIso)) {
+        throw new RangeInputError('invalid range: since must not be after until');
+      }
+      return { label: 'custom', since: sinceIso, until: untilIso };
     }
+    if (range === 'today') return { label: 'today', since: startOfLocalDay(new Date(), timezone), until: null };
+    if (range === 'all') return { label: 'all', since: null, until: null };
+    if (typeof range !== 'string') throw new RangeInputError('invalid range: expected a string');
+    const nd = /^([1-9]\d*)d$/.exec(range);
+    if (nd) {
+      const days = Number(nd[1]);
+      if (!Number.isSafeInteger(days) || days > MAX_RANGE_DAYS) {
+        throw new RangeInputError(`invalid range: ${range} (Nd must be an integer 1..${MAX_RANGE_DAYS})`);
+      }
+      return { label: `${days}d`, since: startOfLocalDay(shiftDays(new Date(), -(days - 1)), timezone), until: null };
+    }
+    throw new RangeInputError(`invalid range: ${range} (expected today|all|Nd with N an integer 1..${MAX_RANGE_DAYS}, or since/until)`);
+  } catch (error) {
+    if (error instanceof RangeInputError) throw error;
+    throw new RangeInputError(`invalid range: ${String(error?.message ?? error)}`);
   }
-  throw new Error(`invalid range: ${range} (expected today|all|Nd with N a positive integer, or since/until)`);
 }
 
 // Date-only bounds are wall-clock days in the reporting timezone: a bare
 // "2026-11-18" means local midnight (start) or local 23:59:59.999 (end),
 // not UTC midnight. Full timestamps keep their own offset.
+function validCalendarDate(year, month, day) {
+  if (year < 1000 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function validTime(hour, minute, second) {
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && second >= 0 && second <= 59;
+}
+
+function wallMatches(iso, expected, timezone) {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  });
+  const actual = Object.fromEntries(formatter.formatToParts(new Date(iso)).map((part) => [part.type, part.value]));
+  return Number(actual.year) === expected.year && Number(actual.month) === expected.month
+    && Number(actual.day) === expected.day && Number(actual.hour) === (expected.hour ?? 0)
+    && Number(actual.minute) === (expected.minute ?? 0) && Number(actual.second) === (expected.second ?? 0);
+}
+
 function parseWall(value, timezone, edge) {
+  if (typeof value !== 'string') throw new RangeInputError('invalid range: since/until must be strings');
+  const prefix = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  if (!prefix || !validCalendarDate(Number(prefix[1]), Number(prefix[2]), Number(prefix[3]))) {
+    throw new RangeInputError(`invalid range: ${value}`);
+  }
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.exec(value);
   if (dateOnly) {
     const [year, month, day] = value.split('-').map(Number);
     const parts = edge === 'end'
       ? { year, month, day, hour: 23, minute: 59, second: 59, millisecond: 999 }
       : { year, month, day };
-    return wallTimeToUtc(parts, timezone);
+    const iso = wallTimeToUtc(parts, timezone);
+    if (!wallMatches(iso, parts, timezone)) throw new RangeInputError(`invalid range: ${value}`);
+    return iso;
   }
-  const timeNoZone = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.exec(value);
+  const timeNoZone = /^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
   if (timeNoZone) {
-    const [datePart, timePart] = value.split('T');
-    const [year, month, day] = datePart.split('-').map(Number);
-    const [hour, minute, second] = timePart.split(':').map(Number);
-    return wallTimeToUtc({ year, month, day, hour, minute, second: second ?? 0 }, timezone);
+    const [year, month, day] = prefix.slice(1).map(Number);
+    const hour = Number(timeNoZone[1]);
+    const minute = Number(timeNoZone[2]);
+    const second = Number(timeNoZone[3] ?? 0);
+    if (!validTime(hour, minute, second)) throw new RangeInputError(`invalid range: ${value}`);
+    const parts = { year, month, day, hour, minute, second };
+    const iso = wallTimeToUtc(parts, timezone);
+    if (!wallMatches(iso, parts, timezone)) throw new RangeInputError(`invalid range: ${value}`);
+    return iso;
   }
-  return new Date(value).toISOString();
+  const zoned = /^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!zoned || !validTime(Number(zoned[1]), Number(zoned[2]), Number(zoned[3] ?? 0))) {
+    throw new RangeInputError(`invalid range: ${value}`);
+  }
+  if (zoned[4] !== 'Z') {
+    const [offsetHour, offsetMinute] = zoned[4].slice(1).split(':').map(Number);
+    if (offsetHour > 23 || offsetMinute > 59) throw new RangeInputError(`invalid range: ${value}`);
+  }
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) throw new RangeInputError(`invalid range: ${value}`);
+  return date.toISOString();
 }
 
 function startOfLocalDay(date, timezone) {

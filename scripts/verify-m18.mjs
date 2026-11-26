@@ -15,10 +15,12 @@ import { fileURLToPath } from 'node:url';
 import electronPath from 'electron';
 
 import { listAdapters } from '../src/adapters/index.mjs';
+import { readServeAuth } from '../src/realtime/auth-token.mjs';
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
 const results = [];
+let authToken = null;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function check(name, pass, evidence) {
@@ -35,7 +37,7 @@ const cliJson = (args, env) => {
 };
 function get(port, path) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path }, (res) => {
+    http.get({ host: '127.0.0.1', port, path, headers: { Authorization: `Bearer ${authToken}` } }, (res) => {
       let body = '';
       res.on('data', (c) => { body += c; });
       res.on('end', () => resolve({ status: res.statusCode, body }));
@@ -45,7 +47,7 @@ function get(port, path) {
 function post(port, path, payload) {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(payload);
-    const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), Authorization: `Bearer ${authToken}` } }, (res) => {
       let body = '';
       res.on('data', (c) => { body += c; });
       res.on('end', () => resolve({ status: res.statusCode, body }));
@@ -103,7 +105,7 @@ function startServe(home, dbPath, env) {
 // Independent SSE frame capture.
 function captureFrames(port) {
   const frames = [];
-  const req = http.get({ host: '127.0.0.1', port, path: '/events' }, (res) => {
+  const req = http.get({ host: '127.0.0.1', port, path: '/events', headers: { Authorization: `Bearer ${authToken}` } }, (res) => {
     let buf = '';
     res.setEncoding('utf8');
     res.on('data', (chunk) => {
@@ -149,6 +151,8 @@ try {
   cliJson(['init'], env);
   serve = await startServe(home, dbPath, env);
   const { port } = serve;
+  authToken = readServeAuth(home, { port })?.token ?? null;
+  if (!authToken) throw new Error('serve auth credential missing');
   capture = captureFrames(port);
   await wait(800);
 
@@ -198,6 +202,8 @@ try {
   await wait(400);
   cliJson(['alerts', 'set', 'cooldownMinutes', '0'], env);
   serve = await startServe(home, dbPath, env);
+  authToken = readServeAuth(home, { port: serve.port })?.token ?? null;
+  if (!authToken) throw new Error('rotated serve auth credential missing');
   capture = captureFrames(serve.port);
   await wait(800);
   const historyBefore = JSON.parse((await get(serve.port, '/api/alerts')).body).alerts.length;

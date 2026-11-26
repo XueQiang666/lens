@@ -13,7 +13,7 @@ import { buildCollectors } from '../src/realtime/collectors.mjs';
 import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { recordIngestRun, saveSourceState } from '../src/store/state.mjs';
-import { makeTempHome } from './helpers.mjs';
+import { TEST_AUTH_TOKEN, authHeaders, makeTempHome } from './helpers.mjs';
 
 const TZ = 'Asia/Shanghai';
 
@@ -25,7 +25,7 @@ const SEED = [
 
 function get(port, path) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path }, (res) => {
+    http.get({ host: '127.0.0.1', port, path, headers: authHeaders() }, (res) => {
       let body = '';
       res.on('data', (chunk) => (body += chunk));
       res.on('end', () => resolve({ status: res.statusCode, body }));
@@ -37,7 +37,7 @@ function post(port, path, payload) {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify(payload);
     const req = http.request(
-      { host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } },
+      { host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...authHeaders() } },
       (res) => {
         let data = '';
         res.on('data', (chunk) => (data += chunk));
@@ -132,7 +132,7 @@ test('api collectors endpoint serves registry status with live collector state',
   closeDatabase(db);
   const collector = { status: { ticking: false, ticks: 3, lastNew: 0, lastTickAt: '2026-11-19T12:00:00.000Z', stopped: false } };
   const config = { timezone: TZ, sources: { zcode: { enabled: true, dbPath: '/tmp/z.sqlite' } } };
-  const server = createRealtimeServer({ dbPath, config, ring: new RingBuffer(10), port: 0, collector });
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, config, ring: new RingBuffer(10), port: 0, collector });
   const port = await server.listen();
   try {
     const res = await get(port, '/api/collectors');
@@ -161,7 +161,7 @@ test('post collectors toggle flips in-memory config, persists atomically and val
   const configPath = join(dir, 'lens.config.json');
   writeFileSync(configPath, JSON.stringify({ sources: { zcode: { enabled: true, dbPath: '/tmp/z.sqlite' } } }));
   const config = { timezone: TZ, sources: { zcode: { enabled: true, dbPath: '/tmp/z.sqlite' }, fixture: { enabled: false } } };
-  const server = createRealtimeServer({ dbPath, config, ring: new RingBuffer(10), port: 0, configPath });
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, config, ring: new RingBuffer(10), port: 0, configPath });
   const port = await server.listen();
   try {
     const off = await post(port, '/api/collectors', { source: 'zcode', enabled: false });

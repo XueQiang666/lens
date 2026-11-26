@@ -19,6 +19,8 @@ import { createSnapshotState } from './snapshot-state.mjs';
 import { renderReportPage } from './report-page.mjs';
 import { queryRecap, assertRecapDays } from '../recap/query.mjs';
 import { aggregateProjects, attachUsage, rankFiles, summarize } from '../recap/aggregate.mjs';
+import { RangeInputError } from '../time.mjs';
+import { createBootToken, requestAuthenticated, trustedLoopbackSource } from './http-auth.mjs';
 
 function isoOrNull(ts) {
   return Number.isFinite(ts) ? new Date(ts).toISOString() : null;
@@ -92,6 +94,7 @@ export function createRealtimeServer({
   serviceInfo = null,
   // M39 定时备份：worker 状态闭包（enabled / lastRunAt / lastError / 快照数）
   backupStatus = null,
+  authToken = null,
 }) {
   const db = dbOverride ?? openDatabase(dbPath);
   const ownsDb = !dbOverride;
@@ -104,6 +107,7 @@ export function createRealtimeServer({
   // D17-2: a boot identity so clients can tell a serve restart (lastSeq resets
   // to 0) from a quiet stream, instead of mis-skipping refreshes for ~30s.
   const bootId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const bootToken = authToken ?? createBootToken();
 
   // Other-process writes (CLI ingest, price set) show up in PRAGMA
   // data_version; reload the in-memory snapshot when that happens.
@@ -226,7 +230,7 @@ export function createRealtimeServer({
       }
     } catch (error) {
       const message = String(error?.message ?? error);
-      const badInput = message.startsWith('unknown report kind') || message.startsWith('invalid range') || message.startsWith('invalid days') || message.includes('Invalid time value') || message.includes('Invalid Date');
+      const badInput = error instanceof RangeInputError || message.startsWith('unknown report kind') || message.startsWith('invalid days');
       return sendJson(res, { error: message }, badInput ? 400 : 500);
     }
     return sendJson(res, { error: 'not found' }, 404);
@@ -259,15 +263,7 @@ export function createRealtimeServer({
     });
   }
 
-  function trustedPricingMutation(req) {
-    const expectedHost = `127.0.0.1:${server.address()?.port ?? port}`;
-    if (req.headers.host !== expectedHost) return false;
-    if (req.headers.origin && req.headers.origin !== `http://${expectedHost}`) return false;
-    return req.headers['sec-fetch-site'] !== 'cross-site';
-  }
-
   function handlePricingMutation(req, res, handler) {
-    if (!trustedPricingMutation(req)) return sendJson(res, { error: 'untrusted origin' }, 403);
     const contentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
     if (contentType !== 'application/json') return sendJson(res, { error: 'application/json required' }, 415);
     return handler(req, res);
@@ -431,6 +427,10 @@ export function createRealtimeServer({
   }
 
   const server = http.createServer((req, res) => {
+    const actualPort = server.address()?.port ?? port;
+    if (!trustedLoopbackSource(req, actualPort)) return sendJson(res, { error: 'untrusted origin' }, 403);
+    const publicRoute = req.url === '/health' || req.url === '/report';
+    if (!publicRoute && !requestAuthenticated(req, bootToken)) return sendJson(res, { error: 'unauthorized' }, 401);
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname === '/report') {
       res.writeHead(200, {
@@ -439,6 +439,7 @@ export function createRealtimeServer({
         'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:",
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
+        'Set-Cookie': `lens_auth=${bootToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600`,
       });
       res.end(renderReportPage());
       return;
@@ -501,6 +502,12 @@ export function createRealtimeServer({
           resolve();
         });
       });
+    },
+    get authToken() {
+      return bootToken;
+    },
+    get bootId() {
+      return bootId;
     },
     get clientCount() {
       return clients.size;

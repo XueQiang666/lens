@@ -8,7 +8,7 @@ import { createCollector } from '../src/realtime/collector.mjs';
 import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { saveRealtimeConfig } from '../src/config.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
-import { makeTempHome, stopCollector } from './helpers.mjs';
+import { TEST_AUTH_TOKEN, authHeaders, makeTempHome, stopCollector } from './helpers.mjs';
 
 const desktopDir = join(process.cwd(), 'desktop');
 
@@ -59,12 +59,12 @@ test('POST /api/collectors/interval hot-swaps, persists and rejects unknown choi
   const calls = [];
   const config = { timezone: 'Asia/Shanghai', sources: {}, alerts: {}, realtime: { activeIntervalMs: 1000, idleIntervalMs: 5000 } };
   const collector = { status: { ticking: false }, setIntervals: (value) => calls.push(value) };
-  const server = createRealtimeServer({ dbPath, db, config, ring: new RingBuffer(5), port: 0, collector, configPath });
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, db, config, ring: new RingBuffer(5), port: 0, collector, configPath });
   try {
     const port = await server.listen();
     const post = (idleIntervalMs) => fetch(`http://127.0.0.1:${port}/api/collectors/interval`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ idleIntervalMs }),
     });
     const ok = await post(1000);

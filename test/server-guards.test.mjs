@@ -5,11 +5,11 @@ import { test } from 'node:test';
 import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
-import { makeTempHome } from './helpers.mjs';
+import { TEST_AUTH_TOKEN, authHeaders, makeTempHome } from './helpers.mjs';
 
 function get(port, path) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path }, (res) => {
+    http.get({ host: '127.0.0.1', port, path, headers: authHeaders() }, (res) => {
       let body = '';
       res.on('data', (c) => (body += c));
       res.on('end', () => resolve({ status: res.statusCode, body }));
@@ -20,7 +20,7 @@ function get(port, path) {
 function post(port, path, payload) {
   return new Promise((resolve, reject) => {
     const body = typeof payload === 'string' ? payload : JSON.stringify(payload);
-    const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...authHeaders() } }, (res) => {
       let data = '';
       res.on('data', (c) => (data += c));
       res.on('end', () => resolve({ status: res.statusCode, body: data }));
@@ -33,7 +33,7 @@ function post(port, path, payload) {
 async function withServer(fn, overrides = {}) {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);
-  const server = createRealtimeServer({ dbPath, db, config: { timezone: 'Asia/Shanghai', sources: {}, alerts: {} }, ring: new RingBuffer(10), port: 0, ...overrides });
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, db, config: { timezone: 'Asia/Shanghai', sources: {}, alerts: {} }, ring: new RingBuffer(10), port: 0, ...overrides });
   const port = await server.listen();
   try {
     await fn(port);
@@ -84,6 +84,7 @@ test('M34.5 /health exposes the service block and MCP session status', async () 
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);
   const server = createRealtimeServer({
+    authToken: TEST_AUTH_TOKEN,
     dbPath,
     db,
     config: { timezone: 'Asia/Shanghai', sources: {}, alerts: {} },

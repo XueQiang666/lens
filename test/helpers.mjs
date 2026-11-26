@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+export const TEST_AUTH_TOKEN = 'test-auth-token-0123456789abcdef0123456789abcdef';
+export const authHeaders = (token = TEST_AUTH_TOKEN) => ({ Authorization: `Bearer ${token}` });
 
 export function makeTempHome() {
   const dir = mkdtempSync(join(tmpdir(), 'lens-test-'));
