@@ -384,6 +384,9 @@ function fitFloatHeight() {
 
 function applyFloatSettings(next, fit = true) {
   if (!next || typeof next !== 'object') return;
+  if (['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest'].includes(next.floatTheme)) {
+    document.body.dataset.theme = next.floatTheme;
+  }
   if (next.floatMode === 'compact' || next.floatMode === 'detailed' || next.floatMode === 'dock') {
     const changed = floatMode !== next.floatMode;
     floatMode = next.floatMode;

@@ -491,14 +491,19 @@ ipcMain.handle('set-autostart', (_event, value) => {
 });
 ipcMain.handle('toggle-click-through', () => applyClickThrough(!settings.clickThrough));
 ipcMain.handle('set-click-through', (_event, value) => applyClickThrough(value));
-// Float preferences (display mode + poll cadence): validated here so the
+// Float preferences (theme + display mode + poll cadence): validated here so the
 // float only ever applies a closed set, and broadcast so an open float reacts
 // without a relaunch. The dashboard's settings view is the only writer.
+const FLOAT_THEMES = new Set(['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest']);
 const FLOAT_MODES = new Set(['detailed', 'compact', 'dock']);
 const FLOAT_REFRESH_CHOICES = new Set([1000, 3000, 5000, 10000]);
 ipcMain.handle('set-float-settings', (event, patch) => {
   if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
   if (!patch || typeof patch !== 'object') return { ok: false, error: 'invalid payload' };
+  if ('theme' in patch) {
+    if (!FLOAT_THEMES.has(patch.theme)) return { ok: false, error: '悬浮框主题无效' };
+    settings.floatTheme = patch.theme;
+  }
   if ('mode' in patch) {
     if (!FLOAT_MODES.has(patch.mode)) return { ok: false, error: '展示模式无效' };
     settings.floatMode = patch.mode;
@@ -518,6 +523,7 @@ ipcMain.handle('set-float-settings', (event, patch) => {
   if (settings.floatMode === 'dock' && !preDockRect) enterDock();
   else if (settings.floatMode !== 'dock' && preDockRect) leaveDock();
   const applied = {
+    floatTheme: FLOAT_THEMES.has(settings.floatTheme) ? settings.floatTheme : 'void',
     floatMode: settings.floatMode,
     floatRefreshMs: settings.floatRefreshMs,
     floatGlass: settings.floatGlass === true,

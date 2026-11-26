@@ -1974,6 +1974,8 @@ async function restartServe(btn = $('serve-restart'), note = $('serve-restart-no
 
 let settingsWired = false;
 let updatePanel = { updateCheck: false, updateCheckUrl: '' };
+const FLOAT_THEMES = ['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest'];
+let selectedFloatTheme = null;
 
 function setUpdatePanel(text) {
   $('update-result').textContent = text;
@@ -2009,6 +2011,14 @@ async function loadAboutPanel() {
 }
 
 function renderFloatPanel(settings) {
+  const theme = FLOAT_THEMES.includes(selectedFloatTheme)
+    ? selectedFloatTheme
+    : (FLOAT_THEMES.includes(settings.floatTheme) ? settings.floatTheme : 'void');
+  document.querySelectorAll('[data-float-theme]').forEach((btn) => {
+    const active = btn.dataset.floatTheme === theme;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
   const mode = ['compact', 'dock'].includes(settings.floatMode) ? settings.floatMode : 'detailed';
   document.querySelectorAll('[data-floatmode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.floatmode === mode);
@@ -2024,6 +2034,18 @@ function renderFloatPanel(settings) {
 function wireSettings() {
   if (settingsWired) return;
   settingsWired = true;
+  document.querySelectorAll('[data-float-theme]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const applied = await window.lens.setFloatSettings({ theme: btn.dataset.floatTheme });
+      if (!applied?.ok) return;
+      selectedFloatTheme = applied.floatTheme;
+      document.querySelectorAll('[data-float-theme]').forEach((candidate) => {
+        const active = candidate.dataset.floatTheme === applied.floatTheme;
+        candidate.classList.toggle('active', active);
+        candidate.setAttribute('aria-pressed', String(active));
+      });
+    });
+  });
   document.querySelectorAll('[data-floatmode]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const applied = await window.lens.setFloatSettings({ mode: btn.dataset.floatmode });

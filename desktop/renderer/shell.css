@@ -93,8 +93,9 @@ body[data-domain="usage"] {
   --temp-cold: #8b93a7;
   --temp-archived: #4a5170;
 }
-/* ---------- 主题：深海 / 熔岩 / 蓝图 ---------- */
+/* ---------- 主题：深海 / 熔岩 / 蓝图 / 星糖 / 森语 ---------- */
 
+body[data-theme="void"] { color-scheme: dark; }
 body[data-theme="abyss"] {
   --bg: #030e12;
   --panel: #06171b;
@@ -265,6 +266,132 @@ body[data-theme="blueprint"][data-domain="usage"] {
   --est: #6d4aff;
   --temp-hot: #c2571a;
   --temp-warm: #1f6feb;
+}
+body[data-theme="sugar"] {
+  color-scheme: light;
+  --bg: #fff4ea;
+  --panel: #fffaf4;
+  --panel-2: #fff1f5;
+  --panel-3: #ffe7ee;
+  --line: rgba(120, 91, 116, 0.14);
+  --line-strong: rgba(120, 91, 116, 0.28);
+  --text: #40344f;
+  --text-dim: #6f5d73;
+  --muted: #806a7d;
+  --faint: #968291;
+  --green: #2f8f76;
+  --green-rgb: 47, 143, 118;
+  --violet: #7658d6;
+  --violet-rgb: 118, 88, 214;
+  --violet-2: #5f42b8;
+  --warn: #c65a3a;
+  --warn-rgb: 198, 90, 58;
+  --coral: #c65a3a;
+  --est: #7658d6;
+  --grid-line: rgba(120, 91, 116, 0.06);
+  --sheen: rgba(255, 111, 145, 0.045);
+  --sheen-soft: rgba(47, 143, 118, 0.030);
+  --switch-surface: rgba(255, 255, 255, 0.58);
+  --inset-surface: rgba(255, 255, 255, 0.46);
+  --scroll-thumb: #e9c7d3;
+  --scroll-thumb-hover: #dca5ba;
+  --spec-a: #e94f86;
+  --spec-b: #2f8f76;
+  --spec-c: #2f78b7;
+  --spec-d: #b26a16;
+  --spectrum: linear-gradient(100deg, var(--spec-a), var(--spec-b) 38%, var(--spec-c) 68%, var(--spec-d));
+  --temp-hot: #b26a16;
+  --temp-warm: #e94f86;
+  --temp-cold: #806a7d;
+  --temp-archived: #c2b6c8;
+}
+body[data-theme="sugar"][data-domain="usage"] {
+  --interactive: #e94f86;
+  --interactive-2: #c93268;
+  --interactive-rgb: 233, 79, 134;
+  --interactive-dim: rgba(233, 79, 134, 0.10);
+  --interactive-line: rgba(233, 79, 134, 0.34);
+  --accent: #b26a16;
+  --accent-rgb: 178, 106, 22;
+  --accent-dim: rgba(178, 106, 22, 0.10);
+  --accent-line: rgba(178, 106, 22, 0.30);
+  --cyan: #e94f86;
+  --cyan-bright: #c93268;
+  --cyan-dim: var(--interactive-dim);
+  --green: #2f8f76;
+  --green-rgb: 47, 143, 118;
+  --violet: #7658d6;
+  --violet-rgb: 118, 88, 214;
+  --violet-2: #5f42b8;
+  --warn: #c65a3a;
+  --warn-rgb: 198, 90, 58;
+  --coral: #c65a3a;
+  --est: #7658d6;
+  --temp-hot: #b26a16;
+  --temp-warm: #e94f86;
+}
+body[data-theme="forest"] {
+  color-scheme: dark;
+  --bg: #06110d;
+  --panel: #0c1d16;
+  --panel-2: #12291f;
+  --panel-3: #183426;
+  --line: rgba(153, 187, 137, 0.15);
+  --line-strong: rgba(153, 187, 137, 0.28);
+  --text: #e6efdf;
+  --text-dim: #aec2a5;
+  --muted: #7f9882;
+  --faint: #647d6b;
+  --green: #56b486;
+  --green-rgb: 86, 180, 134;
+  --violet: #b6a0d8;
+  --violet-rgb: 182, 160, 216;
+  --violet-2: #d0bfe8;
+  --warn: #f2c66d;
+  --warn-rgb: 242, 198, 109;
+  --coral: #e88b6a;
+  --est: #b6a0d8;
+  --grid-line: rgba(127, 199, 177, 0.05);
+  --sheen: rgba(168, 200, 120, 0.045);
+  --sheen-soft: rgba(86, 180, 134, 0.032);
+  --switch-surface: rgba(7, 19, 15, 0.60);
+  --inset-surface: rgba(0, 8, 4, 0.22);
+  --scroll-thumb: #274b36;
+  --scroll-thumb-hover: #38634a;
+  --spec-a: #a8c878;
+  --spec-b: #56b486;
+  --spec-c: #7fc7b1;
+  --spec-d: #f2c66d;
+  --spectrum: linear-gradient(100deg, var(--spec-a), var(--spec-b) 38%, var(--spec-c) 68%, var(--spec-d));
+  --temp-hot: #f2c66d;
+  --temp-warm: #a8c878;
+  --temp-cold: #7f9882;
+  --temp-archived: #34513f;
+}
+body[data-theme="forest"][data-domain="usage"] {
+  --interactive: #a8c878;
+  --interactive-2: #c9dda4;
+  --interactive-rgb: 168, 200, 120;
+  --interactive-dim: rgba(168, 200, 120, 0.11);
+  --interactive-line: rgba(168, 200, 120, 0.36);
+  --accent: #f2c66d;
+  --accent-rgb: 242, 198, 109;
+  --accent-dim: rgba(242, 198, 109, 0.12);
+  --accent-line: rgba(242, 198, 109, 0.36);
+  --cyan: #a8c878;
+  --cyan-bright: #c9dda4;
+  --cyan-dim: var(--interactive-dim);
+  --green: #56b486;
+  --green-rgb: 86, 180, 134;
+  --violet: #b6a0d8;
+  --violet-rgb: 182, 160, 216;
+  --violet-2: #d0bfe8;
+  --warn: #f2c66d;
+  --warn-rgb: 242, 198, 109;
+  --coral: #e88b6a;
+  --est: #b6a0d8;
+  --temp-hot: #f2c66d;
+  --temp-warm: #a8c878;
 }
 html, body { margin: 0; height: 100%; }
 * { margin: 0; padding: 0; box-sizing: border-box; }

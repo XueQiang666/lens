@@ -8,16 +8,18 @@ import { loadSettings, saveSettings } from '../desktop/settings.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 const desktopDir = fileURLToPath(new URL('../desktop', import.meta.url));
+const THEMES = ['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest'];
 
-test('dashboard footer appearance panel exposes four themes and three letter-free lens animations', () => {
+test('dashboard footer appearance panel exposes six themes and three letter-free lens animations', () => {
   const shellJs = readFileSync(join(desktopDir, 'renderer', 'shell.js'), 'utf8');
   const shellCss = readFileSync(join(desktopDir, 'renderer', 'shell.css'), 'utf8');
   assert.ok(shellJs.includes("themeLauncher.id = 'open-theme'"), 'footer must carry the appearance launcher');
   assert.ok(shellJs.includes("themePanel.id = 'theme-panel'"), 'appearance panel must exist');
   assert.ok(!shellJs.includes("themeSwitch.id = 'theme-switch'"), 'old top theme switch must be removed');
   assert.ok(!shellJs.includes('M7.6 15.6V8.4'), 'brand mark must not render the central M');
-  for (const theme of ['void', 'abyss', 'ember', 'blueprint']) {
+  for (const theme of THEMES) {
     assert.ok(shellJs.includes(`id: '${theme}'`), `missing theme ${theme}`);
+    assert.ok(shellCss.includes(`body[data-theme="${theme}"]`), `missing dashboard CSS theme ${theme}`);
   }
   for (const animation of ['prism', 'orbit', 'aperture']) {
     assert.ok(shellJs.includes(`id: '${animation}'`), `missing animation ${animation}`);
@@ -64,12 +66,14 @@ test('float display mode and refresh cadence persist behind closed value sets', 
     assert.equal(defaults.floatRefreshMs, 3000, '3s cadence by default');
     assert.equal(defaults.floatGlass, false, 'opaque panel stays the default');
     assert.equal(defaults.floatOpacity, 100);
-    saveSettings({ ...defaults, floatMode: 'compact', floatRefreshMs: 10000, floatGlass: true, floatOpacity: 60 });
+    assert.equal(defaults.floatTheme, 'void');
+    saveSettings({ ...defaults, floatMode: 'compact', floatRefreshMs: 10000, floatGlass: true, floatOpacity: 60, floatTheme: 'ember' });
     const reloaded = loadSettings();
     assert.equal(reloaded.floatMode, 'compact');
     assert.equal(reloaded.floatRefreshMs, 10000);
     assert.equal(reloaded.floatGlass, true);
     assert.equal(reloaded.floatOpacity, 60);
+    assert.equal(reloaded.floatTheme, 'ember');
   } finally {
     if (prev === undefined) delete process.env.LENS_HOME;
     else process.env.LENS_HOME = prev;
@@ -80,13 +84,15 @@ test('float display mode and refresh cadence persist behind closed value sets', 
   // the dashboard only offers the same choices.
   const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
   assert.match(main, /FLOAT_MODES = new Set\(\['detailed', 'compact', 'dock'\]\)/);
+  assert.match(main, /FLOAT_THEMES = new Set\(\['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest'\]\)/);
   assert.match(main, /FLOAT_REFRESH_CHOICES = new Set\(\[1000, 3000, 5000, 10000\]\)/);
   assert.match(main, /'set-float-settings'/);
   assert.match(main, /float-settings-changed/);
   const preload = readFileSync(join(desktopDir, 'preload.cjs'), 'utf8');
   assert.match(preload, /setFloatSettings/);
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
-  for (const id of ['float-mode', 'float-refresh', 'float-glass', 'float-opacity']) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  for (const id of ['float-theme', 'float-mode', 'float-refresh', 'float-glass', 'float-opacity']) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  for (const theme of THEMES) assert.ok(html.includes(`data-float-theme="${theme}"`), `missing float theme ${theme}`);
   // 1s is offered for the float, the dashboard and the collector cadence; the
   // refresh defaults stay 3s / 5s.
   assert.equal((html.match(/<option value="1000">1 秒<\/option>/g) ?? []).length, 3);
@@ -98,11 +104,26 @@ test('float display mode and refresh cadence persist behind closed value sets', 
   const floatJs = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
   assert.match(floatJs, /function applyFloatSettings/);
   assert.match(floatJs, /onFloatSettings/);
+  assert.match(floatJs, /document\.body\.dataset\.theme = next\.floatTheme/);
+  assert.match(floatJs, /\['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest'\]\.includes\(next\.floatTheme\)/);
   const css = readFileSync(join(desktopDir, 'renderer', 'style.css'), 'utf8');
+  for (const theme of THEMES) assert.ok(css.includes(`body[data-theme="${theme}"]`), `missing float CSS theme ${theme}`);
   assert.match(css, /body\.compact .*readout.*display: none/);
   assert.match(css, /body\.dock #app \{ flex-direction: row/);
   assert.match(css, /body\.glass \.float \{/);
   assert.match(main, /可见度须在 40–100 之间/);
+});
+
+test('float theme is persisted and selected independently from the dashboard theme', () => {
+  const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
+  const dashboardJs = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const shellJs = readFileSync(join(desktopDir, 'renderer', 'shell.js'), 'utf8');
+  assert.match(main, /if \('theme' in patch\)[\s\S]*?settings\.floatTheme = patch\.theme/);
+  assert.match(main, /floatTheme: FLOAT_THEMES\.has\(settings\.floatTheme\) \? settings\.floatTheme : 'void'/);
+  assert.match(dashboardJs, /setFloatSettings\(\{ theme: btn\.dataset\.floatTheme \}\)/);
+  assert.match(dashboardJs, /selectedFloatTheme = applied\.floatTheme/);
+  assert.ok(!shellJs.includes('floatTheme'), 'dashboard theme switcher must not write the float theme');
+  assert.ok(!shellJs.includes('setFloatSettings'), 'dashboard theme switcher must not change float preferences');
 });
 
 test('float exposes a collectors button and panel wired to the status API', () => {

@@ -9,6 +9,8 @@
     { id: 'abyss', label: '深海', sw1: '#57e6d3', sw2: '#8da2ff' },
     { id: 'ember', label: '熔岩', sw1: '#ff9a76', sw2: '#d98cff' },
     { id: 'blueprint', label: '蓝图', sw1: '#1f6feb', sw2: '#6d4aff' },
+    { id: 'sugar', label: '星糖', sw1: '#e94f86', sw2: '#2f8f76' },
+    { id: 'forest', label: '森语', sw1: '#a8c878', sw2: '#56b486' },
   ];
   const animations = [
     { id: 'prism', label: '棱镜扫描' },

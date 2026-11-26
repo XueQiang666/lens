@@ -365,6 +365,13 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
   border-color: rgba(var(--interactive-rgb), 0.45);
   box-shadow: 0 0 10px rgba(var(--interactive-rgb), 0.12);
 }
+.float-theme-picker { flex-wrap: wrap; justify-content: flex-end; max-width: 280px; }
+.float-theme-btn { display: inline-flex; align-items: center; gap: 6px; padding-left: 8px; padding-right: 8px; }
+.float-theme-btn::before {
+  content: ''; width: 10px; height: 10px; flex: none; border-radius: 50%;
+  background: conic-gradient(from 90deg, var(--theme-a) 0 50%, var(--theme-b) 50% 100%);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
 .metric-switch { display: flex; gap: 6px; margin-bottom: 11px; flex-wrap: wrap; }
 .overview-metric-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -2px 0 10px; }
 .overview-metric-row .metric-switch { margin-bottom: 0; }
@@ -587,6 +594,24 @@ body[data-theme="blueprint"] .card:hover {
   box-shadow: 0 8px 24px rgba(28, 52, 88, 0.10), 0 0 0 1px rgba(var(--interactive-rgb), 0.06);
 }
 body[data-theme="blueprint"] .hero-value { filter: drop-shadow(0 8px 20px rgba(var(--interactive-rgb), 0.10)); }
+
+/* ---------- 星糖 / 苔光森语局部校准 ---------- */
+
+body[data-theme="sugar"] #filterbar { box-shadow: 0 14px 28px -20px rgba(233, 79, 134, 0.24); }
+body[data-theme="sugar"] .card { border-radius: 16px 9px 16px 9px; }
+body[data-theme="sugar"] .card:hover { box-shadow: 0 8px 24px rgba(233, 79, 134, 0.10), 0 0 0 1px rgba(var(--interactive-rgb), 0.06); }
+body[data-theme="sugar"] .hero-value {
+  background: none;
+  -webkit-background-clip: initial;
+  background-clip: initial;
+  -webkit-text-fill-color: var(--interactive);
+  color: var(--interactive);
+  filter: drop-shadow(0 3px 0 rgba(255, 255, 255, 0.72));
+}
+body[data-theme="forest"] #sidebar { background: linear-gradient(180deg, rgba(86, 180, 134, 0.055), transparent 36%), var(--panel); }
+body[data-theme="forest"] .card { border-radius: 14px 6px 14px 6px; }
+body[data-theme="forest"] .card:hover { box-shadow: 0 8px 26px rgba(0, 8, 4, 0.28), 0 0 0 1px rgba(var(--interactive-rgb), 0.07); }
+body[data-theme="forest"] .hero-value { filter: drop-shadow(0 0 18px rgba(var(--interactive-rgb), 0.14)); }
 
 /* ---------- 响应式与动效降级 ---------- */
 

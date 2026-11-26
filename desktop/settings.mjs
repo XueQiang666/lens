@@ -22,6 +22,7 @@ export const DEFAULT_SETTINGS = {
   floatRefreshMs: 3000,
   floatGlass: false,
   floatOpacity: 100,
+  floatTheme: 'void',
 };
 
 export function loadSettings() {
