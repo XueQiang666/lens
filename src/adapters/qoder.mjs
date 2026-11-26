@@ -9,7 +9,8 @@ import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, isReplacement
 
 // Bump when parse semantics change: cursors written by older parsers trigger
 // a one-time full rebuild so history is re-emitted under the new caliber.
-const PARSER_VERSION = 3;
+// Qoder CN needs v4 to backfill turn_id for credit dedup. Desktop keeps v3
+// until it has an independent turn-level credit source.
 
 function factorSignature(calibration) {
   const sig = {};
@@ -43,6 +44,7 @@ export function normalizeQoder(raw, { source = 'qoder', provider = 'qoder-cn' } 
       source,
       event_id: raw.id,
       session_id: raw.sessionId || null,
+      turn_id: raw.turnId || null,
       project_key: raw.project || null,
       project_path: null,
       agent_role: 'main',
@@ -82,6 +84,7 @@ export function normalizeQoder(raw, { source = 'qoder', provider = 'qoder-cn' } 
     source,
     event_id: raw.id,
     session_id: raw.sessionId || null,
+    turn_id: raw.turnId || null,
     project_key: raw.project || null,
     project_path: null,
     agent_role: 'main',
@@ -109,7 +112,7 @@ export function normalizeQoder(raw, { source = 'qoder', provider = 'qoder-cn' } 
   };
 }
 
-export function createQoderAdapter({ id, provider, label }) {
+export function createQoderAdapter({ id, provider, label, parserVersion = 3 }) {
   return defineAdapter({
     id,
     chunked: false, // 行原子 JSONL 记录 + 文件尾水位，无跨块请求
@@ -134,7 +137,7 @@ export function createQoderAdapter({ id, provider, label }) {
       const prevFiles = cursor?.files ?? {};
       const prevSums = cursor?.sums ?? {};
       const prevCalibration = cursor?.calibration ?? {};
-      const staleParser = (cursor?.parserVersion ?? 1) < PARSER_VERSION;
+      const staleParser = (cursor?.parserVersion ?? 1) < parserVersion;
       const pendingRebuild = cursor?.pendingRebuild === true;
 
       const rotatedFiles = [];
@@ -285,7 +288,7 @@ export function createQoderAdapter({ id, provider, label }) {
           files: nextFiles,
           sums,
           calibration,
-          parserVersion: staleParser && (unreadable.size > 0 || files.length === 0) ? (cursor.parserVersion ?? 1) : PARSER_VERSION,
+          parserVersion: staleParser && (unreadable.size > 0 || files.length === 0) ? (cursor.parserVersion ?? 1) : parserVersion,
           pendingRebuild: unreadable.size > 0 || (pendingRebuild && files.length === 0),
         },
         filesScanned: files.length,
@@ -315,5 +318,5 @@ export function createQoderAdapter({ id, provider, label }) {
   });
 }
 
-export const qoderAdapter = createQoderAdapter({ id: 'qoder', provider: 'qoder-cn', label: 'Qoder CN' });
+export const qoderAdapter = createQoderAdapter({ id: 'qoder', provider: 'qoder-cn', label: 'Qoder CN', parserVersion: 4 });
 export const qoderDesktopAdapter = createQoderAdapter({ id: 'qoder-desktop', provider: 'qoder-desktop', label: 'Qoder Desktop' });

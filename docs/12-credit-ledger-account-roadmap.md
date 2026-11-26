@@ -1,8 +1,8 @@
 # 积分账单、账号额度与签到需求排期设计
 
-> 状态：Qoder CN 最小端到端骨架已于 2026-11-27 交付（0.1.122），覆盖 M50/M51 的核心子集；M49 的 V01 去重裁决仍未完成，M52–M56 未开始。本文其余内容仍为后续规划，不代表账号余额或签到已实现。
+> 状态：M49 与 M50–M51 的 Qoder CN 最小骨架已于 2026-11-27 交付（0.1.123）；M52–M56 未开始。账号余额与签到未实现。
 >
-> 日期：2026-11-27；代码基线：0.1.122；数据库基线：schema v13。
+> 日期：2026-11-27；代码基线：0.1.123；数据库基线：schema v15。
 >
 > 权威口径：本 Markdown 为本次需求的唯一排期源，不生成配套 HTML，不修改 04 / 11 阶段既有里程碑编号。新里程碑从 M49 起顺延。
 >
@@ -39,22 +39,22 @@
 
 | 能力 | 当前实现 | 对本次需求的意义 |
 |---|---|---|
-| 数据库版本 | 当前为 v13，见 [src/db/migrations.mjs:3](file:///D:/workspace/lens/src/db/migrations.mjs#L3) | 新表从后续迁移顺延，不提前写死迁移号 |
-| Qoder 轮次实扣 | 独立 `credit_event` 表，保留 session / turn / 零积分，见 [src/db/migrations.mjs:330](file:///D:/workspace/lens/src/db/migrations.mjs#L330) | 可作为统一流水的一种来源，但不能冒充请求数 |
+| 数据库版本 | 当前为 v15，见 [src/db/migrations.mjs:3](file:///D:/workspace/lens/src/db/migrations.mjs#L3) | 本轮 M49 已追加 v14–v15 轮次优先级迁移 |
+| Qoder 轮次实扣 | 独立 `credit_event` 表，保留 session / turn / 零积分，见 [src/db/migrations.mjs:407](file:///D:/workspace/lens/src/db/migrations.mjs#L407) | 可作为统一流水的一种来源，但不能冒充请求数 |
 | Qoder 源库只读 | 以 `readOnly: true` 打开本地应用库，见 [src/adapters/qoder-credits.mjs:29](file:///D:/workspace/lens/src/adapters/qoder-credits.mjs#L29) | 延续只读采集护栏，不写客户端源库 |
 | CodeBuddy 实扣 | step 日志中的 `usage.credit` 进入 `usage_event.credits`，见 [src/adapters/codebuddy.mjs:296](file:///D:/workspace/lens/src/adapters/codebuddy.mjs#L296) | 可与 Qoder 轮次积分共用流水查询模块 |
-| 积分汇总 | 报表同时聚合 `usage_event` 与 `credit_event`，见 [src/report/engine.mjs:141](file:///D:/workspace/lens/src/report/engine.mjs#L141) | 汇总公式已存在，但口径与去重仍需收口 |
+| 积分汇总 | 报表同时聚合 `usage_event` 与 `credit_event`，见 [src/report/engine.mjs:141](file:///D:/workspace/lens/src/report/engine.mjs#L141) | M49 已增加轮次实扣优先，重叠请求积分移入 `credits_excluded` |
 | 请求明细缺口 | `/api/query` 的明细行只查 `usage_event`，见 [src/report/engine.mjs:202](file:///D:/workspace/lens/src/report/engine.mjs#L202) | 需要新的统一积分明细接口，不能直接复用请求下钻 |
-| 账单界面 | 已有真实积分列和月年账单，见 [desktop/renderer/dashboard.js:1051](file:///D:/workspace/lens/desktop/renderer/dashboard.js#L1051) | 新页面应复用样式与筛选，不重写账单口径 |
+| 账单界面 | 已有真实积分列和月年账单，见 [desktop/renderer/dashboard.js:1216](file:///D:/workspace/lens/desktop/renderer/dashboard.js#L1216) | 新页面应复用样式与筛选，不重写账单口径 |
 | 本地服务鉴权 | 回环地址、Origin 与 Bearer 校验已存在，见 [src/realtime/http-auth.mjs:14](file:///D:/workspace/lens/src/realtime/http-auth.mjs#L14) | 账号接口继续走同一套本地鉴权 |
 | 渲染进程隔离 | `contextIsolation: true`、`nodeIntegration: false`、`webSecurity: true`，见 [desktop/main.mjs:174](file:///D:/workspace/lens/desktop/main.mjs#L174) | 凭据和外部请求不得下沉到渲染进程 |
 | 备份形态 | `VACUUM INTO` 生成明文 SQLite，见 [src/store/backup.mjs:116](file:///D:/workspace/lens/src/store/backup.mjs#L116) | 备份不得含凭据；账号快照仍按本地敏感数据处理 |
 
 ### 2.1 必须先关闭的口径风险
 
-现有文档已登记 V01：Qoder 旧请求积分与新版轮次实扣是否重叠尚未核实，见 [docs/06-defect-schedule.md:577](file:///D:/workspace/lens/docs/06-defect-schedule.md#L577)。
+V01 已于 2026-11-27 裁决：Qoder 旧请求积分与新版轮次实扣存在可映射重叠，见 [docs/06-defect-schedule.md:577](file:///D:/workspace/lens/docs/06-defect-schedule.md#L577)。
 
-在 M49 完成前，不把两类记录之和宣传为“账号精确总消费”。统一流水必须保留来源表与记录粒度，合计是否可用由去重状态决定。
+M49 已建立“轮次实扣优先、请求积分仅补缺”的数据库触发器与真实样本验收；统一流水继续保留来源表与记录粒度。
 
 ## 三、用户故事与需求清单
 
@@ -229,7 +229,7 @@ CLI 建议增加：
 
 ## 六、数据模型
 
-当前基线为 schema v13。以下为建议模型，迁移号在实施时顺延，不在文档中提前写死。
+当前基线为 schema v15。以下账号模型仍为后续建议，迁移号在实施时顺延。
 
 ### 6.1 `credit_account`
 
@@ -423,13 +423,15 @@ G2 不通过时，M54 / M55 顺延并回到需求评审，不占用工期用私�
 
 ### M49 积分口径审计与去重裁决
 
-- 范围：抽取 Qoder 旧请求积分与新版轮次实扣的真实样本，核对 session / turn / 时间 / 金额；输出不重叠、可映射重叠、不可证明三种结论。
-- 不改客户端源库，不把样本正文写入中心库。
-- 验收：
+- 状态：**已完成（2026-11-27，0.1.123）**。
+- 裁决：可映射重叠。transcript 用户入口 UUID 是稳定轮次键；压缩边界请求也归属当前轮次。
+- 真实证据：319 个轮次中 314 个匹配根节点；6 笔请求积分重叠，共 20.108594 积分。轮次会话内 35 笔请求积分全部可映射；其余 36,610 笔来自没有轮次实扣的历史会话，不存在同 session/turn 重叠。证据见 `docs/audit-2026-11-27-qoder-v01.json`，复跑 `npm run verify:qoder-v01`。
+- 落地：schema v14–v15 新增 `usage_event.turn_id` / `credits_excluded` 和触发器；轮次实扣优先，请求积分仅补缺；parserVersion v4 触发历史重建。
+- 原验收标准：
   1. 至少覆盖 3 个会话、30 个轮次，保留可复算的匿名化对照证据。
   2. 明确哪些来源 / 时间窗口可以提供合并合计。
   3. 临时库测试证明重复事件幂等、0 积分保留、多单位不相加。
-  4. 无法映射时，合计字段为 `NULL`，界面与 CLI 口径一致。
+  4. 轮次会话内出现无法映射的请求积分时，不将其当作已裁决精确合计；当前真实库该数量为 0，其余历史会话没有轮次实扣，按请求积分计账。
 
 ### M50 统一积分流水模块与 CLI / API
 

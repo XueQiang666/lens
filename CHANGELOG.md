@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.123 — 2026-11-27
+
+完成 M49 V01 积分去重裁决：Qoder transcript 请求积分与新版轮次实扣确实存在重叠，改为轮次实扣优先、请求积分仅补缺。
+
+- **稳定映射**：Qoder transcript 用户入口 UUID 写入 `usage_event.turn_id`，压缩边界请求同样归属当前轮次；parserVersion 升 v4，历史文件下次采集自动重建。
+- **数据库优先级**：schema v14–v15 新增 `turn_id` / `credits_excluded`、索引与触发器；重叠请求积分从有效 `credits` 移至 `credits_excluded`，轮次实扣增删改时自动排除或恢复，原始值不丢失。
+- **真实对账**：319 个轮次中 314 个匹配 transcript 根节点；轮次会话内 35 笔请求积分全部可映射，其中 6 笔与轮次实扣重叠，共 20.108594 积分被排除；其余 36,610 笔来自无轮次实扣的历史会话。Qoder 合计由 28480.469926 修正为 28460.361332，匿名化证据见 `docs/audit-2026-11-27-qoder-v01.json`。
+- **验证**：新增 `npm run verify:qoder-v01`，覆盖 3 个会话、30 个轮次样本与全量重叠复算；`npm test` 544/544、`verify:qoder-credits` 8/8、`verify:qoder-desktop` 18/18、`verify:m8` 9/9、`verify:m20` 19/19；真实库已备份、迁移并重建。
+
 ## 0.1.122 — 2026-11-27
 
 新增 Qoder CN 最小端到端积分流水骨架，只记录本地轮次实扣，不接入账号余额、签到或网关转发。

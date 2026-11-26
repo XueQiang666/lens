@@ -1,0 +1,400 @@
+{
+  "schemaVersion": 15,
+  "parserVersions": {
+    "qoder": 4,
+    "qoder-desktop": 3
+  },
+  "snapshot": {
+    "at": "2026-11-26T19:05:26.605Z",
+    "transcriptManifestHash": "93b20379c436a98fa220c75f9e56911bce085f2a4e52e297e7b3c77d7b9861f9",
+    "transcriptStable": true,
+    "databaseSnapshots": true
+  },
+  "source": {
+    "turnRows": 319,
+    "turnSessions": 45,
+    "transcriptSessions": 41
+  },
+  "lens": {
+    "turnRows": 319,
+    "usageCreditRows": 36645
+  },
+  "mapping": {
+    "matchedRoots": 314,
+    "usageRowsInTurnSessions": 35,
+    "usageRowsOutsideTurnSessions": 36610,
+    "mappedUsageRows": 35,
+    "unresolvedRowsInTurnSessions": 0,
+    "storedTurnMismatches": 0,
+    "turnCreditMismatches": 0,
+    "overlappingUsageRows": 6,
+    "overlappingUsageSum": 20.108594272799998,
+    "excludedRows": 6,
+    "excludedCredits": 20.1085942728,
+    "excludedSetMatches": true,
+    "effectiveUsageCredits": 25272.0713317306,
+    "rawUsageCredits": 25292.1799260034,
+    "turnCredits": 3188.29,
+    "combinedCredits": 28460.3613317306
+  },
+  "sample": {
+    "sessions": [
+      "89c39b954c0a",
+      "03bf07e3ff90",
+      "56c564b09eb9"
+    ],
+    "turns": 30,
+    "rows": [
+      {
+        "session": "89c39b954c0a",
+        "turn": "5a96f5cecfbb",
+        "rootTs": "2026-11-18T06:33:42.556Z",
+        "sourceCreatedAt": "2026-11-18T06:33:41.578Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 1.43
+      },
+      {
+        "session": "89c39b954c0a",
+        "turn": "4e205e001433",
+        "rootTs": "2026-11-18T06:35:02.769Z",
+        "sourceCreatedAt": "2026-11-18T06:35:02.518Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 0.35
+      },
+      {
+        "session": "89c39b954c0a",
+        "turn": "bb83a98e4258",
+        "rootTs": "2026-11-18T06:36:14.038Z",
+        "sourceCreatedAt": "2026-11-18T06:36:13.813Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 2.6
+      },
+      {
+        "session": "89c39b954c0a",
+        "turn": "3c1a4671a278",
+        "rootTs": "2026-11-18T06:53:14.966Z",
+        "sourceCreatedAt": "2026-11-18T06:53:14.604Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 3.03
+      },
+      {
+        "session": "89c39b954c0a",
+        "turn": "1c9ee844d9f4",
+        "rootTs": "2026-11-18T06:55:44.819Z",
+        "sourceCreatedAt": "2026-11-18T06:55:43.856Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 0.59
+      },
+      {
+        "session": "89c39b954c0a",
+        "turn": "84e7534f9a0a",
+        "rootTs": "2026-11-18T06:57:30.774Z",
+        "sourceCreatedAt": "2026-11-18T06:57:29.707Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 0.57
+      },
+      {
+        "session": "89c39b954c0a",
+        "turn": "59b77172996e",
+        "rootTs": "2026-11-18T07:01:49.127Z",
+        "sourceCreatedAt": "2026-11-18T07:01:48.810Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 0.71
+      },
+      {
+        "session": "89c39b954c0a",
+        "turn": "125adfd7bf4b",
+        "rootTs": "2026-11-18T07:09:20.049Z",
+        "sourceCreatedAt": "2026-11-18T07:09:19.710Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 2.05
+      },
+      {
+        "session": "89c39b954c0a",
+        "turn": "abf92d5f37b7",
+        "rootTs": "2026-11-18T07:13:35.251Z",
+        "sourceCreatedAt": "2026-11-18T07:13:34.902Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 2.5
+      },
+      {
+        "session": "89c39b954c0a",
+        "turn": "875b81a65f8a",
+        "rootTs": "2026-11-18T07:47:05.344Z",
+        "sourceCreatedAt": "2026-11-18T07:47:04.239Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 9.61
+      },
+      {
+        "session": "03bf07e3ff90",
+        "turn": "4b773ff9cca4",
+        "rootTs": "2026-11-23T03:20:32.282Z",
+        "sourceCreatedAt": "2026-11-23T03:20:30.211Z",
+        "requests": 0,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 7.92
+      },
+      {
+        "session": "03bf07e3ff90",
+        "turn": "d09548886bc5",
+        "rootTs": "2026-11-23T03:27:15.292Z",
+        "sourceCreatedAt": "2026-11-23T03:27:15.100Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 4.58
+      },
+      {
+        "session": "03bf07e3ff90",
+        "turn": "2a48c3639cd5",
+        "rootTs": "2026-11-23T03:31:25.522Z",
+        "sourceCreatedAt": "2026-11-23T03:31:25.045Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 1.87
+      },
+      {
+        "session": "03bf07e3ff90",
+        "turn": "7ba25d718879",
+        "rootTs": "2026-11-23T04:49:51.422Z",
+        "sourceCreatedAt": "2026-11-23T04:49:49.982Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 1.62
+      },
+      {
+        "session": "03bf07e3ff90",
+        "turn": "53c675affeb3",
+        "rootTs": "2026-11-23T04:52:32.258Z",
+        "sourceCreatedAt": "2026-11-23T04:52:32.047Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 11.05
+      },
+      {
+        "session": "03bf07e3ff90",
+        "turn": "c154b628242c",
+        "rootTs": "2026-11-23T05:45:28.584Z",
+        "sourceCreatedAt": "2026-11-23T05:45:27.125Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 4.83
+      },
+      {
+        "session": "03bf07e3ff90",
+        "turn": "3c8c366d0a66",
+        "rootTs": "2026-11-23T05:53:23.912Z",
+        "sourceCreatedAt": "2026-11-23T05:53:23.538Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 22.21
+      },
+      {
+        "session": "03bf07e3ff90",
+        "turn": "80f067e9e8f9",
+        "rootTs": "2026-11-23T05:58:18.147Z",
+        "sourceCreatedAt": "2026-11-23T05:58:17.853Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 6.05
+      },
+      {
+        "session": "03bf07e3ff90",
+        "turn": "1a921ce585e1",
+        "rootTs": "2026-11-23T06:01:35.470Z",
+        "sourceCreatedAt": "2026-11-23T06:01:35.134Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 25.69
+      },
+      {
+        "session": "03bf07e3ff90",
+        "turn": "af43364390ca",
+        "rootTs": "2026-11-23T06:07:58.910Z",
+        "sourceCreatedAt": "2026-11-23T06:07:58.524Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 18.91
+      },
+      {
+        "session": "56c564b09eb9",
+        "turn": "233b626fc9a9",
+        "rootTs": "2026-11-20T08:15:27.035Z",
+        "sourceCreatedAt": "2026-11-20T08:15:25.571Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 16.44
+      },
+      {
+        "session": "56c564b09eb9",
+        "turn": "8ca2c105dd87",
+        "rootTs": "2026-11-20T08:20:27.150Z",
+        "sourceCreatedAt": "2026-11-20T08:20:26.938Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 34.68
+      },
+      {
+        "session": "56c564b09eb9",
+        "turn": "735f38628b1a",
+        "rootTs": "2026-11-20T08:40:18.504Z",
+        "sourceCreatedAt": "2026-11-20T08:40:18.021Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 21.66
+      },
+      {
+        "session": "56c564b09eb9",
+        "turn": "fb694c2eb90a",
+        "rootTs": "2026-11-20T08:48:08.135Z",
+        "sourceCreatedAt": "2026-11-20T08:48:07.812Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 70.5
+      },
+      {
+        "session": "56c564b09eb9",
+        "turn": "a1065875654c",
+        "rootTs": "2026-11-20T09:33:49.784Z",
+        "sourceCreatedAt": "2026-11-20T09:33:49.372Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 53.49
+      },
+      {
+        "session": "56c564b09eb9",
+        "turn": "67b076c1bdef",
+        "rootTs": "2026-11-20T10:04:05.703Z",
+        "sourceCreatedAt": "2026-11-20T10:04:03.567Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 99.13
+      },
+      {
+        "session": "56c564b09eb9",
+        "turn": "788173e85701",
+        "rootTs": "2026-11-20T10:30:09.323Z",
+        "sourceCreatedAt": "2026-11-20T10:30:07.919Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 29.47
+      },
+      {
+        "session": "56c564b09eb9",
+        "turn": "232535a7a73d",
+        "rootTs": "2026-11-20T10:34:48.417Z",
+        "sourceCreatedAt": "2026-11-20T10:34:51.121Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 14.39
+      },
+      {
+        "session": "56c564b09eb9",
+        "turn": "0703b1ffcc23",
+        "rootTs": "2026-11-20T10:44:30.322Z",
+        "sourceCreatedAt": "2026-11-20T10:44:29.971Z",
+        "requests": 1,
+        "billedRequests": 0,
+        "requestCredits": 0,
+        "turnCredits": 7.18
+      },
+      {
+        "session": "56c564b09eb9",
+        "turn": "3480d70d229c",
+        "rootTs": "2026-11-20T10:55:07.232Z",
+        "sourceCreatedAt": "2026-11-20T10:55:06.906Z",
+        "requests": 1,
+        "billedRequests": 1,
+        "requestCredits": 0.7193493912,
+        "turnCredits": 8.59
+      }
+    ]
+  },
+  "overlapExamples": [
+    {
+      "session": "d110e91cfd14",
+      "turn": "f1acb82b2518",
+      "request": "17b379b58dcf",
+      "ts": "2026-11-24T03:03:14.337Z",
+      "requestCredits": 0,
+      "turnCredits": 0
+    },
+    {
+      "session": "56c564b09eb9",
+      "turn": "3480d70d229c",
+      "request": "55882e585bb9",
+      "ts": "2026-11-20T10:55:36.290Z",
+      "requestCredits": 0.7193493912,
+      "turnCredits": 8.59
+    },
+    {
+      "session": "56c564b09eb9",
+      "turn": "b48208bb0626",
+      "request": "6055ebc6ebd2",
+      "ts": "2026-11-20T13:31:21.761Z",
+      "requestCredits": 1.903240768,
+      "turnCredits": 5.66
+    },
+    {
+      "session": "bc11690ddfd3",
+      "turn": "b7da3f6925e1",
+      "request": "f311bc5068e1",
+      "ts": "2026-11-13T08:43:16.068Z",
+      "requestCredits": 1.8594033744,
+      "turnCredits": 3.9
+    },
+    {
+      "session": "3521c413ecb9",
+      "turn": "d976d0f06725",
+      "request": "7ba1522d672f",
+      "ts": "2026-11-25T00:16:14.197Z",
+      "requestCredits": 0,
+      "turnCredits": 0
+    },
+    {
+      "session": "89c39b954c0a",
+      "turn": "46edb4d5afdc",
+      "request": "1953f1b8c327",
+      "ts": "2026-11-18T09:29:58.615Z",
+      "requestCredits": 15.626600739199999,
+      "turnCredits": 19.51
+    }
+  ]
+}

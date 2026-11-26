@@ -574,7 +574,7 @@
 
 | 编号 | 待核实问题 | 当前证据 | 验证通过后的处置 |
 |---|---|---|---|
-| V01 | Qoder transcript 请求积分与新版轮次实扣是否重叠 | 两表在报表中相加，测试也按相加设计；真实同 session/turn 归属未核 | 若重叠，新增“轮次实扣优先、请求积分仅补缺”卡片，并重算历史 |
+| V01 | Qoder transcript 请求积分与新版轮次实扣是否重叠 | **已裁决（2026-11-27，M49）**：稳定键为 transcript 用户入口 UUID；真实库 6 笔重叠、共 20.108594 积分 | 已实现“轮次实扣优先、请求积分仅补缺”：schema v14–v15 `turn_id` / `credits_excluded` + 触发器；parserVersion v4 重建历史；证据 `docs/audit-2026-11-27-qoder-v01.json`，验收 `npm run verify:qoder-v01` |
 | V02 | 双进程首次迁移是否竞态 | `src/db/index.mjs:24-40` 在事务前读版本，未用 BEGIN IMMEDIATE 后重读 | 若复现，补迁移串行化卡片 |
 | V03 | serve-control 进程身份是否误判 | `desktop/serve-control.mjs:50-52` 用命令行子串，`:227-249` 沿用参数 | 解析 argv、核验 CLI 路径与进程创建时间；未证明越权前按功能安全候选处理 |
 | V04 | CodeArts 全前缀哈希是否随会话增长失控 | `src/adapters/codearts.mjs:247-250,301-309` 每次追加重哈希旧前缀 | 长会话压测；超空闲 CPU/延迟预算再改增量锚点 |

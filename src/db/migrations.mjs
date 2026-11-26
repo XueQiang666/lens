@@ -1,6 +1,75 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 13;
+export const CURRENT_SCHEMA_VERSION = 15;
+
+const QODER_TURN_PRIORITY_TRIGGERS = `
+CREATE TRIGGER trg_usage_credit_turn_insert
+AFTER INSERT ON usage_event
+WHEN NEW.turn_id IS NOT NULL AND NEW.credits IS NOT NULL
+BEGIN
+  UPDATE usage_event
+     SET credits_excluded = COALESCE(credits_excluded, NEW.credits), credits = NULL
+   WHERE id = NEW.id
+     AND EXISTS (SELECT 1 FROM credit_event c
+                  WHERE c.source = NEW.source AND c.session_id = NEW.session_id AND c.turn_id = NEW.turn_id);
+END;
+
+CREATE TRIGGER trg_usage_credit_turn_update
+AFTER UPDATE OF source, session_id, turn_id, credits ON usage_event
+BEGIN
+  UPDATE usage_event
+     SET credits = CASE WHEN NEW.credits IS NOT NULL THEN NEW.credits ELSE OLD.credits_excluded END,
+         credits_excluded = NULL
+   WHERE id = NEW.id
+     AND OLD.credits_excluded IS NOT NULL
+     AND (NEW.source IS NOT OLD.source OR NEW.session_id IS NOT OLD.session_id
+          OR NEW.turn_id IS NOT OLD.turn_id OR NEW.credits IS NOT OLD.credits);
+  UPDATE usage_event
+     SET credits_excluded = credits, credits = NULL
+   WHERE id = NEW.id
+     AND credits IS NOT NULL
+     AND EXISTS (SELECT 1 FROM credit_event c
+                  WHERE c.source = NEW.source AND c.session_id = NEW.session_id AND c.turn_id = NEW.turn_id);
+END;
+
+CREATE TRIGGER trg_credit_turn_usage_insert
+AFTER INSERT ON credit_event
+WHEN NEW.turn_id IS NOT NULL
+BEGIN
+  UPDATE usage_event
+     SET credits_excluded = COALESCE(credits_excluded, credits), credits = NULL
+   WHERE source = NEW.source AND session_id = NEW.session_id AND turn_id = NEW.turn_id
+     AND credits IS NOT NULL;
+END;
+
+CREATE TRIGGER trg_credit_turn_usage_update
+AFTER UPDATE OF turn_id, session_id, source ON credit_event
+WHEN OLD.turn_id IS NOT NULL OR NEW.turn_id IS NOT NULL
+BEGIN
+  UPDATE usage_event
+     SET credits = credits_excluded, credits_excluded = NULL
+   WHERE source = OLD.source AND session_id = OLD.session_id AND turn_id = OLD.turn_id
+     AND credits_excluded IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM credit_event c
+                     WHERE c.source = OLD.source AND c.session_id = OLD.session_id AND c.turn_id = OLD.turn_id);
+  UPDATE usage_event
+     SET credits_excluded = credits, credits = NULL
+   WHERE source = NEW.source AND session_id = NEW.session_id AND turn_id = NEW.turn_id
+     AND credits IS NOT NULL;
+END;
+
+CREATE TRIGGER trg_credit_turn_usage_delete
+AFTER DELETE ON credit_event
+WHEN OLD.turn_id IS NOT NULL
+BEGIN
+  UPDATE usage_event
+     SET credits = credits_excluded, credits_excluded = NULL
+   WHERE source = OLD.source AND session_id = OLD.session_id AND turn_id = OLD.turn_id
+     AND credits_excluded IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM credit_event c
+                     WHERE c.source = OLD.source AND c.session_id = OLD.session_id AND c.turn_id = OLD.turn_id);
+END;
+`;
 
 export const migrations = [
   {
@@ -433,6 +502,45 @@ CREATE TABLE activity_session (
 CREATE INDEX idx_activity_session_day ON activity_session(started_local_day);
 CREATE INDEX idx_activity_session_source_day ON activity_session(source, started_local_day);
 CREATE INDEX idx_activity_session_role ON activity_session(source, agent_role);
+`);
+    },
+  },
+  {
+    version: 14,
+    name: 'qoder-turn-credit-priority',
+    up(db) {
+      db.exec(`
+ALTER TABLE usage_event ADD COLUMN turn_id TEXT;
+ALTER TABLE usage_event ADD COLUMN credits_excluded REAL;
+CREATE INDEX idx_usage_event_turn ON usage_event(source, session_id, turn_id);
+CREATE INDEX idx_credit_event_turn ON credit_event(source, session_id, turn_id);
+
+${QODER_TURN_PRIORITY_TRIGGERS}
+`);
+    },
+  },
+  {
+    version: 15,
+    name: 'qoder-turn-credit-priority-rebind',
+    up(db) {
+      db.exec(`
+UPDATE usage_event
+   SET credits = COALESCE(credits, credits_excluded), credits_excluded = NULL
+ WHERE source = 'qoder' AND credits_excluded IS NOT NULL;
+UPDATE usage_event
+   SET credits_excluded = credits, credits = NULL
+ WHERE source = 'qoder' AND turn_id IS NOT NULL AND credits IS NOT NULL
+   AND EXISTS (SELECT 1 FROM credit_event c
+                WHERE c.source = usage_event.source AND c.session_id = usage_event.session_id
+                  AND c.turn_id = usage_event.turn_id);
+
+DROP TRIGGER trg_usage_credit_turn_insert;
+DROP TRIGGER trg_usage_credit_turn_update;
+DROP TRIGGER trg_credit_turn_usage_insert;
+DROP TRIGGER trg_credit_turn_usage_update;
+DROP TRIGGER trg_credit_turn_usage_delete;
+
+${QODER_TURN_PRIORITY_TRIGGERS}
 `);
     },
   },

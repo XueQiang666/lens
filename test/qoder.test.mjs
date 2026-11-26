@@ -24,7 +24,7 @@ function jsonl(entries) {
 function sampleEntries() {
   return [
     { type: 'runtime-config', model: 'qfmodel', contextWindow: 200000 },
-    { type: 'user', promptId: 'p1', timestamp: '2026-11-18T10:00:00.000Z', message: { content: 'hello world' } },
+    { type: 'user', uuid: 'user-turn-1', promptId: 'p1', timestamp: '2026-11-18T10:00:00.000Z', message: { content: 'hello world' } },
     { type: 'assistant', uuid: 'a1', parentUuid: null, timestamp: '2026-11-18T10:00:01.000Z', message: { model: 'qfmodel', content: [{ type: 'thinking', thinking: 'think' }] } },
     { type: 'assistant', uuid: 'a2', parentUuid: 'a1', timestamp: '2026-11-18T10:00:03.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: 'answer' }], usage: { credits: 0.5 }, stop_reason: 'stop' } },
   ];
@@ -90,13 +90,14 @@ test('parseSessionChunk merges chain and snapshots input/output', () => {
   assert.equal(rec.chainStartTs, '2026-11-18T10:00:01.000Z');
   assert.equal(rec.promptTs, '2026-11-18T10:00:00.000Z');
   assert.equal(rec.credits, 0.5);
+  assert.equal(rec.turnId, 'user-turn-1');
   assert.equal(state.requests, 1);
 });
 
 test('parseSessionChunk emits compact_boundary as a recorded sample and resets context', () => {
   const entries = [
     { type: 'runtime-config', model: 'qfmodel', contextWindow: 200000 },
-    { type: 'user', promptId: 'p1', timestamp: '2026-11-18T10:00:00.000Z', message: { content: 'hello world' } },
+    { type: 'user', uuid: 'user-turn-1', promptId: 'p1', timestamp: '2026-11-18T10:00:00.000Z', message: { content: 'hello world' } },
     { type: 'assistant', uuid: 'a1', parentUuid: null, timestamp: '2026-11-18T10:00:01.000Z', message: { model: 'qfmodel', content: [{ type: 'thinking', thinking: 'think' }] } },
     { type: 'system', subtype: 'compact_boundary', uuid: 'cb1', modelRequestIds: ['req1'], timestamp: '2026-11-18T10:00:05.000Z', isCompactSummary: true, content: 'compacted', compactUsage: { input_tokens: 10000, output_tokens: 500, cache_read_input_tokens: 9000, credits: 1.5 }, compactMetadata: { trigger: 'auto', preTokens: 11000, postTokens: 800, durationMs: 30000 } },
     { type: 'user', timestamp: '2026-11-18T10:00:06.000Z', isCompactSummary: true, message: { content: 'This session is being continued from a previous conversation. Summary of the conversation so far.' } },
@@ -109,6 +110,7 @@ test('parseSessionChunk emits compact_boundary as a recorded sample and resets c
   const compact = records[0];
   assert.equal(compact.kind, 'compact');
   assert.equal(compact.id, 'req1');
+  assert.equal(compact.turnId, 'user-turn-1');
   assert.equal(compact.model, 'qfmodel');
   assert.equal(compact.tokensIn, 10000);
   assert.equal(compact.tokensOut, 500);
@@ -200,7 +202,7 @@ test('recomputeCalibration learns bucket factors with thresholds', () => {
 
 test('normalizeQoder derives approximate timing and estimated tokens', () => {
   const raw = {
-    id: 'a2', file: REL, sessionId: 'sess-1', project: 'proj-a',
+    id: 'a2', file: REL, sessionId: 'sess-1', turnId: 'user-turn-1', project: 'proj-a',
     ts: '2026-11-18T10:00:03.000Z', model: 'qfmodel', credits: 0.5,
     tokensInEst: 3, tokensOutEst: 3, calibratedIn: 3, calibratedOut: 3,
     stopReason: 'stop', chainStartTs: '2026-11-18T10:00:01.000Z', promptTs: '2026-11-18T10:00:00.000Z',
@@ -208,6 +210,7 @@ test('normalizeQoder derives approximate timing and estimated tokens', () => {
   const event = normalizeQoder(raw);
   assert.equal(event.source, 'qoder');
   assert.equal(event.event_id, 'a2');
+  assert.equal(event.turn_id, 'user-turn-1');
   assert.equal(event.input_tokens, 3);
   assert.equal(event.output_tokens, 3);
   assert.equal(event.token_quality, 'estimated');

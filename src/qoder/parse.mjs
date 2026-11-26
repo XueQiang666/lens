@@ -26,6 +26,7 @@ export function initialFileState() {
     chainStartTs: null,
     lastPromptTs: null,
     promptTs: null,
+    currentTurnId: null,
     chainOpen: false,
     skippedNoEnd: 0,
     skipCompactSummary: false,
@@ -106,6 +107,7 @@ function processEntry(entry, state, records, fileMeta) {
     if (typeof entry.promptId === 'string' && entry.promptId) {
       state.lastPromptId = entry.promptId;
       state.lastPromptTs = ts;
+      state.currentTurnId = typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : null;
     }
     if (state.skipCompactSummary) {
       state.skipCompactSummary = false;
@@ -148,6 +150,7 @@ function processEntry(entry, state, records, fileMeta) {
     id: typeof entry.uuid === 'string' ? entry.uuid : `${fileMeta.sessionId}:${state.offset}:${records.length}`,
     file: fileMeta.relPath,
     sessionId: fileMeta.sessionId,
+    turnId: state.currentTurnId,
     project: fileMeta.project,
     ts,
     model: (messageModel && messageModel !== 'auto' ? messageModel : null) || state.model || messageModel || 'unknown',
@@ -190,6 +193,7 @@ function processCompactBoundary(entry, state, records, fileMeta) {
     id: requestId ?? (typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : `${fileMeta.sessionId}:${state.offset}:compact`),
     file: fileMeta.relPath,
     sessionId: fileMeta.sessionId,
+    turnId: state.currentTurnId,
     project: fileMeta.project,
     ts,
     model: state.model || 'unknown',

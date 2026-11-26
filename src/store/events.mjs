@@ -5,6 +5,7 @@ export const EVENT_COLUMNS = [
   'source',
   'event_id',
   'session_id',
+  'turn_id',
   'project_key',
   'project_path',
   'agent_role',
@@ -97,7 +98,7 @@ export function normalizeEvent(raw, { timezone = 'Asia/Shanghai', ingestedAt = n
   row.ts_local_day = localDayKey(row.ts_utc, timezone);
   row.ingested_at = ingestedAt ?? new Date().toISOString();
 
-  for (const column of ['session_id', 'project_key', 'project_path', 'agent_role', 'model_raw', 'model_display', 'provider', 'credit_unit', 'status', 'stop_reason', 'raw_ref', 'token_quality', 'timing_quality']) {
+  for (const column of ['session_id', 'turn_id', 'project_key', 'project_path', 'agent_role', 'model_raw', 'model_display', 'provider', 'credit_unit', 'status', 'stop_reason', 'raw_ref', 'token_quality', 'timing_quality']) {
     const value = toText(raw[column]);
     if (value !== null) row[column] = value;
   }
@@ -163,10 +164,9 @@ export function insertEvents(db, events, { timezone = 'Asia/Shanghai', transacti
       const result = statement.run(...EVENT_COLUMNS.map((column) => normalized.row[column]));
       if (result.changes > 0) {
         inserted += 1;
-        // The rowid lets the realtime snapshot mirror the last-request pointer
-        // without re-querying (ties on ts_utc are broken by id, same as SQL).
-        normalized.row.id = Number(result.lastInsertRowid);
-        insertedEvents.push(normalized.row);
+        const stored = db.prepare('SELECT * FROM usage_event WHERE source = ? AND event_id = ?')
+          .get(normalized.row.source, normalized.row.event_id);
+        insertedEvents.push(stored);
       } else {
         duplicates += 1;
       }

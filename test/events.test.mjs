@@ -163,7 +163,7 @@ test('usage_event schema carries no message-body columns', () => {
   try {
     const db = openDatabase(dbPath);
     const columns = db.prepare('PRAGMA table_info(usage_event)').all().map((row) => row.name);
-    const expected = new Set([...EVENT_COLUMNS, 'id']);
+    const expected = new Set([...EVENT_COLUMNS, 'id', 'credits_excluded']);
     const unexpected = columns.filter((column) => !expected.has(column));
 
     assert.deepEqual(unexpected, []);

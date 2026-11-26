@@ -17,7 +17,7 @@ test('cli init creates the database and reports schema', () => {
 
     const payload = JSON.parse(result.stdout);
     assert.equal(payload.ok, true);
-    assert.equal(payload.schemaVersion, 13);
+    assert.equal(payload.schemaVersion, 15);
     assert.ok(payload.tables.includes('usage_event'));
     assert.ok(payload.indexes.some((index) => index.name === 'idx_event_source_ts'));
   } finally {
@@ -197,12 +197,12 @@ test('cli report --out writes csv with watermark comments and parseable rows', (
     const text = readFileSync(out, 'utf8');
     const lines = text.split('\n');
     assert.ok(lines[0].startsWith('# lens export'), 'csv carries a watermark comment header');
-    assert.ok(lines[0].includes('generated=') && lines[0].includes('schema=13') && lines[0].includes('dataThrough='));
+    assert.ok(lines[0].includes('generated=') && lines[0].includes('schema=15') && lines[0].includes('dataThrough='));
     assert.ok(lines[1].startsWith('# caliber') && lines[1].includes('estimatedRatio='));
     const body = lines.filter((l) => l && !l.startsWith('#'));
     assert.ok(body[0].startsWith('source,requests'));
     assert.ok(body[1].startsWith('fixture,10'));
-    assert.equal(ack.watermark.schemaVersion, 13);
+    assert.equal(ack.watermark.schemaVersion, 15);
     assert.equal(ack.watermark.dataThrough, '2026-11-18T00:09:00.000Z');
   } finally {
     cleanup();
@@ -269,7 +269,7 @@ test('cli digest --json summarizes the ISO week with per-source tokens and top p
     assert.equal(digest.topProjects.length, 1);
     assert.equal(digest.topProjects[0].requests, 10);
     assert.equal(digest.watermark.dataThrough, '2026-11-18T00:09:00.000Z');
-    assert.equal(digest.watermark.schemaVersion, 13);
+    assert.equal(digest.watermark.schemaVersion, 15);
   } finally {
     cleanup();
   }

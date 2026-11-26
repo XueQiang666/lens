@@ -44,6 +44,8 @@ const EXPECTED_INDEXES = [
   'idx_activity_session_day',
   'idx_activity_session_source_day',
   'idx_activity_session_role',
+  'idx_usage_event_turn',
+  'idx_credit_event_turn',
 ];
 
 test('migrations create the full schema', () => {
@@ -55,7 +57,7 @@ test('migrations create the full schema', () => {
 
     for (const table of EXPECTED_TABLES) assert.ok(tables.includes(table), `missing table ${table}`);
     for (const index of EXPECTED_INDEXES) assert.ok(indexes.includes(index), `missing index ${index}`);
-    assert.equal(schemaVersion(db), 13);
+    assert.equal(schemaVersion(db), 15);
 
     const unique = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
@@ -73,8 +75,8 @@ test('migrations are idempotent across reopens', () => {
   closeDatabase(first);
   const second = openDatabase(dbPath);
   try {
-    assert.equal(schemaVersion(second), 13);
-    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 13);
+    assert.equal(schemaVersion(second), 15);
+    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 15);
   } finally {
     closeDatabase(second);
     cleanup();
@@ -105,7 +107,7 @@ test('migration v12 deactivates legacy errors and adds retention audit fields', 
 
     runMigrations(db);
 
-    assert.equal(schemaVersion(db), 13);
+    assert.equal(schemaVersion(db), 15);
     const columnInfo = db.prepare('PRAGMA table_info(ingest_run)').all();
     const columns = columnInfo.map((column) => column.name);
     assert.ok(columns.includes('rows_updated'));
@@ -165,6 +167,103 @@ test('migration v12 repairs large legacy error history without touching business
     assert.equal(db.prepare('SELECT COUNT(*) c FROM usage_event').get().c, 1);
     assert.equal(db.prepare('SELECT COUNT(*) c FROM credit_event').get().c, 1);
     assert.equal(db.prepare('SELECT COUNT(*) c FROM source_state').get().c, 1);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('migration v14 adds Qoder turn priority columns and triggers without touching business rows', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`);
+    for (const migration of migrations.filter((entry) => entry.version <= 13)) {
+      migration.up(db);
+      db.prepare('INSERT INTO schema_version(version, name, applied_at) VALUES (?, ?, ?)').run(
+        migration.version, migration.name, '2026-11-27T00:00:00.000Z',
+      );
+    }
+    db.prepare("INSERT INTO usage_event(source,event_id,session_id,ts_utc,ingested_at) VALUES('qoder','legacy','s1','2026-11-24T10:00:00Z','2026-11-24T10:00:00Z')").run();
+    runMigrations(db);
+    assert.equal(schemaVersion(db), 15);
+    const columns = db.prepare('PRAGMA table_info(usage_event)').all().map((column) => column.name);
+    assert.ok(columns.includes('turn_id'));
+    assert.ok(columns.includes('credits_excluded'));
+    const triggers = db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' ORDER BY name").all().map((row) => row.name);
+    assert.deepEqual(triggers, [
+      'trg_credit_turn_usage_delete', 'trg_credit_turn_usage_insert', 'trg_credit_turn_usage_update',
+      'trg_usage_credit_turn_insert', 'trg_usage_credit_turn_update',
+    ]);
+    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM usage_event WHERE event_id='legacy'").get().c, 1);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('migration v15 upgrades v14 triggers and preserves existing credit priority rows', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`);
+    for (const migration of migrations.filter((entry) => entry.version <= 14)) {
+      migration.up(db);
+      db.prepare('INSERT INTO schema_version(version, name, applied_at) VALUES (?, ?, ?)').run(
+        migration.version, migration.name, '2026-11-27T00:00:00.000Z',
+      );
+    }
+    db.exec(`
+DROP TRIGGER trg_usage_credit_turn_update;
+DROP TRIGGER trg_credit_turn_usage_update;
+DROP TRIGGER trg_credit_turn_usage_delete;
+CREATE TRIGGER trg_usage_credit_turn_update
+AFTER UPDATE OF turn_id, credits ON usage_event
+WHEN NEW.turn_id IS NOT NULL AND NEW.credits IS NOT NULL
+BEGIN
+  UPDATE usage_event SET credits_excluded = COALESCE(credits_excluded, NEW.credits), credits = NULL
+   WHERE id = NEW.id AND EXISTS (SELECT 1 FROM credit_event c
+    WHERE c.source=NEW.source AND c.session_id=NEW.session_id AND c.turn_id=NEW.turn_id);
+END;
+CREATE TRIGGER trg_credit_turn_usage_update
+AFTER UPDATE OF turn_id, session_id, source ON credit_event
+WHEN NEW.turn_id IS NOT NULL
+BEGIN
+  UPDATE usage_event SET credits=COALESCE(credits,credits_excluded),credits_excluded=NULL
+   WHERE source=OLD.source AND session_id=OLD.session_id AND turn_id=OLD.turn_id AND credits_excluded IS NOT NULL;
+  UPDATE usage_event SET credits_excluded=COALESCE(credits_excluded,credits),credits=NULL
+   WHERE source=NEW.source AND session_id=NEW.session_id AND turn_id=NEW.turn_id AND credits IS NOT NULL;
+END;
+CREATE TRIGGER trg_credit_turn_usage_delete
+AFTER DELETE ON credit_event
+WHEN OLD.turn_id IS NOT NULL
+BEGIN
+  UPDATE usage_event SET credits=COALESCE(credits,credits_excluded),credits_excluded=NULL
+   WHERE source=OLD.source AND session_id=OLD.session_id AND turn_id=OLD.turn_id AND credits_excluded IS NOT NULL;
+END;
+`);
+    db.prepare(`INSERT INTO usage_event(source,event_id,session_id,turn_id,ts_utc,ts_local_day,credits,credit_unit,ingested_at)
+      VALUES ('qoder','request-1','s1','turn-1','2026-11-24T10:00:00Z','2026-11-24',2,'qoder-credit','2026-11-24T10:00:00Z')`).run();
+    db.prepare(`INSERT INTO credit_event(source,event_id,session_id,turn_id,ts_utc,ts_local_day,credits,credit_unit,ingested_at,updated_at)
+      VALUES ('qoder','turn:s1:turn-1:a','s1','turn-1','2026-11-24T10:00:00Z','2026-11-24',5,'qoder-credit','2026-11-24T10:00:00Z','2026-11-24T10:00:00Z')`).run();
+    db.prepare(`INSERT INTO credit_event(source,event_id,session_id,turn_id,ts_utc,ts_local_day,credits,credit_unit,ingested_at,updated_at)
+      VALUES ('qoder','turn:s1:turn-1:b','s1','turn-1','2026-11-24T10:00:00Z','2026-11-24',1,'qoder-credit','2026-11-24T10:00:00Z','2026-11-24T10:00:00Z')`).run();
+    db.prepare("DELETE FROM credit_event WHERE event_id='turn:s1:turn-1:a'").run();
+    db.exec('DROP TRIGGER trg_usage_credit_turn_update');
+    db.prepare("UPDATE usage_event SET credits=2,credits_excluded=NULL WHERE event_id='request-1'").run();
+    db.exec('CREATE TRIGGER trg_usage_credit_turn_update AFTER UPDATE OF turn_id,credits ON usage_event BEGIN SELECT 1; END;');
+    const before = db.prepare("SELECT credits,credits_excluded FROM usage_event WHERE event_id='request-1'").get();
+    assert.equal(before.credits, 2);
+    assert.equal(before.credits_excluded, null);
+    runMigrations(db);
+    assert.equal(schemaVersion(db), 15);
+    const repaired = db.prepare("SELECT credits,credits_excluded FROM usage_event WHERE event_id='request-1'").get();
+    assert.equal(repaired.credits, null);
+    assert.equal(repaired.credits_excluded, 2);
+    db.prepare("UPDATE usage_event SET turn_id='turn-2' WHERE event_id='request-1'").run();
+    const row = db.prepare("SELECT credits, credits_excluded FROM usage_event WHERE event_id='request-1'").get();
+    assert.equal(row.credits, 2);
+    assert.equal(row.credits_excluded, null);
   } finally {
     closeDatabase(db);
     cleanup();
