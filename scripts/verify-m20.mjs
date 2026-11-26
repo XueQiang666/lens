@@ -138,10 +138,19 @@ const home = mkdtempSync(join(tmpdir(), 'lens-m20-'));
 const dbPath = join(home, 'lens.db');
 const logsDir = join(home, 'logs');
 const miaoshouDir = join(home, 'miaoshou');
+const doubaoSessionsDir = join(home, 'doubaowork-sessions');
+const doubaoSystemDir = join(doubaoSessionsDir, 'session-ui', 'agents', 'agent-ui', 'system');
 const logFile = join(logsDir, '2026-11-20', 'bridge-probe__m20.log');
 mkdirSync(dirname(logFile), { recursive: true });
 mkdirSync(miaoshouDir, { recursive: true });
+mkdirSync(doubaoSystemDir, { recursive: true });
 writeFileSync(logFile, quaLine(nowStamp(), 'm20-seed') + '\n', 'utf8');
+writeFileSync(join(doubaoSystemDir, 'assignment.md'), '# Assignment\n- Agent ID: agent-ui\n- Role: main\n- Created: 2026-11-20T00:00:00.000Z\n', 'utf8');
+writeFileSync(join(doubaoSystemDir, 'trajectory.jsonl'), [
+  JSON.stringify({ role: 'user', content: 'ui probe' }),
+  JSON.stringify({ role: 'assistant', content: 'answer', tool_calls: [{ id: 'ui-call', type: 'function', function: { name: 'Bash', arguments: { command: 'echo ui' } } }] }),
+  JSON.stringify({ role: 'tool', content: 'ui result' }),
+].join('\n') + '\n', 'utf8');
 const goodMiaoshou = new DatabaseSync(join(miaoshouDir, 'conversation-good.db'));
 goodMiaoshou.exec(`
   CREATE TABLE chat_conversations (conversation_id TEXT, workspace_id TEXT, parent_conversation_id TEXT);
@@ -154,13 +163,14 @@ badMiaoshou.close();
 // Derived from the registry: a hardcoded disable list went stale when new
 // adapters landed, letting real-machine scans starve the collector loop and
 // push the synthetic workbuddy append past the M20-6 assertion window.
-const disabled = Object.fromEntries(listAdapters().filter((id) => id !== 'workbuddy' && id !== 'miaoshou').map((id) => [id, { enabled: false }]));
+const disabled = Object.fromEntries(listAdapters().filter((id) => !['workbuddy', 'miaoshou', 'doubaowork'].includes(id)).map((id) => [id, { enabled: false }]));
 writeFileSync(join(home, 'lens.config.json'), JSON.stringify({
   timezone: 'Asia/Shanghai',
   sources: {
     ...disabled,
     workbuddy: { enabled: true, logsDir },
     miaoshou: { enabled: true, dbDir: miaoshouDir },
+    doubaowork: { enabled: true, sessionsDir: doubaoSessionsDir },
   },
 }, null, 2), 'utf8');
 const env = { LENS_HOME: home };
@@ -170,6 +180,7 @@ let electron = null;
 try {
   cli(['init'], env);
   cli(['ingest', '--source', 'workbuddy'], env);
+  cli(['ingest', '--source', 'doubaowork'], env);
   serve = await startServe(home, dbPath);
   const { port } = serve;
   authToken = readServeAuth(home, { port })?.token ?? null;
@@ -367,6 +378,33 @@ try {
       && renderedViews === Object.keys(viewReport).length && probe.exceptions.length === exceptionsBefore, {
       navViews: navViews?.length, renderedViews, report: viewReport, exceptions: probe.exceptions.slice(-3),
     });
+    await evaluate(`document.querySelector('.nav-item[data-view="dist"]').click()`);
+    await evaluate(`document.querySelector('[data-distdim="source"]').click()`);
+    await wait(700);
+    const activityUi = await evaluate(`({
+      text: document.getElementById('source-table')?.innerText ?? '',
+      composition: document.getElementById('comp-table')?.innerText ?? '',
+      rows: document.querySelectorAll('#source-table tbody tr').length,
+    })`);
+    check('M20-7b DoubaoWork estimates merge into existing source/composition reports without a standalone menu', activityUi?.text.includes('豆包工作')
+      && activityUi.text.includes('活动粗估') && activityUi.composition.includes('活动粗估') && activityUi.rows >= 1, activityUi);
+    appendFileSync(join(doubaoSystemDir, 'trajectory.jsonl'), JSON.stringify({ role: 'user', content: 'refresh delta probe' }) + '\n', 'utf8');
+    await wait(900);
+    await evaluate(`document.querySelector('.nav-item[data-view="overview"]').click()`);
+    await wait(700);
+    const deltaUi = await evaluate(`document.getElementById('filter-note')?.textContent ?? ''`);
+    check('M20-7c overview shows the activity increment on the next refresh', deltaUi.includes('豆包粗估')
+      && deltaUi.includes('本次刷新 +1 条'), deltaUi);
+    await evaluate(`document.querySelector('.nav-item[data-view="time"]').click()`);
+    await evaluate(`document.querySelector('[data-ttab="trend"]').click()`);
+    await wait(700);
+    const timeActivity = await evaluate(`document.getElementById('view-time')?.innerText ?? ''`);
+    await evaluate(`document.querySelector('.nav-item[data-view="dist"]').click()`);
+    await evaluate(`document.querySelector('[data-distdim="agent"]').click()`);
+    await wait(700);
+    const agentActivity = await evaluate(`document.getElementById('agent-table')?.innerText ?? ''`);
+    check('M20-7d time and agent reports label activity estimates as non-billable', timeActivity.includes('含活动粗估')
+      && timeActivity.includes('非账单') && agentActivity.includes('活动粗估'), { timeActivity, agentActivity });
   } finally {
     probe.close();
   }

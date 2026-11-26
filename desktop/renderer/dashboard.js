@@ -18,6 +18,7 @@ const state = {
   filters: { range: '7d', source: '', model: '', project: '', status: '', quality: '' },
   mmMetric: 'total_tokens',
   matrixData: null,
+  activitySnapshot: null,
   drill: null,
   alertsMuted: false,
   alertsNav: 0,
@@ -176,7 +177,7 @@ function timingTag(q) {
   return '';
 }
 
-const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-credits': 'Qoder CN 轮次积分', 'qoder-desktop': 'Qoder Desktop', codebuddy: 'CodeBuddy', minimax: 'MiniMax Code', codearts: '华为码道', miaoshou: '美团妙手' };
+const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-credits': 'Qoder CN 轮次积分', 'qoder-desktop': 'Qoder Desktop', codebuddy: 'CodeBuddy', minimax: 'MiniMax Code', codearts: '华为码道', miaoshou: '美团妙手', doubaowork: '豆包工作 · 转录粗估' };
 const STATUS_LABELS = { completed: '完成', error: '失败', interrupt: '中断', cancelled: '取消', manualStop: '手动停止', unknown: '未知' };
 function statusLabel(id) {
   return STATUS_LABELS[id] ?? id;
@@ -185,7 +186,24 @@ function srcLabel(id) {
   return SOURCE_LABELS[id] ?? id;
 }
 
+function activityTag() {
+  return '<span class="tag est">活动粗估</span>';
+}
+
+function requestCountCell(row) {
+  return row.activity_only ? '<span class="tag est">活动</span>' : fmtInt(row.requests);
+}
+
+function sessionActivityTag(row) {
+  return row.activity_only ? activityTag() : '';
+}
+
+function mixedActivityTag(row) {
+  return row.activity_sessions > 0 ? '<span class="tag est">含活动粗估</span>' : '';
+}
+
 function sourceTag(r) {
+  if (r.activity_only) return activityTag();
   if (r.estimated_ratio === null || r.estimated_ratio === undefined) return '<span class="tag approx">未知</span>';
   return r.estimated_ratio > 0 ? '<span class="tag est">含估算</span>' : '<span class="tag rec">真实</span>';
 }
@@ -866,6 +884,20 @@ async function renderOverview() {
   });
   state.recentFromDb = recent.rows ?? [];
   renderRecentRequests();
+  const activitySessions = Number(source.summary?.activitySessions) || 0;
+  if (activitySessions > 0) {
+    const activityRecords = Number(source.summary?.activityRecords) || 0;
+    const activityTokens = Number(source.summary?.activityReplayTokens) || 0;
+    const previous = state.activitySnapshot?.key === q ? state.activitySnapshot : null;
+    const deltaRecords = previous ? activityRecords - previous.records : null;
+    const deltaTokens = previous ? activityTokens - previous.tokens : null;
+    const signedRecords = deltaRecords === null ? '首次快照' : `${deltaRecords > 0 ? '+' : deltaRecords < 0 ? '-' : '+'}${fmtInt(Math.abs(deltaRecords))} 条`;
+    const signedTokens = deltaTokens === null ? '' : ` · ${deltaTokens > 0 ? '+' : deltaTokens < 0 ? '-' : '+'}${fmtTokens(Math.abs(deltaTokens))} token`;
+    state.viewSummary = `豆包粗估 ${fmtInt(activitySessions)} 个会话代理 · 本次刷新 ${signedRecords}${signedTokens} · 非账单`;
+    state.activitySnapshot = { key: q, records: activityRecords, tokens: activityTokens };
+  } else {
+    state.activitySnapshot = null;
+  }
 }
 
 // Recent requests shown on the overview come from the same live buffer the
@@ -915,6 +947,7 @@ async function renderTimeTrend() {
   const metric = state.metric;
   const fmt = metric === 'requests' ? fmtInt : metric === 'credits' ? fmtCreditValue : fmtTokens;
   const onItem = (row) => {
+    if (row.activity_only) return;
     const key = String(keyOf(row));
     const span = drillWindow(kind, key);
     openDrill(span, `${key} · 请求明细`);
@@ -923,8 +956,8 @@ async function renderTimeTrend() {
   if (mixedCredits) $('time-chart').innerHTML = '<div class="empty">多单位积分不绘制单一合计，详见表格</div>';
   else renderBarChart($('time-chart'), rows, { label: keyOf, value: (r) => r[metric], fmt, seriesName: metric, onItem });
   table($('time-table'), [
-    { title: kind === 'daily' ? '日期' : '周期', render: (r) => esc(keyOf(r)) },
-    { title: '请求数', render: (r) => fmtInt(r.requests) },
+    { title: kind === 'daily' ? '日期' : '周期', render: (r) => `${esc(keyOf(r))}${mixedActivityTag(r)}` },
+    { title: '请求数', render: (r) => requestCountCell(r) },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
@@ -943,7 +976,7 @@ async function renderSource() {
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
     { title: '积分', render: (r) => fmtCredits(r) },
     { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
-  ], source.rows, { onRowClick: (r) => openDrill({ source: r.source }, '编辑器 ' + srcLabel(r.source) + ' · 请求明细') });
+  ], source.rows, { onRowClick: (r) => { if (!r.activity_only) openDrill({ source: r.source }, '编辑器 ' + srcLabel(r.source) + ' · 请求明细'); } });
   renderHBarChart($('source-chart'), source.rows, { label: (r) => srcLabel(r.source), value: (r) => r.requests });
 }
 
@@ -1199,9 +1232,9 @@ function renderMatrixTable(data) {
 async function renderSession() {
   const data = await api(`/api/report?kind=session&${filterQuery()}&limit=100`);
   table($('session-table'), [
-    { title: '会话', render: (r) => `${esc(r.label)}<span class="panel-sub"> ${esc(String(r.session_id).slice(0, 10))}…</span>` },
+    { title: '会话', render: (r) => `${esc(r.label)}${sessionActivityTag(r)}<span class="panel-sub"> ${esc(String(r.session_id).slice(0, 10))}…</span>` },
     { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
-    { title: '请求数', render: (r) => fmtInt(r.requests) },
+    { title: '请求数', render: (r) => requestCountCell(r) },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
@@ -1209,14 +1242,14 @@ async function renderSession() {
     { title: '开始', render: (r) => esc(fmtTime(r.first_ts)) },
     { title: '跨度', render: (r) => fmtMs(r.duration_ms) },
   ], data.rows, {
-    onRowClick: (r) => openDrill({ session: r.session_id, source: r.source }, '会话 ' + r.label + ' · 请求明细'),
+    onRowClick: (r) => { if (!r.activity_only) openDrill({ session: r.session_id, source: r.source }, '会话 ' + r.label + ' · 请求明细'); },
   });
   renderStackedChart($('session-chart'), data.rows.slice(0, 12), {
     label: (r) => String(r.label),
     a: (r) => r.input_tokens,
     b: (r) => r.output_tokens,
   });
-  state.viewSummary = `${fmtInt(data.summary.sessions)} 个会话 · ${fmtInt(data.summary.totalRequests)} 次请求`;
+  state.viewSummary = `${fmtInt(data.summary.sessions)} 个会话 · ${fmtInt(data.summary.totalRequests)} 次请求${data.summary.activitySessions ? ` · 豆包活动 ${fmtInt(data.summary.activitySessions)}` : ''}`;
 }
 
 function rangeToDays(range) {
@@ -1572,8 +1605,8 @@ async function renderAgent() {
   const rows = data.rows ?? [];
   const total = rows.reduce((a, r) => a + r.requests, 0);
   table($('agent-table'), [
-    { title: '角色', render: (r) => `${esc(r.agent_role || '未提供')}<span class="panel-sub"> ${esc(roleLabel(r.agent_role))}</span>` },
-    { title: '请求数', render: (r) => fmtInt(r.requests) },
+    { title: '角色', render: (r) => `${esc(r.agent_role || '未提供')}${sessionActivityTag(r)}<span class="panel-sub"> ${esc(roleLabel(r.agent_role))}</span>` },
+    { title: '请求数', render: (r) => requestCountCell(r) },
     { title: '占比', render: (r) => pct(total ? r.requests / total : null) },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
@@ -1581,7 +1614,7 @@ async function renderAgent() {
     { title: '首字均值', render: (r) => fmtMs(r.avg_ttft_ms) },
     { title: '速率均值 t/s', render: (r) => fmtTps(r.avg_output_tps) },
   ], rows, {
-    onRowClick: (r) => openDrill({ agent: r.agent_role }, '角色 ' + (r.agent_role || '未提供') + ' · 请求明细'),
+    onRowClick: (r) => { if (!r.activity_only) openDrill({ agent: r.agent_role }, '角色 ' + (r.agent_role || '未提供') + ' · 请求明细'); },
     emptyText: '当前筛选下没有角色数据',
   });
   renderHBarChart($('agent-chart'), rows, { label: (r) => r.agent_role || '未提供', value: (r) => r.requests });
@@ -1590,7 +1623,7 @@ async function renderAgent() {
     a: (r) => r.input_tokens,
     b: (r) => r.output_tokens,
   });
-  state.viewSummary = `${fmtInt(rows.length)} 个角色 · ${fmtInt(total)} 次请求`;
+  state.viewSummary = `${fmtInt(rows.length)} 个角色 · ${fmtInt(total)} 次请求${rows.some((row) => row.activity_only) ? ' · 含豆包活动粗估·非账单' : ''}`;
 }
 
 function renderCompositionChart(el, rows) {
@@ -1670,8 +1703,8 @@ async function renderComposition() {
   }
   if (!bySource.length) bars.innerHTML = '<div class="empty">暂无数据</div>';
   table($('comp-table'), [
-    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
-    { title: '请求数', render: (r) => fmtInt(r.requests) },
+    { title: '编辑器', render: (r) => `${esc(srcLabel(r.source))}${sourceTag(r)}` },
+    { title: '请求数', render: (r) => requestCountCell(r) },
     { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
     { title: '缓存读', render: (r) => fmtTokens(r.cache_read_tokens) },
     { title: '新鲜输入', render: (r) => fmtTokens(r.fresh_input_tokens) },
@@ -1816,10 +1849,11 @@ function collectorRow(c, live) {
   const rowsBad = Number(run?.rowsBad) || 0;
   const files = Number(run?.filesScanned) || 0;
   const bytes = fmtBytes(run?.bytesRead);
-  const requests = fmtInt(c.requests);
-  const tokens = fmtTokens(c.totalTokens);
+  const activityOnly = c.id === 'doubaowork';
+  const requests = activityOnly ? fmtInt(c.activitySessions) : fmtInt(c.requests);
+  const tokens = activityOnly ? fmtTokens(c.activityReplayTokens) : fmtTokens(c.totalTokens);
   const est = c.estimated ? ' <span class="tag est">估</span>' : '';
-  const lastEvent = c.lastEventAt ? fmtTime(c.lastEventAt) : '—';
+  const lastEvent = activityOnly ? (c.activityLastAt ? fmtTime(c.activityLastAt) : '—') : (c.lastEventAt ? fmtTime(c.lastEventAt) : '—');
   const err = c.lastError ? `<div class="col-err">${esc(c.lastError)}</div>` : '';
   const coverage = c.coverage?.outcome === 'partial'
     ? ` · 库 ${fmtInt(c.coverage.databasesScanned)}/${fmtInt(c.coverage.databases)}`
@@ -1843,8 +1877,8 @@ function collectorRow(c, live) {
       `<button class="switch${enabled ? ' on' : ''}" role="switch" aria-checked="${enabled}" data-source="${name}" title="${esc(switchTitle)}"${pending ? ' disabled' : ''}><span class="knob"></span></button>` +
     '</div>' +
     `<div class="mgr-path" title="${path}">${path}</div>` +
-    `<div class="mgr-meta"><span>${runLine}</span><span class="mgr-num">${requests} 条 · ${tokens}${est}</span></div>` +
-    `<div class="mgr-meta sub"><span>末次事件 ${esc(lastEvent)}</span><button class="ghost-btn mgr-expand" data-source="${name}">最近运行 ${open ? '▴' : '▾'}</button></div>` +
+    `<div class="mgr-meta"><span>${runLine}</span><span class="mgr-num">${requests} ${activityOnly ? '会话代理' : '条'} · ${tokens}${activityOnly ? ' 回放' : ''}${est}</span></div>` +
+    `<div class="mgr-meta sub"><span>${activityOnly ? '最近会话创建' : '末次事件'} ${esc(lastEvent)}</span><button class="ghost-btn mgr-expand" data-source="${name}">最近运行 ${open ? '▴' : '▾'}</button></div>` +
     err +
     `<div class="mgr-runs table-wrap compact${open ? '' : ' hidden'}" data-runs="${name}"></div>`;
   if (open) fillRuns(el.querySelector('.mgr-runs'), c.id);
@@ -3116,16 +3150,16 @@ async function main() {
 // price table behind money reports (cost, matrix). They always refresh.
 const ALWAYS_REFRESH = new Set(['live', 'collectors', 'caliber', 'cost', 'matrix']);
 
-// Idle ticks cost seven queries and a full repaint for nothing. /health lastSeq
-// only advances when serve appends usage events, so an unchanged token means
-// the reports cannot have changed. The skip streak is capped so out-of-band
-// writes (manual CLI ingest into a skipped view) surface within ~35s.
+// Idle ticks cost seven queries and a full repaint for nothing. /health joins
+// the usage stream sequence with the report data version, so activity-only
+// writes also invalidate reports. The skip streak is capped so out-of-band
+// writes surface within ~35s.
 async function idleSkip() {
   if (ALWAYS_REFRESH.has(state.view)) return false;
   const token = `${new Date().toDateString()}`;
   try {
     const health = await api('/health');
-    const next = `${health.bootId ?? ''}|${health.lastSeq}|${token}`;
+    const next = `${health.bootId ?? ''}|${health.lastSeq}|${health.dataVersion ?? 0}|${token}`;
     if (next === state.tickToken && state.tickSkips < 6) {
       state.tickSkips += 1;
       return true;

@@ -17,7 +17,7 @@ test('cli init creates the database and reports schema', () => {
 
     const payload = JSON.parse(result.stdout);
     assert.equal(payload.ok, true);
-    assert.equal(payload.schemaVersion, 12);
+    assert.equal(payload.schemaVersion, 13);
     assert.ok(payload.tables.includes('usage_event'));
     assert.ok(payload.indexes.some((index) => index.name === 'idx_event_source_ts'));
   } finally {
@@ -197,12 +197,12 @@ test('cli report --out writes csv with watermark comments and parseable rows', (
     const text = readFileSync(out, 'utf8');
     const lines = text.split('\n');
     assert.ok(lines[0].startsWith('# lens export'), 'csv carries a watermark comment header');
-    assert.ok(lines[0].includes('generated=') && lines[0].includes('schema=12') && lines[0].includes('dataThrough='));
+    assert.ok(lines[0].includes('generated=') && lines[0].includes('schema=13') && lines[0].includes('dataThrough='));
     assert.ok(lines[1].startsWith('# caliber') && lines[1].includes('estimatedRatio='));
     const body = lines.filter((l) => l && !l.startsWith('#'));
     assert.ok(body[0].startsWith('source,requests'));
     assert.ok(body[1].startsWith('fixture,10'));
-    assert.equal(ack.watermark.schemaVersion, 12);
+    assert.equal(ack.watermark.schemaVersion, 13);
     assert.equal(ack.watermark.dataThrough, '2026-11-18T00:09:00.000Z');
   } finally {
     cleanup();
@@ -269,7 +269,7 @@ test('cli digest --json summarizes the ISO week with per-source tokens and top p
     assert.equal(digest.topProjects.length, 1);
     assert.equal(digest.topProjects[0].requests, 10);
     assert.equal(digest.watermark.dataThrough, '2026-11-18T00:09:00.000Z');
-    assert.equal(digest.watermark.schemaVersion, 12);
+    assert.equal(digest.watermark.schemaVersion, 13);
   } finally {
     cleanup();
   }
@@ -352,18 +352,22 @@ test('D37 exports reject database sidecars, config and collection source paths',
     const sourceDir = join(dir, 'source-sessions');
     const skillUsagePath = join(dir, 'skill-usage.json');
     const appData = join(dir, 'appdata');
+    const localAppData = join(dir, 'localappdata');
+    const doubaoDefaultDir = join(localAppData, 'DoubaoWork', 'User Data', 'Default', '.doubaowork', 'agent_mode', 'workspace', '.sessions');
     const creditsDb = join(appData, 'com.qodercn.app.stable', 'main.sqlite');
     mkdirSync(sourceDir);
+    mkdirSync(doubaoDefaultDir, { recursive: true });
     mkdirSync(dirname(creditsDb), { recursive: true });
     writeFileSync(sourceDb, 'source database sentinel', 'utf8');
     writeFileSync(creditsDb, 'credits database sentinel', 'utf8');
     writeFileSync(join(sourceDir, 'session.jsonl'), 'source session sentinel', 'utf8');
+    writeFileSync(join(doubaoDefaultDir, 'trajectory.jsonl'), 'doubao source sentinel', 'utf8');
     writeFileSync(skillUsagePath, '{"skills":[]}', 'utf8');
     writeFileSync(configPath, JSON.stringify({
-      sources: { zcode: { dbPath: sourceDb }, qoder: { projectsDir: sourceDir } },
+      sources: { zcode: { dbPath: sourceDb }, qoder: { projectsDir: sourceDir }, doubaowork: { sessionsDir: null } },
       recap: { skillUsagePath },
     }), 'utf8');
-    runCli(['init', '--json', '--db', dbPath, '--config', configPath], { env: { ...env, APPDATA: appData } });
+    runCli(['init', '--json', '--db', dbPath, '--config', configPath], { env: { ...env, APPDATA: appData, LOCALAPPDATA: localAppData } });
     const cases = [
       { out: `${dbPath}-wal`, before: null },
       { out: `${dbPath}-shm`, before: null },
@@ -372,10 +376,12 @@ test('D37 exports reject database sidecars, config and collection source paths',
       ...(process.platform === 'win32' ? [{ out: creditsDb, before: readFileSync(creditsDb) }] : []),
       { out: sourceDir, before: null, keep: true },
       { out: join(sourceDir, 'nested', 'report.md'), before: null },
+      { out: doubaoDefaultDir, before: null, keep: true },
+      { out: join(doubaoDefaultDir, 'trajectory.jsonl'), before: readFileSync(join(doubaoDefaultDir, 'trajectory.jsonl')) },
       { out: skillUsagePath, before: readFileSync(skillUsagePath) },
     ];
     for (const item of cases) {
-      const result = runCli(['report', 'source', '--out', item.out, '--json', '--db', dbPath, '--config', configPath], { env: { ...env, APPDATA: appData } });
+      const result = runCli(['report', 'source', '--out', item.out, '--json', '--db', dbPath, '--config', configPath], { env: { ...env, APPDATA: appData, LOCALAPPDATA: localAppData } });
       assert.notEqual(result.status, 0, `${item.out} must be rejected`);
       assert.match(result.stderr, /受保护路径/);
       if (item.keep) {
@@ -388,6 +394,7 @@ test('D37 exports reject database sidecars, config and collection source paths',
     }
     assert.equal(existsSync(join(sourceDir, 'nested')), false, 'rejection happens before creating export directories');
     assert.equal(readFileSync(join(sourceDir, 'session.jsonl'), 'utf8'), 'source session sentinel');
+    assert.equal(readFileSync(join(doubaoDefaultDir, 'trajectory.jsonl'), 'utf8'), 'doubao source sentinel');
   } finally {
     cleanup();
   }

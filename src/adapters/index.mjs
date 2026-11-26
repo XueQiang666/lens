@@ -9,6 +9,7 @@ import { codebuddyAdapter } from './codebuddy.mjs';
 import { minimaxAdapter } from './minimax.mjs';
 import { codeartsAdapter } from './codearts.mjs';
 import { miaoshouAdapter } from './miaoshou.mjs';
+import { doubaoworkAdapter } from './doubaowork.mjs';
 
 const registry = new Map();
 
@@ -53,3 +54,4 @@ registerAdapter(codebuddyAdapter);
 registerAdapter(minimaxAdapter);
 registerAdapter(codeartsAdapter);
 registerAdapter(miaoshouAdapter);
+registerAdapter(doubaoworkAdapter);

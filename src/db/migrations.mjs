@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 12;
+export const CURRENT_SCHEMA_VERSION = 13;
 
 export const migrations = [
   {
@@ -392,6 +392,47 @@ CREATE UNIQUE INDEX idx_ingest_active_error ON ingest_run(source, error_fingerpr
 ALTER TABLE ingest_run ADD COLUMN rows_updated INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE ingest_run ADD COLUMN state_transition INTEGER NOT NULL DEFAULT 0;
 UPDATE ingest_run SET active = 0 WHERE error IS NULL OR error_fingerprint IS NULL;
+`);
+    },
+  },
+  {
+    version: 13,
+    name: 'doubaowork-transcript-activity',
+    // DoubaoWork has no request IDs, request timestamps or usage records. Keep
+    // its visible-transcript replay estimate in a separate session-level table
+    // so it can never inflate request counts, credits or cost reports.
+    up(db) {
+      db.exec(`
+CREATE TABLE activity_session (
+  source TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_role TEXT,
+  started_at TEXT,
+  started_local_day TEXT,
+  records_total INTEGER NOT NULL DEFAULT 0 CHECK(records_total >= 0),
+  user_records INTEGER NOT NULL DEFAULT 0 CHECK(user_records >= 0),
+  assistant_records INTEGER NOT NULL DEFAULT 0 CHECK(assistant_records >= 0),
+  tool_records INTEGER NOT NULL DEFAULT 0 CHECK(tool_records >= 0),
+  visible_user_tokens INTEGER NOT NULL DEFAULT 0 CHECK(visible_user_tokens >= 0),
+  visible_assistant_output_tokens INTEGER NOT NULL DEFAULT 0 CHECK(visible_assistant_output_tokens >= 0),
+  visible_tool_result_tokens INTEGER NOT NULL DEFAULT 0 CHECK(visible_tool_result_tokens >= 0),
+  visible_input_replay_tokens INTEGER NOT NULL DEFAULT 0 CHECK(visible_input_replay_tokens >= 0),
+  visible_total_replay_tokens INTEGER NOT NULL DEFAULT 0 CHECK(visible_total_replay_tokens >= 0),
+  token_quality TEXT NOT NULL DEFAULT 'estimated',
+  calibration_status TEXT NOT NULL DEFAULT 'uncalibrated',
+  estimate_method TEXT NOT NULL,
+  raw_ref TEXT NOT NULL,
+  file_size INTEGER NOT NULL DEFAULT 0 CHECK(file_size >= 0),
+  file_mtime_ms REAL,
+  ingested_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(source, session_id, agent_id),
+  UNIQUE(source, raw_ref)
+);
+CREATE INDEX idx_activity_session_day ON activity_session(started_local_day);
+CREATE INDEX idx_activity_session_source_day ON activity_session(source, started_local_day);
+CREATE INDEX idx_activity_session_role ON activity_session(source, agent_role);
 `);
     },
   },

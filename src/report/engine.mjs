@@ -9,6 +9,7 @@ import { summarize, ratio, weekStart, monthKey } from './stats.mjs';
 import { buildCostReport } from './cost.mjs';
 import { buildBillingReport } from './billing.mjs';
 import { buildMatrixReport } from './matrix.mjs';
+import { buildActivityAggregates, buildActivityFilter, buildActivityReport } from './activity.mjs';
 import { buildModelFilter, normalizeModelKey, resolveModelIdentity } from '../pricing/model-identity.mjs';
 import { parseRange, localDayKey } from '../time.mjs';
 import { addCreditUnit, creditView, mergeCreditUnits, safeCreditUnitLabel } from './credits.mjs';
@@ -316,6 +317,7 @@ function rawProjectKeysFor(db, normalizedKey) {
 }
 
 export function buildReport(db, { kind = 'source', flags = {}, config }) {
+  if (kind === 'activity') return buildActivityReport(db, { flags, config });
   const filterOptions = kind === 'billing' ? { includeTime: false } : undefined;
   const { clause, params, range } = buildFilters(flags, config, db, filterOptions);
   const creditFilter = buildCreditFilter(flags, config, db, filterOptions);
@@ -419,6 +421,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
          GROUP BY ts_local_day, credit_unit`,
       )
       .all(...params);
+    const activityDaily = buildActivityAggregates(db, { flags, config, groupBy: 'daily', limit: 1000 });
     const creditDaily = db
       .prepare(
         `SELECT ts_local_day, 0 AS requests, 0 AS input_tokens, 0 AS output_tokens,
@@ -427,10 +430,17 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       )
       .all(...creditFilter.params);
     const buckets = new Map();
-    for (const day of [...daily, ...creditDaily]) {
+    for (const day of [...daily, ...activityDaily, ...creditDaily]) {
       if (!day.ts_local_day) continue;
       const key = kind === 'weekly' ? weekStart(day.ts_local_day) : monthKey(day.ts_local_day);
-      const b = buckets.get(key) ?? { period: key, requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: 0, credits_by_unit: Object.create(null) };
+      const b = buckets.get(key) ?? { period: key, requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: 0, credits_by_unit: Object.create(null), activity_sessions: 0, activity_only: false, records_total: 0 };
+      if (day.activity_only) {
+        b.activity_only = true;
+        b.activity_sessions += day.activity_sessions ?? 0;
+        b.records_total += day.records_total ?? 0;
+      } else if (day.requests > 0 || day.total_tokens > 0) {
+        b.activity_only = false;
+      }
       b.requests += day.requests;
       b.input_tokens += day.input_tokens;
       b.output_tokens += day.output_tokens;
@@ -510,7 +520,8 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
     // Sessions are the unit people actually reason about ("which conversation
     // cost that much"), so the report adds a readable label, the activity
     // window and a drill-down key on top of the plain aggregation.
-    const rows = db
+    const sessionLimit = Number(flagString(flags, 'limit') ?? 50);
+    const usageRows = db
       .prepare(
         `SELECT source, session_id,
                 COUNT(*) AS requests,
@@ -530,7 +541,11 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
          ORDER BY total_tokens DESC
          LIMIT ?`,
       )
-      .all(...params, Number(flagString(flags, 'limit') ?? 50));
+      .all(...params, sessionLimit);
+    const rows = [
+      ...usageRows,
+      ...buildActivityAggregates(db, { flags, config, groupBy: 'session', limit: sessionLimit }),
+    ].sort((a, b) => b.total_tokens - a.total_tokens || String(a.session_id).localeCompare(String(b.session_id))).slice(0, sessionLimit);
     addCreditTotals(db, rows, { flags, config, groupBy: 'source, session_id', keyFields: ['source', 'session_id'] });
     const meta = db
       .prepare('SELECT source, session_id, title, project_key, agent_role, started_at, updated_at FROM session')
@@ -549,7 +564,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       // A stored title is the best label; otherwise the project name is still
       // far more readable than a raw UUID.
       row.label = row.title || projectName || `${row.source}:${String(row.session_id).slice(0, 10)}`;
-      row.estimated_ratio = ratio(row.estimated_requests, row.requests);
+      row.estimated_ratio = row.activity_only ? 1 : ratio(row.estimated_requests, row.requests);
       row.duration_ms = row.first_ts && row.last_ts ? Date.parse(row.last_ts) - Date.parse(row.first_ts) : null;
     }
     const totalRequests = rows.reduce((a, r) => a + r.requests, 0);
@@ -560,10 +575,11 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       summary: {
         totalRequests,
         sessions: rows.length,
+        activitySessions: rows.reduce((sum, row) => sum + (row.activity_only ? 1 : 0), 0),
         estimatedRequests: rows.reduce((a, r) => a + r.estimated_requests, 0),
         estimatedRatio: ratio(rows.reduce((a, r) => a + r.estimated_requests, 0), totalRequests),
         crossSourceTokenSum: null,
-        note: '跨源 token 不直接加总；估算占比见 estimatedRatio',
+        note: '跨源 token 不直接加总；估算占比按请求数；豆包工作活动粗估 requests=0、非账单',
       },
     };
   }
@@ -782,10 +798,10 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       cache_hit_rate: ratio(row.cache_read_tokens ?? 0, row.input_tokens ?? 0),
       reasoning_ratio: ratio(row.reasoning_tokens ?? 0, row.output_tokens ?? 0),
     });
-    const bySource = db
-      .prepare(`${select}, source FROM usage_event ${clause} GROUP BY source ORDER BY total_tokens DESC`)
-      .all(...params)
-      .map(decorate);
+    const bySource = [
+      ...db.prepare(`${select}, source FROM usage_event ${clause} GROUP BY source ORDER BY total_tokens DESC`).all(...params).map(decorate),
+      ...buildActivityAggregates(db, { flags, config, groupBy: 'source', limit: 100 }).map(decorate),
+    ].sort((a, b) => b.total_tokens - a.total_tokens);
     const byModel = db
       .prepare(`${select}, model_display, model_raw FROM usage_event ${clause} GROUP BY model_display, model_raw ORDER BY total_tokens DESC LIMIT 12`)
       .all(...params)
@@ -893,7 +909,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
   if (!groupBy) throw new Error(`unknown report kind: ${kind}`);
 
   const limit = Number(flagString(flags, 'limit') ?? 50);
-  const rows = db
+  const usageRows = db
     .prepare(
       `SELECT ${groupBy},
               COUNT(*) AS requests,
@@ -912,6 +928,12 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
        LIMIT ?`,
     )
     .all(...params, limit);
+  const activityRows = ['daily', 'source', 'agent'].includes(kind)
+    ? buildActivityAggregates(db, { flags, config, groupBy: kind, limit })
+    : [];
+  const rows = [...usageRows, ...activityRows]
+    .sort((a, b) => b.total_tokens - a.total_tokens || String(a.source ?? a.ts_local_day ?? a.agent_role ?? '').localeCompare(String(b.source ?? b.ts_local_day ?? b.agent_role ?? '')))
+    .slice(0, limit);
 
   const creditKeyFields = {
     daily: ['ts_local_day'],
@@ -930,7 +952,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       .all(...params);
     for (const row of rows) {
       const est = qualityBySource.filter((q) => q.source === row.source && q.token_quality === 'estimated').reduce((a, q) => a + q.c, 0);
-      row.estimated_ratio = ratio(est, row.requests);
+      row.estimated_ratio = row.activity_only ? 1 : ratio(est, row.requests);
     }
     const totalRequests = rows.reduce((a, r) => a + r.requests, 0);
     const estimatedRequests = qualityBySource.filter((q) => q.token_quality === 'estimated').reduce((a, q) => a + q.c, 0);
@@ -938,8 +960,11 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       totalRequests,
       estimatedRequests,
       estimatedRatio: ratio(estimatedRequests, totalRequests),
+      activitySessions: rows.reduce((sum, row) => sum + (row.activity_sessions ?? 0), 0),
+      activityRecords: rows.reduce((sum, row) => sum + (row.activity_only ? row.records_total : 0), 0),
+      activityReplayTokens: rows.reduce((sum, row) => sum + (row.activity_only ? row.total_tokens : 0), 0),
       crossSourceTokenSum: null,
-      note: '跨源 token 不直接加总；估算占比见 estimatedRatio',
+      note: '跨源 token 不直接加总；估算占比按请求数；豆包工作活动粗估 requests=0、非账单',
     };
   }
 
@@ -947,7 +972,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
 }
 
 export function listDimensions(db, config = {}) {
-  const sources = db.prepare('SELECT DISTINCT source FROM usage_event ORDER BY source').all().map((r) => r.source);
+  const sources = db.prepare('SELECT DISTINCT source FROM usage_event UNION SELECT DISTINCT source FROM activity_session ORDER BY source').all().map((r) => r.source);
   const modelRows = db
     .prepare(
       `SELECT source, provider, model_display, model_raw, COUNT(*) AS requests
@@ -999,6 +1024,21 @@ export function listDimensions(db, config = {}) {
 // Watermark for exports: the caliber breakdown and the snapshot instant, so a
 // file that leaves the machine still says what it is and when it was true.
 export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
+  if (kind === 'activity') {
+    const { clause, params, range } = buildActivityFilter(flags, config);
+    const stats = db.prepare(`SELECT COUNT(*) AS sessions, MAX(started_at) AS dataThrough FROM activity_session ${clause}`).get(...params);
+    return {
+      kind,
+      generatedAt: new Date().toISOString(),
+      schemaVersion: schemaVersion(db),
+      window: { label: range.label, since: range.since, until: range.until },
+      dataThrough: stats.dataThrough,
+      quality: { recorded: 0, estimated: stats.sessions, mixed: 0 },
+      creditUnits: [],
+      estimatedRatio: ratio(stats.sessions, stats.sessions),
+      note: '豆包工作会话活动统计；token 为可见转录全量回放粗估，按会话创建日归属，非请求数/积分/账单；dataThrough 为会话创建时间水位，不是采集水位',
+    };
+  }
   const filterOptions = kind === 'billing' ? { includeTime: false } : undefined;
   const { clause, params, range } = buildFilters(flags, config, db, filterOptions);
   const creditFilter = buildCreditFilter(flags, config, db, filterOptions);
@@ -1013,15 +1053,26 @@ export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
   }
   const usageThrough = db.prepare(`SELECT MAX(ts_utc) AS m FROM usage_event ${clause}`).get(...params).m;
   const creditThrough = db.prepare(`SELECT MAX(ts_utc) AS m FROM credit_event ${creditFilter.clause}`).get(...creditFilter.params).m;
-  const dataThrough = [usageThrough, creditThrough].filter(Boolean).sort().at(-1) ?? null;
+  const activityKinds = ['daily', 'weekly', 'monthly', 'source', 'session', 'agent', 'composition'];
+  let activityMeta = { sessions: 0, replay_tokens: 0, through: null };
+  if (activityKinds.includes(kind)) {
+    const activityFilter = buildActivityFilter(flags, config);
+    activityMeta = db.prepare(`SELECT COUNT(*) AS sessions, COALESCE(SUM(visible_total_replay_tokens), 0) AS replay_tokens,
+                                      MAX(started_at) AS through
+                               FROM activity_session ${activityFilter.clause}`).get(...activityFilter.params);
+  }
+  const dataThrough = [usageThrough, creditThrough, activityMeta.through].filter(Boolean).sort().at(-1) ?? null;
   const creditUnits = [...new Set(db
     .prepare(`SELECT credit_unit FROM usage_event ${clause} UNION SELECT credit_unit FROM credit_event ${creditFilter.clause}`)
     .all(...params, ...creditFilter.params)
     .map((row) => row.credit_unit)
     .filter(Boolean))].sort();
-  const note = kind === 'billing'
+  const activityNote = activityKinds.includes(kind)
+    ? '；豆包工作活动粗估可并入 token 列，requests=0、estimated、非账单'
+    : '';
+  const note = (kind === 'billing'
     ? '账单窗口为全部自然月；顶部时间筛选不适用，其余筛选生效；跨源 token 不直接加总；积分按单位分列不折算；估算＝会话链尾部反推'
-    : '跨源 token 不直接加总；积分按源单列不折算；估算＝会话链尾部反推';
+    : '跨源 token 不直接加总；积分按源单列不折算；估算＝会话链尾部反推') + activityNote;
   return {
     kind,
     generatedAt: new Date().toISOString(),
@@ -1029,6 +1080,8 @@ export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
     window: { label: range.label, since: range.since, until: range.until },
     dataThrough,
     quality,
+    activitySessions: activityMeta.sessions,
+    activityReplayTokens: activityMeta.replay_tokens,
     creditUnits,
     estimatedRatio: ratio(quality.estimated, total),
     note: note + (creditUnits.length ? `；积分单位 ${creditUnits.map(safeCreditUnitLabel).join('/')}` : ''),

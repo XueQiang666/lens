@@ -54,6 +54,7 @@
 | MiniMax Code | `~/.minimax/v2/sessions/<日>/<会话>/messages.jsonl` | 39 个会话文件；2,953 条请求（11-20 复测） | 2026-09-02 至 11-20 | 精确（input/output/cache 分列） | 不可得（只有完成时间戳） | JSONL tail，可选 |
 | 华为码道（CodeArts） | `~/.codearts/kernel/sessions/**/history.jsonl` | 1 个会话文件；6 条请求（11-24 实测） | 2026-11-24 起 | 精确（prompt/completion/cache/reasoning） | 不可得（只有完成时间戳） | JSONL tail，独立源 `codearts` |
 | 美团妙手（Miaoshou） | `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` | 1 个会话库；67 条请求（11-25 实测） | 2026-11-24 起 | 精确（input/output/cache 分列） | 精确请求时长（开始/完成事件） | 多库 SQLite 轮询，独立源 `miaoshou` |
+| 豆包工作（DoubaoWork） | `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace\.sessions` 与 `sdk_storage\log` | 首轮快照：88 个会话、212 条代理轨迹、31,454 条消息（11-26 实测） | 轨迹回合 2026-09-05 至 11-26；前端指标日志仅 11-24 起 | 无请求级真实值；0.1.121 起独立转录粗估 | 前端有用户任务首 token 指标，非逐请求 | `doubaowork` 活动统计默认关；不写请求/积分/账单 |
 | Trae | `%APPDATA%\Trae CN\ModularData\ai-agent\database.db` | 915 MB，非 SQLite 格式 | — | 不可得 | 不可得 | 不可采 |
 | Qoder CLI | `~/.qoder-cli/ai-stats/` | 8 个项目、若干快照 | 2026-09 起 | 无（代码行归因） | 无 | 本阶段不采 |
 | Claude Code | `~/.claude/` | 只有 skills / commands | 无 | 无 | 无 | 留适配器位 |
@@ -61,7 +62,7 @@
 
 ### 3.2 WorkBuddy：字段最全，主源是日志
 
-> **2026-11-19 订正**：本机同时装有两个 WorkBuddy 版本——国内版数据根 `~/.workbuddy/`，国际版 `~/.workbuddy-ai/`（日志 `appName="WorkBuddy AI"`、独立用户 id 与独立数据库）。早期分析只扫了国际版目录，才得出「只有 7 条指标」的结论；国内版日志有 1,340 条（11-17 起），是日常使用的主源。两者现为独立采集源：`workbuddy`（国内）、`workbuddy-intl`（国际），互不混合。
+> **2026-11-19 订正**：本机同时装有两个 WorkBuddy 版本——国内版数据根 `~/.workbuddy/`，国际版 `~/.workbuddy-ai/`（日志 `appName="WorkBuddy AI"`、独立用户 id 与独立数据库）。早期分析只扫了国际版目录，才得出“只有 7 条指标”的结论；国内版日志有 1,340 条（11-17 起），是日常使用的主源。两者现为独立采集源：`workbuddy`（国内）、`workbuddy-intl`（国际），互不混合。
 
 数据库与日志要分开看：
 
@@ -168,6 +169,43 @@
 - **Qoder CLI**：`~/.qoder-cli/ai-stats` 是 AI 新增/删除代码行的提交归因，不是 token；可作为后续“AI 贡献度”数据域。
 - **Claude Code**：本机只有技能和命令，没有 `projects` 会话，实际 0 用量；格式已知，后续加适配器即可。
 - **QWork CN / Qoder 国际版**：未发现落盘用量；`token-usage` 插件读取的 `%APPDATA%\Qoder\SharedClientCache\cache\db\local.db` 在本机不存在。
+
+### 3.12 豆包工作（DoubaoWork）：有转录与账号额度入口，无请求级 usage
+
+> 2026-11-26 只读实测，客户端版本 2.38.7。截图里的 `system.trajectory.json1` 已变为当前的 `system/trajectory.jsonl`；实际工作盘在 `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace`，不是用户目录下的另一个 `.doubaowork`。
+
+| 数据位置 | 实测结果 | 能采什么 |
+|---|---|---|
+| `.sessions\<会话ID>\agents\<代理ID>\system\trajectory.jsonl` | 首轮快照：212 个文件、72,871,848 字节；31,454 条记录，其中 user 983 / assistant 14,188 / tool 16,283 | 会话、主代理/子代理、可见消息与工具调用；没有 usage、模型、时间戳或积分字段 |
+| 同目录 `system\assignment.md` | 首轮快照：212 份；1,109 个带时间戳的回合，覆盖 2026-09-05 至 11-26；角色为 main 78 / organizer 23 / subagent 98，另有 13 份未写角色 | 代理角色与用户回合时间；1,109 与首轮轨迹 user 983 不等，不能直接逐条对齐 |
+| `User Data\sdk_storage\log\saman_frontend_*.log` | 首轮快照：11-24 至 11-26 的 9 个文件；3,409,748 行中只有 52 条 `e2e_message_trace` 带首 token 指标 | 52 个唯一 `log_id` / `query_message_id`；模型 DeepSeek V4.1 Flash 48 / GLM 5.4 3 / Kimi K3.1 Pro 1；首 token 626–2,774ms，均值 924ms |
+| `User Data\sdk_storage\log\saman_*.log` | 旧 `CreditModule` 的 13 次配置解析全部 `enable: 0`；没有请求级 token/积分实扣 | 只能证明本地旧积分模块未启用，不能推断账号没有套餐额度 |
+| `User Data\Default\IndexedDB\chrome_doubaowork-chat_0.indexeddb.leveldb` | 只读扫描 `.log` / `.ldb` 未发现可解析的请求级 usage 字段 | 不作为第一版来源；不解析 Chromium 私有存储 |
+| `User Data\sdk_storage\common.db` | 只有 `settings` / `settings_fields` 等设置表，无会话或账目表 | 不采 |
+| Chromium Cache / Network | 扫描 5,748 个可读文件、434,613,912 字节，2 个锁定文件跳过；`credit_usage`、`used_quota` 等命中均为多语言文案模板 | 不能把模板占位符当账号余额或消耗量 |
+
+前端 52 条指标的 `duration_ms` 为 2,553–3,011,986ms，是用户任务从发送到结束的端到端耗时，不是模型请求时长；记录也没有 conversation/session 字段，因此不能直接冒充 `usage_event` 的请求级事件。
+
+**token 只能做“可见转录全量回放粗估”。** 复用现有 `ASCII/4 + CJK/1.6` 估算器，把首轮快照的每条 assistant 记录视为一次待验证的模型响应，累计其前方可见上下文与自身输出：输入回放粗估 3,937,390,316，输出粗估 4,814,407，合计约 39.42 亿；M30 新快照未重算该估值。这个数只说明数量级：它不含系统提示、工具定义和隐藏上下文，也未模拟上游截断/压缩，且 provider 分词器不同；上、下偏差方向同时存在，**不是 token 下界，更不能当账单或计费 token**。
+
+**积分不能从请求数据可靠反推。** 客户端确实调用过官方 `alice/commerce/sale/subscription/quota/summary/`，本地性能日志保留 8 条去重前记录且响应状态均为 200，但响应体未落盘，缓存里也没有账号额度数值。后续若接官方额度接口，只能做账号级 used/total 快照与增量；它可能包含豆包工作之外的消费，不能归因到请求、模型、项目或子代理，也不能按积分反推 token。
+
+**M30 映射验证结果（2026-11-26）：未通过，收口为“不可可靠请求化”。** 验证按每个文件的初始大小读取 212 个轨迹文件与 33 个日志文件，读取前后未检测到 size/mtime 变化；这不是完整哈希冻结。较前次快照新增到 14,191 条 assistant；其中 13,544 条带工具调用，4,811 个 `tool_call_id` 在日志中出现，4,561 条 assistant 有工具执行锚点，9,630 条没有。按工具锚点与会话级模型事件选取 3 个会话、每会话前 10 条，共 30 条**定向反例样本**；30/30 的缺失比例只描述样本，不代表全量。逐条审计证据见 [doubaowork-m30-mapping.json](audit-2026-11-26/doubaowork-m30-mapping.json)。
+
+| 映射闸 | 结果 | 证据 |
+|---|---|---|
+| assistant → 真实模型请求 ID | 失败 | 30/30 样本无模型请求 ID；4,816 个工具日志 `request_id` 与模型/前端 `trace_id`、`log_id` 的交集均为 0 |
+| assistant → 源请求/消息时间 | 失败 | 30/30 样本无 assistant 源时间；只有工具执行时间与任务级 `query_send_timestamp`，不能替代请求时间 |
+| 会话与代理 | 通过 | `.sessions/<会话ID>/agents/<代理ID>` 路径稳定，样本 30/30 可定位 |
+| 项目 | 允许 unknown | 模型遥测有任务级 `project_id`，但没有项目路径且不能桥接到 assistant；按闸门留空，不解析正文猜测 |
+| assistant → 模型 | 失败 | 30 条样本只能得到会话级候选 DeepSeek V4.1 Flash；模型事件、工具实例与前端任务会话 ID 之间无可证明的一一映射 |
+| 总体 | **失败** | 请求身份与源时间两项硬闸未过；不新增适配器，不写 `usage_event` |
+
+工具日志中的 `request_id` 是工具操作标识，不是模型请求标识；`instance_id` 与模型遥测 `chat_session_id`、前端 `task_session_id` 的交集也均为 0。前端虽然保留了会话级模型、`project_id`、发送时间和消息 ID，但轨迹 assistant 不带这些 ID，无法严格桥接。按 M30 规则，本次只交调研结论，不降级为回合级/日级请求数据；若未来客户端新增可桥接的请求 ID 与源时间，或用户另行授权“活动统计”数据域，再重开评估。
+
+**活动统计实现（2026-11-26，0.1.121）：** 用户随后明确要求“先做转录粗估”，因此新增独立的 `activity_session` 表与默认关闭的 `doubaowork` 适配器；它只按会话/代理累计可见转录，不写 `usage_event` / `credit_event`，不参与请求、成本、账单、积分或跨源 token 加总。每条 assistant 的输出按 `extractText(content) + JSON.stringify(tool_calls)` 估算，输入回放取其前方可见 user/assistant/tool 上下文；同一会话统一取 main 代理 `assignment.md` 的 `Created` 作为创建日，无 main 时留 unknown，不伪造每日请求。界面不新增单独菜单，粗估并入现有总览、来源、会话、时间与角色报表；活动行 `requests=0`、标“活动粗估·非账单”，总览按刷新快照差量显示新增消息与粗估 token。
+
+`npm run verify:doubaowork` 对 212 个真实轨迹文件建立临时冻结副本并独立复算，当前快照为 212 行活动记录、31,313 条有效消息、14,130 条 assistant；输入回放 3,933,399,028，可见输出 4,777,951，回放合计 3,938,176,979。初始入库、重复采集、半行、轮转、重建、隐私、报表、导出水印、成本排除与源文件只读检查全部通过。该数值仍只说明转录规模，不是 token 下界或账单；源数据继续增长后，以重新验收的快照为准。
 
 ## 四、指标可行性
 
@@ -325,6 +363,7 @@
 7. token 质量与时序质量分开标注：Codex 的 token 精确但时序近似；Qoder 两者都是估算/近似。
 8. Qoder 校准因子版本化；样本不足标 `estimated_uncalibrated`。
 9. 错误与取消也记账，单独按状态统计。
+10. 豆包工作没有请求级真实 usage；0.1.121 的转录粗估只写独立 `activity_session`，必须标 `estimated` / `uncalibrated` 且视图标题写“可见转录粗估·非账单”。它不增加请求数，不参与成本、账单、积分或跨源 token 加总；账号额度快照与 token 分列，不反推、不归因到请求，也不并入其他产品积分。
 
 ## 八、架构方案
 
@@ -399,6 +438,7 @@ Codex JSONL ───┘        └─> 内存聚合 ─> SSE ─> 桌面悬浮�
 8. **悬浮框常驻成本。** 多文件 tail 与 SQLite 轮询会带来 IO；空闲时降低轮询频率。
 9. **隐私。** 会话正文在云端；中心库不存正文；悬浮框只显示数字。
 10. **多机与备份。** 本阶段单机；未来多机合并要给事件加设备 id。
+11. **豆包工作口径未闭合。** 轨迹没有请求 ID、模型、时间戳与 usage；assignment 回合数与轨迹 user 数不等，前端首 token 指标只覆盖用户任务且日志只剩三天。先验证映射再入库，否则会把任务数当请求数、把全量回放当真实 token。
 
 ## 十一、对账基线（2026-11-18 实测；11-19 补 WorkBuddy 国内版）
 
@@ -423,10 +463,11 @@ Codex JSONL ───┘        └─> 内存聚合 ─> SSE ─> 桌面悬浮�
 
 进入排期与验收：见 [第一阶段排期与验收](02-roadmap-token-usage.md)。
 
-开工前需要拍板的事项：
+已收口事项与未来重开条件：
 
 1. 实时粒度：请求结束秒级（推荐）。
 2. 悬浮框技术栈：已拍板 Electron；采集器独立进程。
 3. 开机自启：已拍板由设置开关控制，默认关闭；首次安装时引导开启。
 4. Trae 已拍板：第一阶段不做；是否另开官方接口调研，单独决定。
 5. Qoder 展示：真实/估算分列（推荐）。
+6. 豆包工作 M30 请求级映射仍为收口失败；0.1.121 已按用户后续指令实现独立活动统计与转录粗估，但请求级采集不实施。仅当未来出现可桥接请求 ID/源时间才重开请求级评估；账号额度 M31 仍需单独授权。

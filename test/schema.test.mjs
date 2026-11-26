@@ -18,6 +18,7 @@ const EXPECTED_TABLES = [
   'calibration',
   'alert',
   'credit_event',
+  'activity_session',
   'schema_version',
 ];
 
@@ -40,6 +41,9 @@ const EXPECTED_INDEXES = [
   'idx_credit_event_project_ts',
   'idx_credit_event_model_ts',
   'idx_credit_event_session',
+  'idx_activity_session_day',
+  'idx_activity_session_source_day',
+  'idx_activity_session_role',
 ];
 
 test('migrations create the full schema', () => {
@@ -51,7 +55,7 @@ test('migrations create the full schema', () => {
 
     for (const table of EXPECTED_TABLES) assert.ok(tables.includes(table), `missing table ${table}`);
     for (const index of EXPECTED_INDEXES) assert.ok(indexes.includes(index), `missing index ${index}`);
-    assert.equal(schemaVersion(db), 12);
+    assert.equal(schemaVersion(db), 13);
 
     const unique = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
@@ -69,8 +73,8 @@ test('migrations are idempotent across reopens', () => {
   closeDatabase(first);
   const second = openDatabase(dbPath);
   try {
-    assert.equal(schemaVersion(second), 12);
-    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 12);
+    assert.equal(schemaVersion(second), 13);
+    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 13);
   } finally {
     closeDatabase(second);
     cleanup();
@@ -101,7 +105,7 @@ test('migration v12 deactivates legacy errors and adds retention audit fields', 
 
     runMigrations(db);
 
-    assert.equal(schemaVersion(db), 12);
+    assert.equal(schemaVersion(db), 13);
     const columnInfo = db.prepare('PRAGMA table_info(ingest_run)').all();
     const columns = columnInfo.map((column) => column.name);
     assert.ok(columns.includes('rows_updated'));

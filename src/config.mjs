@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { defaultMiaoshouDbDir } from './adapters/miaoshou.mjs';
+import { defaultDoubaoWorkSessionsDir } from './adapters/doubaowork.mjs';
 
 const PATH_KEYS = new Set([
   'dataDir',
@@ -64,6 +65,7 @@ export function defaultConfig() {
       minimax: { enabled: true, sessionsDir: expand('~/.minimax/v2/sessions') },
       codearts: { enabled: true, sessionsDir: expand('~/.codearts/kernel/sessions') },
       miaoshou: { enabled: true, dbDir: defaultMiaoshouDbDir() },
+      doubaowork: { enabled: false, sessionsDir: defaultDoubaoWorkSessionsDir() },
       codex: {
         enabled: false,
         sessionsDir: expand('~/.codex/sessions'),

@@ -72,6 +72,12 @@ export function buildSourceStats(db) {
 export function buildCollectors(db, { config, collector = null, stats = null }) {
   const states = new Map(db.prepare('SELECT * FROM source_state').all().map((row) => [row.source, row]));
   const sourceStats = stats ?? buildSourceStats(db);
+  const activityStats = new Map(db
+    .prepare(`SELECT source, COUNT(*) AS sessions, COALESCE(SUM(visible_total_replay_tokens), 0) AS replay_tokens,
+                     MAX(started_at) AS last_started_at
+              FROM activity_session GROUP BY source`)
+    .all()
+    .map((row) => [row.source, row]));
 
   const collectors = listAdapters().map((id) => {
     const adapter = getAdapter(id);
@@ -81,6 +87,7 @@ export function buildCollectors(db, { config, collector = null, stats = null }) 
     const coverage = safeParse(state?.coverage_json);
     const runs = recentIngestRuns(db, { limit: 5, source: id }).map(mapRun);
     const stat = sourceStats.get(id) ?? null;
+    const activity = activityStats.get(id) ?? null;
     const pathKey = PATH_KEYS.find((key) => typeof cfg[key] === 'string' && cfg[key] !== '') ?? null;
     return {
       id,
@@ -98,7 +105,10 @@ export function buildCollectors(db, { config, collector = null, stats = null }) 
       requests: stat?.requests ?? 0,
       totalTokens: stat?.total_tokens ?? 0,
       lastEventAt: stat?.last_ts ?? null,
-      estimated: (stat?.estimated_requests ?? 0) > 0,
+      activitySessions: activity?.sessions ?? 0,
+      activityReplayTokens: activity?.replay_tokens ?? 0,
+      activityLastAt: activity?.last_started_at ?? null,
+      estimated: id === 'doubaowork' || (stat?.estimated_requests ?? 0) > 0,
     };
   });
 

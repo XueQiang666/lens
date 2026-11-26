@@ -7,6 +7,7 @@ import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, upsertPro
 import { loadSourceState, recordIngestRun, saveSourceState } from './state.mjs';
 import { upsertCalibration } from './calibration.mjs';
 import { upsertCreditEvents, purgeRebuildCredits } from './credits.mjs';
+import { deleteActivityByRawRefPrefix, purgeRebuildActivity, upsertActivitySessions } from './activity.mjs';
 
 // Session/project dimension upserts from normalized events. Single copy shared
 // by the CLI and the collector (D09). Both callers pass the INSERTED rows only:
@@ -62,6 +63,10 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     rowsDup: 0,
     rowsBad: 0,
     rowsRemoved: 0,
+    activityNew: 0,
+    activityUpdated: 0,
+    activityDup: 0,
+    activityBad: 0,
     rotatedFiles: [],
     rebuild: false,
     calibrationWritten: 0,
@@ -95,9 +100,15 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
         .map((raw) => (typeof adapter.normalize === 'function' ? adapter.normalize(raw, sourceCfg) : raw))
         .filter(Boolean)
       : null;
+    const activity = Array.isArray(result?.activity)
+      ? result.activity
+        .map((raw) => (typeof adapter.normalizeActivity === 'function' ? adapter.normalizeActivity(raw, sourceCfg) : raw))
+        .filter(Boolean)
+      : null;
     let inserted;
     let credits = null;
     let changedCredits = [];
+    let activityResult = null;
     if (result?.rebuild) {
       db.exec('BEGIN');
       try {
@@ -106,8 +117,10 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
         if (creditEvents) {
           run.rowsRemoved += purgeRebuildCredits(db, adapter.creditSource ?? adapter.id, result?.scannedFiles);
         }
+        if (activity) run.rowsRemoved += purgeRebuildActivity(db, adapter.id, result?.scannedFiles);
         inserted = insertEvents(db, events, { timezone, transaction: false });
         if (creditEvents) credits = upsertCreditEvents(db, creditEvents, { timezone, transaction: false });
+        if (activity) activityResult = upsertActivitySessions(db, activity, { timezone, transaction: false });
         validateSnapshots();
         db.exec('COMMIT');
         run.rebuild = true;
@@ -121,8 +134,10 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
       try {
         for (const relPath of result.rotatedFiles) {
           run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
+          if (activity) run.rowsRemoved += deleteActivityByRawRefPrefix(db, adapter.id, `${relPath}:`);
         }
         inserted = insertEvents(db, events, { timezone, transaction: false });
+        if (activity) activityResult = upsertActivitySessions(db, activity, { timezone, transaction: false });
         validateSnapshots();
         db.exec('COMMIT');
       } catch (error) {
@@ -138,6 +153,17 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     run.rowsDup = inserted.duplicates;
     run.rowsBad = inserted.bad.length + Number(result?.badLines ?? 0);
     if (creditEvents && !credits) credits = upsertCreditEvents(db, creditEvents, { timezone });
+    if (activity && !activityResult) activityResult = upsertActivitySessions(db, activity, { timezone });
+    if (activityResult) {
+      run.activityNew = activityResult.inserted;
+      run.activityUpdated = activityResult.updated;
+      run.activityDup = activityResult.duplicates;
+      run.activityBad = activityResult.bad.length;
+      run.rowsNew += activityResult.inserted;
+      run.rowsUpdated += activityResult.updated;
+      run.rowsDup += activityResult.duplicates;
+      run.rowsBad += activityResult.bad.length;
+    }
     if (credits) {
       run.rowsNew += credits.inserted;
       run.rowsUpdated += credits.updated;
@@ -163,8 +189,8 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
 
     const reset = Boolean(result?.rebuild) || (result?.rotatedFiles?.length ?? 0) > 0;
     // Calibration writes change reconcile reports without adding events.
-    if (hooks.onCommit && (inserted.inserted > 0 || changedCredits.length > 0 || reset || run.calibrationWritten > 0)) {
-      hooks.onCommit({ events: inserted.insertedEvents, creditEvents: changedCredits, reset });
+    if (hooks.onCommit && (inserted.inserted > 0 || changedCredits.length > 0 || (activityResult?.changedRows?.length ?? 0) > 0 || reset || run.calibrationWritten > 0)) {
+      hooks.onCommit({ events: inserted.insertedEvents, creditEvents: changedCredits, activityEvents: activityResult?.changedRows ?? [], reset });
     }
     deriveDimensions(db, [...inserted.insertedEvents, ...changedCredits]);
     for (const row of inserted.insertedEvents) {

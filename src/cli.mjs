@@ -16,6 +16,7 @@ import {
 } from './db/index.mjs';
 import { resolveAdapters, listAdapters, getAdapter } from './adapters/index.mjs';
 import { defaultMiaoshouDbDir } from './adapters/miaoshou.mjs';
+import { defaultDoubaoWorkSessionsDir } from './adapters/doubaowork.mjs';
 import { defaultQoderCreditsDbPath } from './adapters/qoder-credits.mjs';
 import { ingestSource } from './store/ingest.mjs';
 import { RingBuffer } from './realtime/ring-buffer.mjs';
@@ -571,6 +572,7 @@ function protectedExportPaths(flags, config, dbPath) {
   // These adapters have implicit defaults when their config path is null.
   addDatabase(defaultQoderCreditsDbPath());
   add(defaultMiaoshouDbDir(), true);
+  add(defaultDoubaoWorkSessionsDir(), true);
   return protectedPaths;
 }
 
@@ -1068,9 +1070,9 @@ function commandHelp() {
 
 Commands:
   init                         create or migrate the local database
-  ingest [--source id] [--rebuild] run enabled adapters and write events; --rebuild requires --source raccoon and forces a full recovery rescan
+  ingest [--source id] [--rebuild] run enabled adapters and write events; --rebuild requires --source <id> and forces a full recovery rescan
   query [filters]              aggregate usage events
-  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost|billing|matrix); --out <path> exports csv/md with caliber + snapshot watermark; --project accepts the normalized key shown in reports (drill-down matches raw adapter keys)
+  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost|billing|matrix|activity); activity is DoubaoWork session-level visible-transcript replay estimation, not requests/credits/billing; --out <path> exports csv/md with caliber + snapshot watermark; --project accepts the normalized key shown in reports (drill-down matches raw adapter keys)
   digest                       weekly digest (requests/tokens/credits/top projects); --week YYYY-MM-DD picks the ISO week (default: current); --out <path> writes md
   recap [--days N]             capture Qoder transcripts into recap_* (incremental; --rescan rebuilds, --no-collect reads only) then render a work skeleton; --out <path> writes md; --llm adds a local Ollama narration (bodies read on the fly, never stored)
   alerts [list|mute|set]       alert history + thresholds; mute on|off; set <key> <value> (requestTokens/ttftMs/errorRate/errorRateWindow/errorRateMinSample/cooldownMinutes/dailyTokenBudget.<source>)

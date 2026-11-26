@@ -1,0 +1,1125 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-11-26T09:40:27.271Z",
+  "method": {
+    "readOnly": true,
+    "snapshotBoundToInitialSize": true,
+    "networkInterception": false,
+    "indexedDbParsing": false,
+    "messageBodyPersisted": false,
+    "sampleSelection": "Top 3 sessions by tool-call log anchors and session-level model events; first 10 anchored assistant records per session.",
+    "fullHashFreeze": false,
+    "changeDetection": "Each file was read up to its initial size; no size/mtime change was detected during that bounded read.",
+    "sampleScope": "Directed counterexample sample from 3 sessions; 30/30 missing-field rates apply only to the sample, not the full population."
+  },
+  "sourceSnapshot": {
+    "trajectoryFiles": 212,
+    "logFiles": 33,
+    "trajectoryRecords": {
+      "user": 984,
+      "assistant": 14191,
+      "tool": 16285
+    },
+    "assistants": 14191,
+    "assistantsWithToolCalls": 13544,
+    "uniqueToolCallIds": 16307,
+    "toolCallIdsFoundInLogs": 4811,
+    "anchoredAssistants": 4561,
+    "unanchoredAssistants": 9630,
+    "duplicateToolCallOwners": 0,
+    "matchedToolCallIdsWithDuplicateLogs": 4811,
+    "allLoggedToolCallIds": 9627,
+    "allLoggedToolCallIdsWithDuplicateLogs": 9627,
+    "modelEvents": 624,
+    "flowEvents": 657,
+    "e2eEvents": 111,
+    "changedDuringRead": 0,
+    "snapshotBoundToInitialSize": true,
+    "sourceFilesRead": 245
+  },
+  "identityBridges": {
+    "loggedInstanceIds": 37,
+    "modelChatSessionIds": 58,
+    "flowTaskSessionIds": 60,
+    "instanceIntersectModelChatSession": 0,
+    "instanceIntersectFlowTaskSession": 0,
+    "toolRequestIds": 4816,
+    "toolTaskIds": 2015,
+    "toolRequestIntersectModelTrace": 0,
+    "toolRequestIntersectFlowTrace": 0,
+    "toolRequestIntersectModelLog": 0,
+    "toolRequestIntersectFlowLog": 0
+  },
+  "modelFieldCoverage": {
+    "model_name": 678,
+    "conversation_id": 570,
+    "chat_session_id": 570,
+    "local_conversation_id": 570,
+    "project_id": 570,
+    "query_send_timestamp": 570,
+    "send_message_id": 570,
+    "send_log_id": 399,
+    "receive_message_id": 283,
+    "receive_log_id": 283,
+    "trace_id": 165,
+    "metric_scene": 165,
+    "log_id": 108,
+    "query_message_id": 108,
+    "status": 108,
+    "task_source": 108,
+    "first_token_receive_duration_ms": 106,
+    "session_start_timestamp": 57,
+    "model_item_key": 57
+  },
+  "flowFieldCoverage": {
+    "message_id": 657,
+    "metric_scene": 657,
+    "ev_name": 657,
+    "log_id": 598,
+    "answer_id": 598,
+    "task_session_id": 598,
+    "event_instance_id": 598,
+    "trace_id": 598,
+    "occurrence_index": 598,
+    "task_stage": 598,
+    "duration": 366,
+    "round": 141
+  },
+  "selectedSessions": [
+    {
+      "sessionId": "38456102393716226",
+      "agents": [
+        "m_0cwG1VM8sZp"
+      ],
+      "assistants": 1316,
+      "withToolCalls": 1269,
+      "anchoredByToolExecution": 1254,
+      "instanceIds": [
+        "1261df42-cdfa-4323-97c8-1377e30b6255",
+        "1cd13dcb-3c89-47f3-be97-8b01b3665356",
+        "a13cdab0-b982-4768-b019-0b596054cb0f",
+        "423bb108-dd3d-4392-9ff1-77ccb721d848"
+      ],
+      "toolExecutionTimeLinked": 2508,
+      "modelEvents": 83,
+      "projectIds": [
+        "38437220806831106"
+      ],
+      "taskTimestamps": [
+        "2026-11-24T09:31:48.091Z",
+        "2026-11-24T09:50:04.862Z",
+        "2026-11-24T09:56:09.127Z",
+        "2026-11-24T09:57:53.467Z",
+        "2026-11-24T10:03:54.782Z"
+      ],
+      "assistantsInSessionsWithModelEvents": 1316
+    },
+    {
+      "sessionId": "38456011945112322",
+      "agents": [
+        "m_0cwePffS2U0"
+      ],
+      "assistants": 821,
+      "withToolCalls": 811,
+      "anchoredByToolExecution": 797,
+      "instanceIds": [
+        "b029e1f9-98af-4eec-aade-c4cf9080f55c"
+      ],
+      "toolExecutionTimeLinked": 1716,
+      "modelEvents": 97,
+      "projectIds": [
+        "38436837648531714"
+      ],
+      "taskTimestamps": [
+        "2026-11-26T02:41:59.204Z",
+        "2026-11-26T02:59:27.076Z",
+        "2026-11-26T03:25:45.722Z",
+        "2026-11-26T03:57:19.606Z",
+        "2026-11-26T04:11:15.784Z"
+      ],
+      "assistantsInSessionsWithModelEvents": 821
+    },
+    {
+      "sessionId": "38456309967122946",
+      "agents": [
+        "m_0cwGplCbQun"
+      ],
+      "assistants": 226,
+      "withToolCalls": 208,
+      "anchoredByToolExecution": 192,
+      "instanceIds": [
+        "c0d6fcc5-1da7-451d-8b1a-55ef10f3d22d"
+      ],
+      "toolExecutionTimeLinked": 384,
+      "modelEvents": 177,
+      "projectIds": [
+        "38436947801271042"
+      ],
+      "taskTimestamps": [
+        "2026-11-25T00:03:18.503Z",
+        "2026-11-25T00:11:08.023Z",
+        "2026-11-25T00:18:27.328Z",
+        "2026-11-25T00:23:34.024Z",
+        "2026-11-25T00:33:38.669Z"
+      ],
+      "assistantsInSessionsWithModelEvents": 226
+    }
+  ],
+  "sampleCount": 30,
+  "samples": [
+    {
+      "sessionId": "38456102393716226",
+      "agentId": "m_0cwG1VM8sZp",
+      "role": "main",
+      "trajectoryLine": 1,
+      "toolCallIds": [
+        "51b08eb2-b311-460b-b41a-b84519784684"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-24T08:27:59.526+08:00",
+      "instanceId": "1261df42-cdfa-4323-97c8-1377e30b6255",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38437220806831106"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-24T09:31:48.091Z",
+        "2026-11-24T09:50:04.862Z",
+        "1970-06-02T11:12:04.199Z",
+        "2026-11-24T09:56:09.127Z",
+        "1970-06-06T16:23:28.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456102393716226",
+      "agentId": "m_0cwG1VM8sZp",
+      "role": "main",
+      "trajectoryLine": 3,
+      "toolCallIds": [
+        "0544c227-bc2e-4e9e-812f-ff5a4279d1a2"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-24T08:28:05.290+08:00",
+      "instanceId": "1261df42-cdfa-4323-97c8-1377e30b6255",
+      "toolRequestId": "dd3d3f65-fe0d-4594-93b3-1e87340bf605_neotix.sandbox.bash.run_req_1362",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38437220806831106"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-24T09:31:48.091Z",
+        "2026-11-24T09:50:04.862Z",
+        "1970-06-02T11:12:04.199Z",
+        "2026-11-24T09:56:09.127Z",
+        "1970-06-06T16:23:28.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456102393716226",
+      "agentId": "m_0cwG1VM8sZp",
+      "role": "main",
+      "trajectoryLine": 5,
+      "toolCallIds": [
+        "47b90a78-9946-48fe-940b-3ec774cff7fb"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-24T08:28:08.702+08:00",
+      "instanceId": "1261df42-cdfa-4323-97c8-1377e30b6255",
+      "toolRequestId": "dd3d3f65-fe0d-4594-93b3-1e87340bf605_neotix.sandbox.bash.run_req_1478",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38437220806831106"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-24T09:31:48.091Z",
+        "2026-11-24T09:50:04.862Z",
+        "1970-06-02T11:12:04.199Z",
+        "2026-11-24T09:56:09.127Z",
+        "1970-06-06T16:23:28.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456102393716226",
+      "agentId": "m_0cwG1VM8sZp",
+      "role": "main",
+      "trajectoryLine": 7,
+      "toolCallIds": [
+        "3a889a0f-9cc1-4582-8fcf-7358a2fcafb1"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-24T08:28:12.053+08:00",
+      "instanceId": "1261df42-cdfa-4323-97c8-1377e30b6255",
+      "toolRequestId": "dd3d3f65-fe0d-4594-93b3-1e87340bf605_neotix.sandbox.bash.run_req_1593",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38437220806831106"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-24T09:31:48.091Z",
+        "2026-11-24T09:50:04.862Z",
+        "1970-06-02T11:12:04.199Z",
+        "2026-11-24T09:56:09.127Z",
+        "1970-06-06T16:23:28.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456102393716226",
+      "agentId": "m_0cwG1VM8sZp",
+      "role": "main",
+      "trajectoryLine": 9,
+      "toolCallIds": [
+        "2ba5f712-21a3-4a31-8309-b76dd46e195e"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-24T08:28:15.096+08:00",
+      "instanceId": "1261df42-cdfa-4323-97c8-1377e30b6255",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38437220806831106"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-24T09:31:48.091Z",
+        "2026-11-24T09:50:04.862Z",
+        "1970-06-02T11:12:04.199Z",
+        "2026-11-24T09:56:09.127Z",
+        "1970-06-06T16:23:28.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456102393716226",
+      "agentId": "m_0cwG1VM8sZp",
+      "role": "main",
+      "trajectoryLine": 11,
+      "toolCallIds": [
+        "e4d89cb9-32bc-4bed-8f53-f6ed993c1356"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-24T08:28:17.699+08:00",
+      "instanceId": "1261df42-cdfa-4323-97c8-1377e30b6255",
+      "toolRequestId": "dd3d3f65-fe0d-4594-93b3-1e87340bf605_neotix.sandbox.bash.run_req_1828",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38437220806831106"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-24T09:31:48.091Z",
+        "2026-11-24T09:50:04.862Z",
+        "1970-06-02T11:12:04.199Z",
+        "2026-11-24T09:56:09.127Z",
+        "1970-06-06T16:23:28.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456102393716226",
+      "agentId": "m_0cwG1VM8sZp",
+      "role": "main",
+      "trajectoryLine": 13,
+      "toolCallIds": [
+        "d53b1fdf-0f22-4cab-a0dc-9cd7ded2b2ed"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-24T08:28:22.003+08:00",
+      "instanceId": "1261df42-cdfa-4323-97c8-1377e30b6255",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38437220806831106"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-24T09:31:48.091Z",
+        "2026-11-24T09:50:04.862Z",
+        "1970-06-02T11:12:04.199Z",
+        "2026-11-24T09:56:09.127Z",
+        "1970-06-06T16:23:28.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456102393716226",
+      "agentId": "m_0cwG1VM8sZp",
+      "role": "main",
+      "trajectoryLine": 15,
+      "toolCallIds": [
+        "2eb4f1bb-bd64-4ebd-96bc-e39d77139d9d"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-24T08:28:25.025+08:00",
+      "instanceId": "1261df42-cdfa-4323-97c8-1377e30b6255",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38437220806831106"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-24T09:31:48.091Z",
+        "2026-11-24T09:50:04.862Z",
+        "1970-06-02T11:12:04.199Z",
+        "2026-11-24T09:56:09.127Z",
+        "1970-06-06T16:23:28.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456102393716226",
+      "agentId": "m_0cwG1VM8sZp",
+      "role": "main",
+      "trajectoryLine": 17,
+      "toolCallIds": [
+        "4cbb360c-8959-486b-9f80-c6ff7f0c4a1a"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-24T08:28:27.335+08:00",
+      "instanceId": "1261df42-cdfa-4323-97c8-1377e30b6255",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38437220806831106"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-24T09:31:48.091Z",
+        "2026-11-24T09:50:04.862Z",
+        "1970-06-02T11:12:04.199Z",
+        "2026-11-24T09:56:09.127Z",
+        "1970-06-06T16:23:28.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456102393716226",
+      "agentId": "m_0cwG1VM8sZp",
+      "role": "main",
+      "trajectoryLine": 19,
+      "toolCallIds": [
+        "e11faeeb-100b-496f-bd72-7151f0069f97"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-24T08:28:40.031+08:00",
+      "instanceId": "1261df42-cdfa-4323-97c8-1377e30b6255",
+      "toolRequestId": "dd3d3f65-fe0d-4594-93b3-1e87340bf605_neotix.sandbox.bash.run_req_2311",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38437220806831106"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-24T09:31:48.091Z",
+        "2026-11-24T09:50:04.862Z",
+        "1970-06-02T11:12:04.199Z",
+        "2026-11-24T09:56:09.127Z",
+        "1970-06-06T16:23:28.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456011945112322",
+      "agentId": "m_0cwePffS2U0",
+      "role": "main",
+      "trajectoryLine": 2,
+      "toolCallIds": [
+        "3a99b446-1cf2-4880-b863-4721d48e1336",
+        "ae621db5-151b-48f4-823d-53a5dacf3a79"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-26T10:45:39.995+08:00",
+      "instanceId": "b029e1f9-98af-4eec-aade-c4cf9080f55c",
+      "toolRequestId": "860faaae-2d61-429f-99f2-ce79a9cc7e38_neotix.sandbox.bash.run_req_10221",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436837648531714"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-26T02:41:59.204Z",
+        "2026-11-26T02:59:27.076Z",
+        "1970-02-23T22:35:15.299Z",
+        "2026-11-26T03:25:45.722Z",
+        "1970-03-14T05:04:34.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456011945112322",
+      "agentId": "m_0cwePffS2U0",
+      "role": "main",
+      "trajectoryLine": 5,
+      "toolCallIds": [
+        "6365d0d1-76d5-40f1-857d-3ef7bd6e5f52"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-26T10:45:45.100+08:00",
+      "instanceId": "b029e1f9-98af-4eec-aade-c4cf9080f55c",
+      "toolRequestId": "860faaae-2d61-429f-99f2-ce79a9cc7e38_neotix.sandbox.bash.run_req_10375",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436837648531714"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-26T02:41:59.204Z",
+        "2026-11-26T02:59:27.076Z",
+        "1970-02-23T22:35:15.299Z",
+        "2026-11-26T03:25:45.722Z",
+        "1970-03-14T05:04:34.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456011945112322",
+      "agentId": "m_0cwePffS2U0",
+      "role": "main",
+      "trajectoryLine": 7,
+      "toolCallIds": [
+        "aba23cde-c26c-4fb4-873b-70ee8a6cf15f",
+        "83f1de24-48a6-4f53-9f17-d5c10731914a"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-26T10:45:49.391+08:00",
+      "instanceId": "b029e1f9-98af-4eec-aade-c4cf9080f55c",
+      "toolRequestId": "860faaae-2d61-429f-99f2-ce79a9cc7e38_neotix.sandbox.bash.run_req_10473",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436837648531714"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-26T02:41:59.204Z",
+        "2026-11-26T02:59:27.076Z",
+        "1970-02-23T22:35:15.299Z",
+        "2026-11-26T03:25:45.722Z",
+        "1970-03-14T05:04:34.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456011945112322",
+      "agentId": "m_0cwePffS2U0",
+      "role": "main",
+      "trajectoryLine": 10,
+      "toolCallIds": [
+        "db5312c2-99ef-4fee-b0f4-2e07d313c719",
+        "6e4b99a7-580f-4793-8f7b-3038bf3abb97"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-26T10:45:53.881+08:00",
+      "instanceId": "b029e1f9-98af-4eec-aade-c4cf9080f55c",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436837648531714"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-26T02:41:59.204Z",
+        "2026-11-26T02:59:27.076Z",
+        "1970-02-23T22:35:15.299Z",
+        "2026-11-26T03:25:45.722Z",
+        "1970-03-14T05:04:34.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456011945112322",
+      "agentId": "m_0cwePffS2U0",
+      "role": "main",
+      "trajectoryLine": 13,
+      "toolCallIds": [
+        "3a464990-755e-4d71-8b9b-f35c4078cc74",
+        "bb0ee782-83cb-4819-961c-cdf8a3b14df6"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-26T10:45:58.206+08:00",
+      "instanceId": "b029e1f9-98af-4eec-aade-c4cf9080f55c",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436837648531714"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-26T02:41:59.204Z",
+        "2026-11-26T02:59:27.076Z",
+        "1970-02-23T22:35:15.299Z",
+        "2026-11-26T03:25:45.722Z",
+        "1970-03-14T05:04:34.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456011945112322",
+      "agentId": "m_0cwePffS2U0",
+      "role": "main",
+      "trajectoryLine": 16,
+      "toolCallIds": [
+        "5db7387a-8bd4-47fa-921e-8be1c0c010e0",
+        "0cd62167-7a2b-44b0-a84d-1385b87fcb5d"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-26T10:46:11.852+08:00",
+      "instanceId": "b029e1f9-98af-4eec-aade-c4cf9080f55c",
+      "toolRequestId": "860faaae-2d61-429f-99f2-ce79a9cc7e38_neotix.sandbox.bash.run_req_10936",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436837648531714"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-26T02:41:59.204Z",
+        "2026-11-26T02:59:27.076Z",
+        "1970-02-23T22:35:15.299Z",
+        "2026-11-26T03:25:45.722Z",
+        "1970-03-14T05:04:34.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456011945112322",
+      "agentId": "m_0cwePffS2U0",
+      "role": "main",
+      "trajectoryLine": 19,
+      "toolCallIds": [
+        "3242d25d-e2cd-42ae-bcd4-98a05ba98377",
+        "27dd5b65-372b-468c-8d07-3d4f8be91b75"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-26T10:46:21.871+08:00",
+      "instanceId": "b029e1f9-98af-4eec-aade-c4cf9080f55c",
+      "toolRequestId": "860faaae-2d61-429f-99f2-ce79a9cc7e38_neotix.sandbox.fs.grep_req_11093",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436837648531714"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-26T02:41:59.204Z",
+        "2026-11-26T02:59:27.076Z",
+        "1970-02-23T22:35:15.299Z",
+        "2026-11-26T03:25:45.722Z",
+        "1970-03-14T05:04:34.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456011945112322",
+      "agentId": "m_0cwePffS2U0",
+      "role": "main",
+      "trajectoryLine": 22,
+      "toolCallIds": [
+        "d4ef23b4-7b96-4cac-a3f3-305087015c92",
+        "fb9435c2-9376-494e-9313-850883548fdb"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-26T10:46:26.518+08:00",
+      "instanceId": "b029e1f9-98af-4eec-aade-c4cf9080f55c",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436837648531714"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-26T02:41:59.204Z",
+        "2026-11-26T02:59:27.076Z",
+        "1970-02-23T22:35:15.299Z",
+        "2026-11-26T03:25:45.722Z",
+        "1970-03-14T05:04:34.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456011945112322",
+      "agentId": "m_0cwePffS2U0",
+      "role": "main",
+      "trajectoryLine": 25,
+      "toolCallIds": [
+        "40c5576e-fae2-4740-9bc6-f37c3a9a41d4",
+        "b9abb2d8-f2af-4c14-bc08-a54ea92e5cea"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-26T10:46:34.470+08:00",
+      "instanceId": "b029e1f9-98af-4eec-aade-c4cf9080f55c",
+      "toolRequestId": "860faaae-2d61-429f-99f2-ce79a9cc7e38_neotix.sandbox.fs.grep_req_11398",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436837648531714"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-26T02:41:59.204Z",
+        "2026-11-26T02:59:27.076Z",
+        "1970-02-23T22:35:15.299Z",
+        "2026-11-26T03:25:45.722Z",
+        "1970-03-14T05:04:34.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456011945112322",
+      "agentId": "m_0cwePffS2U0",
+      "role": "main",
+      "trajectoryLine": 28,
+      "toolCallIds": [
+        "c8b28e9d-5c3e-4113-895c-ad5756be6fe9",
+        "c3e7e39e-db9f-4d6c-b393-d1044ea44b47"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-26T10:46:37.551+08:00",
+      "instanceId": "b029e1f9-98af-4eec-aade-c4cf9080f55c",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436837648531714"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-26T02:41:59.204Z",
+        "2026-11-26T02:59:27.076Z",
+        "1970-02-23T22:35:15.299Z",
+        "2026-11-26T03:25:45.722Z",
+        "1970-03-14T05:04:34.299Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456309967122946",
+      "agentId": "m_0cwGplCbQun",
+      "role": null,
+      "trajectoryLine": 3,
+      "toolCallIds": [
+        "896952ee-ce36-4d12-b761-ba9fe9b4c9ea"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-25T08:03:32.520+08:00",
+      "instanceId": "c0d6fcc5-1da7-451d-8b1a-55ef10f3d22d",
+      "toolRequestId": "7736fdde-f933-4928-a142-fbca2e0fc1ec_neotix.sandbox.bash.run_req_1659",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436947801271042"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-25T00:03:18.503Z",
+        "2026-11-25T00:11:08.023Z",
+        "1970-01-21T03:38:38.699Z",
+        "2026-11-25T00:18:27.328Z",
+        "1970-01-26T05:40:43.600Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456309967122946",
+      "agentId": "m_0cwGplCbQun",
+      "role": null,
+      "trajectoryLine": 5,
+      "toolCallIds": [
+        "dffd5bd0-a119-42f6-99b0-6b2dee419ea5"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-25T08:03:39.829+08:00",
+      "instanceId": "c0d6fcc5-1da7-451d-8b1a-55ef10f3d22d",
+      "toolRequestId": "7736fdde-f933-4928-a142-fbca2e0fc1ec_neotix.sandbox.bash.run_req_1849",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436947801271042"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-25T00:03:18.503Z",
+        "2026-11-25T00:11:08.023Z",
+        "1970-01-21T03:38:38.699Z",
+        "2026-11-25T00:18:27.328Z",
+        "1970-01-26T05:40:43.600Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456309967122946",
+      "agentId": "m_0cwGplCbQun",
+      "role": null,
+      "trajectoryLine": 7,
+      "toolCallIds": [
+        "75bea564-5583-4524-9711-9d97b9961815"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-25T08:03:47.752+08:00",
+      "instanceId": "c0d6fcc5-1da7-451d-8b1a-55ef10f3d22d",
+      "toolRequestId": "7736fdde-f933-4928-a142-fbca2e0fc1ec_neotix.sandbox.bash.run_req_2048",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436947801271042"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-25T00:03:18.503Z",
+        "2026-11-25T00:11:08.023Z",
+        "1970-01-21T03:38:38.699Z",
+        "2026-11-25T00:18:27.328Z",
+        "1970-01-26T05:40:43.600Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456309967122946",
+      "agentId": "m_0cwGplCbQun",
+      "role": null,
+      "trajectoryLine": 9,
+      "toolCallIds": [
+        "138f2ccc-481c-43bc-96a4-10707339be4d"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-25T08:03:53.400+08:00",
+      "instanceId": "c0d6fcc5-1da7-451d-8b1a-55ef10f3d22d",
+      "toolRequestId": "7736fdde-f933-4928-a142-fbca2e0fc1ec_neotix.sandbox.fs.grep_req_2213",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436947801271042"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-25T00:03:18.503Z",
+        "2026-11-25T00:11:08.023Z",
+        "1970-01-21T03:38:38.699Z",
+        "2026-11-25T00:18:27.328Z",
+        "1970-01-26T05:40:43.600Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456309967122946",
+      "agentId": "m_0cwGplCbQun",
+      "role": null,
+      "trajectoryLine": 11,
+      "toolCallIds": [
+        "3daae192-0ee7-4bef-a5e8-062d725ac3ba"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-25T08:03:55.313+08:00",
+      "instanceId": "c0d6fcc5-1da7-451d-8b1a-55ef10f3d22d",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436947801271042"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-25T00:03:18.503Z",
+        "2026-11-25T00:11:08.023Z",
+        "1970-01-21T03:38:38.699Z",
+        "2026-11-25T00:18:27.328Z",
+        "1970-01-26T05:40:43.600Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456309967122946",
+      "agentId": "m_0cwGplCbQun",
+      "role": null,
+      "trajectoryLine": 13,
+      "toolCallIds": [
+        "787c9aac-90b2-4117-abe8-172ac1bc785a"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-25T08:04:09.139+08:00",
+      "instanceId": "c0d6fcc5-1da7-451d-8b1a-55ef10f3d22d",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436947801271042"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-25T00:03:18.503Z",
+        "2026-11-25T00:11:08.023Z",
+        "1970-01-21T03:38:38.699Z",
+        "2026-11-25T00:18:27.328Z",
+        "1970-01-26T05:40:43.600Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456309967122946",
+      "agentId": "m_0cwGplCbQun",
+      "role": null,
+      "trajectoryLine": 15,
+      "toolCallIds": [
+        "f1044183-0366-41ba-a616-f840e1ca9ce7"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-25T08:04:15.169+08:00",
+      "instanceId": "c0d6fcc5-1da7-451d-8b1a-55ef10f3d22d",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436947801271042"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-25T00:03:18.503Z",
+        "2026-11-25T00:11:08.023Z",
+        "1970-01-21T03:38:38.699Z",
+        "2026-11-25T00:18:27.328Z",
+        "1970-01-26T05:40:43.600Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456309967122946",
+      "agentId": "m_0cwGplCbQun",
+      "role": null,
+      "trajectoryLine": 17,
+      "toolCallIds": [
+        "f1748270-316a-42d0-8e7f-6b7752a9a38a"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-25T08:04:30.372+08:00",
+      "instanceId": "c0d6fcc5-1da7-451d-8b1a-55ef10f3d22d",
+      "toolRequestId": "7736fdde-f933-4928-a142-fbca2e0fc1ec_neotix.sandbox.fs.grep_req_3055",
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436947801271042"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-25T00:03:18.503Z",
+        "2026-11-25T00:11:08.023Z",
+        "1970-01-21T03:38:38.699Z",
+        "2026-11-25T00:18:27.328Z",
+        "1970-01-26T05:40:43.600Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456309967122946",
+      "agentId": "m_0cwGplCbQun",
+      "role": null,
+      "trajectoryLine": 19,
+      "toolCallIds": [
+        "d96de32d-2154-412b-b1ce-d26ca1302e21"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-25T08:04:44.653+08:00",
+      "instanceId": "c0d6fcc5-1da7-451d-8b1a-55ef10f3d22d",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436947801271042"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-25T00:03:18.503Z",
+        "2026-11-25T00:11:08.023Z",
+        "1970-01-21T03:38:38.699Z",
+        "2026-11-25T00:18:27.328Z",
+        "1970-01-26T05:40:43.600Z"
+      ],
+      "projectKey": null
+    },
+    {
+      "sessionId": "38456309967122946",
+      "agentId": "m_0cwGplCbQun",
+      "role": null,
+      "trajectoryLine": 21,
+      "toolCallIds": [
+        "9f4ae33b-3cc6-480d-b341-d3e574cf55df"
+      ],
+      "modelRequestId": null,
+      "assistantSourceTimestamp": null,
+      "toolExecutionTimestamp": "2026-11-25T08:04:49.087+08:00",
+      "instanceId": "c0d6fcc5-1da7-451d-8b1a-55ef10f3d22d",
+      "toolRequestId": null,
+      "toolTaskId": null,
+      "toolOperationId": null,
+      "sessionModelCandidates": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "modelEvidence": "session-only",
+      "sessionProjectIds": [
+        "38436947801271042"
+      ],
+      "taskSourceTimestamps": [
+        "2026-11-25T00:03:18.503Z",
+        "2026-11-25T00:11:08.023Z",
+        "1970-01-21T03:38:38.699Z",
+        "2026-11-25T00:18:27.328Z",
+        "1970-01-26T05:40:43.600Z"
+      ],
+      "projectKey": null
+    }
+  ],
+  "gate": {
+    "requestIdentity": "fail",
+    "sourceTimestamp": "fail",
+    "sessionAgent": "pass",
+    "project": "unknown-allowed",
+    "model": "fail",
+    "overall": "fail"
+  },
+  "decision": {
+    "overall": "fail",
+    "implementation": "blocked",
+    "adapterCreated": false,
+    "usageEventWritten": false,
+    "reason": "No stable bridge from assistant records to model request IDs or source request/message timestamps; model and project evidence is task/session-level only."
+  }
+}
