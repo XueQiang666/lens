@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.124 — 2026-11-27
+
+完成 M52 账号、凭据与审计安全基座；只建立本地授权与安全管理能力，不接入额度、签到或网关转发。
+
+- **数据模型**：schema v16 新增 `credit_account`、`account_sync_state`、`account_audit`；账号使用随机 ID 与主体哈希，凭据只保存操作系统保管器引用，不进入 SQLite、备份、日志或导出。
+- **凭据保管**：Windows Credential Manager 适配支持 16 KiB 内密钥分片、代际切换、完整性校验和删除墓碑；刷新写入失败保留旧凭据，撤销后不可读取，残留分片保留清理指针供重试。
+- **授权一致性**：授权状态机覆盖 pending / authorized / expired / revoked；同账号操作串行化，状态更新使用期望状态 CAS，状态与审计同事务，失败时按当前状态补偿凭据。
+- **请求与脱敏**：官方 HTTP 客户端仅允许代码配置的 HTTPS 域名、同源重定向、GET / POST 和白名单 Header；默认发送 Lens UA，10 秒超时覆盖响应正文，请求 / 响应上限 64 KiB，错误只保留短码。
+- **管理入口**：新增 `lens accounts list|revoke`、脱敏 CSV、`GET /api/accounts` 与显式确认撤销；CSV 不导出凭据引用、主体哈希或内部错误详情。
+- **验证**：`npm test` 576/576；`verify:accounts` 非打包 8/8、打包 9/9，打包项由 Electron 内置 Node 实际执行；V01、积分 8/8、Desktop 16/16、M8 9/9、M20 19/19 全通过；真实库已备份并迁移至 v16，完整性 ok。
+
 ## 0.1.123 — 2026-11-27
 
 完成 M49 V01 积分去重裁决：Qoder transcript 请求积分与新版轮次实扣确实存在重叠，改为轮次实扣优先、请求积分仅补缺。

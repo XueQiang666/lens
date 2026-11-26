@@ -1,8 +1,8 @@
 # 积分账单、账号额度与签到需求排期设计
 
-> 状态：M49 与 M50–M51 的 Qoder CN 最小骨架已于 2026-11-27 交付（0.1.123）；M52–M56 未开始。账号余额与签到未实现。
+> 状态：M49–M52 已于 2026-11-27 交付（0.1.124）；M53–M56 未开始。账号余额与签到未实现。
 >
-> 日期：2026-11-27；代码基线：0.1.123；数据库基线：schema v15。
+> 日期：2026-11-27；代码基线：0.1.124；数据库基线：schema v16。
 >
 > 权威口径：本 Markdown 为本次需求的唯一排期源，不生成配套 HTML，不修改 04 / 11 阶段既有里程碑编号。新里程碑从 M49 起顺延。
 >
@@ -39,7 +39,7 @@
 
 | 能力 | 当前实现 | 对本次需求的意义 |
 |---|---|---|
-| 数据库版本 | 当前为 v15，见 [src/db/migrations.mjs:3](file:///D:/workspace/lens/src/db/migrations.mjs#L3) | 本轮 M49 已追加 v14–v15 轮次优先级迁移 |
+| 数据库版本 | 当前为 v16，见 [src/db/migrations.mjs:3](file:///D:/workspace/lens/src/db/migrations.mjs#L3) | M49 追加 v14–v15 轮次优先级迁移；M52 追加 v16 账号、同步状态与审计表 |
 | Qoder 轮次实扣 | 独立 `credit_event` 表，保留 session / turn / 零积分，见 [src/db/migrations.mjs:407](file:///D:/workspace/lens/src/db/migrations.mjs#L407) | 可作为统一流水的一种来源，但不能冒充请求数 |
 | Qoder 源库只读 | 以 `readOnly: true` 打开本地应用库，见 [src/adapters/qoder-credits.mjs:29](file:///D:/workspace/lens/src/adapters/qoder-credits.mjs#L29) | 延续只读采集护栏，不写客户端源库 |
 | CodeBuddy 实扣 | step 日志中的 `usage.credit` 进入 `usage_event.credits`，见 [src/adapters/codebuddy.mjs:296](file:///D:/workspace/lens/src/adapters/codebuddy.mjs#L296) | 可与 Qoder 轮次积分共用流水查询模块 |
@@ -229,7 +229,7 @@ CLI 建议增加：
 
 ## 六、数据模型
 
-当前基线为 schema v15。以下账号模型仍为后续建议，迁移号在实施时顺延。
+当前基线为 schema v16。以下账号模型已在 M52 落地，额度与签到仍为后续范围。
 
 ### 6.1 `credit_account`
 
@@ -455,13 +455,16 @@ G2 不通过时，M54 / M55 顺延并回到需求评审，不占用工期用私�
 
 ### M52 账号、凭据与审计安全基座
 
+- 状态：已于 2026-11-27 交付（0.1.124，schema v16）。
 - 范围：账号表、审计表、同步状态表、Windows 凭据保管器适配、授权状态机、固定域名请求模块和脱敏工具。
+- 落地：凭据按代际分片写入操作系统保管器，刷新失败保留旧值；同账号操作串行化，状态 CAS 与审计同事务；HTTP 默认 Lens UA，10 秒超时覆盖正文；CLI / API 只返回脱敏账号字段。
 - 验收：
   1. 凭据只进入操作系统保护存储，SQLite 仅保存引用。
   2. 使用测试凭据跑授权、刷新、失败、备份、导出全链路，扫描结果为零泄漏。
   3. 任意 URL、非 HTTPS、跨域重定向和未知厂商域名均被拒绝。
   4. 撤销授权后本地凭据删除，账号状态立即变更。
   5. 打包后的 Node 进程能访问凭据保管器；仅开发环境可用不算通过。
+- 验证结果：`npm test` 576/576；`verify:accounts` 非打包 8/8、打包 9/9，打包项使用 Electron `ELECTRON_RUN_AS_NODE=1` 实际执行；真实库迁移 v16 且完整性 ok。
 
 ### M53 Qoder CN 官方额度 / 签到接口限时验证
 

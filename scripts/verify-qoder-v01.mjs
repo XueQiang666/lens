@@ -216,7 +216,7 @@ try {
     overlapExamples,
   };
 
-  assert.equal(report.schemaVersion, 15);
+  assert.equal(report.schemaVersion, 16);
   assert.equal(report.snapshot.transcriptStable, true, 'transcript file manifest must stay stable during the audit');
   assert.equal(report.source.turnRows, report.lens.turnRows, 'source and Lens turn snapshots must match');
   assert.deepEqual([...sourceTurnKeys].sort(), [...lensTurnKeys].sort(), 'source and Lens turn key sets must match exactly');

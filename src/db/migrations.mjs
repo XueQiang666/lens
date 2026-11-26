@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 15;
+export const CURRENT_SCHEMA_VERSION = 16;
 
 const QODER_TURN_PRIORITY_TRIGGERS = `
 CREATE TRIGGER trg_usage_credit_turn_insert
@@ -541,6 +541,48 @@ DROP TRIGGER trg_credit_turn_usage_update;
 DROP TRIGGER trg_credit_turn_usage_delete;
 
 ${QODER_TURN_PRIORITY_TRIGGERS}
+`);
+    },
+  },
+  {
+    version: 16,
+    name: 'account-security-foundation',
+    up(db) {
+      db.exec(`
+CREATE TABLE credit_account (
+  account_id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  alias TEXT NOT NULL,
+  provider_subject_hash TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','authorized','expired','revoked')),
+  credential_ref TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_credit_account_subject ON credit_account(source, provider_subject_hash)
+  WHERE provider_subject_hash IS NOT NULL;
+CREATE INDEX idx_credit_account_source_status ON credit_account(source, status);
+
+CREATE TABLE account_sync_state (
+  account_id TEXT PRIMARY KEY REFERENCES credit_account(account_id) ON DELETE CASCADE,
+  last_attempt_at TEXT,
+  last_success_at TEXT,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_failures >= 0),
+  next_retry_at TEXT,
+  last_error_code TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_account_sync_retry ON account_sync_state(next_retry_at);
+
+CREATE TABLE account_audit (
+  audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL REFERENCES credit_account(account_id) ON DELETE CASCADE,
+  action TEXT NOT NULL,
+  result TEXT NOT NULL,
+  error_code TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_account_audit_account_time ON account_audit(account_id, created_at DESC);
 `);
     },
   },

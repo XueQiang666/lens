@@ -96,6 +96,7 @@ export function createRealtimeServer({
   // M39 定时备份：worker 状态闭包（enabled / lastRunAt / lastError / 快照数）
   backupStatus = null,
   authToken = null,
+  accountService = null,
 }) {
   const db = dbOverride ?? openDatabase(dbPath);
   const ownsDb = !dbOverride;
@@ -198,6 +199,7 @@ export function createRealtimeServer({
       }
       if (url.pathname === '/api/query') return cachedJson(url, res, () => buildQuery(db, { flags, config }));
       if (url.pathname === '/api/credits') return cachedJson(url, res, () => queryCreditLedger(db, { flags, config }));
+      if (url.pathname === '/api/accounts') return sendJson(res, { accounts: accountService?.list() ?? [] });
       if (url.pathname === '/api/dimensions') return cachedJson(url, res, () => listDimensions(db, config));
       if (url.pathname === '/api/pricing') {
         return sendJson(res, {
@@ -428,6 +430,27 @@ export function createRealtimeServer({
     });
   }
 
+  function handleAccountRevoke(req, res) {
+    readBody(req, res, async (payload) => {
+      if (payload?.confirm !== true || typeof payload.accountId !== 'string' || !payload.accountId) {
+        return sendJson(res, { error: 'account revoke requires accountId and confirm=true' }, 400);
+      }
+      if (!accountService) return sendJson(res, { error: 'account service unavailable' }, 503);
+      try {
+        const account = await accountService.revoke(payload.accountId);
+        version.bump();
+        results.clear();
+        return sendJson(res, { ok: true, account });
+      } catch (error) {
+        const code = typeof error?.code === 'string' && /^[a-z0-9_.:-]{1,120}$/.test(error.code)
+          ? error.code
+          : 'account_revoke_failed';
+        const status = error?.message === 'account not found' ? 404 : 500;
+        return sendJson(res, { error: code }, status);
+      }
+    });
+  }
+
   const server = http.createServer((req, res) => {
     const actualPort = server.address()?.port ?? port;
     if (!trustedLoopbackSource(req, actualPort)) return sendJson(res, { error: 'untrusted origin' }, 403);
@@ -473,6 +496,7 @@ export function createRealtimeServer({
       if (req.method === 'POST' && url.pathname === '/api/collectors') return handleCollectorToggle(req, res);
       if (req.method === 'POST' && url.pathname === '/api/collectors/interval') return handleCollectorInterval(req, res);
       if (req.method === 'POST' && url.pathname === '/api/alerts/mute') return handleAlertMute(req, res);
+      if (req.method === 'POST' && url.pathname === '/api/accounts/revoke') return handleAccountRevoke(req, res);
       if (req.method !== 'GET') return sendJson(res, { error: 'method not allowed' }, 405);
       return handleApi(url, res);
     }

@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.123",
+  "version": "0.1.124",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -49,6 +49,7 @@
     "verify:miaoshou": "node scripts/verify-miaoshou.mjs",
     "verify:qoder-credits": "node scripts/verify-qoder-credits.mjs",
     "verify:qoder-v01": "node scripts/verify-qoder-v01.mjs",
+    "verify:accounts": "node scripts/verify-accounts.mjs",
     "verify:doubaowork": "node scripts/verify-doubaowork.mjs",
     "verify:m38": "node scripts/verify-m38.mjs",
     "verify:m39": "node scripts/verify-m39.mjs"

@@ -45,8 +45,10 @@ import { createUsageMcpHandler, closeAllMcpSessions } from './mcp/usage.mjs';
 import { runUsageMcpStdio } from './mcp/stdio.mjs';
 import { createBootToken } from './realtime/http-auth.mjs';
 import { clearServeAuth, writeServeAuth } from './realtime/auth-token.mjs';
+import { createAccountService } from './accounts/service.mjs';
+import { createCredentialStore } from './accounts/credential-store.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'status', 'serve', 'mcp', 'backup', 'help'];
+const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'accounts', 'status', 'serve', 'mcp', 'backup', 'help'];
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -968,6 +970,7 @@ async function commandServe(flags) {
     intervalMs: Number(config.realtime?.recapIntervalMs ?? 30000),
     onCommit: () => dataVersion.bump(),
   });
+  const accountService = createAccountService({ db, credentialStore: createCredentialStore() });
   server = createRealtimeServer({
     dbPath,
     db,
@@ -982,6 +985,7 @@ async function commandServe(flags) {
     cache,
     usageMcp: usageMcpHandler,
     authToken: bootToken,
+    accountService,
     mcpStatus: () => ({
       sessions: usageMcpHandler.sessionCount?.() ?? null,
       sessionTotal: usageMcpHandler.sessionTotal?.() ?? null,
@@ -1010,7 +1014,7 @@ async function commandServe(flags) {
     dataDir: config.dataDir,
   });
   backupWorker.start();
-  output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/mcp', '/api/report', '/api/query', '/api/credits', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
+  output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/mcp', '/api/report', '/api/query', '/api/credits', '/api/accounts', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
   const shutdown = async () => {
     backupWorker.stop();
     collector.stop();
@@ -1071,6 +1075,40 @@ function commandMcp(flags) {
   return runUsageMcpStdio({ port, dataDir: config.dataDir });
 }
 
+async function commandAccounts(flags, positional) {
+  const sub = positional[0] ?? 'list';
+  const config = loadConfig(flagString(flags, 'config'));
+  const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
+  const db = openDatabase(dbPath);
+  try {
+    const service = createAccountService({ db, credentialStore: createCredentialStore() });
+    if (sub === 'list') {
+      const accounts = service.list();
+      const out = flagString(flags, 'out');
+      if (out) {
+        const rows = accounts.map(({ account_id, source, alias, status, created_at, updated_at, last_success_at }) => ({
+          account_id, source, alias, status, created_at, updated_at, last_success_at,
+        }));
+        const path = writeExport(serializeCsv({ rows }), out, protectedExportPaths(flags, config, dbPath));
+        output({ ok: true, path, format: 'csv', rows: rows.length }, flags);
+        return;
+      }
+      output({ accounts }, flags);
+      return;
+    }
+    if (sub === 'revoke') {
+      const accountId = positional[1];
+      if (!accountId || flags.confirm !== true) throw new Error('accounts revoke requires <account-id> --confirm');
+      const account = await service.revoke(accountId);
+      output({ ok: true, account }, flags);
+      return;
+    }
+    throw new Error('accounts expects list|revoke');
+  } finally {
+    closeDatabase(db);
+  }
+}
+
 function commandHelp() {
   console.log(`lens — cross-agent usage collector
 
@@ -1083,6 +1121,7 @@ Commands:
   recap [--days N]             capture Qoder transcripts into recap_* (incremental; --rescan rebuilds, --no-collect reads only) then render a work skeleton; --out <path> writes md; --llm adds a local Ollama narration (bodies read on the fly, never stored)
   alerts [list|mute|set]       alert history + thresholds; mute on|off; set <key> <value> (requestTokens/ttftMs/errorRate/errorRateWindow/errorRateMinSample/cooldownMinutes/dailyTokenBudget.<source>)
   price [list|seed|set]        price table: list effective rows; seed the bundled catalog (pricing/catalog.json); set <model_key> --input N --output N --version V [--cache-read N --cache-write N --reasoning N --currency CNY --confidence official|assumed --source-url URL --aliases a,b --note text]
+  accounts [list|revoke]       list sanitized local accounts; revoke <account-id> --confirm deletes its OS credential
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   mcp [--port N]               stdio MCP proxy; reads the local serve credential and injects Authorization
@@ -1128,6 +1167,9 @@ async function main() {
       break;
     case 'price':
       commandPrice(flags, positional);
+      break;
+    case 'accounts':
+      await commandAccounts(flags, positional);
       break;
     case 'status':
       commandStatus(flags);
