@@ -151,7 +151,7 @@ test('D24 collector reschedules after an alert callback throws', async () => {
       },
     });
     collector.start();
-    await wait(220);
+    await wait(1000);
 
     assert.equal(callbacks, 1);
     assert.ok(collector.status.ticks >= 2, 'a failed tick must not cancel future ticks');

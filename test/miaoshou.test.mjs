@@ -13,6 +13,9 @@ import {
 import { defaultConfig } from '../src/config.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
+import { ingestSource } from '../src/store/ingest.mjs';
+import { loadSourceState } from '../src/store/state.mjs';
+import { buildCollectors } from '../src/realtime/collectors.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 const CONV = 'conv-1';
@@ -301,6 +304,91 @@ test('miaoshou events survive the store round trip', async () => {
       closeDatabase(db);
     }
   } finally {
+    cleanup();
+  }
+});
+
+test('D39 schema drift in one database is partial failure while healthy rows still ingest', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const { dbDir, paths } = setupSources(dir, [DB_NAME, 'conversation-bad.db']);
+    rmSync(paths[1], { force: true });
+    const bad = new DatabaseSync(paths[1]);
+    bad.exec('CREATE TABLE chat_messages (wrong TEXT)');
+    bad.close();
+    putMessage(paths[0]);
+    const sourceConfig = { dbDir };
+    const { run } = await ingestSource(db, miaoshouAdapter, sourceConfig);
+    assert.equal(run.rowsNew, 1);
+    assert.equal(run.coverage.outcome, 'partial');
+    assert.equal(run.coverage.databases, 2);
+    assert.equal(run.coverage.databasesScanned, 1);
+    assert.equal(run.coverage.failedDatabases, 1);
+    assert.equal(run.errors[0].file, 'conversation-bad.db');
+    assert.match(run.error, /conversation-bad\.db/);
+    const state = loadSourceState(db, 'miaoshou');
+    assert.equal(state.lastOkAt, null, 'partial success must not advance complete-success time');
+    assert.match(state.lastError, /conversation-bad\.db/);
+    const collectors = buildCollectors(db, { config: { sources: { miaoshou: { enabled: true, dbDir } } } });
+    const collector = collectors.collectors.find((item) => item.id === 'miaoshou');
+    assert.equal(collector.status, 'partial');
+    assert.equal(collector.coverage.outcome, 'partial');
+    assert.equal(JSON.stringify(run).includes('miaoshou-secret-prompt'), false);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D39 read-stage failure preserves the failed database cursor and healthy results', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { dbDir, paths } = setupSources(dir, [DB_NAME, 'conversation-bad.db']);
+    putMessage(paths[0]);
+    const config = { dbDir };
+    const discovery = await miaoshouAdapter.discover(config);
+    rmSync(paths[1], { force: true });
+    writeFileSync(paths[1], 'not sqlite', 'utf8');
+    const result = await miaoshouAdapter.readIncremental({ files: { 'conversation-bad.db': { watermark: 123 } } }, config, discovery);
+    assert.equal(result.events.length, 1);
+    assert.equal(result.coverage.outcome, 'partial');
+    assert.ok(result.errors.some((error) => error.file === 'conversation-bad.db' && error.stage === 'probe'));
+    assert.equal(result.cursor.files['conversation-bad.db'].watermark, 123);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D39 all failed databases are unavailable and recovery is auditable', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const { dbDir, paths } = setupSources(dir, ['conversation-bad.db']);
+    rmSync(paths[0], { force: true });
+    const bad = new DatabaseSync(paths[0]);
+    bad.exec('CREATE TABLE chat_messages (wrong TEXT)');
+    bad.close();
+    const sourceConfig = { dbDir };
+    const failed = await ingestSource(db, miaoshouAdapter, sourceConfig);
+    assert.equal(failed.run.coverage.outcome, 'unavailable');
+    assert.equal(failed.run.rowsNew, 0);
+    let collectors = buildCollectors(db, { config: { sources: { miaoshou: { enabled: true, dbDir } } } });
+    assert.equal(collectors.collectors.find((item) => item.id === 'miaoshou').status, 'unavailable');
+
+    rmSync(paths[0], { force: true });
+    createSource(paths[0]);
+    const recovered = await ingestSource(db, miaoshouAdapter, sourceConfig);
+    assert.equal(recovered.run.error, null);
+    assert.equal(recovered.run.rowsNew, 0);
+    assert.equal(recovered.run.coverage.outcome, 'complete');
+    assert.ok(loadSourceState(db, 'miaoshou').lastOkAt);
+    collectors = buildCollectors(db, { config: { sources: { miaoshou: { enabled: true, dbDir } } } });
+    assert.equal(collectors.collectors.find((item) => item.id === 'miaoshou').status, 'ok');
+    const runs = db.prepare("SELECT error FROM ingest_run WHERE source='miaoshou' ORDER BY id").all();
+    assert.ok(runs.some((row) => row.error));
+  } finally {
+    closeDatabase(db);
     cleanup();
   }
 });

@@ -71,7 +71,7 @@ test('About panel unwraps the snapshot bridge envelope', async () => {
       getAppInfo: async () => ({ version: '0.1.104', commit: 'abc1234', builtAt: '2026-11-24T06:00:00.000Z', packaged: true, electron: '45.3.4', node: '24.22.1' }),
       api: async (path) => {
         assert.equal(path, '/snapshot');
-        return { ok: true, status: 200, json: { dataThrough: '2026-11-20T05:00:00.000Z', schemaVersion: 10 } };
+        return { ok: true, status: 200, json: { dataThrough: '2026-11-20T05:00:00.000Z', schemaVersion: 11 } };
       },
     },
   };
@@ -79,7 +79,7 @@ test('About panel unwraps the snapshot bridge envelope', async () => {
   await new AsyncFunction('window', '$', `${source}\nreturn loadAboutPanel();`)(window, $);
   assert.equal($('app-version').textContent, '0.1.104');
   assert.equal($('app-commit').textContent, 'abc1234');
-  assert.equal($('app-snapshot').textContent, '数据截至 2026-11-20 05:00:00 UTC · schema v10');
+  assert.equal($('app-snapshot').textContent, '数据截至 2026-11-20 05:00:00 UTC · schema v11');
 });
 
 test('caliber view exposes calibration factors, deviation intervals and unknown-deviation markers', () => {

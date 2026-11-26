@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -57,6 +58,14 @@ async function openCdp(target) {
   return { ws, send, responses };
 }
 
+async function freePort() {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
 test('D35 a real browser DNS-rebinding style request is rejected by Host/Origin guard', async () => {
   const home = makeTempHome();
   const db = openDatabase(home.dbPath);
@@ -72,7 +81,8 @@ test('D35 a real browser DNS-rebinding style request is rejected by Host/Origin 
     writeServeAuth(home.dir, { version: 1, port, token: TEST_AUTH_TOKEN, bootId: 'dns-test', pid: process.pid });
     writeFileSync(join(home.dir, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port }), 'utf8');
     writeFileSync(join(home.dir, 'probe.html'), '<!doctype html><title>dns rebinding probe</title>', 'utf8');
-    electron = spawn(electronPath, ['.', '--remote-debugging-port=9225', '--host-resolver-rules=MAP evil.example 127.0.0.1'], {
+    const cdpPort = await freePort();
+    electron = spawn(electronPath, ['.', `--remote-debugging-port=${cdpPort}`, '--host-resolver-rules=MAP evil.example 127.0.0.1'], {
       cwd: projectRoot, env: { ...process.env, LENS_HOME: home.dir }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
@@ -80,7 +90,7 @@ test('D35 a real browser DNS-rebinding style request is rejected by Host/Origin 
     const deadline = Date.now() + 30000;
     let target = null;
     while (!target && Date.now() < deadline) {
-      const targets = await cdpTargets(9225).catch(() => []);
+      const targets = await cdpTargets(cdpPort).catch(() => []);
       target = targets.find((item) => item.type === 'page' && item.url.includes('dashboard.html'));
       if (!target) await wait(100);
     }
@@ -88,12 +98,18 @@ test('D35 a real browser DNS-rebinding style request is rejected by Host/Origin 
     probe = await openCdp(target);
     await probe.send('Network.enable');
     await probe.send('Page.navigate', { url: pathToFileURL(join(home.dir, 'probe.html')).href });
-    await wait(500);
+    const readyDeadline = Date.now() + 5000;
+    while (Date.now() < readyDeadline) {
+      const state = await probe.send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true });
+      if (state?.result?.value === 'complete') break;
+      await wait(50);
+    }
     await probe.send('Runtime.evaluate', {
       expression: `fetch('http://evil.example:${port}/api/query', { mode: 'cors' }).catch(() => {}); true`,
       returnByValue: true,
     });
-    await wait(1500);
+    const responseDeadline = Date.now() + 5000;
+    while (!probe.responses.some((response) => response.status === 403) && Date.now() < responseDeadline) await wait(100);
     assert.ok(probe.responses.some((response) => response.status === 403), JSON.stringify(probe.responses));
     assert.ok(probe.responses.every((response) => !response.url.includes(TEST_AUTH_TOKEN)));
   } finally {

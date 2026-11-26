@@ -75,17 +75,28 @@ function openSource(dbPath) {
   }
 }
 
+function safeFailure(file, stage, error) {
+  let reason = String(error?.message ?? error ?? 'unknown error');
+  reason = reason
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\b(authorization|token|password|secret|api[_-]?key)\b\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    .slice(0, 300);
+  return { file: file ?? null, stage, reason };
+}
+
 async function walkDatabases(rootDir) {
   let entries;
   try {
     entries = await fs.readdir(rootDir, { withFileTypes: true });
   } catch (error) {
-    return { files: [], errors: [error?.code === 'ENOENT' ? 'dbDir not found' : String(error?.message ?? error)] };
+    return { files: [], databases: 0, errors: [safeFailure(null, 'discover', error)] };
   }
   const files = [];
   const errors = [];
+  let databases = 0;
   for (const entry of entries) {
     if (!entry.isFile() || !DB_NAME_RE.test(entry.name)) continue;
+    databases += 1;
     const dbPath = path.join(rootDir, entry.name);
     try {
       const stat = await fs.stat(dbPath);
@@ -103,11 +114,11 @@ async function walkDatabases(rootDir) {
         schemaCookie: identity?.schemaCookie ?? null,
       });
     } catch (error) {
-      errors.push(`${entry.name}: ${String(error?.message ?? error)}`);
+      errors.push(safeFailure(entry.name, 'discover', error));
     }
   }
   files.sort((a, b) => a.relPath.localeCompare(b.relPath));
-  return { files, errors };
+  return { files, databases, errors };
 }
 
 function workspaceMap(db) {
@@ -232,24 +243,31 @@ export const miaoshouAdapter = defineAdapter({
   async discover(sourceConfig = {}) {
     const dbDir = sourceConfig.dbDir || defaultMiaoshouDbDir();
     if (!dbDir) return { available: false, reason: 'dbDir not configured', files: [] };
-    const { files, errors } = await walkDatabases(dbDir);
+    const { files, databases, errors } = await walkDatabases(dbDir);
+    const outcome = files.length === 0 ? (errors.length ? 'unavailable' : 'empty') : (errors.length ? 'partial' : 'complete');
     return {
       available: files.length > 0,
-      reason: files.length > 0 ? null : (errors[0] ?? 'no conversation databases found'),
+      reason: files.length > 0 ? null : (errors[0]?.reason ?? 'no conversation databases found'),
       dbDir,
       files,
       errors,
+      coverage: { databases, outcome, failedDatabases: errors.length, errors },
     };
   },
 
   async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
     let files = discovery.files;
+    const errors = [...(discovery.errors ?? [])];
     if (!files) {
       const dbDir = sourceConfig.dbDir || defaultMiaoshouDbDir();
-      files = dbDir ? (await walkDatabases(dbDir)).files : [];
+      const walked = dbDir ? await walkDatabases(dbDir) : { files: [], databases: 0, errors: [] };
+      files = walked.files;
+      errors.push(...walked.errors);
     }
+    const databases = Number.isInteger(discovery.databases) ? discovery.databases : files.length + errors.length;
     const prevFiles = cursor?.files ?? {};
     const staleParser = cursor?.parserVersion !== undefined && cursor.parserVersion !== PARSER_VERSION;
+    const nextFiles = {};
     const states = [];
     for (const file of files) {
       try {
@@ -272,12 +290,12 @@ export const miaoshouAdapter = defineAdapter({
           || (Number(prev.watermark) > 0 && Number(stats.maxUpdatedAt) < Number(prev.watermark))
         );
         states.push({ file: current, prev, identity, stats, reset: Boolean(reset) });
-      } catch {
-        // A database can vanish between discover and read; retry next tick.
+      } catch (error) {
+        errors.push(safeFailure(file.relPath, 'probe', error));
+        if (prevFiles[file.relPath]) nextFiles[file.relPath] = { ...prevFiles[file.relPath] };
       }
     }
     const rebuild = staleParser || states.some((state) => state.reset);
-    const nextFiles = {};
     const events = [];
     const scannedFiles = [];
     const rotatedFiles = [];
@@ -346,15 +364,25 @@ export const miaoshouAdapter = defineAdapter({
         };
         scannedFiles.push(file.relPath);
         if (reset || staleParser) rotatedFiles.push(file.relPath);
-      } catch {
-        continue;
+      } catch (error) {
+        errors.push(safeFailure(file.relPath, 'read', error));
+        if (prevFiles[file.relPath]) nextFiles[file.relPath] = { ...prevFiles[file.relPath] };
       } finally {
         db?.close();
       }
     }
 
+    for (const error of errors) {
+      if (error.file && prevFiles[error.file] && !Object.hasOwn(nextFiles, error.file)) {
+        nextFiles[error.file] = { ...prevFiles[error.file] };
+      }
+    }
+    const outcome = databases === 0 ? (errors.length ? 'unavailable' : 'empty')
+      : scannedFiles.length === 0 ? 'unavailable'
+        : errors.length ? 'partial' : 'complete';
     return {
       events,
+      errors,
       cursor: { files: nextFiles, parserVersion: PARSER_VERSION },
       filesScanned: scannedFiles.length,
       bytesRead: 0,
@@ -363,8 +391,12 @@ export const miaoshouAdapter = defineAdapter({
       rebuild,
       scannedFiles,
       coverage: {
-        databases: files.length,
+        databases,
         databasesScanned: scannedFiles.length,
+        failedDatabases: errors.length,
+        errors,
+        outcome,
+        complete: outcome === 'complete',
         rowsScanned,
         startedEvents,
         completedEvents,

@@ -466,6 +466,7 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 .mgr-card::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--faint); }
 .mgr-card.ok::before { background: var(--green); }
 .mgr-card.error::before { background: var(--warn); }
+.mgr-card.partial::before { background: var(--warn); }
 .mgr-card.unavailable::before { background: var(--accent); }
 .mgr-card.idle::before { background: var(--cyan); }
 .mgr-card.off { opacity: 0.62; }
@@ -473,6 +474,7 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 .mgr-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
 .mgr-card.ok .mgr-dot { background: var(--green); }
 .mgr-card.error .mgr-dot { background: var(--warn); }
+.mgr-card.partial .mgr-dot { background: var(--warn); }
 .mgr-card.unavailable .mgr-dot { background: var(--accent); }
 .mgr-card.idle .mgr-dot { background: var(--cyan); }
 .mgr-dot.live { animation: pulse 2.4s ease-out infinite; }

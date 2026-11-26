@@ -16,14 +16,15 @@ function check(name, pass, evidence) {
   results.push({ name, pass: Boolean(pass), evidence });
 }
 
-function cli(args, env) {
+function cli(args, env, { allowFailure = false } = {}) {
   const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, ...env },
   });
-  if (result.status !== 0) throw new Error(`cli ${args.join(' ')} failed: ${result.stderr || result.stdout}`);
-  return JSON.parse(result.stdout);
+  if (result.status !== 0 && !allowFailure) throw new Error(`cli ${args.join(' ')} failed: ${result.stderr || result.stdout}`);
+  const parsed = JSON.parse(result.stdout.trim() || result.stderr.trim());
+  return parsed;
 }
 
 function projectKey(value) {
@@ -281,6 +282,34 @@ try {
   check('MS-10 database replacement rebuilds only the rescanned file', replaced.runs[0].rebuild === true
     && replaced.runs[0].rotatedFiles.includes('conversation-first.db')
     && ids.includes('sevt-new') && ids.includes('sevt-old') && !ids.includes('sevt-fixture'), { ids, run: replaced.runs[0] });
+
+  const badDb = join(sourceDir, 'conversation-bad.db');
+  const bad = new DatabaseSync(badDb);
+  bad.exec('CREATE TABLE chat_messages (wrong TEXT)');
+  bad.close();
+  lens = openDatabase(dbPath);
+  const lastOkBefore = lens.prepare("SELECT last_ok_at FROM source_state WHERE source='miaoshou'").get()?.last_ok_at ?? null;
+  closeDatabase(lens);
+  const partial = cli(args, env, { allowFailure: true });
+  lens = openDatabase(dbPath);
+  const partialState = lens.prepare("SELECT last_ok_at, last_error, coverage_json FROM source_state WHERE source='miaoshou'").get();
+  closeDatabase(lens);
+  check('MS-11 a bad database is visible as partial failure without advancing last_ok_at', partial.ok === false
+    && partial.runs[0].coverage.outcome === 'partial' && partial.runs[0].errors.some((error) => error.file === 'conversation-bad.db')
+    && partialState.last_ok_at === lastOkBefore && partialState.last_error.includes('conversation-bad.db')
+    && !JSON.stringify(partial.runs[0]).includes('miaoshou-verify-secret'), { run: partial.runs[0], state: partialState });
+
+  rmSync(badDb, { force: true });
+  const recovered = cli(args, env);
+  lens = openDatabase(dbPath);
+  const recoveredState = lens.prepare("SELECT last_ok_at, last_error, coverage_json FROM source_state WHERE source='miaoshou'").get();
+  const recoveryRuns = lens.prepare("SELECT error, active FROM ingest_run WHERE source='miaoshou' ORDER BY id").all();
+  closeDatabase(lens);
+  check('MS-12 idle recovery closes the active error and records the transition', recovered.ok === true
+    && recovered.runs[0].coverage.outcome === 'complete' && recoveredState.last_error === null && Boolean(recoveredState.last_ok_at)
+    && recoveryRuns.some((row) => row.error === null) && !recoveryRuns.some((row) => row.active === 1 && row.error !== null), {
+    state: recoveredState, runs: recoveryRuns,
+  });
 } catch (error) {
   check('MS-6 started-only row is filtered until completion', false, { error: String(error?.message ?? error) });
 } finally {

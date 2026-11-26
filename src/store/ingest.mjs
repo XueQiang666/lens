@@ -70,6 +70,7 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     errors: [],
   };
   const previous = loadSourceState(db, adapter.id);
+  run.previousError = previous?.last_error ?? null;
   const sourceCfg = { ...sourceConfig, timezone, forceRebuild };
   let insertedEvents = [];
 
@@ -77,7 +78,9 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     const discovery = await adapter.discover(sourceCfg);
     if (discovery?.available === false) {
       run.error = discovery.reason ?? 'source unavailable';
-      saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null, error: run.error });
+      run.coverage = discovery.coverage ?? null;
+      run.errors = discovery.errors ?? [];
+      saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null, coverage: run.coverage, error: run.error });
       return { run, insertedEvents };
     }
     const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
@@ -144,10 +147,16 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     }
     run.filesScanned = Number(result?.filesScanned ?? 0);
     run.bytesRead = Number(result?.bytesRead ?? 0);
-    run.coverage = result?.coverage ?? null;
+    run.coverage = result?.coverage ?? discovery?.coverage ?? null;
     run.rotatedFiles = result?.rotatedFiles ?? [];
-    run.errors = result?.errors ?? [];
-    if (run.errors.length) run.error = run.errors.join('; ');
+    const seenErrors = new Set();
+    run.errors = [...(discovery?.errors ?? []), ...(result?.errors ?? [])].filter((error) => {
+      const key = JSON.stringify(error);
+      if (seenErrors.has(key)) return false;
+      seenErrors.add(key);
+      return true;
+    });
+    if (run.errors.length) run.error = run.errors.map((error) => typeof error === 'string' ? error : `${error.file ? `${error.file}: ` : ''}${error.reason}`).join('; ');
     if (result?.calibration) {
       run.calibrationWritten = upsertCalibration(db, result.calibration, { version: `${adapter.id}-m13` });
     }
@@ -170,6 +179,7 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
   } finally {
     run.finishedAt = new Date().toISOString();
     recordIngestRun(db, run);
+    delete run.previousError;
   }
   return { run, insertedEvents };
 }

@@ -21,11 +21,17 @@ function displayPath(value) {
   return value;
 }
 
-function statusOf({ enabled, state }) {
+function statusOf({ enabled, state, coverage }) {
   if (!enabled) return 'disabled';
+  if (coverage?.outcome === 'partial' && state?.last_error) return 'partial';
+  if (coverage?.outcome === 'unavailable' || coverage?.outcome === 'empty') return 'unavailable';
   if (state?.last_error) return UNAVAILABLE_RE.test(state.last_error) ? 'unavailable' : 'error';
   if (state?.last_ok_at) return 'ok';
   return 'idle';
+}
+
+function safeParse(text) {
+  try { return JSON.parse(text); } catch { return null; }
 }
 
 function mapRun(run) {
@@ -37,7 +43,11 @@ function mapRun(run) {
     rowsNew: run.rows_new,
     rowsDup: run.rows_dup,
     rowsBad: run.rows_bad,
+    rowsRemoved: run.rows_removed ?? 0,
     error: run.error,
+    errorCount: run.error_count ?? 1,
+    errorFingerprint: run.error_fingerprint ?? null,
+    active: run.active === 1,
   };
 }
 
@@ -66,6 +76,7 @@ export function buildCollectors(db, { config, collector = null, stats = null }) 
     const cfg = config?.sources?.[id] ?? {};
     const enabled = cfg.enabled === true;
     const state = states.get(id) ?? null;
+    const coverage = safeParse(state?.coverage_json);
     const runs = recentIngestRuns(db, { limit: 5, source: id }).map(mapRun);
     const stat = sourceStats.get(id) ?? null;
     const pathKey = PATH_KEYS.find((key) => typeof cfg[key] === 'string' && cfg[key] !== '') ?? null;
@@ -73,8 +84,10 @@ export function buildCollectors(db, { config, collector = null, stats = null }) 
       id,
       label: adapter?.label ?? id,
       enabled,
-      status: statusOf({ enabled, state }),
+      status: statusOf({ enabled, state, coverage }),
       path: pathKey ? displayPath(cfg[pathKey]) : null,
+      coverage,
+      outcome: coverage?.outcome ?? null,
       lastOkAt: state?.last_ok_at ?? null,
       lastError: state?.last_error ?? null,
       updatedAt: state?.updated_at ?? null,
@@ -95,6 +108,7 @@ export function buildCollectors(db, { config, collector = null, stats = null }) 
     enabled: collectors.filter((c) => c.enabled).length,
     ok: collectors.filter((c) => c.status === 'ok').length,
     error: collectors.filter((c) => c.status === 'error').length,
+    partial: collectors.filter((c) => c.status === 'partial').length,
     unavailable: collectors.filter((c) => c.status === 'unavailable').length,
     idle: collectors.filter((c) => c.status === 'idle').length,
     disabled: collectors.filter((c) => c.status === 'disabled').length,

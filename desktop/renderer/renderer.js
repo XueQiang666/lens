@@ -36,7 +36,7 @@ function fmtDuration(n) {
 }
 
 const NUM_FMT = new Intl.NumberFormat('en-US');
-const COL_STATE_TEXT = { ok: '正常', error: '错误', unavailable: '不可用', idle: '待采集', disabled: '已停用' };
+const COL_STATE_TEXT = { ok: '正常', error: '错误', partial: '部分失败', unavailable: '不可用', idle: '待采集', disabled: '已停用' };
 
 function fmtAgo(iso) {
   if (!iso) return '从未';
@@ -67,7 +67,10 @@ function collectorCard(c) {
   const rowsBad = Number(run?.rowsBad) || 0;
   const files = Number(run?.filesScanned) || 0;
   const runTitle = run ? `最近一轮扫描 ${files} 个文件 · 新增 / 重复 / 坏行` : '尚未运行过采集';
-  const metaLeft = run ? `${esc(lastOk)} · 新 ${rowsNew} / 重 ${rowsDup} / 坏 ${rowsBad}` : `${esc(lastOk)} · 未运行`;
+  const scanned = Number(c.coverage?.databasesScanned) || 0;
+  const total = Number(c.coverage?.databases) || 0;
+  const coverage = c.coverage?.outcome === 'partial' ? ` · 库 ${scanned}/${total}` : '';
+  const metaLeft = run ? `${esc(lastOk)} · 新 ${rowsNew} / 重 ${rowsDup} / 坏 ${rowsBad}${coverage}` : `${esc(lastOk)} · 未运行`;
   const metaRight = `${requests} 条 · ${tokens}${est}`;
   const meta = c.enabled
     ? `<div class="col-meta"><span title="${esc(runTitle)}">${metaLeft}</span><span class="col-num">${metaRight}</span></div>`

@@ -1764,7 +1764,7 @@ async function renderCaliber() {
     { title: '新增', render: (r) => fmtInt(r.rows_new) },
     { title: '重复', render: (r) => fmtInt(r.rows_dup) },
     { title: '坏行', render: (r) => fmtInt(r.rows_bad) },
-    { title: '结果', render: (r) => (r.error ? `<span class="cal-err">${esc(r.error)}</span>` : '<span class="tag rec">ok</span>') },
+    { title: '结果', render: (r) => (r.error ? `<span class="cal-err">${esc(r.error)}${r.error_count > 1 ? ` ×${fmtInt(r.error_count)}` : ''}</span>` : '<span class="tag rec">ok</span>') },
   ], data.recentIngestRuns ?? [], { emptyText: '还没有采集运行记录' });
   table($('cal-states'), [
     { title: '来源', render: (r) => esc(srcLabel(r.source)) },
@@ -1780,6 +1780,7 @@ async function renderCaliber() {
 const COL_STATE = {
   ok: ['正常', 'rec'],
   error: ['错误', 'bad'],
+  partial: ['部分失败', 'approx'],
   unavailable: ['不可用', 'approx'],
   idle: ['待采集', 'est'],
   disabled: ['已停用', 'off'],
@@ -1793,7 +1794,7 @@ const RUNS_COLUMNS = [
   { title: '新增', render: (r) => fmtInt(r.rowsNew) },
   { title: '重复', render: (r) => fmtInt(r.rowsDup) },
   { title: '坏行', render: (r) => fmtInt(r.rowsBad) },
-  { title: '结果', render: (r) => (r.error ? `<span class="cal-err">${esc(r.error)}</span>` : '<span class="tag rec">ok</span>') },
+  { title: '结果', render: (r) => (r.error ? `<span class="cal-err">${esc(r.error)}${r.errorCount > 1 ? ` ×${fmtInt(r.errorCount)}` : ''}</span>` : '<span class="tag rec">ok</span>') },
 ];
 function fillRuns(host, source) {
   table(host, RUNS_COLUMNS, collectorsCache.get(source) ?? [], { emptyText: '还没有运行记录' });
@@ -1820,8 +1821,11 @@ function collectorRow(c, live) {
   const est = c.estimated ? ' <span class="tag est">估</span>' : '';
   const lastEvent = c.lastEventAt ? fmtTime(c.lastEventAt) : '—';
   const err = c.lastError ? `<div class="col-err">${esc(c.lastError)}</div>` : '';
+  const coverage = c.coverage?.outcome === 'partial'
+    ? ` · 库 ${fmtInt(c.coverage.databasesScanned)}/${fmtInt(c.coverage.databases)}`
+    : '';
   const runLine = run
-    ? `${esc(lastOk)} · 新 ${fmtInt(rowsNew)} / 重 ${fmtInt(rowsDup)} / 坏 ${fmtInt(rowsBad)} · ${fmtInt(files)} 文件 · ${bytes}`
+    ? `${esc(lastOk)} · 新 ${fmtInt(rowsNew)} / 重 ${fmtInt(rowsDup)} / 坏 ${fmtInt(rowsBad)} · ${fmtInt(files)} 文件 · ${bytes}${coverage}`
     : `${esc(lastOk)} · 尚未运行`;
   const pulse = enabled && live ? ' live' : '';
   // Expansion and in-flight toggles live in state, so the every-tick rebuild

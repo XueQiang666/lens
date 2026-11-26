@@ -40,6 +40,7 @@ td .ok { color:var(--green); }
 .st { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; border:1px solid var(--line); color:var(--muted); }
 .st-ok { color:var(--green); border-color:rgba(99,211,166,.45); }
 .st-error { color:#f28b82; border-color:rgba(242,139,130,.45); }
+.st-partial { color:var(--amber); border-color:rgba(242,181,88,.45); }
 .st-unavailable { color:var(--amber); border-color:rgba(242,181,88,.45); }
 .v.warn-v { color:var(--amber); }
 .v.hot-v { color:#f28b82; }
@@ -102,7 +103,7 @@ const SCRIPT = `
     return Math.round(seconds / 3600) + ' 小时前';
   }
   function statusBadge(status) {
-    var labels = { ok: '正常', error: '异常', unavailable: '不可用', idle: '待采集', disabled: '停用' };
+    var labels = { ok: '正常', error: '异常', partial: '部分失败', unavailable: '不可用', idle: '待采集', disabled: '停用' };
     var key = labels[status] ? status : 'idle';
     return '<span class="st st-' + key + '">' + esc(labels[status] || status) + '</span>';
   }
@@ -189,12 +190,15 @@ const SCRIPT = `
       }
       select.value = String(idle);
     }
-    table($('t-collector'), ['采集器', '状态', '上一轮', '在库请求', '最近事件'], (data.collectors || []).map(function (row) {
+    table($('t-collector'), ['采集器', '状态', '上一轮', '在库请求', '最近事件', '完整度', '最近错误'], (data.collectors || []).map(function (row) {
       var run = row.lastRun || {};
       var delta = run.finishedAt
         ? '+' + num(run.rowsNew) + ' / 重 ' + num(run.rowsDup) + ' / 坏 ' + num(run.rowsBad)
         : '—';
-      return [esc(row.label || row.id), statusBadge(row.status), delta, num(row.requests), fmtAgo(row.lastEventAt)];
+      var coverage = row.coverage?.outcome === 'partial'
+        ? num(row.coverage.databasesScanned) + '/' + num(row.coverage.databases) + ' 库'
+        : '—';
+      return [esc(row.label || row.id), statusBadge(row.status), delta, num(row.requests), fmtAgo(row.lastEventAt), coverage, esc(row.lastError || '—')];
     }));
   }
   function load() {

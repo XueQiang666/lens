@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 10;
+export const CURRENT_SCHEMA_VERSION = 11;
 
 export const migrations = [
   {
@@ -365,6 +365,22 @@ CREATE INDEX idx_credit_event_source_ts ON credit_event(source, ts_utc);
 CREATE INDEX idx_credit_event_project_ts ON credit_event(project_key, ts_utc);
 CREATE INDEX idx_credit_event_model_ts ON credit_event(model_display, model_raw);
 CREATE INDEX idx_credit_event_session ON credit_event(session_id);
+`);
+    },
+  },
+  {
+    version: 11,
+    name: 'aggregate-ingest-errors',
+    up(db) {
+      db.exec(`
+ALTER TABLE ingest_run ADD COLUMN error_fingerprint TEXT;
+ALTER TABLE ingest_run ADD COLUMN error_count INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE ingest_run ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE ingest_run ADD COLUMN rows_removed INTEGER NOT NULL DEFAULT 0;
+UPDATE ingest_run SET active = 0 WHERE error IS NULL;
+CREATE INDEX idx_ingest_source_finished ON ingest_run(source, finished_at, id);
+CREATE UNIQUE INDEX idx_ingest_active_error ON ingest_run(source, error_fingerprint)
+  WHERE active = 1 AND error_fingerprint IS NOT NULL;
 `);
     },
   },
