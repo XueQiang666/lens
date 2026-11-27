@@ -82,8 +82,12 @@ test('D35 a real browser DNS-rebinding style request is rejected by Host/Origin 
     writeFileSync(join(home.dir, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port }), 'utf8');
     writeFileSync(join(home.dir, 'probe.html'), '<!doctype html><title>dns rebinding probe</title>', 'utf8');
     const cdpPort = await freePort();
+    const electronEnv = { ...process.env, LENS_HOME: home.dir };
+    // Inside an Electron-based host ELECTRON_RUN_AS_NODE=1 is inherited and
+    // Electron would boot as plain Node, so main.mjs cannot import 'electron'.
+    delete electronEnv.ELECTRON_RUN_AS_NODE;
     electron = spawn(electronPath, ['.', `--remote-debugging-port=${cdpPort}`, '--host-resolver-rules=MAP evil.example 127.0.0.1'], {
-      cwd: projectRoot, env: { ...process.env, LENS_HOME: home.dir }, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: projectRoot, env: electronEnv, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
     electron.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
