@@ -302,6 +302,46 @@ function setHero(total, input, output, requests, day = null) {
   }
 }
 
+// 分源与活跃会话各只露 2 条：3 个来源×3 个会话时，默认 320×380 的首屏会多出
+// 一行滚动。多出来的收进标题行右侧的「+N」，点开才铺满（展开态只在本次会话
+// 有效，不写设置——那是临时查看，不是偏好）。
+const LIST_CAP = 2;
+const expanded = { sources: false, sessions: false };
+let lastSnap = null;
+
+function setMoreChip(kind, total) {
+  const btn = document.querySelector(`[data-more="${kind}"]`);
+  if (!btn) return;
+  const open = expanded[kind];
+  btn.hidden = total <= LIST_CAP;
+  if (btn.hidden) return;
+  btn.textContent = open ? '收起' : `+${total - LIST_CAP}`;
+  btn.setAttribute('aria-expanded', String(open));
+  btn.title = open ? '收起多余条目' : `还有 ${total - LIST_CAP} 条，点击展开`;
+}
+
+function srcRow(r) {
+  const estTag = ['qoder', 'qoder-desktop'].includes(r.source) ? ' <span class="est">(估)</span>' : '';
+  return `<div class="src-row"><span class="src-name">${esc(r.source)}${estTag}</span>`
+    + `<span class="src-num">${fmtTokens(r.total_tokens)} · ${r.requests}次</span></div>`;
+}
+
+function sessRow(s) {
+  return `<div class="sess-row">${esc(s.source)} · ${esc(s.project_key || String(s.session_id).slice(0, 8))} · ${s.requests}次 · ${fmtTokens(s.total_tokens)}</div>`;
+}
+
+function renderLists(snap) {
+  const perSource = snap?.today?.perSource ?? [];
+  const sources = expanded.sources ? perSource : perSource.slice(0, LIST_CAP);
+  $('today').querySelector('.value').innerHTML = sources.length ? sources.map(srcRow).join('') : '—';
+  setMoreChip('sources', perSource.length);
+
+  const sessions = snap?.activeSessions ?? [];
+  const shown = expanded.sessions ? sessions : sessions.slice(0, LIST_CAP);
+  $('sessions').querySelector('.value').innerHTML = shown.length ? shown.map(sessRow).join('') : '无';
+  setMoreChip('sessions', sessions.length);
+}
+
 function render(snap) {
   const now = Date.now();
   const lr = snap.lastRequest;
@@ -325,18 +365,8 @@ function render(snap) {
     lastValue.textContent = '—';
   }
 
-  const perSource = snap.today?.perSource ?? [];
-  $('today').querySelector('.value').innerHTML = perSource.length
-    ? perSource.map((r) => {
-        const estTag = ['qoder', 'qoder-desktop'].includes(r.source) ? ' <span class="est">(估)</span>' : '';
-        return `<div class="src-row"><span class="src-name">${esc(r.source)}${estTag}</span><span class="src-num">${fmtTokens(r.total_tokens)} · ${r.requests}次</span></div>`;
-      }).join('')
-    : '—';
-
-  const sessions = snap.activeSessions ?? [];
-  $('sessions').querySelector('.value').innerHTML = sessions.length
-    ? sessions.slice(0, 3).map((s) => `<div class="sess-row">${esc(s.source)} · ${esc(s.project_key || String(s.session_id).slice(0, 8))} · ${s.requests}次 · ${fmtTokens(s.total_tokens)}</div>`).join('')
-    : '无';
+  lastSnap = snap;
+  renderLists(snap);
 
   const tt = snap.today?.total ?? null;
   setHero(tt?.total_tokens ?? 0, tt?.input_tokens ?? 0, tt?.output_tokens ?? 0, tt?.requests ?? 0, snap.today?.day ?? null);
@@ -344,6 +374,8 @@ function render(snap) {
   // “活跃 / 空闲”只是有没有新请求；链路是否可信由 paintStream 的三态决定。
   activeNow = Boolean(lastEventTs) && now - lastEventTs < 5000;
   paintStream();
+  // 内容变了才可能装不下：一次渲染之后排一次高度复核。
+  scheduleFit();
 }
 
 // Data plane: no sockets in the renderer, everything goes through the preload
@@ -439,27 +471,55 @@ let docked = false;
 let refreshMs = 5000;
 let refreshTimer = 0;
 
-// 切换展示模式时把窗口高度收/放到刚好容纳可见内容：简洁态只剩英雄区，
-// 详细态再把三段读数放回来；宽度不动，用户之后手动调整的尺寸照旧生效。
+// 高度跟随内容：标题栏 + 已可见段落 + 页脚。宽度不动，位置不动。
+let userSized = false;
+let fitTimer = 0;
+
+function desiredFloatHeight() {
+  const header = $('f-drag');
+  const body = $('f-body');
+  const foot = document.querySelector('.f-foot');
+  if (!header || !body || !foot) return null;
+  const style = getComputedStyle(body);
+  const gap = parseFloat(style.rowGap) || 0;
+  const kids = [...body.children].filter((el) => el.offsetParent !== null);
+  const content = kids.reduce((sum, el) => sum + el.offsetHeight, 0)
+    + gap * Math.max(0, kids.length - 1)
+    + (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+  // 12 = 浮窗四周 6px 透明留白（.float 的 margin）；+1 吸收亚像素舍入，
+  // 否则内容恰好高 1px 时会出现无谓滚动条。
+  return Math.round(12 + header.offsetHeight + content + foot.offsetHeight) + 1;
+}
+
+// 展示模式切换是显式动作（“只看英雄区”），照旧立刻重排。
 function fitFloatHeight() {
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    const header = document.getElementById('f-drag');
-    const body = $('f-body');
-    const foot = document.querySelector('.f-foot');
-    if (!header || !body || !foot) return;
-    const style = getComputedStyle(body);
-    const gap = parseFloat(style.rowGap) || 0;
-    const kids = [...body.children].filter((el) => el.offsetParent !== null);
-    const content = kids.reduce((sum, el) => sum + el.offsetHeight, 0)
-      + gap * Math.max(0, kids.length - 1)
-      + (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-    // 12 = 浮窗四周 6px 透明留白（.float 的 margin）；+1 吸收亚像素舍入，
-    // 否则内容恰好高 1px 时会出现无谓滚动条。
-    const height = Math.round(12 + header.offsetHeight + content + foot.offsetHeight) + 1;
+    const height = desiredFloatHeight();
+    if (height === null) return;
     window.lens.setFloatBounds({ height });
     // Patches stream over a fire-and-forget channel; persist once it landed.
     window.setTimeout(() => window.lens.persistFloat(), 80);
   }));
+}
+
+// 内容变化（新请求、来源增减、展开/收起）后重排一次。防抖到一次刷新之内，
+// 避免轮询期间反复改窗口高度；量到内容已经正好时一次都不发。
+function scheduleFit() {
+  if (fitTimer) clearTimeout(fitTimer);
+  fitTimer = setTimeout(() => {
+    fitTimer = 0;
+    requestAnimationFrame(() => requestAnimationFrame(fitToContent));
+  }, 160);
+}
+
+function fitToContent() {
+  // 用户自己拖过缩放手柄：本会话不再替他改高度。吸附带尺寸由主进程锁定；
+  // 采集器面板本身就是滚动列表，撑高窗口只会变成一屏卡片。
+  if (docked || userSized || collectorsMode) return;
+  const height = desiredFloatHeight();
+  if (height === null) return;
+  if (Math.abs(height - window.innerHeight) < 2) return;
+  window.lens.setFloatBounds({ height });
 }
 
 function applyFloatSettings(next, fit = true) {
@@ -542,6 +602,15 @@ function setupButtons() {
     setThrough(await window.lens.toggleClickThrough());
   });
   window.lens.onClickThroughChanged((v) => setThrough(v));
+  document.querySelectorAll('[data-more]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.more;
+      expanded[kind] = !expanded[kind];
+      // 只重画两张列表：展开/收起不是一次新的读数，不该顺带触发心跳节拍。
+      renderLists(lastSnap);
+      scheduleFit();
+    });
+  });
   document.addEventListener('mousemove', (e) => {
     if (activeMode) return;
     // 吸附带整条都是交互面：指针一进来就收回穿透，按钮与读数区同时可用。
@@ -592,6 +661,8 @@ function setupControls() {
     }
     await flush();
     document.body.classList.remove('dragging', 'resizing');
+    // 手柄拖过一次，高度就是用户的决定了：本次会话不再自动改（位置照旧）。
+    if (activeMode === 'resize') userSized = true;
     activeMode = null;
     start = null;
     window.lens.persistFloat();

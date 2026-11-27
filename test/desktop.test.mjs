@@ -206,6 +206,32 @@ test('visibility fades the panel only, never the text', () => {
   assert.equal((css.match(/--glass-bg:/g) ?? []).length, 1, 'the glass fill must follow the same knob');
 });
 
+test('float height follows its content until the user resizes it', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  const html = readFileSync(join(desktopDir, 'renderer', 'index.html'), 'utf8');
+  const css = readFileSync(join(desktopDir, 'renderer', 'style.css'), 'utf8');
+
+  // Cap two keeps the default 320×380 first screen scroll-free; the rest hides
+  // behind the +N chip in the section header, which costs no extra row.
+  assert.match(js, /const LIST_CAP = 2;/);
+  assert.match(js, /expanded\.sources \? perSource : perSource\.slice\(0, LIST_CAP\)/);
+  assert.match(js, /expanded\.sessions \? sessions : sessions\.slice\(0, LIST_CAP\)/);
+  assert.equal((html.match(/class="r-more"/g) ?? []).length, 2, 'one chip per collapsible list');
+  assert.match(js, /btn\.textContent = open \? '收起' : `\+\$\{total - LIST_CAP\}`/);
+
+  // Expansion is a look, not a preference: nothing about it may reach settings.
+  const toggle = js.slice(js.indexOf("document.querySelectorAll('[data-more]')"), js.indexOf("document.addEventListener('mousemove'"));
+  assert.match(toggle, /expanded\[kind\] = !expanded\[kind\]/);
+  assert.ok(!/persistFloat|setFloatSettings/.test(toggle), 'expanding a list must not write a preference');
+
+  // A grip drag takes over the height for the rest of the session.
+  assert.match(js, /if \(activeMode === 'resize'\) userSized = true;/);
+  assert.match(js, /function fitToContent\(\)[\s\S]*?if \(docked \|\| userSized \|\| collectorsMode\) return;/);
+
+  // The short-window rule is what keeps header + hero + footer whole at 160px.
+  assert.match(css, /@media \(max-height: 220px\)[\s\S]*?\.today-hero \.r-label \{ display: none; \}/);
+});
+
 test('float theme is persisted and selected independently from the dashboard theme', () => {
   const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
   const dashboardJs = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');

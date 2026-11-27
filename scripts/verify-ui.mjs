@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 import electronPath from 'electron';
 
 import { listAdapters } from '../src/adapters/index.mjs';
+import { openDatabase } from '../src/db/index.mjs';
+import { insertEvents } from '../src/store/events.mjs';
 import { readServeAuth } from '../src/realtime/auth-token.mjs';
 import { assertRenderHealth } from './render-health.mjs';
 
@@ -483,6 +485,19 @@ try {
       && dockSignal?.statusText === '离线' && /最后更新 \d{2}:\d{2}/.test(String(dockSignal?.timeText)),
     dockSignal);
 
+  // Three sources and three live sessions for the ticket-05 layout. Serve is
+  // down here, so the rows land in the database and the next process loads them
+  // (a live serve caches its totals and would not see a side write).
+  {
+    const db = openDatabase(dbPath);
+    const at = Date.now();
+    insertEvents(db, [
+      { source: 'workbuddy', event_id: 'ui-s1', session_id: 'ui-session-alpha', project_key: 'lens', ts_utc: new Date(at - 3000).toISOString(), input_tokens: 1200, output_tokens: 300, model_display: 'hy4flash-free', status: 'completed' },
+      { source: 'qoder', event_id: 'ui-s2', session_id: 'ui-session-beta', project_key: 'novel', ts_utc: new Date(at - 2000).toISOString(), input_tokens: 700, output_tokens: 120, model_display: 'qoder-pro', status: 'completed' },
+      { source: 'claude-code', event_id: 'ui-s3', session_id: 'ui-session-gamma', project_key: 'harness', ts_utc: new Date(at - 1000).toISOString(), input_tokens: 400, output_tokens: 90, model_display: 'sonnet', status: 'completed' },
+    ]);
+    db.close();
+  }
   serve = await startServe(home, dbPath, port);
   const recovered = await waitForValue(async () => (await fEval(`document.body.dataset.stream`)) === 'live', 20000);
   const recoveredUi = await fEval(`(() => ({
@@ -500,6 +515,92 @@ try {
   check('UI-42 the mask actually drives the painted fill, not just the variable',
     Boolean(fullPaint) && fullPaint !== onDark?.bgImage, { at40: onDark?.bgImage, at100: fullPaint });
   check('UI-43 the float renderer raised no exception during the outage', floatProbe.exceptions.length === 0, { exceptions: floatProbe.exceptions.slice(0, 3) });
+
+  // ---- ticket 05: the height follows the content --------------------------
+  const lists = () => fEval(`(() => ({
+    rows: { sources: document.querySelectorAll('#today .src-row').length, sessions: document.querySelectorAll('#sessions .sess-row').length },
+    chips: [...document.querySelectorAll('[data-more]')].map((b) => ({ kind: b.dataset.more, text: b.textContent.trim(), hidden: b.hidden })),
+    height: innerHeight,
+    overflow: (() => { const b = document.getElementById('f-body'); return b.scrollHeight - b.clientHeight; })(),
+  }))()`);
+  const chipOf = (state, kind) => (state?.chips ?? []).find((c) => c.kind === kind) ?? {};
+
+  const collapsed = await waitForValue(async () => {
+    const value = await lists();
+    return value?.rows.sources === 2 && value?.rows.sessions === 2 ? value : null;
+  }, 10000);
+  check('UI-44 both lists open with two rows and a +N chip',
+    Boolean(collapsed) && /^\+\d+$/.test(String(chipOf(collapsed, 'sources').text))
+      && /^\+\d+$/.test(String(chipOf(collapsed, 'sessions').text))
+      && chipOf(collapsed, 'sources').hidden === false,
+    collapsed);
+
+  // Default geometry, measured rather than assumed: the window may already have
+  // fitted itself, so what matters is that the fitted height is <= 380 and that
+  // nothing scrolls at it (a taller window can only show more).
+  await fEval(`window.lens.setFloatBounds({ width: 320, height: 380 })`);
+  await wait(400);
+  const atDefault = await lists();
+  check('UI-45 three sources and three sessions fit the default 320x380',
+    atDefault?.height <= 380 && atDefault?.overflow <= 1 && atDefault?.rows.sources === 2,
+    atDefault);
+
+  const heightBeforeExpand = atDefault?.height ?? 0;
+  await fEval(`document.querySelector('[data-more="sources"]').click()`);
+  await wait(600);
+  const opened = await lists();
+  check('UI-46 expanding a list shows every row and still does not scroll',
+    opened?.rows.sources >= 3 && chipOf(opened, 'sources').text === '收起'
+      && chipOf(opened, 'sources').hidden === false && opened?.overflow <= 1,
+    opened);
+
+  await fEval(`document.querySelector('[data-more="sources"]').click()`);
+  await wait(600);
+  const closed = await lists();
+  check('UI-47 collapsing restores two rows and gives the height back',
+    closed?.rows.sources === 2 && /^\+\d+$/.test(String(chipOf(closed, 'sources').text))
+      && closed?.height <= heightBeforeExpand + 1,
+    { before: heightBeforeExpand, after: closed?.height, closed });
+
+  // A real grip press (the renderer reads the OS cursor, so the move is zero):
+  // the window is now the user's to size and the auto fit must stop touching it.
+  await fEval(`document.querySelector('.grip-se').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))`);
+  await wait(300);
+  await fEval(`window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))`);
+  await wait(400);
+  await fEval(`window.lens.setFloatBounds({ width: 720, height: 680 })`);
+  await wait(1600);
+  const held = await fEval(`(() => {
+    const app = document.getElementById('app');
+    return { height: innerHeight, width: innerWidth, overflowX: app.scrollWidth - app.clientWidth, overflowY: (() => { const b = document.getElementById('f-body'); return b.scrollHeight - b.clientHeight; })() };
+  })()`);
+  check('UI-48 a manual grip resize ends the automatic height for this session',
+    held?.height === 680 && held?.overflowY <= 1, held);
+  const floatHealth = assertRenderHealth({
+    viewReport: { float: { text: (await fEval(`document.getElementById('app').innerText.trim().length`)) ?? 0, height: held?.height ?? 0, overflow: held?.overflowX > 1 } },
+    exceptions: floatProbe.exceptions, consoleErrors: [],
+  });
+  check('UI-49 the widest size renders without horizontal overflow', floatHealth.ok && held?.overflowX <= 1, { held, floatHealth });
+
+  // Minimum height: the header, the hero reading and the footer must all be
+  // whole — the sections under them may scroll, the frame itself may not clip.
+  await fEval(`window.lens.setFloatBounds({ width: 320, height: 160 })`);
+  await wait(500);
+  const atMin = await fEval(`(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height) }; };
+    return {
+      height: innerHeight,
+      header: box(document.getElementById('f-drag')),
+      hero: box(document.getElementById('today-hero')),
+      body: box(document.getElementById('f-body')),
+      foot: box(document.querySelector('.f-foot')),
+    };
+  })()`);
+  check('UI-50 the minimum height keeps the header, the hero and the footer whole',
+    atMin?.height === 160 && atMin.hero.height > 0
+      && atMin.hero.top >= atMin.header.bottom - 1 && atMin.hero.bottom <= atMin.body.bottom + 1
+      && atMin.hero.bottom <= atMin.foot.top + 1 && atMin.foot.bottom <= atMin.height,
+    atMin);
 } catch (error) {
   check('UI-run completed without a harness failure', false, { error: String(error?.message ?? error) });
 } finally {

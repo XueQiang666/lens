@@ -382,10 +382,10 @@ body.through .float { border-color: rgba(var(--cyan-rgb), 0.4); }
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 9px 11px;
+  padding: 8px 11px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
 }
 .f-body::-webkit-scrollbar { width: 8px; }
 .f-body::-webkit-scrollbar-track { background: var(--inset-surface); border-radius: 4px; }
@@ -540,9 +540,22 @@ body[data-stream="offline"] .today-hero.tick .th-value { animation: none; }
 .r-label {
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
   font-family: var(--font-data); font-size: 9px; letter-spacing: 0.14em;
-  color: var(--muted); text-transform: uppercase; margin-bottom: 4px;
+  color: var(--muted); text-transform: uppercase; margin-bottom: 3px;
 }
 .r-en { color: var(--faint); font-size: 8px; letter-spacing: 0.18em; }
+/* 标题行右侧：英文副标 + 「+N」折叠计数。计数与副标同基线，不额外占一行。 */
+.r-tail { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.r-more {
+  font-family: var(--font-data); font-size: 9px; line-height: 1.4; letter-spacing: 0.02em;
+  text-transform: none;
+  padding: 0 5px; border-radius: 20px;
+  border: 1px solid rgba(var(--cyan-rgb), 0.32);
+  background: rgba(var(--cyan-rgb), 0.10);
+  color: var(--cyan);
+  cursor: pointer;
+}
+.r-more:hover { background: rgba(var(--cyan-rgb), 0.2); border-color: rgba(var(--cyan-rgb), 0.55); }
+.r-more[hidden] { display: none; }
 .r-value { font-family: var(--font-data); font-size: 11px; color: var(--text-dim); line-height: 1.5; font-variant-numeric: tabular-nums; }
 .value div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -604,7 +617,7 @@ body[data-stream="offline"] .today-hero.tick .th-value { animation: none; }
 .col-num { color: var(--cyan); margin-left: auto; }
 .col-err { font-family: var(--font-data); font-size: 9px; color: var(--coral); margin-top: 3px; line-height: 1.45; word-break: break-all; }
 
-.f-foot { flex: none; padding: 5px 11px 7px; border-top: 1px solid var(--line); }
+.f-foot { flex: none; padding: 4px 11px 6px; border-top: 1px solid var(--line); }
 .hint { font-family: var(--font-data); font-size: 8.5px; letter-spacing: 0.03em; color: var(--faint); }
 
 /* 缩放手柄与边缘 */
@@ -698,6 +711,20 @@ body[data-theme="forest"] .f-btn:hover, body[data-theme="forest"] .f-btn.active 
 @keyframes forest-value {
   0%, 100% { filter: drop-shadow(0 0 10px rgba(var(--cyan-rgb), 0.14)); }
   50% { filter: drop-shadow(0 0 18px rgba(var(--cyan-rgb), 0.26)) drop-shadow(0 0 26px rgba(var(--amber-rgb), 0.08)); }
+}
+
+/* 极矮窗口（拖到最小高度 160px）：标题栏、英雄读数、页脚必须完整可见，
+   不能被 f-body 的滚动区裁掉。让标签和 gauge 先让位，读数本身保持完整；
+   其余段落仍在下面滚动，那是用户的窗口尺寸决定的，不是布局丢东西。 */
+@media (max-height: 220px) {
+  body:not(.dock) .f-body { padding: 6px 9px; gap: 6px; }
+  body:not(.dock) .today-hero .r-label { display: none; }
+  body:not(.dock) .today-hero .th-gauge { display: none; }
+  body:not(.dock) .th-value { font-size: 22px; }
+  body:not(.dock) .th-ecg { height: 26px; }
+  body:not(.dock) .th-sub { margin-top: 3px; font-size: 9px; }
+  body:not(.dock) .f-foot { padding: 3px 11px 4px; }
+  body:not(.dock) .hint { font-size: 8px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
