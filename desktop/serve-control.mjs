@@ -47,9 +47,13 @@ export function parseLsofPids(output) {
 
 // The kill guard: both the script name and the subcommand must match, so
 // `node --test`, another app on the same port, or a stray editor is refused.
-export function isLensServeCommandLine(commandLine) {
+export function isLensServeCommandLine(commandLine, { cliEntry = null } = {}) {
   if (typeof commandLine !== 'string' || commandLine.length === 0) return false;
-  return /cli\.mjs/i.test(commandLine) && /(^|[\s"'=])serve([\s"']|$)/i.test(commandLine);
+  const tokens = tokenizeCommandLine(commandLine);
+  const index = tokens.findIndex((token) => /(?:^|[\\/])cli\.mjs$/i.test(token));
+  if (index < 0 || tokens[index + 1]?.toLowerCase() !== 'serve') return false;
+  if (cliEntry && path.resolve(tokens[index]) !== path.resolve(cliEntry)) return false;
+  return true;
 }
 
 export function resolveCliEntry({ packaged = false, appPath, resourcesPath }) {
@@ -171,6 +175,65 @@ async function waitHealthy(port, io, timeoutMs) {
 
 let inFlight = null;
 
+export function stopServe(options = {}) {
+  if (!inFlight) {
+    inFlight = doStop(options).finally(() => { inFlight = null; });
+  }
+  return inFlight;
+}
+
+async function doStop(options) {
+  const startedAt = Date.now();
+  const io = options.io ?? defaultIo;
+  const port = Number(options.port ?? DEFAULT_PORT);
+  const stopTimeoutMs = Number(options.stopTimeoutMs ?? STOP_TIMEOUT_MS);
+  const cliEntry = options.cliEntry ?? null;
+  const base = { ok: false, port, previousPid: null, stopped: false };
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    return { ...base, error: `端口无效：${port}` };
+  }
+  let previousPids = [];
+  try {
+    previousPids = await findListenerPids(port, io);
+  } catch {
+    previousPids = [];
+  }
+  let carriedFlags = {};
+  for (const pid of previousPids) {
+    let commandLine = '';
+    try {
+      commandLine = await commandLineOf(pid, io);
+    } catch {
+      commandLine = '';
+    }
+    if (!isLensServeCommandLine(commandLine, { cliEntry })) {
+      return { ...base, previousPid: pid, error: `端口 ${port} 被其他进程占用（PID ${pid}），已拒绝结束` };
+    }
+    carriedFlags = { ...carriedFlags, ...carriedServeFlags(commandLine) };
+  }
+  for (const pid of previousPids) {
+    try {
+      io.kill(pid);
+    } catch (error) {
+      return { ...base, previousPid: pid, error: `无法结束 PID ${pid}：${String(error?.message ?? error)}` };
+    }
+  }
+  if (previousPids.length > 0) {
+    const stopped = await waitStopped(port, io, stopTimeoutMs);
+    if (!stopped) {
+      return { ...base, previousPid: previousPids[0], error: `旧进程未在 ${Math.round(stopTimeoutMs / 1000)} 秒内释放端口 ${port}` };
+    }
+  }
+  return {
+    ...base,
+    ok: true,
+    previousPid: previousPids[0] ?? null,
+    stopped: previousPids.length > 0,
+    carriedFlags,
+    elapsedMs: Date.now() - startedAt,
+  };
+}
+
 /**
  * Stop the current listener (if any) and start a fresh detached serve.
  * Returns { ok, port, pid, previousPid, started, elapsedMs, error }.
@@ -195,6 +258,7 @@ async function doRestart(options) {
   const startTimeoutMs = Number(options.startTimeoutMs ?? START_TIMEOUT_MS);
   const stopTimeoutMs = Number(options.stopTimeoutMs ?? STOP_TIMEOUT_MS);
   const base = { port, pid: null, previousPid: null, started: false };
+  const cliEntry = resolveCliEntry(options);
 
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
     return { ...base, ok: false, error: `端口无效：${port}` };
@@ -207,7 +271,7 @@ async function doRestart(options) {
     previousPids = [];
   }
 
-  let carriedFlags = {};
+  let carriedFlags = { ...(options.carriedFlags ?? {}) };
   for (const pid of previousPids) {
     let commandLine = '';
     try {
@@ -215,7 +279,7 @@ async function doRestart(options) {
     } catch {
       commandLine = '';
     }
-    if (!isLensServeCommandLine(commandLine)) {
+    if (!isLensServeCommandLine(commandLine, { cliEntry })) {
       return {
         ...base,
         ok: false,
@@ -243,7 +307,7 @@ async function doRestart(options) {
     }
   }
 
-  const entry = resolveCliEntry(options);
+  const entry = cliEntry;
   const spawnArgs = [entry, 'serve', '--port', String(port)];
   for (const flag of RESTART_CARRIED_FLAGS) {
     if (carriedFlags[flag]) spawnArgs.push(flag, carriedFlags[flag]);

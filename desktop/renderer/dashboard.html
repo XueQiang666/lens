@@ -511,6 +511,24 @@
         </section>
         <section id="view-collectors" class="view hidden">
           <div id="col-risks" class="risk-grid"></div>
+          <div class="panel">
+            <div class="panel-title">恢复向导 <span class="panel-sub">预览 → 停机 → 确认 → 恢复 → 复核</span></div>
+            <div class="restore-toolbar">
+              <label for="restore-snapshot">快照</label>
+              <select id="restore-snapshot"><option value="">暂无快照</option></select>
+              <button id="restore-preview" class="ghost-btn" type="button">检查快照</button>
+              <span id="restore-preview-note" class="panel-sub" role="status"></span>
+            </div>
+            <div id="restore-preview-details" class="kv-grid"></div>
+            <div class="restore-toolbar">
+              <label class="restore-confirm"><input id="restore-confirm" type="checkbox"> 我确认用所选快照覆盖当前库</label>
+              <button id="restore-stop" class="ghost-btn" type="button">停止后台服务</button>
+              <button id="restore-apply" class="ghost-btn" type="button" disabled>执行恢复</button>
+              <button id="restore-restart" class="ghost-btn" type="button" hidden>重新启动服务</button>
+              <button id="restore-rollback" class="ghost-btn" type="button" hidden>回滚到恢复前</button>
+            </div>
+            <div class="caliber-note">预览只读检查完整性、schema 与关键计数。执行恢复前必须显式确认并停止 serve；系统会自动保留恢复前安全快照，失败时自动回滚。</div>
+          </div>
           <div id="col-cards" class="cards"></div>
           <div class="panel">
             <div class="panel-title">采集器管理 <span class="panel-sub">开关立即生效并写入配置 · 展开查看最近运行</span>

@@ -12,12 +12,13 @@
 | 现行缺陷账 | [06-defect-schedule.md](06-defect-schedule.md) | 缺陷编号、修复范围与验收证据；已关闭条目保留作历史证据 |
 | 第四阶段排期 | [11-phase4-schedule.md](11-phase4-schedule.md) | M44–M47 现行排期；M42/M43/M48 已取消 |
 | 账号与积分路线 | [12-credit-ledger-account-roadmap.md](12-credit-ledger-account-roadmap.md) | M49+ 唯一权威排期；M53 未通过，M54–M56 暂停 |
+| 下一迭代可靠性收尾 | [13-reliability-wrap-up-roadmap.md](13-reliability-wrap-up-roadmap.md) | 2026-11-30 → 12-04；恢复向导、妙手真实验收、完整门禁 |
 | 工程技能规范 | [agents/](agents/) | 问题跟踪器、分诊标签、领域文档消费规则 |
 
 ## 按任务选择入口
 
 - **改采集或报表口径**：先读 `CONTEXT.md`，再读 `01` §6–§7 和相关 ADR，最后查 `06` 是否已有缺陷编号。
-- **做排期或需求**：M49+ 只看 `12`；M44–M47 看 `11`；更早的 `02`、`04`、`05` 是历史基线。
+- **做排期或需求**：M49+ 只看 `12`；M44–M47 看 `11`；下一迭代可靠性收尾看 `13`；更早的 `02`、`04`、`05` 是历史基线。
 - **排查回归**：先查 `06` 的验收标准，再到 `audit-*`、`restore-drill.md` 找原始证据。
 - **改桌面安全边界**：读 [ADR-0003](adr/0003-renderer-zero-network-ipc.md)，不要重新打开已废弃的 `webSecurity:false` 方案。
 - **复盘或待办相关改动**：读 [ADR-0004](adr/0004-recap-structural-facts-only.md)，确保正文不落库、状态与审计同事务。

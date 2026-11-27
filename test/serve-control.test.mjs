@@ -11,6 +11,7 @@ import {
   parseNetstatListeners,
   resolveCliEntry,
   restartServe,
+  stopServe,
 } from '../desktop/serve-control.mjs';
 
 const desktopDir = fileURLToPath(new URL('../desktop', import.meta.url));
@@ -81,6 +82,8 @@ test('kill guard accepts only the lens serve subcommand', () => {
   assert.equal(isLensServeCommandLine('"C:\\Program Files\\nodejs\\node.exe" D:\\lens\\src\\cli.mjs serve --port 8787'), true);
   assert.equal(isLensServeCommandLine('node src/cli.mjs ingest'), false);
   assert.equal(isLensServeCommandLine('node --test test/foo.test.mjs'), false);
+  assert.equal(isLensServeCommandLine('node C:\\other\\cli.mjs serve', { cliEntry: 'D:\\lens\\src\\cli.mjs' }), false);
+  assert.equal(isLensServeCommandLine('node D:\\lens\\src\\cli.mjs serve', { cliEntry: 'D:\\lens\\src\\cli.mjs' }), true);
   assert.equal(isLensServeCommandLine('C:\\other\\app.exe'), false);
   assert.equal(isLensServeCommandLine(''), false);
 });
@@ -91,6 +94,31 @@ test('cli entry resolves from the repo in dev and the unpacked asar in a build',
     resolveCliEntry({ packaged: true, appPath: 'C:/app/resources/app.asar', resourcesPath: 'C:/app/resources' }),
     join('C:/app/resources', 'app.asar.unpacked', 'src', 'cli.mjs'),
   );
+});
+
+test('stopServe stops only a verified lens listener and never spawns a replacement', async () => {
+  const { io, state } = makeIo({ netstat: NETSTAT, commandLine: 'node src/cli.mjs serve --port 8787 --db "D:\\custom\\usage.db" --config=D:\\custom\\lens.json' });
+  const result = await stopServe({ port: 8787, io, cliEntry: join(root, 'src', 'cli.mjs') });
+  assert.equal(result.ok, true);
+  assert.equal(result.stopped, true);
+  assert.equal(result.previousPid, 35932);
+  assert.deepEqual(result.carriedFlags, { '--db': 'D:\\custom\\usage.db', '--config': 'D:\\custom\\lens.json' });
+  assert.deepEqual(state.killed, [35932]);
+  assert.equal(state.spawns.length, 0);
+});
+
+test('stopServe refuses a foreign listener and is a no-op when nothing listens', async () => {
+  const foreign = makeIo({ netstat: NETSTAT, commandLine: 'C:\\other\\listener.exe --port 8787' });
+  const refused = await stopServe({ port: 8787, io: foreign.io });
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /被其他进程占用/);
+  assert.deepEqual(foreign.state.killed, []);
+
+  const empty = makeIo({ netstat: '' });
+  const idle = await stopServe({ port: 8787, io: empty.io });
+  assert.equal(idle.ok, true);
+  assert.equal(idle.stopped, false);
+  assert.deepEqual(empty.state.killed, []);
 });
 
 test('restart stops the verified listener and spawns a detached replacement', async () => {
@@ -135,6 +163,15 @@ test('restart doubles as a start when nothing listens', async () => {
   assert.deepEqual(state.killed, []);
 });
 
+test('restart uses carried db/config flags when no old listener remains', async () => {
+  const { io, state } = makeIo({ netstat: '', child: fakeChild(88) });
+  const result = await restartServe({ ...baseOptions, io, carriedFlags: { '--db': 'D:\\custom\\usage.db', '--config': 'D:\\custom\\lens.json' } });
+  assert.equal(result.ok, true);
+  const args = state.spawns[0].args;
+  assert.equal(args[args.indexOf('--db') + 1], 'D:\\custom\\usage.db');
+  assert.equal(args[args.indexOf('--config') + 1], 'D:\\custom\\lens.json');
+});
+
 test('restart reports a missing node binary instead of waiting for health', async () => {
   const { io } = makeIo({ netstat: '', child: fakeChild(1, 'spawn node ENOENT') });
   const result = await restartServe({ ...baseOptions, io });
@@ -171,13 +208,26 @@ test('concurrent clicks share one restart', async () => {
   assert.equal(state.spawns.length, 1);
 });
 
+test('concurrent stop and restart clicks share one process operation', async () => {
+  const { io, state } = makeIo({ netstat: '', child: fakeChild(41) });
+  const first = stopServe({ port: 8787, io });
+  const second = restartServe({ ...baseOptions, io });
+  assert.equal(first, second, 'stop and restart share the same in-flight promise');
+  const [stopped, shared] = await Promise.all([first, second]);
+  assert.equal(stopped.ok, true);
+  assert.deepEqual(shared, stopped);
+  assert.equal(state.spawns.length, 0);
+});
+
 test('desktop wires the restart button through preload to a guarded main handler', () => {
   const preload = readFileSync(join(desktopDir, 'preload.cjs'), 'utf8');
   const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   assert.match(preload, /restartServe: \(\) => ipcRenderer\.invoke\('restart-serve'\)/);
+  assert.match(preload, /stopServe: \(\) => ipcRenderer\.invoke\('stop-serve'\)/);
   assert.match(main, /ipcMain\.handle\('restart-serve'/);
+  assert.match(main, /ipcMain\.handle\('stop-serve'/);
   assert.match(main, /if \(!trustedSender\(event\)\)/, 'handler must reject untrusted senders');
 
   assert.ok(html.includes('id="serve-restart"'), 'collectors panel must carry the button');
@@ -203,7 +253,7 @@ test('packaged builds unpack the CLI so system node can run it', () => {
 test('A-7 restart carries --db/--config from the old serve command line', async () => {
   const { io, state } = makeIo({
     netstat: NETSTAT,
-    commandLine: '"C:\\Program Files\\nodejs\\node.exe" D:\\lens\\src\\cli.mjs serve --port 8787 --db "D:\\my data\\usage.db" --config=D:\\lens\\lens.config.json',
+    commandLine: `"C:\\Program Files\\nodejs\\node.exe" "${join(root, 'src', 'cli.mjs')}" serve --port 8787 --db "D:\\my data\\usage.db" --config=D:\\lens\\lens.config.json`,
     child: fakeChild(4242),
   });
   const result = await restartServe({ ...baseOptions, io });

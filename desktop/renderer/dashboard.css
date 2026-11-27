@@ -367,6 +367,10 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 .todo-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 10px; }
 .todo-toolbar label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
 .todo-toolbar select { min-width: 120px; max-width: 240px; }
+.restore-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+.restore-toolbar label { color: var(--muted); font-size: 11px; }
+.restore-toolbar .restore-confirm { display: inline-flex; align-items: center; gap: 6px; }
+.restore-toolbar select { min-width: 260px; max-width: 520px; }
 .todo-actions { display: flex; flex-wrap: wrap; gap: 5px; }
 .todo-actions .ghost-btn { padding: 3px 8px; font-size: 10px; white-space: nowrap; }
 .audit-table { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }

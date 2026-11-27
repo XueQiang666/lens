@@ -213,6 +213,37 @@ if (!sourceDir || !fs.existsSync(sourceDir)) {
       rowsNew: first.totals.rowsNew,
       rows: actual.length,
     });
+    const frozenDir = join(home, 'frozen-source');
+    mkdirSync(frozenDir, { recursive: true });
+    for (const file of before.files) {
+      const target = join(frozenDir, file.split(/[\\/]/).pop());
+      const sourceDb = new DatabaseSync(file, { readOnly: true });
+      try {
+        sourceDb.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
+      } finally {
+        sourceDb.close();
+      }
+    }
+    const frozenConfig = join(home, 'frozen-config.json');
+    const frozenDbPath = join(home, 'frozen-lens.db');
+    writeFileSync(frozenConfig, JSON.stringify({ sources: { miaoshou: { enabled: true, dbDir: frozenDir } } }), 'utf8');
+    cli(['init', '--json', '--db', frozenDbPath, '--config', frozenConfig], { LENS_HOME: home });
+    const frozenFirst = cli(['ingest', '--source', 'miaoshou', '--json', '--db', frozenDbPath, '--config', frozenConfig], { LENS_HOME: home });
+    const frozenSecond = cli(['ingest', '--source', 'miaoshou', '--json', '--db', frozenDbPath, '--config', frozenConfig], { LENS_HOME: home });
+    const frozenLens = openDatabase(frozenDbPath, { readOnly: true });
+    let frozenRows = 0;
+    try {
+      frozenRows = frozenLens.prepare("SELECT COUNT(*) AS n FROM usage_event WHERE source='miaoshou'").get().n;
+    } finally {
+      closeDatabase(frozenLens);
+    }
+    check('MS-1b frozen real-source ingest is idempotent', frozenFirst.totals.rowsNew > 0
+      && frozenSecond.totals.rowsNew === 0 && frozenRows === frozenFirst.totals.rowsNew, {
+      firstNew: frozenFirst.totals.rowsNew,
+      secondNew: frozenSecond.totals.rowsNew,
+      secondDup: frozenSecond.totals.rowsDup,
+      frozenRows,
+    });
     check('MS-2 every stored request matches independent source replay', mismatches.length === 0 && missingBaseline.length === 0, {
       expected: expected.size,
       actual: actual.length,

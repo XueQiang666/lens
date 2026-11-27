@@ -21,6 +21,10 @@ contextBridge.exposeInMainWorld('lens', {
   // One-shot collector restart performed by the main process. Resolves to
   // { ok, port, pid, previousPid, started, error }; never rejects.
   restartServe: () => ipcRenderer.invoke('restart-serve'),
+  stopServe: () => ipcRenderer.invoke('stop-serve'),
+  listRestoreSnapshots: () => ipcRenderer.invoke('restore-list'),
+  previewRestore: (snapshotPath) => ipcRenderer.invoke('restore-preview', { snapshotPath }),
+  applyRestore: (payload) => ipcRenderer.invoke('restore-apply', payload),
   // About page: local metadata only; update check stays in the main process and
   // only runs when the user explicitly enabled it and pressed the button.
   getAppInfo: () => ipcRenderer.invoke('app-info'),

@@ -12,7 +12,7 @@ const COUNT_TABLES = [
   'usage_event', 'credit_event', 'activity_session', 'source_state', 'ingest_run',
   'session', 'project', 'model_price', 'calibration', 'alert', 'credit_account',
   'account_sync_state', 'account_audit', 'schema_version',
-  'recap_session', 'recap_day', 'recap_todo', 'recap_skill',
+  'recap_session', 'recap_day', 'recap_todo', 'recap_skill', 'recap_todo_state', 'recap_todo_audit',
 ];
 
 function restoreError(code, message) {
@@ -167,6 +167,22 @@ function acquireRestoreMutex(dbPath) {
 function syncFile(path) {
   const fd = openSync(path, 'r+');
   try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+export async function previewRestore({ backupPath, dbPath, dataDir = null, probeServe = detectServe } = {}) {
+  if (!dbPath) throw restoreError('database_path_required', 'restore preview requires a database path');
+  const home = dataDir ?? dirname(dbPath);
+  const backup = await inspectBackup({ backupPath });
+  const current = existsSync(dbPath) ? inspectDatabase(dbPath) : null;
+  const serve = await probeServe({ dataDir: home, dbPath });
+  return {
+    previewOnly: true,
+    canApply: !serve?.running,
+    target: dbPath,
+    backup,
+    current,
+    serve,
+  };
 }
 
 export async function restoreBackup({

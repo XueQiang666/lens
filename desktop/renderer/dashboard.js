@@ -27,6 +27,10 @@ const state = {
   recapData: null,
   todoFilters: { status: '', source: '', project: '' },
   todoAuditKey: '',
+  restorePreview: null,
+  restorePreviewToken: '',
+  restoreSafetyPath: '',
+  restoreCompleted: false,
   drill: null,
   alertsMuted: false,
   alertsNav: 0,
@@ -2260,6 +2264,184 @@ function renderRiskCards(risks) {
   host.append(backupCard, sourceCard);
 }
 
+async function loadRestoreSnapshots() {
+  const select = $('restore-snapshot');
+  const note = $('restore-preview-note');
+  const button = $('restore-preview');
+  if (!select || !window.lens?.listRestoreSnapshots) return;
+  try {
+    const result = await window.lens.listRestoreSnapshots();
+    if (!result?.ok) throw new Error(result?.error ?? '无法读取快照');
+    const snapshots = result.snapshots ?? [];
+    const current = select.value;
+    select.replaceChildren();
+    if (!snapshots.length) {
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = '暂无快照';
+      select.appendChild(option);
+      button.disabled = true;
+      note.textContent = '还没有可恢复快照';
+      return;
+    }
+    for (const snapshot of snapshots) {
+      const option = document.createElement('option');
+      option.value = snapshot.path;
+      option.textContent = `${esc(snapshot.name)} · ${fmtBytes(snapshot.bytes)} · ${fmtTime(snapshot.mtime)}`;
+      select.appendChild(option);
+    }
+    button.disabled = false;
+    select.value = snapshots.some((snapshot) => snapshot.path === current) ? current : snapshots[0].path;
+  } catch (error) {
+    button.disabled = true;
+    note.textContent = `快照读取失败：${error?.message ?? error}`;
+  }
+}
+
+function renderRestorePreview(preview) {
+  const details = $('restore-preview-details');
+  const note = $('restore-preview-note');
+  const backup = preview.backup;
+  const current = preview.current;
+  renderKvGrid(details, [
+    { k: '完整性', v: backup.integrity === 'ok' ? '通过' : '失败' },
+    { k: '快照 schema', v: 'v' + fmtInt(backup.schemaVersion) + (backup.needsMigration ? ' · 恢复后需迁移' : '') },
+    { k: '当前 schema', v: current ? 'v' + fmtInt(current.summary.schemaVersion) : '无当前库' },
+    { k: '快照请求数', v: fmtInt(backup.summary.counts.usage_event) },
+    { k: '当前请求数', v: current ? fmtInt(current.summary.counts.usage_event) : '—' },
+    { k: '目标库', v: preview.target },
+    { k: '服务状态', v: preview.serve?.running ? '运行中（预览不停止）' : '已停止' },
+  ]);
+  note.textContent = preview.canApply
+    ? '预览完成；确认覆盖风险后可执行恢复。'
+    : 'serve 正在运行；请先停止后台服务，再重新检查。';
+}
+
+function updateRestoreButtons() {
+  const apply = $('restore-apply');
+  const confirm = $('restore-confirm');
+  if (apply && confirm) apply.disabled = !state.restorePreview?.canApply || !state.restorePreviewToken || !confirm.checked;
+  const rollback = $('restore-rollback');
+  const restart = $('restore-restart');
+  if (rollback) {
+    rollback.hidden = !state.restoreSafetyPath;
+    rollback.disabled = !state.restoreSafetyPath || !confirm?.checked;
+  }
+  if (restart) restart.hidden = !state.restoreCompleted;
+}
+
+async function previewSelectedRestore() {
+  const select = $('restore-snapshot');
+  const button = $('restore-preview');
+  const note = $('restore-preview-note');
+  const details = $('restore-preview-details');
+  const snapshotPath = select?.value;
+  if (!snapshotPath || !window.lens?.previewRestore) return;
+  button.disabled = true;
+  note.textContent = '检查中…';
+  details.replaceChildren();
+  try {
+    const result = await window.lens.previewRestore(snapshotPath);
+    if (!result?.ok) throw new Error(result?.error ?? '预览失败');
+    if ($('restore-snapshot').value !== snapshotPath) return;
+    state.restorePreview = result.preview;
+    state.restorePreviewToken = result.previewToken ?? '';
+    state.restoreCompleted = false;
+    renderRestorePreview(result.preview);
+  } catch (error) {
+    state.restorePreview = null;
+    state.restorePreviewToken = '';
+    note.textContent = `预览失败：${error?.message ?? error}`;
+  } finally {
+    button.disabled = false;
+    updateRestoreButtons();
+  }
+}
+
+async function stopServeForRestore() {
+  const button = $('restore-stop');
+  const note = $('restore-preview-note');
+  if (!window.lens?.stopServe) return;
+  button.disabled = true;
+  note.textContent = '正在停止后台服务…';
+  try {
+    const result = await window.lens.stopServe();
+    if (!result?.ok) throw new Error(result?.error ?? '停止服务失败');
+    note.textContent = result.stopped ? '服务已停止，重新检查快照…' : '当前没有运行中的服务，重新检查快照…';
+    await previewSelectedRestore();
+  } catch (error) {
+    note.textContent = `停止服务失败：${error?.message ?? error}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function applyRestoreSnapshot(snapshotPath) {
+  const button = $('restore-apply');
+  const note = $('restore-preview-note');
+  const details = $('restore-preview-details');
+  if (!window.lens?.applyRestore) return false;
+  state.restoreCompleted = false;
+  button.disabled = true;
+  note.textContent = '正在恢复，请勿关闭窗口…';
+  try {
+    const result = await window.lens.applyRestore({ snapshotPath, previewToken: state.restorePreviewToken, confirm: true });
+    if (!result?.ok) throw new Error(result?.error ?? '恢复失败');
+    const applied = result.result;
+    state.restoreSafetyPath = applied.safetyBackup ?? state.restoreSafetyPath;
+    state.restorePreview = null;
+    state.restorePreviewToken = '';
+    state.restoreCompleted = true;
+    renderKvGrid(details, [
+      { k: '恢复结果', v: applied.verified ? '已复核' : '未复核' },
+      { k: '目标库', v: applied.target },
+      { k: '恢复后 schema', v: 'v' + fmtInt(applied.restored.summary.schemaVersion) },
+      { k: '恢复后请求数', v: fmtInt(applied.restored.summary.counts.usage_event) },
+      { k: '恢复前安全快照', v: state.restoreSafetyPath || '未创建' },
+    ]);
+    note.textContent = '恢复完成；后台服务仍停止，确认数据后可重新启动。';
+    return true;
+  } catch (error) {
+    note.textContent = `恢复失败：${error?.message ?? error}`;
+    return false;
+  } finally {
+    state.restorePreviewToken = '';
+    button.disabled = false;
+    updateRestoreButtons();
+  }
+}
+
+async function applySelectedRestore() {
+  const confirm = $('restore-confirm');
+  const snapshotPath = $('restore-snapshot')?.value;
+  if (!confirm?.checked || !state.restorePreview?.canApply || !state.restorePreviewToken || !snapshotPath) return;
+  await applyRestoreSnapshot(snapshotPath);
+}
+
+async function rollbackRestore() {
+  const confirm = $('restore-confirm');
+  const note = $('restore-preview-note');
+  const safetyPath = state.restoreSafetyPath;
+  const button = $('restore-rollback');
+  if (!safetyPath || !confirm?.checked || !window.lens?.stopServe || !window.lens?.previewRestore) return;
+  button.disabled = true;
+  note.textContent = '正在停止服务并检查恢复前快照…';
+  try {
+    const stopped = await window.lens.stopServe();
+    if (!stopped?.ok) throw new Error(stopped?.error ?? '停止服务失败');
+    const preview = await window.lens.previewRestore(safetyPath);
+    if (!preview?.ok || !preview.preview?.canApply) throw new Error(preview?.error ?? '恢复前快照不可用');
+    state.restorePreview = preview.preview;
+    state.restorePreviewToken = preview.previewToken ?? '';
+    renderRestorePreview(preview.preview);
+    await applyRestoreSnapshot(safetyPath);
+  } catch (error) {
+    note.textContent = `回滚失败：${error?.message ?? error}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function collectorRow(c, live) {
   const el = document.createElement('div');
   const status = COL_STATE[c.status] ? c.status : 'idle';
@@ -3297,6 +3479,7 @@ async function refreshView() {
   state.viewSummary = '';
   try {
     await fn();
+    if (view === 'collectors') void loadRestoreSnapshots();
     // A fetch that was in flight when the user switched views must not paint
     // its stale summary/conn state over the now-active view.
     if (state.view !== view) return;
@@ -3579,6 +3762,20 @@ async function main() {
   $('col-risks').addEventListener('click', (e) => {
     const action = e.target.closest('[data-action="backup"]');
     if (action) enableBackup(action);
+  });
+  $('restore-preview').addEventListener('click', previewSelectedRestore);
+  $('restore-stop').addEventListener('click', stopServeForRestore);
+  $('restore-apply').addEventListener('click', applySelectedRestore);
+  $('restore-rollback').addEventListener('click', rollbackRestore);
+  $('restore-restart').addEventListener('click', () => restartServe($('restore-restart'), $('restore-preview-note')));
+  $('restore-confirm').addEventListener('change', updateRestoreButtons);
+  $('restore-snapshot').addEventListener('change', () => {
+    state.restorePreview = null;
+    state.restorePreviewToken = '';
+    $('restore-confirm').checked = false;
+    $('restore-preview-details').replaceChildren();
+    $('restore-preview-note').textContent = '';
+    updateRestoreButtons();
   });
   const openArchiveFromClick = (event) => {
     const button = event.target.closest('[data-project-archive]');

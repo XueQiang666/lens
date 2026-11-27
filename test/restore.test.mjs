@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { runBackup } from '../src/store/backup.mjs';
-import { inspectBackup, restoreBackup } from '../src/store/restore.mjs';
+import { inspectBackup, previewRestore, restoreBackup } from '../src/store/restore.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 function event(id) {
@@ -35,6 +35,35 @@ test('restore dry-run inspects a snapshot without touching the target', async ()
     assert.equal(result.backup.integrity, 'ok');
     assert.equal(result.backup.summary.counts.usage_event, 2);
     assert.equal(result.current.summary.counts.usage_event, 3);
+
+    const db = openDatabase(dbPath, { readOnly: true });
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM usage_event').get().c, 3);
+    closeDatabase(db);
+  } finally {
+    cleanup();
+  }
+});
+
+test('restore preview reports backup, target and serve state without writing', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    seed(dbPath, ['a', 'b']);
+    const backupsDir = join(dir, 'backups');
+    const backup = runBackup({ dbPath, backupsDir });
+    seed(dbPath, ['a', 'b', 'c']);
+
+    const result = await previewRestore({
+      backupPath: backup.path, dbPath, dataDir: dir,
+      probeServe: async () => ({ running: true, port: 8787 }),
+    });
+    assert.equal(result.previewOnly, true);
+    assert.equal(result.canApply, false);
+    assert.equal(result.backup.summary.counts.usage_event, 2);
+    assert.equal(result.backup.summary.counts.recap_todo_state, 0);
+    assert.equal(result.backup.summary.counts.recap_todo_audit, 0);
+    assert.equal(result.current.summary.counts.usage_event, 3);
+    assert.equal(result.serve.running, true);
+    assert.equal(existsSync(`${dbPath}.restore.lock`), false);
 
     const db = openDatabase(dbPath, { readOnly: true });
     assert.equal(db.prepare('SELECT COUNT(*) c FROM usage_event').get().c, 3);
@@ -93,6 +122,33 @@ test('restore rejects snapshots missing required operational tables', async () =
     db.exec('DROP TABLE source_state');
     closeDatabase(db);
     await assert.rejects(() => inspectBackup({ backupPath: dbPath }), (error) => error.code === 'backup_schema_invalid');
+  } finally {
+    cleanup();
+  }
+});
+
+test('restore verification failure rolls the target back to its pre-restore state', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    seed(dbPath, ['a', 'b']);
+    const backupsDir = join(dir, 'backups');
+    const backup = runBackup({ dbPath, backupsDir });
+    seed(dbPath, ['a', 'b', 'c']);
+    const alternate = join(dir, 'alternate.db');
+    seed(alternate, ['x']);
+
+    await assert.rejects(() => restoreBackup({
+      backupPath: backup.path, dbPath, backupsDir, dataDir: dir, apply: true,
+      probeServe: async () => {
+        writeFileSync(backup.path, readFileSync(alternate));
+        return { running: false };
+      },
+    }), (error) => error.code === 'restore_verification_failed');
+
+    const db = openDatabase(dbPath, { readOnly: true });
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM usage_event').get().c, 3);
+    assert.equal(db.prepare("SELECT COUNT(*) c FROM usage_event WHERE event_id='c'").get().c, 1);
+    closeDatabase(db);
   } finally {
     cleanup();
   }

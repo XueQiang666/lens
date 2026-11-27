@@ -56,6 +56,32 @@ test('desktop settings default autostart off and persist across reload', () => {
   }
 });
 
+test('restore preview wizard is wired through trusted main-process IPC', () => {
+  const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
+  const preload = readFileSync(join(desktopDir, 'preload.cjs'), 'utf8');
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  assert.match(main, /ipcMain\.handle\('restore-list'[\s\S]*?trustedSender\(event\)/);
+  assert.match(main, /ipcMain\.handle\('restore-preview'[\s\S]*?trustedSender\(event\)/);
+  assert.match(main, /ipcMain\.handle\('restore-apply'[\s\S]*?trustedSender\(event\)/);
+  assert.match(main, /consumeRestorePreview\(/);
+  assert.match(main, /previewToken: issueRestorePreview\(/);
+  assert.match(main, /ipcMain\.handle\('stop-serve'[\s\S]*?trustedSender\(event\)/);
+  assert.match(preload, /listRestoreSnapshots/);
+  assert.match(preload, /previewRestore/);
+  assert.match(preload, /stopServe/);
+  assert.match(preload, /applyRestore/);
+  for (const id of ['restore-snapshot', 'restore-preview', 'restore-preview-note', 'restore-preview-details', 'restore-confirm', 'restore-stop', 'restore-apply', 'restore-restart', 'restore-rollback']) {
+    assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  }
+  assert.match(js, /async function loadRestoreSnapshots/);
+  assert.match(js, /async function previewSelectedRestore/);
+  assert.match(js, /async function applySelectedRestore/);
+  assert.match(js, /previewToken: state\.restorePreviewToken/);
+  assert.match(js, /rollback\.disabled = !state\.restoreSafetyPath \|\| !confirm\?\.checked/);
+  assert.match(js, /async function rollbackRestore/);
+});
+
 test('float display mode and refresh cadence persist behind closed value sets', () => {
   const { dir, cleanup } = makeTempHome();
   const prev = process.env.LENS_HOME;

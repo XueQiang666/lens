@@ -1,5 +1,6 @@
 import { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen } from 'electron';
 import http from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -10,8 +11,10 @@ import { getAppInfo } from './app-info.mjs';
 import { checkForUpdate, normalizeFeedUrl } from './update-check.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
 import { isTrustedSenderUrl, parseSseFrame, requestLoopback } from './ipc-bridge.mjs';
-import { restartServe } from './serve-control.mjs';
+import { restartServe, resolveCliEntry, stopServe } from './serve-control.mjs';
 import { readServeAuth } from '../src/realtime/auth-token.mjs';
+import { BACKUP_PATTERN, listBackups } from '../src/store/backup.mjs';
+import { previewRestore, restoreBackup } from '../src/store/restore.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let settings = loadSettings();
@@ -37,6 +40,53 @@ let lastEventSeq = 0;
 
 function currentAuthToken() {
   return readServeAuth(process.env.LENS_HOME || path.join(homedir(), '.lens'), { port: settings.port })?.token ?? null;
+}
+
+let restoreTarget = null;
+let restoreServeFlags = null;
+const restorePreviews = new Map();
+
+function restoreContext() {
+  const dataDir = process.env.LENS_HOME || path.join(homedir(), '.lens');
+  const auth = readServeAuth(dataDir, { port: settings.port });
+  if (auth?.dbPath) {
+    restoreTarget = {
+      dataDir,
+      dbPath: auth.dbPath,
+      backupsDir: path.join(dataDir, 'backups'),
+    };
+  }
+  return restoreTarget ?? {
+    dataDir,
+    dbPath: path.join(dataDir, 'lens.db'),
+    backupsDir: path.join(dataDir, 'backups'),
+  };
+}
+
+function allowedRestoreSnapshot(snapshotPath, backupsDir) {
+  if (typeof snapshotPath !== 'string') return false;
+  const base = path.resolve(backupsDir);
+  const target = path.resolve(snapshotPath);
+  const relative = path.relative(base, target);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return false;
+  const name = path.basename(target);
+  return BACKUP_PATTERN.test(name) || /^lens-pre-restore-\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?\.db$/.test(name);
+}
+
+let restoreApplyInFlight = false;
+
+function issueRestorePreview(snapshotPath, dbPath) {
+  const token = randomUUID();
+  restorePreviews.set(token, { snapshotPath, dbPath, expiresAt: Date.now() + 5 * 60 * 1000 });
+  return token;
+}
+
+function consumeRestorePreview(token, snapshotPath, dbPath) {
+  const preview = restorePreviews.get(token);
+  restorePreviews.delete(token);
+  if (!preview || preview.expiresAt < Date.now()) return { ok: false, error: 'restore preview expired' };
+  if (preview.snapshotPath !== snapshotPath || preview.dbPath !== dbPath) return { ok: false, error: 'restore preview does not match snapshot or target' };
+  return { ok: true };
 }
 
 const ASSETS = path.join(__dirname, 'assets');
@@ -440,6 +490,7 @@ ipcMain.handle('restart-serve', async (event) => {
     // LENS_NODE 显式指定系统 node 时优先。
     nodeBinary: process.env.LENS_NODE || process.execPath,
     runtimeEnv: { ELECTRON_RUN_AS_NODE: '1', LENS_RUNTIME_EXE: process.env.LENS_NODE || process.execPath },
+    carriedFlags: restoreServeFlags,
   });
   console.log(JSON.stringify({
     event: 'serve-restart',
@@ -450,6 +501,55 @@ ipcMain.handle('restart-serve', async (event) => {
     error: result.error ?? null,
   }));
   return result;
+});
+
+ipcMain.handle('restore-list', (event) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  const { backupsDir } = restoreContext();
+  return { ok: true, snapshots: listBackups({ backupsDir }) };
+});
+
+ipcMain.handle('restore-preview', async (event, payload) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  const { dataDir, dbPath, backupsDir } = restoreContext();
+  const snapshotPath = typeof payload?.snapshotPath === 'string' ? payload.snapshotPath : null;
+  if (!allowedRestoreSnapshot(snapshotPath, backupsDir)) return { ok: false, error: 'snapshot not found' };
+  try {
+    const preview = await previewRestore({ backupPath: snapshotPath, dbPath, dataDir });
+    return { ok: true, preview, previewToken: issueRestorePreview(snapshotPath, dbPath) };
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error), code: error?.code ?? null };
+  }
+});
+
+ipcMain.handle('stop-serve', async (event) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  const result = await stopServe({
+    port: settings.port,
+    cliEntry: resolveCliEntry({ packaged: app.isPackaged, appPath: app.getAppPath(), resourcesPath: process.resourcesPath }),
+  });
+  if (result?.ok && result.stopped) restoreServeFlags = result.carriedFlags ?? null;
+  return result;
+});
+
+ipcMain.handle('restore-apply', async (event, payload) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  if (payload?.confirm !== true) return { ok: false, error: 'explicit confirmation required' };
+  if (restoreApplyInFlight) return { ok: false, error: 'restore already in progress' };
+  const { dataDir, dbPath, backupsDir } = restoreContext();
+  const snapshotPath = typeof payload?.snapshotPath === 'string' ? payload.snapshotPath : null;
+  if (!allowedRestoreSnapshot(snapshotPath, backupsDir)) return { ok: false, error: 'snapshot not found' };
+  const preview = consumeRestorePreview(payload?.previewToken, snapshotPath, dbPath);
+  if (!preview.ok) return { ok: false, error: preview.error, code: 'invalid_restore_preview' };
+  restoreApplyInFlight = true;
+  try {
+    const result = await restoreBackup({ backupPath: snapshotPath, dbPath, backupsDir, dataDir, apply: true });
+    return { ok: true, result };
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error), code: error?.code ?? null };
+  } finally {
+    restoreApplyInFlight = false;
+  }
 });
 
 // Renderer → main-process loopback bridge. Only our own file:// pages may call

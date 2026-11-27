@@ -5,16 +5,17 @@
 // a bridge POST reaches serve, live SSE frames are fanned out over IPC, all
 // views render, and no renderer security warning or exception appears.
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import electronPath from 'electron';
 
 import { isTrustedSenderUrl, validateRequest } from '../desktop/ipc-bridge.mjs';
 import { listAdapters } from '../src/adapters/index.mjs';
+import { runBackup } from '../src/store/backup.mjs';
 import { readServeAuth } from '../src/realtime/auth-token.mjs';
 import { assertRenderHealth } from './render-health.mjs';
 
@@ -130,13 +131,15 @@ for (const payload of [
 ]) {
   try { validateRequest(payload); } catch { blocked.push(payload.path); }
 }
-const trustedOk = isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/dashboard.html')
-  && !isTrustedSenderUrl('https://evil.example/app.html');
+const trustedOk = isTrustedSenderUrl(pathToFileURL(join(rendererDir, 'dashboard.html')).href, rendererDir)
+  && !isTrustedSenderUrl(pathToFileURL(join(projectRoot, 'other', 'desktop', 'renderer', 'dashboard.html')).href, rendererDir)
+  && !isTrustedSenderUrl('https://evil.example/app.html', rendererDir);
 check('M20-3 bridge whitelist blocks foreign paths/methods/senders', blocked.length === 5 && trustedOk, { blocked: blocked.length, trustedOk });
 
 // ---- runtime ----------------------------------------------------------------
 const home = mkdtempSync(join(tmpdir(), 'lens-m20-'));
-const dbPath = join(home, 'lens.db');
+const dbPath = join(home, 'custom', 'usage.db');
+mkdirSync(dirname(dbPath), { recursive: true });
 const logsDir = join(home, 'logs');
 const miaoshouDir = join(home, 'miaoshou');
 const doubaoSessionsDir = join(home, 'doubaowork-sessions');
@@ -178,8 +181,9 @@ const env = { LENS_HOME: home };
 
 let serve = null;
 let electron = null;
+let replacementPid = null;
 try {
-  cli(['init'], env);
+  cli(['init', '--db', dbPath], env);
   const creditNow = new Date();
   const creditDb = new DatabaseSync(dbPath);
   creditDb.prepare(`INSERT INTO credit_event
@@ -192,8 +196,10 @@ try {
       12.5, 'qoder-credit', 'turn', 'completed', 'unknown', 'unknown', 'main.sqlite:chat_session_messages:m20',
       creditNow.toISOString(), creditNow.toISOString());
   creditDb.close();
-  cli(['ingest', '--source', 'workbuddy'], env);
-  cli(['ingest', '--source', 'doubaowork'], env);
+  cli(['ingest', '--source', 'workbuddy', '--db', dbPath], env);
+  cli(['ingest', '--source', 'doubaowork', '--db', dbPath], env);
+  runBackup({ dbPath, backupsDir: join(home, 'backups') });
+  runBackup({ dbPath, backupsDir: join(home, 'backups') });
   serve = await startServe(home, dbPath);
   const { port } = serve;
   authToken = readServeAuth(home, { port })?.token ?? null;
@@ -354,7 +360,26 @@ try {
       && riskUi.titles.includes('备份未开启') && riskUi.titles.includes('源日志窗口有限')
       && riskUi.hasBackupAction === true && riskUi.sourceText.includes('已入库历史'), riskUi);
 
+    const restoreUi = await evaluate(`(async () => {
+      const list = await window.lens.listRestoreSnapshots();
+      const select = document.getElementById('restore-snapshot');
+      if (!list?.ok || !list.snapshots?.length) return { list };
+      select.value = list.snapshots[0].path;
+      document.getElementById('restore-preview').click();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return {
+        list,
+        note: document.getElementById('restore-preview-note')?.textContent ?? '',
+        details: document.getElementById('restore-preview-details')?.textContent ?? '',
+      };
+    })()`);
+    check('M20-4f4 restore preview wizard inspects a snapshot without applying it', restoreUi?.list?.ok === true
+      && restoreUi.list.snapshots.length > 0
+      && restoreUi.details.includes('完整性') && restoreUi.details.includes('快照 schema')
+      && (restoreUi.note.includes('预览完成') || restoreUi.note.includes('serve 正在运行')), restoreUi);
+
     const staleDb = new DatabaseSync(dbPath);
+    staleDb.exec('PRAGMA busy_timeout = 5000');
     staleDb.prepare("UPDATE source_state SET last_ok_at = ? WHERE source = 'miaoshou'")
       .run(new Date(Date.now() - 8 * 86400000).toISOString());
     staleDb.close();
@@ -507,9 +532,79 @@ try {
   // M20-9: exactly one SSE client — the main process. Renderers hold none.
   const health = JSON.parse((await get(port, '/health')).body);
   check('M20-9 serve keeps one SSE client (main process) on loopback only', health.clients === 1 && health.ok === true, { clients: health.clients });
+
+  const restoreProbe = await openProbe(dash);
+  try {
+    const { evaluate } = restoreProbe;
+    const list = await evaluate(`window.lens.listRestoreSnapshots()`);
+    const snapshotPath = list?.snapshots?.[0]?.path ?? null;
+    const otherSnapshotPath = list?.snapshots?.[1]?.path ?? snapshotPath;
+    const firstPreview = await evaluate(`window.lens.previewRestore(${JSON.stringify(snapshotPath)})`);
+    const mismatch = await evaluate(`window.lens.applyRestore(${JSON.stringify({ snapshotPath: otherSnapshotPath, previewToken: firstPreview?.previewToken, confirm: true })})`);
+    check('M20-10a restore apply binds the preview to one snapshot and target', mismatch?.ok === false && mismatch.code === 'invalid_restore_preview', mismatch);
+
+    const onlinePreview = await evaluate(`window.lens.previewRestore(${JSON.stringify(snapshotPath)})`);
+    const online = await evaluate(`window.lens.applyRestore(${JSON.stringify({ snapshotPath, previewToken: onlinePreview?.previewToken, confirm: true })})`);
+    check('M20-10a2 restore apply refuses while serve is online', online?.ok === false && online.code === 'serve_running', online);
+
+    const stoppedForLock = await evaluate(`window.lens.stopServe()`);
+    const concurrentPreview = await evaluate(`window.lens.previewRestore(${JSON.stringify(snapshotPath)})`);
+    writeFileSync(`${dbPath}.restore.lock`, String(process.pid));
+    const concurrent = await evaluate(`window.lens.applyRestore(${JSON.stringify({ snapshotPath, previewToken: concurrentPreview?.previewToken, confirm: true })})`);
+    rmSync(`${dbPath}.restore.lock`, { force: true });
+    check('M20-10a3 restore apply refuses a concurrent restore lock', stoppedForLock?.ok === true
+      && concurrent?.ok === false && concurrent.code === 'restore_in_progress', concurrent);
+
+    await evaluate(`document.getElementById('restore-stop').click()`);
+    const stoppedReady = await waitFor(async () => evaluate(`document.getElementById('restore-preview-note')?.textContent.includes('预览完成')`), 15000);
+    await evaluate(`(() => { const box = document.getElementById('restore-confirm'); box.checked = true; box.dispatchEvent(new Event('change')); })()`);
+    await evaluate(`document.getElementById('restore-apply').click()`);
+    const appliedReady = await waitFor(async () => evaluate(`document.getElementById('restore-preview-note')?.textContent.includes('恢复完成')`), 15000);
+    const restoreUi = await evaluate(`(() => ({
+      note: document.getElementById('restore-preview-note')?.textContent ?? '',
+      details: document.getElementById('restore-preview-details')?.textContent ?? '',
+      safetyPath: [...document.querySelectorAll('#restore-preview-details .kv-item')].find((el) => el.querySelector('.k')?.textContent === '恢复前安全快照')?.querySelector('.v')?.textContent ?? '',
+      rollbackVisible: !document.getElementById('restore-rollback')?.hidden,
+      restartVisible: !document.getElementById('restore-restart')?.hidden,
+    }))()`);
+    const backupDb = new DatabaseSync(snapshotPath, { readOnly: true });
+    const expectedRows = backupDb.prepare('SELECT COUNT(*) AS n FROM usage_event').get().n;
+    backupDb.close();
+    const restoredDb = new DatabaseSync(dbPath, { readOnly: true });
+    const restoredRows = restoredDb.prepare('SELECT COUNT(*) AS n FROM usage_event').get().n;
+    restoredDb.close();
+    check('M20-10b desktop restore applies, verifies and keeps a safety snapshot', stoppedReady && appliedReady
+      && restoreUi.note.includes('恢复完成') && restoreUi.details.includes('已复核')
+      && restoreUi.rollbackVisible && restoreUi.restartVisible
+      && existsSync(restoreUi.safetyPath) && restoredRows === expectedRows, { ...restoreUi, expectedRows, restoredRows });
+
+    const safetyDb = new DatabaseSync(restoreUi.safetyPath, { readOnly: true });
+    const preRestoreRows = safetyDb.prepare('SELECT COUNT(*) AS n FROM usage_event').get().n;
+    safetyDb.close();
+    await evaluate(`document.getElementById('restore-rollback').click()`);
+    const rollbackStarted = await evaluate(`document.getElementById('restore-preview-note')?.textContent.includes('正在停止服务')`);
+    const rolledBackReady = await waitFor(async () => evaluate(`(() => {
+      const path = [...document.querySelectorAll('#restore-preview-details .kv-item')].find((el) => el.querySelector('.k')?.textContent === '恢复前安全快照')?.querySelector('.v')?.textContent ?? '';
+      return document.getElementById('restore-preview-note')?.textContent.includes('恢复完成') && path && path !== ${JSON.stringify(restoreUi.safetyPath)};
+    })()`), 15000);
+    const rolledBackDb = new DatabaseSync(dbPath, { readOnly: true });
+    const rolledBackRows = rolledBackDb.prepare('SELECT COUNT(*) AS n FROM usage_event').get().n;
+    rolledBackDb.close();
+    check('M20-10b2 desktop rollback restores the pre-restore safety snapshot', rollbackStarted && rolledBackReady
+      && rolledBackRows === preRestoreRows, { rollbackStarted, preRestoreRows, rolledBackRows });
+
+    const restarted = await evaluate(`window.lens.restartServe()`);
+    replacementPid = restarted?.pid ?? null;
+    const restartedAuth = readServeAuth(home, { port: restarted?.port });
+    check('M20-10c service restarts after a successful restore', restarted?.ok === true && restarted.started === true
+      && restartedAuth?.dbPath === dbPath, { ...restarted, restartedDbPath: restartedAuth?.dbPath ?? null });
+  } finally {
+    restoreProbe.close();
+  }
 } finally {
   if (electron && electron.pid) killTree(electron.pid);
   if (serve && serve.child?.pid) killTree(serve.child.pid);
+  if (replacementPid) killTree(replacementPid);
   await wait(400);
   try {
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
