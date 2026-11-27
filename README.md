@@ -225,8 +225,12 @@ claude mcp add lens-usage -- lens mcp --port 8787
 
 ## 文档
 
+- [文档导航与权威矩阵](docs/README.md)
+- [领域术语](CONTEXT.md)
+- [架构决策记录](docs/adr/)
 - [跨智能体 Token 用量统计：分析报告](docs/01-token-usage-analysis.md)
-- [第一阶段排期与验收](docs/02-roadmap-token-usage.md)
+- [第四阶段排期](docs/11-phase4-schedule.md)
+- [积分账单、账号额度与签到路线](docs/12-credit-ledger-account-roadmap.md)
 
 ## 开发
 

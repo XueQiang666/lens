@@ -2,9 +2,11 @@
 
 > 分析日期：2026-11-23（复审同日完成，基线前移至 `cb3ad67` / `0.1.91`）  
 > 分析基线：HEAD `0bd7ae9` / `0.1.90` 成稿；复审基线 `cb3ad67` / `0.1.91`。成稿时工作区里的 CodeBuddy 接入修正已于 0.1.91 提交（`settings.json` 直写通道 + 桌面端真身路径），dsh 钩子修正于 0.1.90 提交——编辑器接入的问题因此从“代码待修”转为“真机待验收”，§4.1 已按此改写。  
-> 依据：当前源码、测试与验收脚本、CHANGELOG，以及 `docs/04`、`docs/06`、`docs/07`、`docs/08`、`docs/09` 等排期文档。复审时补跑 `npm test`（456/456），verify 脚本沿用 2026-11-22 全绿记录未重跑；逐条复核结论见第八节。  
+> 依据：当时源码、测试与验收脚本、CHANGELOG，以及 `docs/04`、`docs/06` 等排期文档；`docs/07–09` 已随记忆中心移除，本文相关章节仅作历史留档。复审时补跑 `npm test`（456/456），verify 脚本沿用 2026-11-22 全绿记录未重跑；逐条复核结论见第八节。  
 > 范围：只讨论产品方向、缺口与优先级，不给出具体实现方案。排期落 `docs/11-phase4-schedule.md`。
 > **2026-11-24 状态更新**：记忆中心已按 C 档整体移除（代码、页面、测试、脚本、依赖与编辑器接入全部清理），本文涉及记忆库、记忆 MCP、记忆页面与记忆排期的章节保留为历史分析，不再代表当前产品能力。
+
+> **2026-11-27 状态**：本文仅作产品方向史；当前能力、排期与未决事项以 `docs/README.md`、`docs/11-phase4-schedule.md`、`docs/12-credit-ledger-account-roadmap.md` 为准。
 
 ## 一、结论摘要
 
@@ -93,7 +95,7 @@ Lens 已从“跨编辑器 Token 用量统计工具”演进为由“用量观�
 
 ### 4.6 P1：用量、记忆与复盘之间仍缺少统一产品叙事
 
-两域已统一 project_key，也已共享桌面壳与 MCP 服务，但主要仍是“用量 dashboard”和“记忆中心”两个并列工具。`docs/09` 中的跨域项目档案仍处观察状态。
+两域已统一 project_key，也已共享桌面壳与 MCP 服务，但主要仍是“用量 dashboard”和“记忆中心”两个并列工具。当时 09 卡（已删除）中的跨域项目档案仍处观察状态。
 
 **影响：** 数据已经汇聚，价值却仍分散；用户需要在多个页面自行拼接“这个项目做了什么、花了多少、决定了什么、下一步是什么”。
 
@@ -176,7 +178,7 @@ Lens 已从“跨编辑器 Token 用量统计工具”演进为由“用量观�
 
 ## 八、复审记录（2026-11-23，同日完成）
 
-**方法：** 源码实读（`src/adapters/index.mjs`、`src/report/engine.mjs`、`src/memory/{mcp,collect,agents}.mjs`、`src/recap/{store,aggregate,render}.mjs`、`src/store/backup-worker.mjs`、`src/config.mjs`）、文档对照（`README.md`、`lens.config.example.json`、`CHANGELOG.md`、`.keep-memory/open-loops.md`、`docs/09`、`docs/memory-eval-baseline-2026-11-22.md`）、动态复跑 `npm test`（456/456，约 21s）。verify 脚本未重跑，沿用 2026-11-22 全绿记录。
+**方法：** 源码实读（`src/adapters/index.mjs`、`src/report/engine.mjs`、`src/memory/{mcp,collect,agents}.mjs`、`src/recap/{store,aggregate,render}.mjs`、`src/store/backup-worker.mjs`、`src/config.mjs`）、文档对照（`README.md`、`lens.config.example.json`、`CHANGELOG.md`、`.keep-memory/open-loops.md`、当时已删除的 09 卡与记忆评测文档）、动态复跑 `npm test`（456/456，约 21s）。verify 脚本未重跑，沿用 2026-11-22 全绿记录。
 
 | 断言 | 复核证据 | 结论 |
 |---|---|---|
@@ -193,9 +195,9 @@ Lens 已从“跨编辑器 Token 用量统计工具”演进为由“用量观�
 | 454 项单元测试 | 本机实跑 456 pass / 0 fail | **修正**：454 为 0.1.90 数字，现行 456 |
 | README / 示例配置漂移 | `README.md:7`（阶段停在 M9）、`:185`（工具面 9 个）、`lens.config.example.json` vs `config.mjs` `defaultConfig()` | 成立，且比原文更具体（新增 3 条可测断言） |
 | open-loops 焦点过期 | `.keep-memory/open-loops.md` 焦点行已是 2026-11-23 版本；“下一步”段落堆积 2026-11-21 条目 | **部分成立**：应改为“下一步清单未收敛” |
-| 检索基线 91.2% / 0.651、万级 p95 4ms | `docs/memory-eval-baseline-2026-11-22.md` §一/§四 | 成立 |
+| 检索基线 91.2% / 0.651、万级 p95 4ms | 当时记忆评测基线（文档已删除，仅保留结论） | 成立 |
 | 无 CI 工作流 | 仓库根无 `.github` / `.gitlab` 配置，`package.json` 无 gate 脚本 | 成立 |
-| 06 缺陷除 D17-3 全闭 | `docs/09` 状态行 | 成立（沿用，未重核逐条） |
+| 06 缺陷除 D17-3 全闭 | 当时 09 卡状态行（已删除） | 成立（沿用，未重核逐条） |
 | WorkBuddy 约一月窗口 / CodeBuddy 2–3 天 | 历史只读探针 | **未复验**，沿用并标注来源 |
 
 **裁量调整（已回写正文）：**

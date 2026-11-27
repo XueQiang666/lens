@@ -1,6 +1,6 @@
 # 跨智能体 Token 用量统计：分析报告
 
-> 状态：分析稿 v2，未实现。所有数字为 2026-11-18 在本机实测的快照，数据会继续增长。
+> 状态：分析基线（2026-11-18 实测，后续实现以代码、CHANGELOG 与 `docs/README.md` 为准）。当前术语以 `CONTEXT.md` 为准，关键架构决策以 `docs/adr/` 为准。
 > 工作区：`D:\workspace\lens`
 
 ## 一、一句话结论
@@ -264,7 +264,7 @@
 |---|---|
 | `id` | 自增主键 |
 | `source` | `workbuddy` / `zcode` / `qoder-cn` / `codex` |
-| `event_id` | 源内请求唯一 id：WorkBuddy 用 `conversation_request_id` 或 `message_id`；ZCode 用 `logical_request_id` + `attempt_index`；Qoder 用链尾 `uuid`；Codex 用 `response_id` |
+| `event_id` | 源内请求唯一 id：WorkBuddy 用 `message_id`（缺失时回退 `conversation_request_id:lineNo`）；ZCode 用 `logical_request_id` + `attempt_index`；Qoder 用链尾 `uuid`；Codex 用 `response_id` |
 | `session_id` | 源内会话 id |
 | `project_key` / `project_path` | 归一化项目键与原始目录 |
 | `agent_role` | 主代理 / 子代理 / 压缩 / 标题生成 |
