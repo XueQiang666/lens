@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 
 import { getAdapter, listAdapters } from '../adapters/index.mjs';
 import { recentIngestRuns } from '../store/state.mjs';
+import { buildSourceStale } from './data-risk.mjs';
 
 const PATH_KEYS = ['logsDir', 'dbPath', 'dbDir', 'projectsDir', 'sessionsDir', 'indexPath', 'archivedDir'];
 
@@ -69,9 +70,11 @@ export function buildSourceStats(db) {
   );
 }
 
-export function buildCollectors(db, { config, collector = null, stats = null }) {
+export function buildCollectors(db, { config, collector = null, stats = null, now = Date.now(), stale = null, risks = null } = {}) {
   const states = new Map(db.prepare('SELECT * FROM source_state').all().map((row) => [row.source, row]));
   const sourceStats = stats ?? buildSourceStats(db);
+  const staleList = stale ?? buildSourceStale(db, { config, now });
+  const staleMap = new Map(staleList.map((item) => [item.id, item]));
   const activityStats = new Map(db
     .prepare(`SELECT source, COUNT(*) AS sessions, COALESCE(SUM(visible_total_replay_tokens), 0) AS replay_tokens,
                      MAX(started_at) AS last_started_at
@@ -98,6 +101,9 @@ export function buildCollectors(db, { config, collector = null, stats = null }) 
       coverage,
       outcome: coverage?.outcome ?? null,
       lastOkAt: state?.last_ok_at ?? null,
+      stale: staleMap.has(id),
+      staleDays: staleMap.get(id)?.staleDays ?? null,
+      staleThresholdDays: staleMap.get(id)?.thresholdDays ?? null,
       lastError: state?.last_error ?? null,
       updatedAt: state?.updated_at ?? null,
       lastRun: runs[0] ?? null,
@@ -124,10 +130,11 @@ export function buildCollectors(db, { config, collector = null, stats = null }) 
     unavailable: collectors.filter((c) => c.status === 'unavailable').length,
     idle: collectors.filter((c) => c.status === 'idle').length,
     disabled: collectors.filter((c) => c.status === 'disabled').length,
+    stale: collectors.filter((c) => c.stale).length,
     requests: collectors.reduce((sum, c) => sum + c.requests, 0),
     collector: collector?.status ?? null,
     generatedAt: new Date().toISOString(),
   };
 
-  return { collectors, summary };
+  return { collectors, summary, risks };
 }

@@ -5,15 +5,17 @@
 
 import http from 'node:http';
 import os from 'node:os';
+import { dirname, join } from 'node:path';
 
 import { closeDatabase, openDatabase } from '../db/index.mjs';
 import { getAdapter } from '../adapters/index.mjs';
-import { saveSourceEnabled, saveAlertsConfig, saveRealtimeConfig, saveModelMappings } from '../config.mjs';
+import { saveSourceEnabled, saveAlertsConfig, saveRealtimeConfig, saveModelMappings, saveBackupConfig } from '../config.mjs';
 import { latestPriceSummary, upsertPriceRow, deleteManualPrice } from '../pricing/store.mjs';
 import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
 import { ALERT_DEFAULTS, alertThresholds } from '../alerts/rules.mjs';
 import { listAlerts } from '../store/alerts.mjs';
 import { buildCollectors, buildSourceStats } from './collectors.mjs';
+import { buildDataRisk, buildSourceStale } from './data-risk.mjs';
 import { canonicalQueryKey, createDataVersion, createResultCache } from './cache.mjs';
 import { createSnapshotState } from './snapshot-state.mjs';
 import { renderReportPage } from './report-page.mjs';
@@ -95,6 +97,7 @@ export function createRealtimeServer({
   serviceInfo = null,
   // M39 定时备份：worker 状态闭包（enabled / lastRunAt / lastError / 快照数）
   backupStatus = null,
+  backupRunNow = null,
   authToken = null,
   accountService = null,
 }) {
@@ -104,6 +107,28 @@ export function createRealtimeServer({
   const version = dataVersion ?? createDataVersion({ db });
   const results = cache ?? createResultCache();
   const sourceStats = { version: -1, value: null };
+  const riskCache = { at: 0, value: null };
+  const currentDataRisk = (now = Date.now()) => {
+    if (riskCache.value && now - riskCache.at < 5000) return riskCache.value;
+    riskCache.at = now;
+    try {
+      riskCache.value = buildDataRisk({ db, dbPath, config, configPath, backupsDir: join(config.dataDir ?? dirname(dbPath), 'backups'), now });
+    } catch {
+      riskCache.value = {
+        firstRun: false,
+        backup: {
+          enabled: config?.backup?.enabled === true,
+          snapshotCount: 0,
+          latestSnapshotAt: null,
+          needsAttention: true,
+        },
+        sourceWindow: { limited: false, sources: [] },
+        generatedAt: new Date(now).toISOString(),
+        error: 'data_risk_unavailable',
+      };
+    }
+    return riskCache.value;
+  };
   const clients = new Set();
   let heartbeat = null;
   // D17-2: a boot identity so clients can tell a serve restart (lastSeq resets
@@ -187,7 +212,10 @@ export function createRealtimeServer({
           sourceStats.version = current;
           sourceStats.value = buildSourceStats(db);
         }
-        return sendJson(res, buildCollectors(db, { config, collector, stats: sourceStats.value }));
+        const now = Date.now();
+        const stale = buildSourceStale(db, { config, now });
+        const risks = currentDataRisk(now);
+        return sendJson(res, buildCollectors(db, { config, collector, stats: sourceStats.value, now, stale, risks }));
       }
       if (url.pathname === '/api/report') {
         const kind = typeof flags.kind === 'string' ? flags.kind : 'source';
@@ -260,7 +288,10 @@ export function createRealtimeServer({
     req.on('end', () => {
       if (aborted) return;
       try {
-        onParsed(JSON.parse(body || '{}'));
+        const result = onParsed(JSON.parse(body || '{}'));
+        if (result && typeof result.catch === 'function') {
+          result.catch((error) => sendJson(res, { error: String(error?.message ?? error) }, 500));
+        }
       } catch (error) {
         sendJson(res, { error: String(error?.message ?? error) }, 500);
       }
@@ -417,6 +448,17 @@ export function createRealtimeServer({
     });
   }
 
+  function handleBackupToggle(req, res) {
+    readBody(req, res, async (payload) => {
+      if (typeof payload.enabled !== 'boolean') return sendJson(res, { error: 'enabled must be a boolean' }, 400);
+      config.backup = { ...(config.backup ?? {}), enabled: payload.enabled };
+      const path = saveBackupConfig(configPath, { enabled: payload.enabled });
+      const snapshot = payload.enabled && backupRunNow ? await backupRunNow() : null;
+      riskCache.at = 0;
+      return sendJson(res, { ok: true, enabled: payload.enabled, configPath: path, snapshot, backup: backupStatus ? backupStatus() : null });
+    });
+  }
+
   // POST /api/alerts/mute {muted} silences tray/badge notifications without
   // touching history recording; the flip persists and broadcasts so every
   // connected window and the tray react immediately.
@@ -476,6 +518,7 @@ export function createRealtimeServer({
       return sendJson(res, live.snapshot(ring));
     }
     if (url.pathname === '/health') {
+      const now = Date.now();
       return sendJson(res, {
         ok: true,
         bootId,
@@ -487,6 +530,8 @@ export function createRealtimeServer({
         service: serviceInfo ? serviceInfo() : null,
         backup: backupStatus ? backupStatus() : null,
         recapCollector: recapCollector?.status ?? null,
+        sourceStale: buildSourceStale(db, { config, now }),
+        dataRisk: currentDataRisk(now),
       });
     }
     if (url.pathname.startsWith('/api/')) {
@@ -495,6 +540,7 @@ export function createRealtimeServer({
       if (req.method === 'POST' && url.pathname === '/api/prices/delete') return handlePricingMutation(req, res, handlePriceDelete);
       if (req.method === 'POST' && url.pathname === '/api/collectors') return handleCollectorToggle(req, res);
       if (req.method === 'POST' && url.pathname === '/api/collectors/interval') return handleCollectorInterval(req, res);
+      if (req.method === 'POST' && url.pathname === '/api/backup') return handleBackupToggle(req, res);
       if (req.method === 'POST' && url.pathname === '/api/alerts/mute') return handleAlertMute(req, res);
       if (req.method === 'POST' && url.pathname === '/api/accounts/revoke') return handleAccountRevoke(req, res);
       if (req.method !== 'GET') return sendJson(res, { error: 'method not allowed' }, 405);

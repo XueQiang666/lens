@@ -461,6 +461,28 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 .cal-err { color: var(--warn); font-size: 10px; white-space: normal; }
 
 /* ---------- 采集器管理 ---------- */
+.risk-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+.risk-card {
+  position: relative; min-width: 0; padding: 11px 13px 12px 15px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: linear-gradient(150deg, var(--panel-2), var(--panel)); overflow: hidden;
+}
+.risk-card::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--cyan); }
+.risk-card.warning::before { background: var(--warn); }
+.risk-card.success::before { background: var(--green); }
+.risk-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.risk-head strong { font-size: 12px; font-weight: 600; color: var(--text); }
+.risk-head .tag { margin-left: auto; flex: none; }
+.risk-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--cyan); flex: none; box-shadow: 0 0 8px rgba(var(--interactive-rgb), 0.35); }
+.risk-card.warning .risk-dot { background: var(--warn); box-shadow: 0 0 8px rgba(var(--warn-rgb), 0.35); }
+.risk-card.success .risk-dot { background: var(--green); box-shadow: 0 0 8px rgba(var(--green-rgb), 0.35); }
+.risk-text { margin: 6px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.risk-action { margin-top: 8px; }
+.risk-sources { margin-top: 8px; display: grid; gap: 4px; }
+.risk-source { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-family: var(--font-data); font-size: 10.5px; color: var(--text-dim); }
+.risk-source span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.risk-source span:last-child { color: var(--muted); flex: none; }
+.risk-more { color: var(--faint); font-size: 10px; }
 .col-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px; }
 .mgr-card {
   position: relative;
@@ -477,6 +499,7 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 .mgr-card.partial::before { background: var(--warn); }
 .mgr-card.unavailable::before { background: var(--accent); }
 .mgr-card.idle::before { background: var(--cyan); }
+.mgr-card.stale::before { background: var(--warn); }
 .mgr-card.off { opacity: 0.62; }
 .mgr-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .mgr-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
@@ -485,6 +508,7 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 .mgr-card.partial .mgr-dot { background: var(--warn); }
 .mgr-card.unavailable .mgr-dot { background: var(--accent); }
 .mgr-card.idle .mgr-dot { background: var(--cyan); }
+.mgr-card.stale .mgr-dot { background: var(--warn); box-shadow: 0 0 8px rgba(var(--warn-rgb), 0.4); }
 .mgr-dot.live { animation: pulse 2.4s ease-out infinite; }
 .mgr-name { font-family: var(--font-data); font-size: 12px; color: var(--text); flex: none; }
 .mgr-label { font-size: 11px; color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -627,6 +651,7 @@ body[data-theme="forest"] .hero-value { filter: drop-shadow(0 0 18px rgba(var(--
   .hero-value { font-size: 36px; }
   .comp-row { grid-template-columns: 84px 1fr 64px; }
   .col-grid { grid-template-columns: 1fr; }
+  .risk-grid { grid-template-columns: 1fr; }
   .pricing-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pricing-form-grid label.wide { grid-column: span 2; }
   .pricing-head { flex-direction: column; gap: 8px; }

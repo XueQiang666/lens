@@ -1965,6 +1965,82 @@ function fillRuns(host, source) {
   table(host, RUNS_COLUMNS, collectorsCache.get(source) ?? [], { emptyText: '还没有运行记录' });
 }
 
+function riskCard(title, text, tone, action = null) {
+  const card = document.createElement('article');
+  card.className = `risk-card ${tone}`;
+  const head = document.createElement('div');
+  head.className = 'risk-head';
+  const dot = document.createElement('span');
+  dot.className = 'risk-dot';
+  dot.setAttribute('aria-hidden', 'true');
+  const heading = document.createElement('strong');
+  heading.textContent = title;
+  head.append(dot, heading);
+  const body = document.createElement('p');
+  body.className = 'risk-text';
+  body.textContent = text;
+  card.append(head, body);
+  if (action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ghost-btn risk-action';
+    button.dataset.action = action;
+    button.textContent = '立即备份';
+    card.appendChild(button);
+  }
+  return card;
+}
+
+function renderRiskCards(risks) {
+  const host = $('col-risks');
+  if (!host) return;
+  host.replaceChildren();
+  if (!risks) return;
+  const backup = risks.backup ?? {};
+  const snapshotCount = Number(backup.snapshotCount) || 0;
+  const backupReady = backup.enabled === true && snapshotCount > 0;
+  const backupTitle = backup.enabled ? (backupReady ? '备份已开启' : '备份已开启 · 等待首份快照') : '备份未开启';
+  const backupText = snapshotCount > 0
+    ? `最近快照 ${fmtTime(backup.latestSnapshotAt)} · 共 ${fmtInt(snapshotCount)} 份`
+    : '中心库没有自动快照；误删后历史无法恢复。';
+  const backupCard = riskCard(backupTitle, backupText, backupReady ? 'success' : 'warning', 'backup');
+  backupCard.querySelector('.risk-action').textContent = backupReady ? '立即备份' : '一键开启备份';
+  if (risks.firstRun) {
+    const tag = document.createElement('span');
+    tag.className = 'tag bad';
+    tag.textContent = '首启风险';
+    backupCard.querySelector('.risk-head').appendChild(tag);
+  }
+
+  const window = risks.sourceWindow ?? {};
+  const sources = Array.isArray(window.sources) ? window.sources : [];
+  const sourceCard = riskCard(
+    '源日志窗口有限',
+    '已入库历史从各源最早事件开始；源清理后不会补采。',
+    risks.firstRun ? 'warning' : 'info',
+  );
+  const list = document.createElement('div');
+  list.className = 'risk-sources';
+  for (const source of sources.slice(0, 4)) {
+    const row = document.createElement('div');
+    row.className = 'risk-source';
+    const name = document.createElement('span');
+    name.textContent = source.label || source.id;
+    const at = document.createElement('span');
+    at.textContent = source.earliestEventAt ? fmtTime(source.earliestEventAt) : '尚无入库';
+    row.append(name, at);
+    list.appendChild(row);
+  }
+  if (sources.length > 4) {
+    const more = document.createElement('div');
+    more.className = 'risk-more';
+    more.textContent = `另有 ${fmtInt(sources.length - 4)} 个来源`;
+    list.appendChild(more);
+  }
+  sourceCard.appendChild(list);
+  host.append(backupCard, sourceCard);
+}
+
 function collectorRow(c, live) {
   const el = document.createElement('div');
   const status = COL_STATE[c.status] ? c.status : 'idle';
@@ -1985,6 +2061,8 @@ function collectorRow(c, live) {
   const requests = activityOnly ? fmtInt(c.activitySessions) : fmtInt(c.requests);
   const tokens = activityOnly ? fmtTokens(c.activityReplayTokens) : fmtTokens(c.totalTokens);
   const est = c.estimated ? ' <span class="tag est">估</span>' : '';
+  const stale = c.stale === true;
+  const staleTag = stale ? `<span class="tag bad">停滞 ${fmtInt(c.staleDays)}d</span>` : '';
   const lastEvent = activityOnly ? (c.activityLastAt ? fmtTime(c.activityLastAt) : '—') : (c.lastEventAt ? fmtTime(c.lastEventAt) : '—');
   const err = c.lastError ? `<div class="col-err">${esc(c.lastError)}</div>` : '';
   const coverage = c.coverage?.outcome === 'partial'
@@ -1999,13 +2077,14 @@ function collectorRow(c, live) {
   const open = state.colExpanded.has(c.id);
   const pending = state.colPending.has(c.id);
   const switchTitle = enabled ? '停用该采集器（数据与游标保留）' : '启用该采集器（下一轮从游标继续）';
-  el.className = `mgr-card ${status}${enabled ? '' : ' off'}`;
+  el.className = `mgr-card ${status}${enabled ? '' : ' off'}${stale ? ' stale' : ''}`;
   el.innerHTML =
     '<div class="mgr-top">' +
       `<span class="mgr-dot${pulse}" aria-hidden="true"></span>` +
       `<span class="mgr-name">${name}</span>` +
       `<span class="mgr-label">${label}</span>` +
       `<span class="tag ${stateCls}">${esc(stateText)}</span>` +
+      staleTag +
       `<button class="switch${enabled ? ' on' : ''}" role="switch" aria-checked="${enabled}" data-source="${name}" title="${esc(switchTitle)}"${pending ? ' disabled' : ''}><span class="knob"></span></button>` +
     '</div>' +
     `<div class="mgr-path" title="${path}">${path}</div>` +
@@ -2052,14 +2131,17 @@ async function renderCollectors() {
   const partial = Number(sum.partial) || 0;
   const unavailable = Number(sum.unavailable) || 0;
   const idle = Number(sum.idle) || 0;
+  const stale = Number(sum.stale) || 0;
   const requests = Number(sum.requests) || 0;
   const poll = live ? '采集中' : `上轮 ${fmtAgo(lastTickAt)}`;
   const cpuPct = collectorCpu(perf);
+  renderRiskCards(data.risks);
   renderCards($('col-cards'), [
     { k: '启用采集器', raw: enabled, fmt: fmtInt, s: `共 ${fmtInt(total)} 个注册适配器` },
     { k: '正常', raw: ok, fmt: fmtInt, s: '最近一轮成功' },
     { k: '异常', raw: errors + partial + unavailable, fmt: fmtInt, s: `${fmtInt(errors)} 错误 · ${fmtInt(partial)} 部分失败 · ${fmtInt(unavailable)} 不可用` },
     { k: '待采集', raw: idle, fmt: fmtInt, s: '启用但尚未成功过' },
+    { k: '停滞', raw: stale, fmt: fmtInt, s: '超过 3 / 7 天未成功', cls: stale > 0 ? 'cpu-warn' : '' },
     { k: '在库请求', raw: requests, fmt: fmtInt, s: '全部来源累计' },
     { k: '采集轮次', raw: ticks, fmt: fmtInt, s: poll },
     {
@@ -2075,7 +2157,7 @@ async function renderCollectors() {
   grid.replaceChildren();
   for (const c of list) grid.appendChild(collectorRow(c, live));
   if (!list.length) grid.innerHTML = '<div class="empty">没有注册适配器</div>';
-  state.viewSummary = `${fmtInt(total)} 个采集器 · ${fmtInt(enabled)} 启用 · ${fmtInt(ok)} 正常`;
+  state.viewSummary = `${fmtInt(total)} 个采集器 · ${fmtInt(enabled)} 启用 · ${fmtInt(ok)} 正常${stale ? ` · ${fmtInt(stale)} 停滞` : ''}`;
   const idleSelect = $('collector-idle');
   if (idleSelect && document.activeElement !== idleSelect) {
     const idleNow = Number(sum.collector?.idleIntervalMs ?? 5000);
@@ -2104,6 +2186,20 @@ async function toggleCollector(sw) {
     // The grid may have been rebuilt mid-flight; reconcile the live switch.
     const live = [...document.querySelectorAll('.switch')].find((s) => s.dataset.source === source);
     if (live) live.disabled = false;
+  }
+}
+
+async function enableBackup(button) {
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  button.textContent = '处理中…';
+  try {
+    await api('/api/backup', { method: 'POST', body: { enabled: true } });
+    await refreshView();
+  } catch (err) {
+    $('filter-note').textContent = `备份开启失败：${err.message}`;
+    button.disabled = false;
+    button.textContent = '一键开启备份';
   }
 }
 
@@ -3259,6 +3355,10 @@ async function main() {
     state.view = 'collectors';
     syncNav();
     refreshView();
+  });
+  $('col-risks').addEventListener('click', (e) => {
+    const action = e.target.closest('[data-action="backup"]');
+    if (action) enableBackup(action);
   });
   $('col-grid').addEventListener('click', (e) => {
     const sw = e.target.closest('.switch');

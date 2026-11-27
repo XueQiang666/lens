@@ -915,7 +915,8 @@ async function commandServe(flags) {
   process.on('uncaughtException', (error) => {
     console.error(`[lens serve] uncaught exception: ${String(error?.stack ?? error)}`);
   });
-  const config = loadConfig(flagString(flags, 'config'));
+  const configPath = resolveConfigPath(flagString(flags, 'config'));
+  const config = loadConfig(configPath);
   const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
   const port = Number(flagString(flags, 'port') ?? config.realtime?.port ?? 8787);
   const bootToken = createBootToken();
@@ -980,7 +981,7 @@ async function commandServe(flags) {
     port,
     collector,
     recapCollector,
-    configPath: flagString(flags, 'config'),
+    configPath,
     snapshotState,
     dataVersion,
     cache,
@@ -995,6 +996,7 @@ async function commandServe(flags) {
     serviceInfo,
     // M39 定时备份状态进 /health（worker 在 listen 之后创建，闭包惰性取）
     backupStatus: () => backupWorker?.status() ?? null,
+    backupRunNow: () => backupWorker?.runNow() ?? null,
   });
   const actualPort = await server.listen();
   try {

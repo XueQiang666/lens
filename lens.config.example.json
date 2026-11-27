@@ -4,6 +4,11 @@
   "realtime": {
     "port": 8787
   },
+  "backup": {
+    "enabled": false,
+    "intervalHours": 24,
+    "keep": 7
+  },
   "sources": {
     "fixture": {
       "enabled": false

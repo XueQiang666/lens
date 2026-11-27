@@ -103,6 +103,9 @@ test('collectors management view exposes per-source switches wired to the toggle
   assert.ok(html.includes('id="view-collectors"'));
   assert.ok(html.includes('id="col-grid"'));
   assert.ok(html.includes('id="col-cards"'));
+  assert.ok(html.includes('id="col-risks"'));
+  assert.ok(js.includes('function renderRiskCards'));
+  assert.ok(js.includes("'/api/backup'"));
   assert.ok(js.includes('collectors: renderCollectors'));
   assert.ok(js.includes("method: 'POST'"), 'switches must POST the toggle');
   assert.ok(js.includes('role="switch"'));
@@ -113,6 +116,8 @@ test('collectors management view exposes per-source switches wired to the toggle
   assert.ok(css.includes('.card.cpu-warn .v'), 'CPU warning tone is styled');
   assert.ok(css.includes('.switch.on'));
   assert.ok(css.includes('.mgr-card'));
+  assert.ok(js.includes('const staleTag = stale ?'));
+  assert.ok(css.includes('.mgr-card.stale::before'));
 });
 
 test('float collector summary includes partial failures', () => {
@@ -142,19 +147,20 @@ test('dashboard collector anomaly card includes partial failures', async () => {
   assert.ok(source, 'dashboard renderCollectors must exist');
   const data = {
     collectors: [],
-    summary: { enabled: 3, total: 3, ok: 0, error: 1, partial: 1, unavailable: 1, idle: 0, requests: 0 },
+    summary: { enabled: 3, total: 3, ok: 0, error: 1, partial: 1, unavailable: 1, idle: 0, stale: 0, requests: 0 },
   };
   const grid = { replaceChildren() {}, appendChild() {}, innerHTML: '' };
   const $ = (id) => (id === 'col-grid' ? grid : (id === 'collector-idle' ? null : {}));
   let cards = [];
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   await new AsyncFunction(
-    'api', 'collectorCpu', 'renderCards', '$', 'fmtInt', 'fmtAgo', 'collectorRow',
+    'api', 'collectorCpu', 'renderCards', 'renderRiskCards', '$', 'fmtInt', 'fmtAgo', 'collectorRow',
     `let collectorsCache; let state = {}; ${source}\nreturn renderCollectors();`,
   )(
     async (path) => path === '/api/collectors' ? data : null,
     () => null,
     (_host, value) => { cards = value; },
+    () => {},
     $, String, () => '从未', () => ({}),
   );
   const anomaly = cards.find((card) => card.k === '异常');

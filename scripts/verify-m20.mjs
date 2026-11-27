@@ -341,6 +341,28 @@ try {
       partialReady, partialCard, partialSource,
     });
 
+    const riskUi = await evaluate(`(() => {
+      const cards = [...document.querySelectorAll('#col-risks .risk-card')];
+      return {
+        count: cards.length,
+        titles: cards.map((card) => card.querySelector('.risk-head strong')?.textContent ?? ''),
+        hasBackupAction: Boolean(document.querySelector('#col-risks [data-action="backup"]')),
+        sourceText: cards[1]?.textContent ?? '',
+      };
+    })()`);
+    check('M20-4f2 collectors view renders backup and source-window risk cards', riskUi?.count === 2
+      && riskUi.titles.includes('备份未开启') && riskUi.titles.includes('源日志窗口有限')
+      && riskUi.hasBackupAction === true && riskUi.sourceText.includes('已入库历史'), riskUi);
+
+    const staleDb = new DatabaseSync(dbPath);
+    staleDb.prepare("UPDATE source_state SET last_ok_at = ? WHERE source = 'miaoshou'")
+      .run(new Date(Date.now() - 8 * 86400000).toISOString());
+    staleDb.close();
+    const staleReady = await waitFor(async () => evaluate(`Boolean(document.querySelector('#col-grid .mgr-card.stale'))`), 15000);
+    const staleText = await evaluate(`document.querySelector('#col-grid .mgr-card.stale')?.textContent ?? ''`);
+    check('M20-4f3 stale source is highlighted in the collectors grid', staleReady
+      && staleText.includes('停滞') && staleText.includes('miaoshou'), { staleReady, staleText });
+
     const creditUi = await evaluate(`(async () => {
       document.querySelector('.nav-item[data-view="credits"]').click();
       await new Promise((resolve) => setTimeout(resolve, 900));

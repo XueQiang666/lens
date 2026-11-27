@@ -43,6 +43,7 @@ export function defaultConfig() {
     modelAliases: {},
     modelMappings: [],
     realtime: { port: 8787, activeIntervalMs: 1000, idleIntervalMs: 5000, recapInitialDelayMs: 15000, recapIntervalMs: 30000 },
+    backup: { enabled: false, intervalHours: 24, keep: 7 },
     // recap only talks to a loopback Ollama; the model name is machine-local.
     recap: {
       model: 'qwen3.5-9b-writer-tolerant:latest',
@@ -165,6 +166,12 @@ export function saveRealtimeConfig(explicitPath, patch) {
 export function saveModelMappings(explicitPath, mappings) {
   return mutateConfig(explicitPath, (user) => {
     user.modelMappings = mappings;
+  });
+}
+
+export function saveBackupConfig(explicitPath, patch) {
+  return mutateConfig(explicitPath, (user) => {
+    user.backup = { ...(user.backup ?? {}), ...patch };
   });
 }
 
