@@ -632,7 +632,14 @@ function renderCards(host, cards, { tokenMode = false } = {}) {
     const s = document.createElement('div');
     s.className = 's';
     s.textContent = c.s;
-    el.append(k, v, s);
+    el.append(k, v);
+    if (c.unit) {
+      const unit = document.createElement('div');
+      unit.className = 'unit';
+      unit.textContent = c.unit;
+      el.append(unit);
+    }
+    el.append(s);
     if (c.d) {
       const d = document.createElement('div');
       d.className = 'd';
@@ -757,7 +764,7 @@ async function loadDimensions() {
 async function renderOverview() {
   const q = filterQuery();
   const trendByHour = state.filters.range === 'today';
-  const [source, daily, latency, model, trendHourly, heatmap, recent] = await Promise.all([
+  const [source, daily, latency, model, trendHourly, heatmap, recent, activity] = await Promise.all([
     api(`/api/report?kind=source&${q}`),
     api(`/api/report?kind=daily&${q}&limit=1000`),
     api(`/api/report?kind=latency&${q}`),
@@ -767,15 +774,17 @@ async function renderOverview() {
     // Recent requests come from SQLite, not the in-process ring, so they
     // survive a serve restart (the ring only holds events it has seen).
     api('/api/query?rows=1&limit=12'),
+    api(`/api/report?kind=activity&${q}&limit=1`),
   ]);
   state.lastReport = { source, daily };
   const totalReq = source.summary?.totalRequests ?? 0;
   const estRatio = source.summary?.estimatedRatio;
   const creditTotals = sumCreditUnits(source.rows);
+  const creditUnits = Object.keys(creditTotals.credits_by_unit);
+  const usageRows = source.rows.filter((row) => !row.activity_only);
 
-  // Token aggregates come from the same rows the charts use, so a filter change
-  // moves cards and charts together.
-  const sum = (field) => source.rows.reduce((a, r) => a + (Number(r[field]) || 0), 0);
+  // Activity replay estimates stay in the scope note, outside request totals.
+  const sum = (field) => usageRows.reduce((a, r) => a + (Number(r[field]) || 0), 0);
   const totalTokens = sum('total_tokens');
   const inputTokens = sum('input_tokens');
   const outputTokens = sum('output_tokens');
@@ -794,6 +803,7 @@ async function renderOverview() {
   // The equal-length window immediately before the current one, for card
   // deltas. "all" has no previous period, so deltas stay empty there.
   let prevAgg = null;
+  let prevCreditTotals = null;
   const currentRange = source.range ?? {};
   if (currentRange.since) {
     const nowMs = Date.now();
@@ -802,24 +812,49 @@ async function renderOverview() {
       const prevSince = new Date(2 * sinceMs - nowMs).toISOString();
       const prevUntil = new Date(sinceMs - 1).toISOString();
       try {
-        const prevData = await api(`/api/query?${filterQuery({ rows: 0, since: prevSince, until: prevUntil })}`);
+        const [prevData, prevSource] = await Promise.all([
+          api(`/api/query?${filterQuery({ rows: 0, since: prevSince, until: prevUntil })}`),
+          api(`/api/report?kind=source&${filterQuery({ since: prevSince, until: prevUntil })}&limit=1000`),
+        ]);
         prevAgg = prevData.aggregate;
+        prevCreditTotals = sumCreditUnits(prevSource.rows);
       } catch {
         prevAgg = null;
+        prevCreditTotals = null;
       }
     }
   }
+  const singleCreditUnit = creditUnits.length === 1 ? creditUnits[0] : '';
+  const prevCreditUnits = Object.keys(prevCreditTotals?.credits_by_unit ?? {});
+  const comparablePrevCredits = singleCreditUnit && prevCreditUnits.length === 1 && prevCreditUnits[0] === singleCreditUnit
+    ? prevCreditTotals.credits
+    : null;
   const cards = [
     { k: '请求数', raw: totalReq, fmt: fmtInt, s: rangeLabel(), d: cardDelta(totalReq, prevAgg?.requests) },
-    { k: '编辑器数', raw: source.rows.length, fmt: fmtInt, s: '有数据的来源' },
+    { k: '编辑器数', raw: usageRows.length, fmt: fmtInt, s: '有数据的来源' },
     { k: '模型数', raw: model.rows.length, fmt: fmtInt, s: '有调用的模型' },
     { k: '估算占比', raw: estRatio, fmt: pct, s: '按请求数（Qoder 为估算）' },
-    { k: '积分合计', raw: creditTotals.credits, fmt: () => fmtCreditValue(creditTotals.credits, creditTotals.credits_by_unit), s: '按积分单位分别展示，不折算金额', d: cardDelta(creditTotals.credits, prevAgg?.credits) },
+    {
+      k: '积分合计', raw: creditTotals.credits,
+      fmt: () => singleCreditUnit ? fmtCreditValue(creditTotals.credits) : fmtCreditValue(creditTotals.credits, creditTotals.credits_by_unit),
+      unit: singleCreditUnit, cls: 'credit-card' + (creditUnits.length > 1 ? ' mixed' : ''),
+      s: `${rangeLabel()} · 不折算金额`, d: cardDelta(creditTotals.credits, comparablePrevCredits),
+    },
     { k: '平均首字', raw: avgTtft, fmt: fmtMs, s: '按请求数加权', d: cardDelta(avgTtft, prevAgg?.avg_ttft_ms) },
   ];
   renderCards($('ov-cards'), cards);
 
-  const dailyRows = [...daily.rows].sort((a, b) => String(a.ts_local_day).localeCompare(String(b.ts_local_day)));
+  const activityByDay = new Map((activity?.byDay ?? []).map((row) => [row.day, row]));
+  const dailyRows = [...daily.rows].sort((a, b) => String(a.ts_local_day).localeCompare(String(b.ts_local_day))).map((row) => {
+    const estimate = activityByDay.get(String(row.ts_local_day));
+    if (!estimate) return row;
+    return {
+      ...row,
+      input_tokens: Math.max(0, Number(row.input_tokens) - Number(estimate.visible_input_replay_tokens || 0)),
+      output_tokens: Math.max(0, Number(row.output_tokens) - Number(estimate.visible_assistant_output_tokens || 0)),
+      total_tokens: Math.max(0, Number(row.total_tokens) - Number(estimate.visible_total_replay_tokens || 0)),
+    };
+  });
   const trendRows = trendByHour ? (trendHourly?.rows ?? []) : dailyRows;
   renderHero({
     totalTokens,
@@ -871,7 +906,7 @@ async function renderOverview() {
       }
     },
   });
-  renderHBarChart($('ov-source-chart'), source.rows, {
+  renderHBarChart($('ov-source-chart'), usageRows, {
     label: (r) => srcLabel(r.source),
     value: (r) => r[metric],
     fmt: metricFmt,
@@ -905,7 +940,7 @@ async function renderOverview() {
     const deltaTokens = previous ? activityTokens - previous.tokens : null;
     const signedRecords = deltaRecords === null ? '首次快照' : `${deltaRecords > 0 ? '+' : deltaRecords < 0 ? '-' : '+'}${fmtInt(Math.abs(deltaRecords))} 条`;
     const signedTokens = deltaTokens === null ? '' : ` · ${deltaTokens > 0 ? '+' : deltaTokens < 0 ? '-' : '+'}${fmtTokens(Math.abs(deltaTokens))} token`;
-    state.viewSummary = `豆包粗估 ${fmtInt(activitySessions)} 个会话代理 · 本次刷新 ${signedRecords}${signedTokens} · 非账单`;
+    state.viewSummary = `豆包粗估 ${fmtInt(activitySessions)} 个会话代理 · 本次刷新 ${signedRecords}${signedTokens} · 不计入请求 token 与积分`;
     state.activitySnapshot = { key: q, records: activityRecords, tokens: activityTokens };
   } else {
     state.activitySnapshot = null;

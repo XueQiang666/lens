@@ -359,6 +359,104 @@ test('overview merges daily/hourly trend and fills the lower row with heatmap an
   assert.ok(js.includes('state.recentFromDb'), 'overview keeps the SQL-backed recent list');
 });
 
+test('overview keeps activity estimates out of request totals and lays out credit units separately', async () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const css = readFileSync(join(desktopDir, 'renderer', 'dashboard.css'), 'utf8');
+  const renderOverviewSource = js.match(/async function renderOverview\(\) \{[\s\S]*?\n\}/)?.[0];
+  const creditHelpers = js.match(/function fmtCreditValue[\s\S]*?(?=function fmtMoney)/)?.[0];
+  const renderCardsSource = js.match(/function renderCards\(host, cards, \{ tokenMode = false \} = \{\}\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(renderOverviewSource && creditHelpers && renderCardsSource);
+  const state = {
+    filters: { range: 'today' }, ovMetric: 'requests', recentFromDb: [],
+    activitySnapshot: null, lastReport: null, viewSummary: '',
+  };
+  const hosts = new Map();
+  const $ = (id) => {
+    if (!hosts.has(id)) hosts.set(id, { id, textContent: '', replaceChildren() {} });
+    return hosts.get(id);
+  };
+  let hero = null;
+  let sourceChartRows = null;
+  let trendRows = null;
+  const reports = {
+    source: {
+      range: { since: new Date(Date.now() - 60_000).toISOString() },
+      rows: [
+        { source: 'qoder', requests: 2, input_tokens: 800, output_tokens: 100, total_tokens: 900, credits: 12, credits_by_unit: { 'qoder-credit': 12 } },
+        { source: 'doubaowork', requests: 0, input_tokens: 90, output_tokens: 10, total_tokens: 100, credits: 0, credits_by_unit: {}, activity_only: true, activity_sessions: 1, records_total: 3 },
+      ],
+      summary: { totalRequests: 2, estimatedRatio: 0, activitySessions: 1, activityRecords: 3, activityReplayTokens: 100 },
+    },
+    daily: { rows: [{ ts_local_day: '2026-11-27', requests: 2, input_tokens: 890, output_tokens: 110, total_tokens: 1000 }] },
+    latency: { rows: [] },
+    model: { rows: [] },
+    hourly: { rows: [] },
+    heatmap: { rows: [] },
+    activity: { byDay: [{ day: '2026-11-27', visible_input_replay_tokens: 90, visible_assistant_output_tokens: 10, visible_total_replay_tokens: 100 }] },
+  };
+  const api = async (path) => {
+    const kind = path.match(/kind=([^&]+)/)?.[1];
+    if (kind === 'source' && path.includes('since=')) {
+      return { rows: [{ source: 'qoder', requests: 1, total_tokens: 450, credits: 10, credits_by_unit: { 'qoder-credit': 10 } }] };
+    }
+    if (kind) return reports[kind];
+    return { rows: [], aggregate: { requests: 1, credits: 0 } };
+  };
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const filterQuery = (extra = {}) => {
+    const params = new URLSearchParams({ range: state.filters.range });
+    for (const [key, value] of Object.entries(extra)) params.set(key, String(value));
+    return params.toString();
+  };
+  const runOverview = await new AsyncFunction(
+    'state', 'filterQuery', 'api', 'fmtInt', 'fmtTokens', 'fmtMs', 'pct', 'cardDelta',
+    'rangeLabel', 'renderCards', 'renderHero', 'renderBarChart', 'renderHBarChart',
+    'renderHeatmapGrid', 'renderRecentRequests', '$', 'srcLabel', 'openDrill',
+    `${creditHelpers}\n${renderOverviewSource}\nreturn renderOverview;`,
+  )(
+    state, filterQuery, api, String, String, String, (n) => `${n}%`,
+    (cur, prev) => prev === 0 ? (cur === 0 ? '' : '较上期 新增') : cur === prev ? '较上期 持平' : `较上期 ${cur > prev ? '▲' : '▼'} ${Math.abs(((cur - prev) / prev) * 100).toFixed(1)}%`,
+    () => state.filters.range === 'today' ? '今天' : '近 7 天', (host, cards) => { host.cards = cards; }, (value) => { hero = value; },
+    (host, rows) => { if (host.id === 'ov-trend-chart') trendRows = rows; },
+    (host, rows) => { if (host.id === 'ov-source-chart') sourceChartRows = rows; },
+    () => {}, () => {}, $, (id) => id, () => {},
+  );
+  await runOverview();
+  assert.equal(hero.totalTokens, 900, 'activity replay estimates must not inflate request tokens');
+  assert.equal(hero.inputTokens, 800);
+  assert.equal(hero.outputTokens, 100);
+  assert.deepEqual(sourceChartRows.map((row) => row.source), ['qoder']);
+  const creditCard = $('ov-cards').cards.find((card) => card.k === '积分合计');
+  assert.equal(creditCard.unit, 'qoder-credit');
+  assert.equal(creditCard.s, '今天 · 不折算金额');
+  assert.equal(creditCard.d, '较上期 ▲ 20.0%', 'credit deltas must include independent turn-credit events');
+
+  state.filters.range = '7d';
+  await runOverview();
+  assert.equal(trendRows[0].total_tokens, 900, 'daily request trends must exclude activity replay estimates');
+  assert.equal(trendRows[0].input_tokens, 800);
+  assert.equal(trendRows[0].output_tokens, 100);
+
+  const rendered = [];
+  const document = {
+    createDocumentFragment: () => ({ children: [], appendChild(child) { this.children.push(child); } }),
+    createElement: () => ({
+      className: '', textContent: '', children: [],
+      append(...children) { this.children.push(...children); },
+    }),
+  };
+  const host = { id: 'ov-cards', replaceChildren(frag) { rendered.push(...frag.children); } };
+  new Function('document', 'setCardValue', 'host', 'creditCard', `${renderCardsSource}\nrenderCards(host, [creditCard]);`)(
+    document, (el, _key, raw, fmt) => { el.textContent = fmt(raw); }, host, creditCard,
+  );
+  const card = rendered[0];
+  const value = card.children.find((el) => el.className === 'v');
+  const unit = card.children.find((el) => el.className === 'unit');
+  assert.equal(value.textContent, '12');
+  assert.equal(unit.textContent, 'qoder-credit');
+  assert.ok(css.includes('.card .unit'), 'credit unit needs its own readable style');
+});
+
 test('overview hero trend switches to filtered hourly buckets only for today', () => {
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
