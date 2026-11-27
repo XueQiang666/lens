@@ -21,10 +21,10 @@ import { canonicalQueryKey, createDataVersion, createResultCache } from './cache
 import { createSnapshotState } from './snapshot-state.mjs';
 import { renderReportPage } from './report-page.mjs';
 import { queryRecap, assertRecapDays } from '../recap/query.mjs';
-import { listTodoAudit, transitionRecapTodo } from '../recap/todo-state.mjs';
+import { listTodoAudit, TODO_STATUSES, transitionRecapTodo } from '../recap/todo-state.mjs';
 import { queryCreditLedger, CreditLedgerInputError } from '../credits/ledger.mjs';
 import { aggregateProjects, attachUsage, rankFiles, summarize, summarizeSources } from '../recap/aggregate.mjs';
-import { RangeInputError } from '../time.mjs';
+import { RangeInputError, localDayKey } from '../time.mjs';
 import { createBootToken, requestAuthenticated, trustedLoopbackSource } from './http-auth.mjs';
 
 function isoOrNull(ts) {
@@ -33,8 +33,21 @@ function isoOrNull(ts) {
 
 // Read-only recap window for the client. Bodies are not stored, so the
 // payload carries counts only; `dataThrough` tells the UI how fresh capture is.
-function buildRecapReport(db, { days, config }) {
-  const window = queryRecap(db, { days, timezone: config.timezone ?? 'Asia/Shanghai' });
+function buildRecapReport(db, { days, config, todoFilters = {}, now = new Date() }) {
+  const timezone = config.timezone ?? 'Asia/Shanghai';
+  const window = queryRecap(db, { days, timezone, now });
+  const status = typeof todoFilters.status === 'string' ? todoFilters.status : '';
+  const source = typeof todoFilters.source === 'string' ? todoFilters.source : '';
+  const project = typeof todoFilters.project === 'string' ? todoFilters.project : '';
+  if (status && !TODO_STATUSES.includes(status)) throw new RangeInputError(`invalid todo status: ${status}`);
+  const scopedTodos = window.todos.filter((todo) =>
+    (!source || todo.source === source) && (!project || todo.project === project));
+  const statusTodos = scopedTodos.filter((todo) => !status || todo.status === status);
+  const todos = statusTodos;
+  const todayKey = localDayKey(now.toISOString(), timezone);
+  const todayTodos = statusTodos.filter((todo) =>
+    localDayKey(new Date(todo.ts).toISOString(), timezone) === todayKey
+    && (status ? true : ['candidate', 'confirmed'].includes(todo.status)));
   attachUsage(db, window.sessions, { since: window.sinceMs, until: window.untilMs });
   const totals = summarize(window.sessions);
   totals.days = window.activeDays;
@@ -68,7 +81,13 @@ function buildRecapReport(db, { days, config }) {
     bySource: summarizeSources(window.sessions),
     projects,
     files,
-    todos: window.todos,
+    todos,
+    todayTodos,
+    todoFilters: { status, source, project },
+    todoFacets: {
+      sources: [...new Set(window.todos.map((todo) => todo.source).filter(Boolean))].sort(),
+      projects: [...new Set(window.todos.map((todo) => todo.project).filter(Boolean))].sort(),
+    },
     skills: window.skills,
     sessions,
     dataThrough: latest?.ts ?? null,
@@ -245,7 +264,12 @@ export function createRealtimeServer({
       }
       if (url.pathname === '/api/recap') {
         const days = assertRecapDays(Number(flags.days ?? 7));
-        return cachedJson(url, res, () => buildRecapReport(db, { days, config }));
+        const cacheUrl = new URL(url);
+        cacheUrl.searchParams.set('_day', localDayKey(new Date().toISOString(), config.timezone ?? 'Asia/Shanghai'));
+        return cachedJson(cacheUrl, res, () => buildRecapReport(db, {
+          days, config,
+          todoFilters: { status: flags.status ?? '', source: flags.source ?? '', project: flags.project ?? '' },
+        }));
       }
       if (url.pathname === '/api/query') return cachedJson(url, res, () => buildQuery(db, { flags, config }));
       if (url.pathname === '/api/credits') return cachedJson(url, res, () => queryCreditLedger(db, { flags, config }));

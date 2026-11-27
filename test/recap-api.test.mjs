@@ -75,6 +75,49 @@ test('recap todo mutations persist through the API and stay consistent with proj
   }
 });
 
+test('recap todo filters and today list keep actionable items separate from terminal states', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const now = Date.now();
+  const todayIso = new Date(now - 600000).toISOString();
+  const oldIso = new Date(now - 86400000).toISOString();
+  const db = openDatabase(dbPath);
+  const insert = db.prepare(`INSERT INTO recap_todo(source,session_id,ts_utc,project_key,quote)
+    VALUES (?,?,?,?,?)`);
+  insert.run('dsh', 'today-candidate', todayIso, 'd-workspace-alpha', 'today candidate');
+  insert.run('qoder', 'today-confirmed', todayIso, 'd-workspace-beta', 'today confirmed');
+  insert.run('raccoon', 'old-candidate', oldIso, 'd-workspace-alpha', 'old candidate');
+  insert.run('dsh', 'today-done', todayIso, 'd-workspace-beta', 'today done');
+  closeDatabase(db);
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, config: { timezone: TZ }, ring: new RingBuffer(10), port: 0 });
+  const port = await server.listen();
+  try {
+    const initial = JSON.parse((await get(port, '/api/recap?days=7')).body);
+    assert.equal(initial.todos.length, 4);
+    assert.equal(initial.todayTodos.length, 3);
+    assert.deepEqual(initial.todoFacets.sources, ['dsh', 'qoder', 'raccoon']);
+    assert.deepEqual(initial.todoFacets.projects, ['d-workspace-alpha', 'd-workspace-beta']);
+    const confirmed = initial.todos.find((todo) => todo.sessionId === 'today-confirmed');
+    const done = initial.todos.find((todo) => todo.sessionId === 'today-done');
+    assert.equal((await post(port, '/api/recap/todos', { todoKey: confirmed.key, action: 'confirm', expectedVersion: 0 })).status, 200);
+    assert.equal((await post(port, '/api/recap/todos', { todoKey: done.key, action: 'confirm', expectedVersion: 0 })).status, 200);
+    assert.equal((await post(port, '/api/recap/todos', { todoKey: done.key, action: 'complete', expectedVersion: 1 })).status, 200);
+
+    const today = JSON.parse((await get(port, '/api/recap?days=7')).body);
+    assert.deepEqual(today.todayTodos.map((todo) => todo.sessionId).sort(), ['today-candidate', 'today-confirmed']);
+    const filtered = JSON.parse((await get(port, '/api/recap?days=7&status=confirmed&source=qoder&project=d-workspace-beta')).body);
+    assert.deepEqual(filtered.todos.map((todo) => todo.sessionId), ['today-confirmed']);
+    assert.deepEqual(filtered.todayTodos.map((todo) => todo.sessionId), ['today-confirmed']);
+    const doneOnly = JSON.parse((await get(port, '/api/recap?days=7&status=done')).body);
+    assert.deepEqual(doneOnly.todos.map((todo) => todo.sessionId), ['today-done']);
+    assert.deepEqual(doneOnly.todayTodos.map((todo) => todo.sessionId), ['today-done']);
+    const invalid = await get(port, '/api/recap?days=7&status=unknown');
+    assert.equal(invalid.status, 400);
+  } finally {
+    await server.close();
+    cleanup();
+  }
+});
+
 test('/api/recap serves the captured window with counts, todos and skills', async () => {
   const { dbPath, cleanup } = makeTempHome();
   const now = Date.now();

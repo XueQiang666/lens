@@ -367,7 +367,17 @@
         <section id="view-recap" class="view hidden">
           <div id="recap-cards" class="cards"></div>
           <div class="panel">
+            <div class="panel-title">今日清单 <span id="recap-today-count" class="panel-sub">今天新增且仍可处理</span></div>
+            <div id="recap-today-todos" class="table-wrap"></div>
+            <div class="caliber-note">默认只收今天新增的候选与已确认事项；完成或忽略后自动移出。选择其他状态时，今日清单同步按该状态筛选。没有到期日字段，不把旧确认任务伪装成“今日到期”。来源与项目筛选会同步应用。</div>
+          </div>
+          <div class="panel">
             <div class="panel-title">待办闭环 <span class="panel-sub">候选 → 确认 → 完成 / 忽略 · 可撤销</span></div>
+            <div class="todo-toolbar">
+              <label>状态 <select id="recap-todo-status"><option value="">全部</option><option value="candidate">候选</option><option value="confirmed">已确认</option><option value="done">已完成</option><option value="ignored">已忽略</option></select></label>
+              <label>来源 <select id="recap-todo-source"><option value="">全部</option></select></label>
+              <label>项目 <select id="recap-todo-project"><option value="">全部</option></select></label>
+            </div>
             <div id="recap-todos" class="table-wrap"></div>
             <div id="recap-todo-audit" class="table-wrap audit-table"></div>
             <div class="caliber-note">只从真人消息里的“先不做 / 下次 / 待办”等词命中提取并附原话；状态与审计持久化，重启不丢。数据来自 Qoder CN、DSH 与小浣熊会话，由 lens serve 自动增量采集入库；也可运行 <code>node src/cli.mjs recap</code> 手动采集。</div>

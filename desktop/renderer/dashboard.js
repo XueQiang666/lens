@@ -25,6 +25,7 @@ const state = {
   activitySnapshot: null,
   projectArchiveKey: '',
   recapData: null,
+  todoFilters: { status: '', source: '', project: '' },
   todoAuditKey: '',
   drill: null,
   alertsMuted: false,
@@ -1550,6 +1551,33 @@ function todoActions(todo) {
   return actions.map(([action, label]) => `<button class="ghost-btn" data-todo-action="${action}" data-todo-key="${esc(todo.key)}" data-todo-version="${esc(todo.version)}">${label}</button>`).join(' ');
 }
 
+function todoColumns() {
+  return [
+    { title: '候选', render: (r) => esc(r.quote) },
+    { title: '状态', render: (r) => todoStatusTag(r.status) },
+    { title: '来源', render: (r) => esc(srcLabel(r.source)) },
+    { title: '时间', render: (r) => esc(fmtTime(r.ts)) },
+    { title: '项目', render: (r) => esc(r.project ?? '—') },
+    { title: '操作', render: (r) => `<div class="todo-actions">${todoActions(r)}<button class="ghost-btn" data-todo-audit="${esc(r.key)}">审计</button></div>` },
+  ];
+}
+
+function syncTodoFilterOptions(data) {
+  const sources = data.todoFacets?.sources ?? (data.bySource ?? []).map((row) => row.source);
+  const projects = data.todoFacets?.projects ?? (data.projects ?? []).map((row) => row.project);
+  let changed = false;
+  for (const [id, values, key] of [['recap-todo-source', sources, 'source'], ['recap-todo-project', projects, 'project']]) {
+    const select = $(id);
+    const current = state.todoFilters[key];
+    const next = values.includes(current) ? current : '';
+    if (next !== current) changed = true;
+    state.todoFilters[key] = next;
+    select.innerHTML = `<option value="">全部</option>` + values.map((value) => `<option value="${esc(value)}">${esc(key === 'source' ? srcLabel(value) : value)}</option>`).join('');
+    select.value = next;
+  }
+  return changed;
+}
+
 async function renderTodoAudit() {
   if (!state.todoAuditKey) {
     $('recap-todo-audit').replaceChildren();
@@ -1575,8 +1603,14 @@ async function transitionTodo(action, key, version) {
 
 async function renderRecap() {
   const days = rangeToDays(state.filters.range);
-  const data = await api(`/api/recap?days=${days}`);
+  const params = new URLSearchParams({ days: String(days) });
+  for (const [key, value] of Object.entries(state.todoFilters)) if (value) params.set(key, value);
+  const data = await api(`/api/recap?${params}`);
   state.recapData = data;
+  if (syncTodoFilterOptions(data)) {
+    await renderRecap();
+    return;
+  }
   const t = data.totals;
   const mainSessions = t.sessions - t.subagentSessions;
   renderCards($('recap-cards'), [
@@ -1587,14 +1621,9 @@ async function renderRecap() {
     { k: '项目', raw: data.projects.length, fmt: fmtInt, s: '窗口内有活动' },
     { k: '数据截止', raw: data.dataThrough ? fmtTime(data.dataThrough) : '—', fmt: (v) => v, s: data.dataThrough ? '采集水位' : '先运行 lens recap' },
   ]);
-  table($('recap-todos'), [
-    { title: '候选', render: (r) => esc(r.quote) },
-    { title: '状态', render: (r) => todoStatusTag(r.status) },
-    { title: '来源', render: (r) => esc(srcLabel(r.source)) },
-    { title: '时间', render: (r) => esc(fmtTime(r.ts)) },
-    { title: '项目', render: (r) => esc(r.project ?? '—') },
-    { title: '操作', render: (r) => `<div class="todo-actions">${todoActions(r)}<button class="ghost-btn" data-todo-audit="${esc(r.key)}">审计</button></div>` },
-  ], data.todos, { emptyText: '窗口内没有命中待办词' });
+  $('recap-today-count').textContent = `${fmtInt(data.todayTodos?.length ?? 0)} 条今天新增且仍可处理`;
+  table($('recap-today-todos'), todoColumns(), data.todayTodos ?? [], { emptyText: '今天没有待处理的候选或已确认事项' });
+  table($('recap-todos'), todoColumns(), data.todos, { emptyText: '当前筛选下没有待办' });
   table($('recap-sources'), [
     { title: '来源', render: (r) => esc(srcLabel(r.source)) },
     { title: '会话', render: (r) => fmtInt(r.sessions) },
@@ -1632,7 +1661,7 @@ async function renderRecap() {
     { title: '次数', render: (r) => fmtInt(r.usageCount) },
     { title: '最近使用', render: (r) => esc(fmtTime(r.lastUsedAt)) },
   ], data.skills, { emptyText: '没有技能计数器快照' });
-  state.viewSummary = `${fmtInt(t.human)} 条真人消息 · ${fmtInt(t.tools)} 次工具调用 · ${fmtInt(data.todos.length)} 条待办`;
+  state.viewSummary = `${fmtInt(t.human)} 条真人消息 · ${fmtInt(t.tools)} 次工具调用 · ${fmtInt(data.todos.length)} 条筛选待办 · 今日 ${fmtInt(data.todayTodos?.length ?? 0)} 条`;
   await renderTodoAudit();
 }
 
@@ -3561,7 +3590,7 @@ async function main() {
   };
   $('project-table').addEventListener('click', openArchiveFromClick);
   $('recap-projects').addEventListener('click', openArchiveFromClick);
-  $('recap-todos').addEventListener('click', async (event) => {
+  const handleTodoTableClick = async (event) => {
     const audit = event.target.closest('[data-todo-audit]');
     if (audit) {
       state.todoAuditKey = audit.dataset.todoAudit;
@@ -3577,7 +3606,15 @@ async function main() {
       alert(error.message);
       button.disabled = false;
     }
-  });
+  };
+  $('recap-todos').addEventListener('click', handleTodoTableClick);
+  $('recap-today-todos').addEventListener('click', handleTodoTableClick);
+  for (const [id, key] of [['recap-todo-status', 'status'], ['recap-todo-source', 'source'], ['recap-todo-project', 'project']]) {
+    $(id).addEventListener('change', (event) => {
+      state.todoFilters[key] = event.target.value;
+      renderRecap();
+    });
+  }
   $('project-archive-select').addEventListener('change', (event) => {
     state.projectArchiveKey = event.target.value;
     refreshView();
