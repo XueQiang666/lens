@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { userInfo } from 'node:os';
 import { test } from 'node:test';
 
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
@@ -19,11 +20,60 @@ function get(port, path) {
   });
 }
 
+function post(port, path, payload) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify(payload);
+    const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, (res) => {
+      let text = '';
+      res.on('data', (chunk) => (text += chunk));
+      res.on('end', () => resolve({ status: res.statusCode, body: text }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 function localDay(date) {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(date);
 }
+
+test('recap todo mutations persist through the API and stay consistent with project archives', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const now = Date.now();
+  const iso = new Date(now - 600000).toISOString();
+  const db = openDatabase(dbPath);
+  db.prepare(`INSERT INTO recap_session(source,session_id,project_key,first_ts,last_ts,meta_json)
+    VALUES ('dsh','d1','d-workspace-demo',?,?,'{}')`).run(iso, iso);
+  db.prepare(`INSERT INTO recap_day(source,session_id,day_key,project_key,messages,tools,first_ts,last_ts)
+    VALUES ('dsh','d1',?,'d-workspace-demo',1,1,?,?)`).run(localDay(new Date(now)), iso, iso);
+  db.prepare(`INSERT INTO recap_todo(source,session_id,ts_utc,project_key,quote)
+    VALUES ('dsh','d1',?,'d-workspace-demo','待办：API 验收')`).run(iso);
+  closeDatabase(db);
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, config: { timezone: TZ }, ring: new RingBuffer(10), port: 0 });
+  const port = await server.listen();
+  try {
+    const before = JSON.parse((await get(port, '/api/recap?days=7')).body);
+    assert.equal(before.bySource[0].source, 'dsh');
+    assert.equal(before.bySource[0].tokens, null);
+    const todo = before.todos[0];
+    const changed = await post(port, '/api/recap/todos', { todoKey: todo.key, action: 'confirm', expectedVersion: 0, operator: 'mio' });
+    assert.equal(changed.status, 200, changed.body);
+    assert.equal(JSON.parse(changed.body).todo.status, 'confirmed');
+    const audit = JSON.parse((await get(port, `/api/recap/todos/audit?key=${todo.key}`)).body);
+    assert.equal(audit.audit[0].operator, userInfo().username);
+    const archive = JSON.parse((await get(port, '/api/projects?key=d-workspace-demo&range=7d')).body);
+    assert.equal(archive.recap.summary.sessions, before.totals.sessions);
+    assert.equal(archive.recap.summary.tools, before.totals.tools);
+    assert.equal(archive.recap.todos[0].status, 'confirmed');
+    const stale = await post(port, '/api/recap/todos', { todoKey: todo.key, action: 'confirm', expectedVersion: 0, operator: 'mio' });
+    assert.equal(stale.status, 409);
+  } finally {
+    await server.close();
+    cleanup();
+  }
+});
 
 test('/api/recap serves the captured window with counts, todos and skills', async () => {
   const { dbPath, cleanup } = makeTempHome();

@@ -89,7 +89,7 @@ test('project archive returns same-window usage, cost, sessions and recap facts'
     assert.equal(archive.recap.status, 'available');
     assert.equal(archive.recap.summary.sessions, 1);
     assert.equal(archive.recap.summary.tools, 2);
-    assert.equal(archive.recap.summary.edits, undefined);
+    assert.equal(archive.recap.summary.edits, 1);
     assert.equal(archive.recap.project.edits, 1);
     assert.equal(archive.recap.todos.length, 1);
     assert.equal(archive.memory.status, 'unavailable');

@@ -24,6 +24,8 @@ const state = {
   creditSession: '',
   activitySnapshot: null,
   projectArchiveKey: '',
+  recapData: null,
+  todoAuditKey: '',
   drill: null,
   alertsMuted: false,
   alertsNav: 0,
@@ -182,7 +184,7 @@ function timingTag(q) {
   return '';
 }
 
-const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-credits': 'Qoder CN 轮次积分', 'qoder-desktop': 'Qoder Desktop', codebuddy: 'CodeBuddy', minimax: 'MiniMax Code', codearts: '华为码道', miaoshou: '美团妙手', doubaowork: '豆包工作 · 转录粗估' };
+const SOURCE_LABELS = { workbuddy: 'WorkBuddy', 'workbuddy-intl': 'WorkBuddy 国际版', qoder: 'Qoder CN', 'qoder-credits': 'Qoder CN 轮次积分', 'qoder-desktop': 'Qoder Desktop', codebuddy: 'CodeBuddy', dsh: 'DSH', raccoon: '小浣熊', minimax: 'MiniMax Code', codearts: '华为码道', miaoshou: '美团妙手', doubaowork: '豆包工作 · 转录粗估' };
 const STATUS_LABELS = { completed: '完成', error: '失败', interrupt: '中断', cancelled: '取消', manualStop: '手动停止', unknown: '未知' };
 function statusLabel(id) {
   return STATUS_LABELS[id] ?? id;
@@ -1356,7 +1358,7 @@ async function renderProjectArchive() {
     { k: '用量请求', raw: usage.project?.requests ?? null, fmt: (value) => value == null ? '—' : fmtInt(value), s: usage.status === 'no_data' ? '该窗口无用量' : '真实请求口径' },
     { k: '估算金额', raw: cost.estimatedAmount ?? null, fmt: (value) => value == null ? '—' : fmtMoney(value, currency), s: `币种 ${currency} · 未定价 ${fmtInt(cost.unpricedModels)} 模型` },
     { k: '真实积分', raw: cost.realCredits ?? null, fmt: (value) => fmtCreditValue(value, cost.creditsByUnit), s: '按积分单位展示，不折算金额' },
-    { k: '复盘会话', raw: recap.summary?.sessions ?? null, fmt: (value) => value == null ? '—' : fmtInt(value), s: recap.status === 'no_data' ? '该窗口无复盘' : 'Qoder CN 结构计数' },
+    { k: '复盘会话', raw: recap.summary?.sessions ?? null, fmt: (value) => value == null ? '—' : fmtInt(value), s: recap.status === 'no_data' ? '该窗口无复盘' : 'Qoder CN / DSH / 小浣熊结构计数' },
     { k: '记忆', raw: '未接入', fmt: (value) => value, s: '旧记忆中心已移除' },
   ]);
   renderKvGrid($('project-usage-summary'), [
@@ -1396,6 +1398,7 @@ async function renderProjectArchive() {
   ]);
   table($('project-recap-sessions'), [
     { title: '会话', render: (r) => esc(r.display_session_id || r.session_id) },
+    { title: '来源', render: (r) => esc(srcLabel(r.source)) },
     { title: '模型', render: (r) => esc(r.model ?? '—') },
     { title: '消息', render: (r) => fmtInt(r.messages) },
     { title: '工具', render: (r) => fmtInt(r.tools) },
@@ -1404,6 +1407,8 @@ async function renderProjectArchive() {
   ], recap.sessions ?? [], { emptyText: recap.status === 'no_data' ? '该窗口无复盘会话' : '没有复盘会话' });
   table($('project-todos'), [
     { title: '候选', render: (r) => esc(r.quote) },
+    { title: '状态', render: (r) => todoStatusTag(r.status) },
+    { title: '来源', render: (r) => esc(srcLabel(r.source)) },
     { title: '时间', render: (r) => esc(fmtTime(r.ts)) },
     { title: '会话', render: (r) => esc(String(r.displaySessionId || r.sessionId || '').slice(0, 8)) },
   ], recap.todos ?? [], { emptyText: '该窗口没有待办候选' });
@@ -1531,14 +1536,52 @@ function rangeToDays(range) {
   return 3650;
 }
 
+function todoStatusTag(status) {
+  const labels = { candidate: '候选', confirmed: '已确认', done: '已完成', ignored: '已忽略' };
+  return `<span class="tag todo-${esc(status || 'candidate')}">${esc(labels[status] || status || '候选')}</span>`;
+}
+
+function todoActions(todo) {
+  const actions = [];
+  if (todo.status === 'candidate') actions.push(['confirm', '确认'], ['ignore', '忽略']);
+  if (todo.status === 'confirmed') actions.push(['complete', '完成'], ['ignore', '忽略']);
+  if (todo.status !== 'candidate') actions.push(['undo', '撤销']);
+  if (todo.status === 'done' || todo.status === 'ignored') actions.push(['reopen', '恢复候选']);
+  return actions.map(([action, label]) => `<button class="ghost-btn" data-todo-action="${action}" data-todo-key="${esc(todo.key)}" data-todo-version="${esc(todo.version)}">${label}</button>`).join(' ');
+}
+
+async function renderTodoAudit() {
+  if (!state.todoAuditKey) {
+    $('recap-todo-audit').replaceChildren();
+    return;
+  }
+  const data = await api(`/api/recap/todos/audit?key=${esc(encodeURIComponent(state.todoAuditKey))}`);
+  table($('recap-todo-audit'), [
+    { title: '审计', render: (r) => `${esc(r.fromStatus)} → ${esc(r.toStatus)}` },
+    { title: '动作', render: (r) => esc(r.action) },
+    { title: '操作人', render: (r) => esc(r.operator) },
+    { title: '时间', render: (r) => esc(fmtTime(r.createdAt)) },
+  ], data.audit, { emptyText: '暂无状态变更' });
+}
+
+async function transitionTodo(action, key, version) {
+  await api('/api/recap/todos', {
+    method: 'POST',
+    body: { todoKey: key, action, expectedVersion: version, operator: 'desktop-local' },
+  });
+  state.todoAuditKey = key;
+  await renderRecap();
+}
+
 async function renderRecap() {
   const days = rangeToDays(state.filters.range);
   const data = await api(`/api/recap?days=${days}`);
+  state.recapData = data;
   const t = data.totals;
   const mainSessions = t.sessions - t.subagentSessions;
   renderCards($('recap-cards'), [
     { k: '会话', raw: t.sessions, fmt: fmtInt, s: `主 ${fmtInt(mainSessions)} · 子代理 ${fmtInt(t.subagentSessions)}` },
-    { k: '真人消息', raw: t.human, fmt: fmtInt, s: `近 ${days} 天` },
+    { k: '真人消息', raw: t.human, fmt: fmtInt, s: `近 ${days} 天 · 分源可核` },
     { k: '工具调用', raw: t.tools, fmt: fmtInt, s: 'Bash / Edit / Read …' },
     { k: '活跃天', raw: t.days, fmt: fmtInt, s: '有输入或工具调用' },
     { k: '项目', raw: data.projects.length, fmt: fmtInt, s: '窗口内有活动' },
@@ -1546,10 +1589,21 @@ async function renderRecap() {
   ]);
   table($('recap-todos'), [
     { title: '候选', render: (r) => esc(r.quote) },
+    { title: '状态', render: (r) => todoStatusTag(r.status) },
+    { title: '来源', render: (r) => esc(srcLabel(r.source)) },
     { title: '时间', render: (r) => esc(fmtTime(r.ts)) },
     { title: '项目', render: (r) => esc(r.project ?? '—') },
-    { title: '会话', render: (r) => esc(String(r.sessionId ?? '').slice(0, 8)) },
+    { title: '操作', render: (r) => `<div class="todo-actions">${todoActions(r)}<button class="ghost-btn" data-todo-audit="${esc(r.key)}">审计</button></div>` },
   ], data.todos, { emptyText: '窗口内没有命中待办词' });
+  table($('recap-sources'), [
+    { title: '来源', render: (r) => esc(srcLabel(r.source)) },
+    { title: '会话', render: (r) => fmtInt(r.sessions) },
+    { title: '真人消息', render: (r) => fmtInt(r.human) },
+    { title: '工具调用', render: (r) => fmtInt(r.tools) },
+    { title: '改动', render: (r) => fmtInt(r.edits) },
+    { title: 'token', render: (r) => r.source === 'qoder' ? fmtTokens(r.tokens) : '—' },
+    { title: '口径', render: (r) => r.source === 'qoder' ? '可关联用量' : '仅结构计数' },
+  ], data.bySource ?? [], { emptyText: '窗口内没有复盘源' });
   table($('recap-projects'), [
     { title: '项目', render: (r) => esc(r.project) },
     { title: '档案', render: (r) => `<button class="ghost-btn" data-project-archive="${esc(r.project)}">打开</button>` },
@@ -1564,12 +1618,13 @@ async function renderRecap() {
   ], data.projects);
   table($('recap-sessions'), [
     { title: '最近活动', render: (r) => esc(fmtTime(r.last_ts)) },
+    { title: '来源', render: (r) => esc(srcLabel(r.source)) },
     { title: '类型', render: (r) => (r.subagent ? '子代理' : '主') },
     { title: '项目', render: (r) => esc(r.project) },
     { title: '模型', render: (r) => esc(r.model ?? '—') },
     { title: '消息', render: (r) => fmtInt(r.messages) },
     { title: '工具', render: (r) => fmtInt(r.tools) },
-    { title: 'token', render: (r) => fmtTokens(r.tokens) },
+    { title: 'token', render: (r) => r.source === 'qoder' ? fmtTokens(r.tokens) : '—' },
     { title: '改动 Top3', render: (r) => esc((r.top_files || []).map((f) => f.file.split('/').slice(-2).join('/') + '×' + f.count).join(', ') || '—') },
   ], data.sessions.slice(0, 50), { emptyText: '窗口内没有会话；先运行 node src/cli.mjs recap 采集' });
   table($('recap-skills'), [
@@ -1577,7 +1632,8 @@ async function renderRecap() {
     { title: '次数', render: (r) => fmtInt(r.usageCount) },
     { title: '最近使用', render: (r) => esc(fmtTime(r.lastUsedAt)) },
   ], data.skills, { emptyText: '没有技能计数器快照' });
-  state.viewSummary = `${fmtInt(t.human)} 条真人消息 · ${fmtInt(t.tools)} 次工具调用 · ${fmtInt(data.todos.length)} 条待办候选`;
+  state.viewSummary = `${fmtInt(t.human)} 条真人消息 · ${fmtInt(t.tools)} 次工具调用 · ${fmtInt(data.todos.length)} 条待办`;
+  await renderTodoAudit();
 }
 
 async function renderLatency() {
@@ -3505,6 +3561,23 @@ async function main() {
   };
   $('project-table').addEventListener('click', openArchiveFromClick);
   $('recap-projects').addEventListener('click', openArchiveFromClick);
+  $('recap-todos').addEventListener('click', async (event) => {
+    const audit = event.target.closest('[data-todo-audit]');
+    if (audit) {
+      state.todoAuditKey = audit.dataset.todoAudit;
+      await renderTodoAudit();
+      return;
+    }
+    const button = event.target.closest('[data-todo-action]');
+    if (!button) return;
+    button.disabled = true;
+    try {
+      await transitionTodo(button.dataset.todoAction, button.dataset.todoKey, Number(button.dataset.todoVersion));
+    } catch (error) {
+      alert(error.message);
+      button.disabled = false;
+    }
+  });
   $('project-archive-select').addEventListener('change', (event) => {
     state.projectArchiveKey = event.target.value;
     refreshView();

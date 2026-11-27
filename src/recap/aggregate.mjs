@@ -2,6 +2,10 @@ import { normalizeProjectKey } from '../report/project-key.mjs';
 import { addCreditUnit, creditView } from '../report/credits.mjs';
 import { TODO_RE } from './parse.mjs';
 
+const EDIT_TOOL_NAMES = new Set(['edit', 'write', 'edit_file', 'write_file', 'apply_patch']);
+const editCount = (session) => Object.entries(session.toolNames ?? {})
+  .reduce((sum, [name, count]) => sum + (EDIT_TOOL_NAMES.has(name.toLowerCase()) ? count : 0), 0);
+
 // Pending-item hints are deliberately narrow: a candidate must contain one of
 // these words, still carries its original sentence for review, and is never a
 // committed todo. The LLM stage may only classify these, never invent new ones.
@@ -57,6 +61,12 @@ export function attachUsage(db, sessions, { since, until = null }) {
   }
 
   for (const session of sessions) {
+    if (session.source && session.source !== 'qoder') {
+      session.requests = null;
+      session.tokens = null;
+      session.credits = null;
+      session.credits_by_unit = {};
+    }
     // On-the-fly sessions have no project yet; store-mode sessions already
     // carry the normalized key and must not be recomputed (that would land
     // them in 未归属 whenever the usage table has no matching row).
@@ -66,7 +76,7 @@ export function attachUsage(db, sessions, { since, until = null }) {
       const raw = keys.get(uniqueUsageKey) || session.projectSlug || session.projectPath || null;
       session.project = normalizeProjectKey(raw, session.projectPath) || '未归属';
     }
-    const row = uniqueUsageKey ? usage.get(uniqueUsageKey) : null;
+    const row = session.source && session.source !== 'qoder' ? null : (uniqueUsageKey ? usage.get(uniqueUsageKey) : null);
     session.requests = row?.requests ?? null;
     session.tokens = row?.tokens ?? null;
     session.credits = row?.credits ?? null;
@@ -101,7 +111,7 @@ export function aggregateProjects(sessions) {
     project.human += session.human.length;
     project.tools += session.tools;
     project.bash += session.toolNames.Bash ?? 0;
-    project.edits += (session.toolNames.Edit ?? 0) + (session.toolNames.Write ?? 0);
+    project.edits += editCount(session);
     for (const file of Object.keys(session.edits)) project.files.add(file);
     project.requests += session.requests ?? 0;
     project.tokens += session.tokens ?? 0;
@@ -139,6 +149,7 @@ export function collectTodos(sessions, { limit = 25 } = {}) {
         project: session.project,
         sessionId: session.sessionId,
         displaySessionId: session.displaySessionId,
+        source: session.source ?? 'qoder',
         quote: item.text.slice(0, 60),
       });
     }
@@ -147,13 +158,35 @@ export function collectTodos(sessions, { limit = 25 } = {}) {
   return todos.slice(0, limit);
 }
 
+export function summarizeSources(sessions) {
+  const groups = new Map();
+  for (const session of sessions) {
+    const source = session.source ?? 'qoder';
+    const group = groups.get(source) ?? [];
+    group.push(session);
+    groups.set(source, group);
+  }
+  return [...groups.entries()].map(([source, rows]) => {
+    const summary = summarize(rows);
+    if (source !== 'qoder') {
+      summary.requests = null;
+      summary.tokens = null;
+      summary.credits = null;
+      summary.credits_by_unit = {};
+    }
+    summary.edits = rows.reduce((sum, session) => sum + editCount(session), 0);
+    return { source, ...summary };
+  }).sort((a, b) => a.source.localeCompare(b.source));
+}
+
 export function summarize(sessions) {
-  const totals = { sessions: sessions.length, subagentSessions: 0, human: 0, tools: 0, requests: 0, tokens: 0, credits: 0, credits_by_unit: Object.create(null), days: 0 };
+  const totals = { sessions: sessions.length, subagentSessions: 0, human: 0, tools: 0, edits: 0, requests: 0, tokens: 0, credits: 0, credits_by_unit: Object.create(null), days: 0 };
   const days = new Set();
   for (const session of sessions) {
     if (session.subagent) totals.subagentSessions += 1;
     totals.human += session.human.length;
     totals.tools += session.tools;
+    totals.edits += editCount(session);
     totals.requests += session.requests ?? 0;
     totals.tokens += session.tokens ?? 0;
     totals.credits += session.credits ?? 0;

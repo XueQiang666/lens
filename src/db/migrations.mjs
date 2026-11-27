@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 16;
+export const CURRENT_SCHEMA_VERSION = 17;
 
 const QODER_TURN_PRIORITY_TRIGGERS = `
 CREATE TRIGGER trg_usage_credit_turn_insert
@@ -583,6 +583,35 @@ CREATE TABLE account_audit (
   created_at TEXT NOT NULL
 );
 CREATE INDEX idx_account_audit_account_time ON account_audit(account_id, created_at DESC);
+`);
+    },
+  },
+  {
+    version: 17,
+    name: 'recap-todo-workflow',
+    up(db) {
+      db.exec(`
+CREATE TABLE recap_todo_state (
+  todo_key TEXT PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'candidate' CHECK(status IN ('candidate','confirmed','done','ignored')),
+  previous_status TEXT CHECK(previous_status IN ('candidate','confirmed','done','ignored')),
+  version INTEGER NOT NULL DEFAULT 0 CHECK(version >= 0),
+  updated_at TEXT NOT NULL,
+  updated_by TEXT NOT NULL
+);
+CREATE INDEX idx_recap_todo_state_status ON recap_todo_state(status, updated_at DESC);
+
+CREATE TABLE recap_todo_audit (
+  audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  todo_key TEXT NOT NULL,
+  from_status TEXT NOT NULL,
+  to_status TEXT NOT NULL,
+  action TEXT NOT NULL,
+  operator TEXT NOT NULL,
+  note TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_recap_todo_audit_key_time ON recap_todo_audit(todo_key, audit_id DESC);
 `);
     },
   },

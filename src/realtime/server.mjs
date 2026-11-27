@@ -21,8 +21,9 @@ import { canonicalQueryKey, createDataVersion, createResultCache } from './cache
 import { createSnapshotState } from './snapshot-state.mjs';
 import { renderReportPage } from './report-page.mjs';
 import { queryRecap, assertRecapDays } from '../recap/query.mjs';
+import { listTodoAudit, transitionRecapTodo } from '../recap/todo-state.mjs';
 import { queryCreditLedger, CreditLedgerInputError } from '../credits/ledger.mjs';
-import { aggregateProjects, attachUsage, rankFiles, summarize } from '../recap/aggregate.mjs';
+import { aggregateProjects, attachUsage, rankFiles, summarize, summarizeSources } from '../recap/aggregate.mjs';
 import { RangeInputError } from '../time.mjs';
 import { createBootToken, requestAuthenticated, trustedLoopbackSource } from './http-auth.mjs';
 
@@ -42,6 +43,7 @@ function buildRecapReport(db, { days, config }) {
   const latest = db.prepare('SELECT MAX(last_ts) AS ts FROM recap_day').get();
   const sessions = window.sessions.slice(0, 200).map((session) => ({
     session_id: session.sessionId,
+    source: session.source,
     display_session_id: session.displaySessionId,
     project: session.project,
     subagent: session.subagent,
@@ -63,6 +65,7 @@ function buildRecapReport(db, { days, config }) {
     days,
     window: { since: window.sinceIso, until: window.untilIso, keys: window.dayKeys },
     totals,
+    bySource: summarizeSources(window.sessions),
     projects,
     files,
     todos: window.todos,
@@ -233,6 +236,13 @@ export function createRealtimeServer({
         const kind = typeof flags.kind === 'string' ? flags.kind : 'source';
         return cachedJson(url, res, () => buildReport(db, { kind, flags, config }));
       }
+      if (url.pathname === '/api/recap/todos/audit') {
+        try {
+          return sendJson(res, { audit: listTodoAudit(db, flags.key, Number(flags.limit ?? 100)) });
+        } catch (error) {
+          return sendJson(res, { error: String(error?.message ?? error) }, error.code === 'todo_not_found' ? 404 : 400);
+        }
+      }
       if (url.pathname === '/api/recap') {
         const days = assertRecapDays(Number(flags.days ?? 7));
         return cachedJson(url, res, () => buildRecapReport(db, { days, config }));
@@ -274,7 +284,7 @@ export function createRealtimeServer({
       }
     } catch (error) {
       const message = String(error?.message ?? error);
-      const badInput = error instanceof RangeInputError || error instanceof CreditLedgerInputError || message.startsWith('unknown report kind') || message.startsWith('invalid days');
+      const badInput = error instanceof RangeInputError || error instanceof CreditLedgerInputError || error.code === 'invalid_todo_action' || error.code === 'invalid_todo_transition' || message.startsWith('unknown report kind') || message.startsWith('invalid days');
       return sendJson(res, { error: message }, badInput ? 400 : 500);
     }
     return sendJson(res, { error: 'not found' }, 404);
@@ -484,6 +494,27 @@ export function createRealtimeServer({
     });
   }
 
+  function handleTodoTransition(req, res) {
+    readBody(req, res, (payload) => {
+      try {
+        const todo = transitionRecapTodo(db, {
+          todoKey: payload.todoKey,
+          action: payload.action,
+          expectedVersion: payload.expectedVersion,
+          operator: os.userInfo().username,
+          note: payload.note,
+        });
+        version.bump();
+        results.clear();
+        return sendJson(res, { ok: true, todo });
+      } catch (error) {
+        const conflict = error.code === 'todo_version_conflict';
+        const missing = error.code === 'todo_not_found';
+        return sendJson(res, { error: String(error?.message ?? error) }, conflict ? 409 : missing ? 404 : 400);
+      }
+    });
+  }
+
   function handleAccountRevoke(req, res) {
     readBody(req, res, async (payload) => {
       if (payload?.confirm !== true || typeof payload.accountId !== 'string' || !payload.accountId) {
@@ -554,6 +585,7 @@ export function createRealtimeServer({
       if (req.method === 'POST' && url.pathname === '/api/collectors/interval') return handleCollectorInterval(req, res);
       if (req.method === 'POST' && url.pathname === '/api/backup') return handleBackupToggle(req, res);
       if (req.method === 'POST' && url.pathname === '/api/alerts/mute') return handleAlertMute(req, res);
+      if (req.method === 'POST' && url.pathname === '/api/recap/todos') return handleTodoTransition(req, res);
       if (req.method === 'POST' && url.pathname === '/api/accounts/revoke') return handleAccountRevoke(req, res);
       if (req.method !== 'GET') return sendJson(res, { error: 'method not allowed' }, 405);
       return handleApi(url, res);

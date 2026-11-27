@@ -77,7 +77,7 @@ test('restore rejects corrupt and future-schema snapshots', async () => {
 
     const future = join(dir, 'future.db');
     const db = openDatabase(future);
-    db.prepare('UPDATE schema_version SET version = 999 WHERE version = 16').run();
+    db.prepare('UPDATE schema_version SET version = 999 WHERE version = 17').run();
     closeDatabase(db);
     await assert.rejects(() => inspectBackup({ backupPath: future }), (error) => error.code === 'backup_schema_newer');
   } finally {

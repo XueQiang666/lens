@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { userInfo } from 'node:os';
 
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -36,11 +37,12 @@ import { restoreBackup } from './store/restore.mjs';
 import { DEFAULT_CATALOG_PATH, loadCatalog } from './pricing/catalog.mjs';
 import { latestPriceSummary, seedCatalog, upsertPriceRow } from './pricing/store.mjs';
 import { RECAP_DEFAULT_DAYS, extractSessions } from './recap/extract.mjs';
-import { aggregateProjects, attachUsage, rankFiles, summarize } from './recap/aggregate.mjs';
+import { aggregateProjects, attachUsage, rankFiles, summarize, summarizeSources } from './recap/aggregate.mjs';
 import { renderRecapMd } from './recap/render.mjs';
 import { DEFAULT_OLLAMA_URL, DEFAULT_RECAP_MODEL, buildPolishMessages, buildPolishPrompt, polish } from './recap/llm.mjs';
 import { collectRecap } from './recap/store.mjs';
 import { queryRecap, assertRecapDays } from './recap/query.mjs';
+import { listTodoAudit, transitionRecapTodo } from './recap/todo-state.mjs';
 import { resolveConfigPath } from './config.mjs';
 import { createBackupWorker } from './store/backup-worker.mjs';
 import { createUsageMcpHandler, closeAllMcpSessions } from './mcp/usage.mjs';
@@ -722,7 +724,17 @@ function commandDigest(flags) {
   });
 }
 
-async function commandRecap(flags) {
+async function commandRecap(flags, positional = []) {
+  if (positional[0] === 'todo') {
+    return withDatabase(flags, (db) => {
+      if (positional[1] === 'audit') return output({ audit: listTodoAudit(db, positional[2]) }, flags);
+      const todo = transitionRecapTodo(db, {
+        todoKey: positional[1], action: positional[2], expectedVersion: Number(positional[3]),
+        operator: flagString(flags, 'actor') ?? userInfo().username, note: flagString(flags, 'note'),
+      });
+      output({ ok: true, todo }, flags);
+    });
+  }
   const days = Number(flagString(flags, 'days') ?? RECAP_DEFAULT_DAYS);
   assertRecapDays(days);
   const config = loadConfig(flagString(flags, 'config'));
@@ -741,6 +753,7 @@ async function commandRecap(flags) {
     if (!flags['no-collect']) {
       collected = await collectRecap({
         db, projectsDir, skillUsagePath, timezone, rescan: Boolean(flags.rescan), now,
+        sources: config.sources ?? {},
       });
     }
     window = queryRecap(db, { days, timezone, now: new Date(now) });
@@ -756,7 +769,7 @@ async function commandRecap(flags) {
   totals.days = window.activeDays;
   const base = {
     days, since: window.sinceMs, until: now, generatedAt: now, timezone,
-    sessions: window.sessions, projects, files, todos: window.todos, totals, cost,
+    sessions: window.sessions, projects, files, todos: window.todos, totals, bySource: summarizeSources(window.sessions), cost,
     skills: window.skills, collected, mode, badLines: collected?.rowsBad ?? 0,
   };
 
@@ -808,9 +821,11 @@ async function commandRecap(flags) {
       ...summary,
       projects,
       files,
+      bySource: base.bySource,
       todos: window.todos,
       sessions: window.sessions.map((session) => ({
         session_id: session.sessionId,
+        source: session.source,
         display_session_id: session.displaySessionId,
         project: session.project,
         subagent: session.subagent,
@@ -1186,7 +1201,7 @@ async function main() {
       commandDigest(flags);
       break;
     case 'recap':
-      await commandRecap(flags);
+      await commandRecap(flags, positional);
       break;
     case 'alerts':
       commandAlerts(flags, positional);

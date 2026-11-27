@@ -1,5 +1,6 @@
 import { localDayKey, wallTimeToUtc } from '../time.mjs';
 import { normalizeProjectKey } from '../report/project-key.mjs';
+import { decorateRecapTodos } from './todo-state.mjs';
 
 // The window is a plain IN-list of day keys, so the count must stay a positive
 // integer within SQLite's variable limit (server clamps to the same range).
@@ -87,6 +88,7 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
     const metaData = safeParse(meta?.meta_json);
     const session = {
       sessionId: id,
+      source: meta?.source ?? (id.startsWith('qoder:') ? 'qoder' : id.split(':')[0]),
       displaySessionId: metaData.sessionId ?? id,
       recapSessionId: id,
       usageSessionId: metaData.sessionId ?? null,
@@ -127,12 +129,13 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
   }
 
   const todos = db.prepare(
-    `SELECT ts_utc, project_key, session_id, quote FROM recap_todo
+    `SELECT id, ts_utc, project_key, session_id, source, quote FROM recap_todo
       WHERE ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc`,
   ).all(sinceIso, untilIso).filter((row) => !ambiguousIds.has(row.session_id)).map((row) => ({
     ts: Date.parse(row.ts_utc),
     project: row.project_key ?? normalizeProjectKey(null, metaById.get(row.session_id)?.project_path) ?? '未归属',
     sessionId: row.session_id,
+    source: row.source,
     displaySessionId: safeParse(metaById.get(row.session_id)?.meta_json).sessionId ?? row.session_id,
     quote: row.quote,
   }));
@@ -147,7 +150,7 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
 
   return {
     sessions: [...sessions.values()].sort((a, b) => b.lastTs - a.lastTs),
-    todos,
+    todos: decorateRecapTodos(db, todos),
     skills,
     dayKeys: keys,
     activeDays: activeDays.size,

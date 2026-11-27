@@ -6,6 +6,7 @@ import { loadSourceState, saveSourceState } from '../store/state.mjs';
 import { normalizeProjectKey } from '../report/project-key.mjs';
 import { localDayKey } from '../time.mjs';
 import { EDIT_TOOLS, TODO_RE, parseTranscriptRow } from './parse.mjs';
+import { collectExpandedRecap } from './expanded-store.mjs';
 
 export const RECAP_SOURCE = 'qoder';
 export const RECAP_STATE_SOURCE = 'recap';
@@ -273,9 +274,19 @@ function sameCursorEntry(a, b) {
 // rows it covers consistent. File identity, head and boundary anchors detect
 // same-size and larger rewrites as well as truncation.
 export async function collectRecap({
-  db, projectsDir, skillUsagePath = null, timezone = 'Asia/Shanghai', rescan = false, now = Date.now(),
+  db, projectsDir, skillUsagePath = null, timezone = 'Asia/Shanghai', rescan = false, now = Date.now(), sources = {},
 }) {
-  if (!projectsDir) throw new Error('qoder projectsDir is not configured');
+  if (!projectsDir) {
+    const stats = {
+      filesSeen: 0, filesRead: 0, filesSkipped: 0, filesRebuilt: 0,
+      bytesRead: 0, rowsBad: 0, sessions: 0, errors: 0, skills: 0,
+      lastError: null, migration: null,
+      expandedSources: await collectExpandedRecap(db, { sources, timezone, rescan }),
+    };
+    stats.skills = collectSkills(db, skillUsagePath, now);
+    if (stats.expandedSources.lastError) stats.lastError = stats.expandedSources.lastError;
+    return stats;
+  }
   const files = await scanSessionFiles(projectsDir);
   let migration = null;
   let cursor;
@@ -419,5 +430,7 @@ export async function collectRecap({
   }
 
   stats.skills = collectSkills(db, skillUsagePath, now);
+  stats.expandedSources = await collectExpandedRecap(db, { sources, timezone, rescan });
+  if (stats.expandedSources.lastError) stats.lastError = stats.expandedSources.lastError;
   return stats;
 }

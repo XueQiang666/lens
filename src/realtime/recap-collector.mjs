@@ -22,14 +22,16 @@ export function createRecapCollector({
     lastRunAt = new Date(now()).toISOString();
     try {
       const source = config.sources?.qoder ?? {};
-      if (source.enabled === false || !source.projectsDir) {
+      const expandedEnabled = ['raccoon', 'dsh'].some((id) => config.sources?.[id]?.enabled !== false && config.sources?.[id]?.sessionsDir);
+      if ((source.enabled === false || !source.projectsDir) && !expandedEnabled) {
         lastStats = null;
         lastError = null;
         return null;
       }
       lastStats = await collectRecap({
         db,
-        projectsDir: source.projectsDir,
+        projectsDir: source.enabled === false ? null : source.projectsDir,
+        sources: config.sources ?? {},
         skillUsagePath: config.recap?.skillUsagePath ?? null,
         timezone: config.timezone ?? 'Asia/Shanghai',
         now: now(),

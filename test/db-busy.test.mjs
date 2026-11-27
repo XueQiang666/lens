@@ -79,7 +79,7 @@ test('two processes can migrate a new database concurrently without duplicate or
       child.on('error', reject);
       child.on('exit', (code) => code === 0 ? resolve(JSON.parse(stdout.trim())) : reject(new Error(stderr || `exit ${code}`)));
     })));
-    assert.deepEqual(outputs, [{ version: 16, rows: 16 }, { version: 16, rows: 16 }]);
+    assert.deepEqual(outputs, [{ version: 17, rows: 17 }, { version: 17, rows: 17 }]);
   } finally {
     for (const child of children) if (child.exitCode === null) child.kill();
     cleanup();

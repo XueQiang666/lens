@@ -56,6 +56,7 @@ function creditsText(value, byUnit = {}) {
 export function renderRecapMd({
   days, since, until, generatedAt, timezone = 'Asia/Shanghai',
   sessions, projects, files, todos, totals, cost,
+  bySource = [], sources = null,
   skills = [],
   scannedFiles = 0, skippedByMtime = 0, badLines = 0,
   collected = null, mode = 'store',
@@ -70,7 +71,8 @@ export function renderRecapMd({
   const window = `${dateKey(since, timezone)} ~ ${dateKey(until, timezone)}`;
 
   lines.push(`# 工作骨架 · ${window}（${days} 天）`, '');
-  lines.push('> 机器生成 · **工具面仅覆盖 Qoder CN 会话**，其他源只在成本面出现；');
+  const coveredSources = sources ?? (bySource.length ? bySource.map((row) => row.source) : ['qoder']);
+  lines.push(`> 机器生成 · **工具面覆盖 ${coveredSources.map((source) => ({ qoder: 'Qoder CN', dsh: 'DSH', raccoon: '小浣熊' })[source] ?? source).join(' / ')} 会话**，按源分列；`);
   lines.push('> 库里只存结构化计数（消息数 / 工具调用 / 改动文件）与规则命中的待办引文（≤60 字），不存消息正文。', '');
   lines.push(`> 生成时刻 ${shortTime(generatedAt, timezone)} · 模式 ${mode === 'store' ? '读库' : '现扫'}${collected ? ` · 本轮读取 ${collected.filesRead} 个文件 / 跳过 ${collected.filesSkipped} / 重建 ${collected.filesRebuilt}` : ''} · 坏行 ${badLines}`, '');
 
@@ -86,6 +88,16 @@ export function renderRecapMd({
   }
   lines.push(`- Qoder 会话面 token ${fmtInt(totals.tokens)}（仅库内 qoder 系可关联部分）`, '');
 
+  if (bySource.length) {
+    lines.push(head('分源口径'), '');
+    lines.push('| 来源 | 会话 | 真人消息 | 工具调用 | 改动 | tokens | 口径 |');
+    lines.push('|---|---:|---:|---:|---:|---:|---|');
+    for (const row of bySource) {
+      lines.push(`| ${row.source} | ${row.sessions} | ${row.human} | ${row.tools} | ${row.edits ?? 0} | ${row.source === 'qoder' ? fmtInt(row.tokens) : '—'} | ${row.source === 'qoder' ? '可关联用量' : '仅结构计数'} |`);
+    }
+    lines.push('');
+  }
+
   lines.push(head('按项目'), '');
   lines.push('| 项目 | 会话 | 子代理 | 真人消息 | 工具调用 | Bash | 改动次数 | 改动文件数 | tokens | 活跃天 |');
   lines.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
@@ -95,12 +107,12 @@ export function renderRecapMd({
   lines.push('');
 
   lines.push(head('会话明细（按最近活动）'), '');
-  lines.push('| 最近活动 | 类型 | 项目 | 模型 | 真人 | 工具 | 开头（标题候选） | 改动文件 Top3 |');
-  lines.push('|---|---|---|---|---:|---:|---|---|');
+  lines.push('| 最近活动 | 来源 | 类型 | 项目 | 模型 | 真人 | 工具 | 开头（标题候选） | 改动文件 Top3 |');
+  lines.push('|---|---|---|---|---|---:|---:|---|---|');
   for (const session of sessions) {
     const top3 = Object.entries(session.edits).sort((a, b) => b[1] - a[1]).slice(0, 3)
       .map(([file, count]) => `${tail2(file)}×${count}`).join(', ') || '—';
-    lines.push(`| ${shortTime(session.lastTs, timezone)} | ${session.subagent ? '子代理' : '主'} | ${session.project} | ${session.model ?? '—'} | ${session.human.length} | ${session.tools} | ${headline(session)} | ${top3} |`);
+    lines.push(`| ${shortTime(session.lastTs, timezone)} | ${session.source ?? 'qoder'} | ${session.subagent ? '子代理' : '主'} | ${session.project} | ${session.model ?? '—'} | ${session.human.length} | ${session.tools} | ${headline(session)} | ${top3} |`);
   }
   lines.push('');
 
@@ -112,7 +124,8 @@ export function renderRecapMd({
   lines.push(head('待办候选（规则命中，未确认）'), '');
   if (!todos.length) lines.push('（无命中）');
   for (const todo of todos) {
-    lines.push(`- [ ] ${todo.quote} · ${shortTime(todo.ts, timezone)} · ${todo.project} · \`${(todo.displaySessionId ?? todo.sessionId).slice(0, 8)}\``);
+    const status = ({ candidate: '候选', confirmed: '已确认', done: '已完成', ignored: '已忽略' })[todo.status] ?? todo.status;
+    lines.push(`- [${todo.status === 'done' ? 'x' : ' '}] ${todo.quote} · ${status} · ${shortTime(todo.ts, timezone)} · ${todo.project} · \`${(todo.displaySessionId ?? todo.sessionId).slice(0, 8)}\``);
   }
   lines.push('');
 
@@ -136,11 +149,11 @@ export function renderRecapMd({
   }
 
   lines.push(head('覆盖声明'), '');
-  lines.push('- 工具面来自 Qoder CN transcript；采集只读，不写源文件。');
+  lines.push('- 工具面来自 Qoder CN / DSH / 小浣熊 transcript；采集只读，不写源文件。');
   lines.push('- 库内 recap_* 表存结构化计数与待办引文（≤60 字），不存消息正文与 assistant 文本；新增会话需重跑才能进统计。');
   lines.push('- 会话标题只存在于现扫模式；读库模式下该列显示“—”，因为标题来自正文片段。');
   lines.push('- 成本为全源合计（含 CodeBuddy/MiniMax/dsh 等），与 Qoder 会话不是同一口径，不可相互加总。');
-  lines.push('- 待办候选只来自规则命中的原话，未经确认；模型若启用，只负责叙述，不产生新待办。');
+  lines.push('- 待办候选来自规则命中的原话；状态变更与操作人写入审计，可撤销；模型若启用，只负责叙述，不产生新待办。');
   return `${lines.join('\n')}\n`;
 }
 

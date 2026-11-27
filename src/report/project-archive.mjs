@@ -1,6 +1,6 @@
 import { buildReport, normalizeProjectKey } from './engine.mjs';
 import { canonicalProjectKey, shortNameMerges } from './project-key.mjs';
-import { attachUsage, aggregateProjects, summarize } from '../recap/aggregate.mjs';
+import { attachUsage, aggregateProjects, summarize, summarizeSources } from '../recap/aggregate.mjs';
 import { queryRecap, recapDayKeys, recapDayKeysBetween } from '../recap/query.mjs';
 import { parseRange, RangeInputError } from '../time.mjs';
 
@@ -139,9 +139,11 @@ export function buildProjectArchive(db, { projectKey, range = '7d', since = null
     recap: {
       status: recapSessions.length ? 'available' : 'no_data',
       summary: summarize(recapSessions),
+      bySource: summarizeSources(recapSessions),
       project: aggregateProjects(recapSessions)[0] ?? null,
       sessions: recapSessions.slice(0, 12).map((session) => ({
         session_id: session.sessionId,
+        source: session.source,
         display_session_id: session.displaySessionId,
         model: session.model,
         messages: session.human.length,
