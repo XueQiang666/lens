@@ -124,11 +124,22 @@ function notify(message, { level = 'info', timeout = 6000 } = {}) {
   return id;
 }
 
+// Two shapes for the same quantity, deliberately not one formatter:
+//   readings — hero, cards, chart axes, heatmap cells, the project matrix —
+//   use 万/亿 so a glance reads at a distance (this function);
+//   records — any table row that can be audited against the CSV — use fmtInt.
+// Mixing them (a 1.2万 cell next to a 12,345 export) is the bug this split fixes.
 function fmtTokens(n) {
   const num = Number(n) || 0;
-  if (num >= 1e8) return `${(num / 1e8).toFixed(2)}亿`;
-  if (num >= 1e4) return `${(num / 1e4).toFixed(1)}万`;
-  return String(Math.round(num));
+  const abs = Math.abs(num);
+  if (abs >= 1e8) return `${(num / 1e8).toFixed(2)}亿`;
+  if (abs >= 1e4) {
+    // One decimal can round 99,999,999 up to 10000.0万. That value is one 亿,
+    // so the carry has to be promoted before it prints.
+    if (Math.abs(Number((num / 1e4).toFixed(1))) >= 1e4) return `${(num / 1e8).toFixed(2)}亿`;
+    return `${(num / 1e4).toFixed(1)}万`;
+  }
+  return fmtInt(num);
 }
 
 function fmtInt(n) {
@@ -1023,8 +1034,8 @@ function renderRecentRequests(extraRows = null) {
     { title: '时间', render: (r) => esc(fmtTime(r.ts_utc)) },
     { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
     { title: '模型', render: (r) => `${esc(r.model_display || r.model_raw || '—')}${qualityTag(r.token_quality)}` },
-    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
-    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
+    { title: '输入', render: (r) => fmtInt(r.input_tokens) },
+    { title: '输出', render: (r) => fmtInt(r.output_tokens) },
     { title: '首字', render: (r) => fmtMs(r.ttft_ms) },
     { title: '时长', render: (r) => fmtDuration(r.duration_ms) },
     { title: '速率 t/s', render: (r) => fmtTps(r.output_tps) },
@@ -1083,10 +1094,10 @@ async function renderSource() {
   table($('source-table'), [
     { title: '编辑器', render: (r) => `${esc(srcLabel(r.source))}${sourceTag(r)}` },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
-    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
-    { title: '缓存读', render: (r) => fmtTokens(r.cache_read_tokens) },
-    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
-    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '输入', render: (r) => fmtInt(r.input_tokens) },
+    { title: '缓存读', render: (r) => fmtInt(r.cache_read_tokens) },
+    { title: '输出', render: (r) => fmtInt(r.output_tokens) },
+    { title: '总 token', render: (r) => fmtInt(r.total_tokens) },
     { title: '积分', render: (r) => fmtCredits(r) },
     { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
   ], source.rows, { onRowClick: (r) => { if (!r.activity_only) openDrill({ source: r.source }, '编辑器 ' + srcLabel(r.source) + ' · 请求明细'); } });
@@ -1098,11 +1109,11 @@ async function renderModel() {
   table($('model-table'), [
     { title: '模型', render: (r) => esc(r.model_display || r.model_raw || '(未知)') },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
-    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
-    { title: '缓存读', render: (r) => fmtTokens(r.cache_read_tokens) },
-    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
-    { title: '推理', render: (r) => fmtTokens(r.reasoning_tokens) },
-    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '输入', render: (r) => fmtInt(r.input_tokens) },
+    { title: '缓存读', render: (r) => fmtInt(r.cache_read_tokens) },
+    { title: '输出', render: (r) => fmtInt(r.output_tokens) },
+    { title: '推理', render: (r) => fmtInt(r.reasoning_tokens) },
+    { title: '总 token', render: (r) => fmtInt(r.total_tokens) },
     { title: '平均首字', render: (r) => fmtMs(r.avg_ttft_ms) },
     { title: '平均速率 t/s', render: (r) => fmtTps(r.avg_output_tps) },
   ], data.rows, { onRowClick: (r) => openDrill({ model: r.model_raw || r.model_display }, '模型 ' + (r.model_display || r.model_raw) + ' · 请求明细') });
@@ -1266,9 +1277,9 @@ async function renderCost() {
     { title: '模型', render: (r) => `${esc(r.model)}${r.priced ? '' : '<span class="tag bad">未定价</span>'}` },
     { title: '编辑器', render: (r) => esc(r.sources.map(srcLabel).join(' / ')) },
     { title: '请求', render: (r) => fmtInt(r.requests) },
-    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
-    { title: '缓存读', render: (r) => fmtTokens(r.cache_read_tokens) },
-    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
+    { title: '输入', render: (r) => fmtInt(r.input_tokens) },
+    { title: '缓存读', render: (r) => fmtInt(r.cache_read_tokens) },
+    { title: '输出', render: (r) => fmtInt(r.output_tokens) },
     {
       title: '估算金额',
       render: (r) => (r.priced
@@ -1302,7 +1313,7 @@ async function renderCost() {
     { title: '模型', render: (r) => esc(r.model) },
     { title: '编辑器', render: (r) => esc(r.sources.map(srcLabel).join(' / ')) },
     { title: '请求', render: (r) => fmtInt(r.requests) },
-    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '总 token', render: (r) => fmtInt(r.total_tokens) },
   ], data.unpriced, { emptyText: '所有出现的模型都有定价' });
 
   state.viewSummary = `估算 ${fmtMoney(s.estimatedAmount, currency)} · 真实积分 ${fmtCreditValue(s.realCredits, s.creditsByUnit)} · 未定价 ${fmtInt(s.unpricedModels)} 个模型`;
@@ -1372,9 +1383,9 @@ async function renderProject() {
     { title: '请求数', render: (r) => fmtInt(r.requests) },
     { title: '来源数', render: (r) => fmtInt(r.sources) },
     { title: '会话数', render: (r) => fmtInt(r.sessions) },
-    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
-    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
-    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '输入', render: (r) => fmtInt(r.input_tokens) },
+    { title: '输出', render: (r) => fmtInt(r.output_tokens) },
+    { title: '总 token', render: (r) => fmtInt(r.total_tokens) },
     { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
     { title: '最近活动', render: (r) => esc(fmtTime(r.last_ts)) },
   ], data.rows, {
@@ -1478,7 +1489,7 @@ async function renderProjectArchive() {
   table($('project-cost-models'), [
     { title: '模型', render: (r) => esc(r.model) },
     { title: '请求', render: (r) => fmtInt(r.requests) },
-    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '总 token', render: (r) => fmtInt(r.total_tokens) },
     { title: '估算金额', render: (r) => fmtMoney(r.estimated_amount, currency) },
     { title: '真实积分', render: (r) => fmtCredits(r) },
   ], cost.models ?? [], { emptyText: usage.status === 'no_data' ? '该窗口无用量成本数据' : '没有模型成本明细' });
@@ -1486,7 +1497,7 @@ async function renderProjectArchive() {
     { title: '会话', render: (r) => esc(r.label || r.session_id) },
     { title: '来源', render: (r) => esc(srcLabel(r.source)) },
     { title: '请求', render: (r) => fmtInt(r.requests) },
-    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '总 token', render: (r) => fmtInt(r.total_tokens) },
     { title: '积分', render: (r) => fmtCredits(r) },
     { title: '最近活动', render: (r) => esc(fmtTime(r.last_ts)) },
   ], usage.recent_sessions ?? [], {
@@ -1611,9 +1622,9 @@ async function renderSession() {
     { title: '会话', render: (r) => `${esc(r.label)}${sessionActivityTag(r)}<span class="panel-sub"> ${esc(String(r.session_id).slice(0, 10))}…</span>` },
     { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
     { title: '请求数', render: (r) => requestCountCell(r) },
-    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
-    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
-    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '输入', render: (r) => fmtInt(r.input_tokens) },
+    { title: '输出', render: (r) => fmtInt(r.output_tokens) },
+    { title: '总 token', render: (r) => fmtInt(r.total_tokens) },
     { title: '估算占比', render: (r) => pct(r.estimated_ratio) },
     { title: '开始', render: (r) => esc(fmtTime(r.first_ts)) },
     { title: '跨度', render: (r) => fmtMs(r.duration_ms) },
@@ -1735,7 +1746,7 @@ async function renderRecap() {
     { title: '真人消息', render: (r) => fmtInt(r.human) },
     { title: '工具调用', render: (r) => fmtInt(r.tools) },
     { title: '改动', render: (r) => fmtInt(r.edits) },
-    { title: 'token', render: (r) => r.source === 'qoder' ? fmtTokens(r.tokens) : '—' },
+    { title: 'token', render: (r) => r.source === 'qoder' ? fmtInt(r.tokens) : '—' },
     { title: '口径', render: (r) => r.source === 'qoder' ? '可关联用量' : '仅结构计数' },
   ], data.bySource ?? [], { emptyText: '窗口内没有复盘源' });
   table($('recap-projects'), [
@@ -1747,7 +1758,7 @@ async function renderRecap() {
     { title: '工具', render: (r) => fmtInt(r.tools) },
     { title: '改动', render: (r) => fmtInt(r.edits) },
     { title: '文件', render: (r) => fmtInt(r.files) },
-    { title: 'token', render: (r) => fmtTokens(r.tokens) },
+    { title: 'token', render: (r) => fmtInt(r.tokens) },
     { title: '活跃天', render: (r) => fmtInt(r.days) },
   ], data.projects);
   table($('recap-sessions'), [
@@ -1758,7 +1769,7 @@ async function renderRecap() {
     { title: '模型', render: (r) => esc(r.model ?? '—') },
     { title: '消息', render: (r) => fmtInt(r.messages) },
     { title: '工具', render: (r) => fmtInt(r.tools) },
-    { title: 'token', render: (r) => r.source === 'qoder' ? fmtTokens(r.tokens) : '—' },
+    { title: 'token', render: (r) => r.source === 'qoder' ? fmtInt(r.tokens) : '—' },
     { title: '改动 Top3', render: (r) => esc((r.top_files || []).map((f) => f.file.split('/').slice(-2).join('/') + '×' + f.count).join(', ') || '—') },
   ], data.sessions.slice(0, 50), { emptyText: '窗口内没有会话；先运行 node src/cli.mjs recap 采集' });
   table($('recap-skills'), [
@@ -2064,9 +2075,9 @@ async function renderAgent() {
     { title: '角色', render: (r) => `${esc(r.agent_role || '未提供')}${sessionActivityTag(r)}<span class="panel-sub"> ${esc(roleLabel(r.agent_role))}</span>` },
     { title: '请求数', render: (r) => requestCountCell(r) },
     { title: '占比', render: (r) => pct(total ? r.requests / total : null) },
-    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
-    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
-    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '输入', render: (r) => fmtInt(r.input_tokens) },
+    { title: '输出', render: (r) => fmtInt(r.output_tokens) },
+    { title: '总 token', render: (r) => fmtInt(r.total_tokens) },
     { title: '首字均值', render: (r) => fmtMs(r.avg_ttft_ms) },
     { title: '速率均值 t/s', render: (r) => fmtTps(r.avg_output_tps) },
   ], rows, {
@@ -2161,14 +2172,14 @@ async function renderComposition() {
   table($('comp-table'), [
     { title: '编辑器', render: (r) => `${esc(srcLabel(r.source))}${sourceTag(r)}` },
     { title: '请求数', render: (r) => requestCountCell(r) },
-    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
-    { title: '缓存读', render: (r) => fmtTokens(r.cache_read_tokens) },
-    { title: '新鲜输入', render: (r) => fmtTokens(r.fresh_input_tokens) },
-    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
-    { title: '推理', render: (r) => fmtTokens(r.reasoning_tokens) },
+    { title: '输入', render: (r) => fmtInt(r.input_tokens) },
+    { title: '缓存读', render: (r) => fmtInt(r.cache_read_tokens) },
+    { title: '新鲜输入', render: (r) => fmtInt(r.fresh_input_tokens) },
+    { title: '输出', render: (r) => fmtInt(r.output_tokens) },
+    { title: '推理', render: (r) => fmtInt(r.reasoning_tokens) },
     { title: '缓存命中率', render: (r) => pct(r.cache_hit_rate) },
     { title: '推理占输出', render: (r) => pct(r.reasoning_ratio) },
-    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '总 token', render: (r) => fmtInt(r.total_tokens) },
   ], bySource);
   renderCompositionChart($('comp-model-chart'), data.byModel ?? []);
   const summary = data.summary ?? {};
@@ -3182,9 +3193,9 @@ async function renderLive() {
   table($('live-today'), [
     { title: '编辑器', render: (r) => `${esc(srcLabel(r.source))}${['qoder', 'qoder-desktop'].includes(r.source) ? '<span class="tag est">估</span>' : ''}` },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
-    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
-    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
-    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '输入', render: (r) => fmtInt(r.input_tokens) },
+    { title: '输出', render: (r) => fmtInt(r.output_tokens) },
+    { title: '总 token', render: (r) => fmtInt(r.total_tokens) },
     { title: '积分', render: (r) => fmtCredits(r) },
   ], perSource, { emptyText: '今天还没有请求' });
   const sessions = snap.activeSessions ?? [];
@@ -3218,8 +3229,8 @@ function renderStream() {
     { title: '时间', render: (r) => esc(fmtTime(r.ts_utc)) },
     { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
     { title: '模型', render: (r) => `${esc(r.model_display || r.model_raw || '—')}${qualityTag(r.token_quality)}${timingTag(r.timing_quality)}` },
-    { title: '输入', render: (r) => fmtTokens(r.input_tokens) },
-    { title: '输出', render: (r) => fmtTokens(r.output_tokens) },
+    { title: '输入', render: (r) => fmtInt(r.input_tokens) },
+    { title: '输出', render: (r) => fmtInt(r.output_tokens) },
     { title: '首字', render: (r) => fmtMs(r.ttft_ms) },
     { title: '时长', render: (r) => fmtDuration(r.duration_ms) },
     { title: '速率 t/s', render: (r) => fmtTps(r.output_tps) },
@@ -3243,10 +3254,10 @@ const DRILL_COLUMNS = [
   { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
   { title: '模型', render: (r) => `${esc(r.model_display || r.model_raw || '—')}${qualityTag(r.token_quality)}${timingTag(r.timing_quality)}` },
   { title: '会话', render: (r) => esc(r.session_id ? String(r.session_id).slice(0, 12) : '—') },
-  { title: '输入', sort: 'input_tokens', render: (r) => fmtTokens(r.input_tokens) },
-  { title: '缓存读', sort: 'cache_read_tokens', render: (r) => fmtTokens(r.cache_read_tokens) },
-  { title: '输出', sort: 'output_tokens', render: (r) => fmtTokens(r.output_tokens) },
-  { title: '总 token', sort: 'total_tokens', render: (r) => fmtTokens(r.total_tokens) },
+  { title: '输入', sort: 'input_tokens', render: (r) => fmtInt(r.input_tokens) },
+  { title: '缓存读', sort: 'cache_read_tokens', render: (r) => fmtInt(r.cache_read_tokens) },
+  { title: '输出', sort: 'output_tokens', render: (r) => fmtInt(r.output_tokens) },
+  { title: '总 token', sort: 'total_tokens', render: (r) => fmtInt(r.total_tokens) },
   { title: '首字', sort: 'ttft_ms', render: (r) => fmtMs(r.ttft_ms) },
   { title: '时长', sort: 'duration_ms', render: (r) => fmtDuration(r.duration_ms) },
   { title: '速率 t/s', sort: 'output_tps', render: (r) => fmtTps(r.output_tps) },
@@ -3331,7 +3342,7 @@ async function loadDrill() {
   d.total = agg.requests;
   const loadedNote = '已显示 ' + fmtInt(d.rows.length) + ' / ' + fmtInt(agg.requests) + ' 条';
   const searchNote = d.search ? ' · 筛选“' + d.search + '”' : '';
-  $('drill-summary').textContent = `${rangeLabel()} · ${fmtInt(agg.requests)} 次请求 · 输入 ${fmtTokens(agg.input_tokens)} / 输出 ${fmtTokens(agg.output_tokens)} · 总 ${fmtTokens(agg.total_tokens)} · 积分 ${fmtCreditValue(agg.credits, agg.credits_by_unit)} · ${loadedNote}${searchNote}`;
+  $('drill-summary').textContent = `${rangeLabel()} · ${fmtInt(agg.requests)} 次请求 · 输入 ${fmtInt(agg.input_tokens)} / 输出 ${fmtInt(agg.output_tokens)} · 总 ${fmtInt(agg.total_tokens)} · 积分 ${fmtCreditValue(agg.credits, agg.credits_by_unit)} · ${loadedNote}${searchNote}`;
   $('drill-more').hidden = d.rows.length >= d.total;
   $('drill-note').textContent = '';
   renderDrillTable();

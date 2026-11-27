@@ -688,3 +688,78 @@ test('failed collector actions surface in a global notice region, not the hidden
   assert.ok(!idle.includes("$('filter-note')"), 'interval failures must not reach the hidden filter note');
   assert.ok(idle.includes('notify('), 'interval failures must raise a notice');
 });
+
+// ---------- ticket 03: exact records, abbreviated readings ----------
+
+function fnBody(js, name) {
+  const match = js.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));
+  assert.ok(match, `expected a ${name} function`);
+  return match[0];
+}
+
+function loadFormatters(file) {
+  const js = readFileSync(join(desktopDir, 'renderer', file), 'utf8');
+  // Both files carry their own copy of the reading formatter; evaluate each so
+  // the comparison below tests what the renderers actually run.
+  return new Function(`${fnBody(js, 'fmtInt')}\n${fnBody(js, 'fmtTokens')}\nreturn { fmtInt, fmtTokens };`)();
+}
+
+test('readings abbreviate, records stay exact, and 万 carries into 亿', () => {
+  const dash = loadFormatters('dashboard.js');
+  const float = loadFormatters('renderer.js');
+
+  assert.equal(dash.fmtInt(12345), '12,345', 'records group thousands');
+  assert.equal(dash.fmtTokens(12345), '1.2万', 'readings still abbreviate');
+  assert.equal(dash.fmtTokens(9999), '9,999', 'sub-万 readings group instead of dropping digits');
+  assert.equal(dash.fmtTokens(0), '0');
+  assert.equal(dash.fmtTokens(99_000_000), '9900.0万');
+  assert.equal(dash.fmtTokens(99_999_999), '1.00亿', 'one decimal must never print 10000.0万');
+  assert.equal(dash.fmtTokens(150_000_000), '1.50亿');
+
+  for (const n of [0, 999, 9999, 12345, 99_000_000, 99_999_999, 150_000_000]) {
+    assert.equal(float.fmtTokens(n), dash.fmtTokens(n), `float and dashboard readings disagree at ${n}`);
+  }
+});
+
+test('record tables print exact integers while readings keep the shorthand', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const detail = {
+    renderRecentRequests: ['input_tokens', 'output_tokens'],
+    renderSource: ['input_tokens', 'cache_read_tokens', 'output_tokens', 'total_tokens'],
+    renderModel: ['input_tokens', 'cache_read_tokens', 'output_tokens', 'reasoning_tokens', 'total_tokens'],
+    renderSession: ['input_tokens', 'output_tokens', 'total_tokens'],
+    renderLive: ['input_tokens', 'output_tokens', 'total_tokens'],
+    renderStream: ['input_tokens', 'output_tokens'],
+  };
+  for (const [fn, fields] of Object.entries(detail)) {
+    const body = fnBody(js, fn);
+    for (const field of fields) {
+      assert.ok(body.includes(`fmtInt(r.${field})`), `${fn} must print ${field} exactly`);
+      assert.ok(!body.includes(`fmtTokens(r.${field})`), `${fn} must not abbreviate ${field}`);
+    }
+  }
+
+  const drill = js.slice(js.indexOf('const DRILL_COLUMNS'), js.indexOf('function csvCell'));
+  for (const field of ['input_tokens', 'cache_read_tokens', 'output_tokens', 'total_tokens']) {
+    assert.ok(drill.includes(`fmtInt(r.${field})`), `drill column ${field} must be exact`);
+    assert.ok(!drill.includes(`fmtTokens(r.${field})`), `drill column ${field} must not abbreviate`);
+  }
+  assert.ok(!drill.includes('fmtTokens'), 'no drill column may abbreviate a token count');
+
+  const summary = js.slice(js.indexOf("$('drill-summary').textContent"), js.indexOf("$('drill-more')"));
+  assert.ok(summary.includes('fmtInt(agg.total_tokens)'), 'the summary above an exact table must be exact too');
+});
+
+test('CSV export keeps raw numbers, so a formatted table cannot leak into the file', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const build = new Function('srcLabel', `${fnBody(js, 'csvCell')}\n${fnBody(js, 'drillCsv')}\nreturn drillCsv;`);
+  const csv = build((id) => id)([{
+    ts_utc: '2026-11-28T00:00:00.000Z', source: 'workbuddy', model_display: 'Fixture', session_id: 's1',
+    input_tokens: 12345, cache_read_tokens: 0, output_tokens: 2345, total_tokens: 14690,
+    ttft_ms: 800, duration_ms: 4000, output_tps: 1.2, credits: null, credit_unit: null,
+    status: 'completed', stop_reason: 'end_turn',
+  }]);
+  assert.ok(csv.includes(',12345,0,2345,14690,'), 'token columns must stay machine-readable');
+  assert.ok(!csv.includes('万') && !csv.includes('亿'), 'display shorthand must never reach the CSV');
+  assert.ok(!csv.includes('12,345'), 'CSV must not inherit the display grouping');
+});

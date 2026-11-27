@@ -21,11 +21,24 @@ function esc(value) {
   return String(value ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 }
 
+// The float's copy of the reading formatter. The dashboard renders records with
+// fmtInt and readings with this; both files must print the same shorthand for
+// the same number, so a change here belongs in dashboard.js too (and the guard
+// in test/dashboard.test.mjs compares the two).
+function fmtInt(n) {
+  return String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
 function fmtTokens(n) {
   const num = Number(n) || 0;
-  if (num >= 1e8) return `${(num / 1e8).toFixed(2)}亿`;
-  if (num >= 1e4) return `${(num / 1e4).toFixed(1)}万`;
-  return String(Math.round(num));
+  const abs = Math.abs(num);
+  if (abs >= 1e8) return `${(num / 1e8).toFixed(2)}亿`;
+  if (abs >= 1e4) {
+    // 99,999,999 rounds to 10000.0万 at one decimal; that is one 亿.
+    if (Math.abs(Number((num / 1e4).toFixed(1))) >= 1e4) return `${(num / 1e8).toFixed(2)}亿`;
+    return `${(num / 1e4).toFixed(1)}万`;
+  }
+  return fmtInt(num);
 }
 
 function fmtMs(n) {
