@@ -5,7 +5,7 @@
 // src/adapters/dsh.mjs: frame splitting, decoding and token mapping are all
 // reimplemented here, so an adapter bug cannot hide behind shared code.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -90,18 +90,21 @@ const defaultDir = join(process.env.USERPROFILE ?? process.env.HOME ?? tmpdir(),
 // ---- Part A: live source reconciliation ----
 const liveHome = mkdtempSync(join(tmpdir(), 'lens-verify-m11-live-'));
 const liveDb = join(liveHome, 'lens.db');
+const liveSource = join(liveHome, 'dsh-sessions');
+const liveConfig = join(liveHome, 'lens.config.json');
 const env = { LENS_HOME: liveHome };
 try {
+  if (existsSync(defaultDir)) cpSync(defaultDir, liveSource, { recursive: true });
+  writeFileSync(liveConfig, JSON.stringify({ sources: { dsh: { enabled: true, sessionsDir: liveSource } } }), 'utf8');
   cli(['init', '--json', '--db', liveDb], env);
-  const ingest = cli(['ingest', '--source', 'dsh', '--json', '--db', liveDb], env);
+  const ingest = cli(['ingest', '--source', 'dsh', '--config', liveConfig, '--json', '--db', liveDb], env);
 
-  // Independent scan of the same directory.
-  const { readdirSync, statSync, existsSync } = await import('node:fs');
+  // Independent scan of the same frozen bytes used by the adapter.
   const scan = { requests: [], files: 0, steps: 0, skipped: 0, totalCheckFails: 0 };
-  if (existsSync(defaultDir)) {
-    for (const proj of readdirSync(defaultDir, { withFileTypes: true })) {
+  if (existsSync(liveSource)) {
+    for (const proj of readdirSync(liveSource, { withFileTypes: true })) {
       if (!proj.isDirectory()) continue;
-      const pd = join(defaultDir, proj.name);
+      const pd = join(liveSource, proj.name);
       for (const sess of readdirSync(pd, { withFileTypes: true })) {
         if (!sess.isDirectory()) continue;
         const f = join(pd, sess.name, 'session.v4.jsonl.zstd');

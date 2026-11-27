@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { CURRENT_SCHEMA_VERSION } from '../src/db/migrations.mjs';
 import { defaultQoderCreditsDbPath } from '../src/adapters/qoder-credits.mjs';
 import { readFileSnapshot } from '../src/adapters/file-state.mjs';
 import { scanSessionFiles } from '../src/qoder/scan.mjs';
@@ -216,7 +217,7 @@ try {
     overlapExamples,
   };
 
-  assert.equal(report.schemaVersion, 16);
+  assert.equal(report.schemaVersion, CURRENT_SCHEMA_VERSION);
   assert.equal(report.snapshot.transcriptStable, true, 'transcript file manifest must stay stable during the audit');
   assert.equal(report.source.turnRows, report.lens.turnRows, 'source and Lens turn snapshots must match');
   assert.deepEqual([...sourceTurnKeys].sort(), [...lensTurnKeys].sort(), 'source and Lens turn key sets must match exactly');

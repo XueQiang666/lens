@@ -106,12 +106,12 @@ test('collector ingests incrementally, pushes new events and isolates a failing 
     const pushed = [];
     collector = createCollector({ config, dbPath, ring, onEvents: (item) => pushed.push(item), activeIntervalMs: 40, idleIntervalMs: 120 });
     collector.start();
-    await wait(120);
+    await waitFor(() => pushed.length === 1);
     assert.equal(pushed.length, 1);
     assert.equal(pushed[0].event.event_id, 'm1');
 
     writeFileSync(full, `${logLine('2026/11/18 21:20:00.000', 'm2')}\n`, { flag: 'a' });
-    await wait(200);
+    await waitFor(() => pushed.length === 2);
     assert.equal(pushed.length, 2);
     assert.equal(pushed[1].event.event_id, 'm2');
     await stopCollector(collector);
