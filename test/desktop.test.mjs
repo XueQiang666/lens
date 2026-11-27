@@ -163,6 +163,49 @@ test('docked strip is pass-through until hovered and drags from the readout', ()
   assert.match(css, /body\.dock #btn-through \{ display: none; \}/);
 });
 
+test('float shows live, stale and offline through one data-stream signal', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  const html = readFileSync(join(desktopDir, 'renderer', 'index.html'), 'utf8');
+  const css = readFileSync(join(desktopDir, 'renderer', 'style.css'), 'utf8');
+  // One state machine owns the signal, and both the poll and the SSE feed it.
+  assert.match(js, /function streamPhase\(\)[\s\S]*?'offline'[\s\S]*?'stale'[\s\S]*?'live'/);
+  assert.match(js, /document\.body\.dataset\.stream = phase/);
+  assert.match(js, /function markRefreshOk[\s\S]*?link\.lastOkAt = Date\.now\(\)/);
+  assert.match(js, /function markRefreshFail[\s\S]*?link\.lastFailAt = Date\.now\(\)/);
+  assert.match(js, /await request\('\/snapshot'\)[\s\S]*?markRefreshOk\(snap\)/);
+  assert.match(js, /catch \{\n    markRefreshFail\(\);/, 'a failed poll must be reported as a state, not swallowed');
+  // The last successful reading carries the clock the user sees.
+  assert.ok(html.includes('id="last-update"'), 'the float needs a last-update slot');
+  assert.match(js, /最后更新 \$\{fmtClock\(link\.lastDataAt\)\}/);
+  assert.match(js, /if \(phase === 'live'\)[\s\S]*?timeEl\.hidden = true/, 'live hides the timestamp');
+  // Blips must not freeze the heartbeat; the badge only advances on live data.
+  assert.match(js, /if \(day !== null && streamPhase\(\) === 'live'\)/);
+  assert.match(js, /if \(phase === 'live'\) beatDay = null/);
+  // CSS derives dot colour, dimming and freeze from the same attribute.
+  for (const phase of ['live', 'stale', 'offline']) {
+    assert.ok(css.includes(`body[data-stream="${phase}"] .status`), `${phase} needs a status colour`);
+  }
+  assert.match(css, /body\[data-stream="(stale|offline)"\] #f-body \{ opacity: 0\.62/);
+  assert.match(css, /body\[data-stream="offline"\] \.th-sweep[\s\S]*?animation: none/);
+  // The dock keeps the dot and the timestamp instead of hiding the status.
+  assert.ok(!/body\.dock \.status \{ display: none/.test(css), 'dock must not hide the link state');
+  assert.match(css, /body\.dock \.status::before \{ width: 6px; height: 6px; \}/);
+});
+
+test('visibility fades the panel only, never the text', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  const css = readFileSync(join(desktopDir, 'renderer', 'style.css'), 'utf8');
+  assert.ok(!js.includes("getElementById('app').style.opacity"), 'the window must not be faded as a whole');
+  assert.match(js, /function applyVisibility[\s\S]*?--panel-alpha/);
+  // 0.70 is the floor: below it the light themes drop under 4.5:1 on a dark wallpaper.
+  assert.match(js, /0\.70 \+ 0\.22 \* \(\(percent - 40\) \/ 60\)/);
+  assert.match(css, /--panel-alpha: 0\.92/);
+  assert.match(css, /--float-bg: linear-gradient\(160deg,[\s\S]*?calc\(var\(--panel-alpha\) \* 100%\)/);
+  // Six themes share one derivation; a per-theme copy would silently ignore the slider.
+  assert.equal((css.match(/--float-bg:/g) ?? []).length, 1, 'the panel fill must be defined once');
+  assert.equal((css.match(/--glass-bg:/g) ?? []).length, 1, 'the glass fill must follow the same knob');
+});
+
 test('float theme is persisted and selected independently from the dashboard theme', () => {
   const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
   const dashboardJs = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');

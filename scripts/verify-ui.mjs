@@ -70,9 +70,9 @@ function quaLine(time, messageId) {
   };
   return `[${time}] [Info] [pid=1] [ModelProvider]  [SseMonitor#ui] qua.end: ${JSON.stringify(payload)}`;
 }
-function startServe(home, dbPath) {
+function startServe(home, dbPath, port = 0) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI_PATH, 'serve', '--db', dbPath, '--port', '0', '--interval', '200', '--idle-interval', '500', '--json'], { env: { ...process.env, LENS_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [CLI_PATH, 'serve', '--db', dbPath, '--port', String(port), '--interval', '200', '--idle-interval', '500', '--json'], { env: { ...process.env, LENS_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => { child.kill(); reject(new Error(`serve startup timeout: ${stderr || stdout}`)); }, 20000);
@@ -365,6 +365,141 @@ try {
   const hintGone = await fEval(`getComputedStyle(document.getElementById('dock-hint')).display`);
   check('UI-29 the dock hint disappears outside dock mode', hintGone === 'none', { hintGone });
   check('UI-30 the float renderer raised no exception', floatProbe.exceptions.length === 0, { exceptions: floatProbe.exceptions.slice(0, 3) });
+
+  // ---- ticket 04: live / stale / offline on the float ----------------------
+  // Serve died before the dock checks; bring it back on the same port so the
+  // float can be watched through a full live → offline → live cycle.
+  serve = await startServe(home, dbPath, port);
+  const liveAgain = await waitForValue(async () => (await fEval(`document.body.dataset.stream`)) === 'live', 20000);
+  check('UI-31 the float returns to live once serve is reachable again', Boolean(liveAgain), { liveAgain: Boolean(liveAgain) });
+
+  const liveUi = await fEval(`(() => ({
+    status: document.getElementById('status').textContent,
+    timeHidden: document.getElementById('last-update').hidden,
+    timeText: document.getElementById('last-update').textContent,
+  }))()`);
+  check('UI-32 a live float hides the last-update line', liveUi?.timeHidden === true && ['活跃', '空闲', '在线'].includes(liveUi?.status), liveUi);
+
+  // 40% visibility: the text must not fade with the panel. Read the three
+  // values that produce the paint (theme panel, text, mask alpha) and compute
+  // the ratio against a white and a black wallpaper.
+  const contrastAt40 = async (theme) => {
+    await fEval(`window.lens.setFloatSettings({ opacity: 40, theme: '${theme}' })`);
+    await wait(250);
+    return fEval(`(() => {
+      const hex = (value) => { const n = parseInt(String(value).trim().slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+      const lum = (c) => { const v = c.map((x) => { const s = x / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+      const ratio = (a, b) => { const l1 = lum(a), l2 = lum(b); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+      const cs = getComputedStyle(document.body);
+      const panel = hex(cs.getPropertyValue('--panel'));
+      const text = hex(cs.getPropertyValue('--text'));
+      const alpha = Number(cs.getPropertyValue('--panel-alpha'));
+      const over = (wall) => panel.map((v, i) => Math.round(v * alpha + wall[i] * (1 - alpha)));
+      return {
+        theme: document.body.dataset.theme,
+        alpha: Number(alpha.toFixed(3)),
+        appOpacity: getComputedStyle(document.getElementById('app')).opacity,
+        bgImage: getComputedStyle(document.querySelector('.float')).backgroundImage.slice(0, 160),
+        white: Number(ratio(text, over([255, 255, 255])).toFixed(2)),
+        black: Number(ratio(text, over([0, 0, 0])).toFixed(2)),
+      };
+    })()`);
+  };
+  const onDark = await contrastAt40('void');
+  const onLight = await contrastAt40('sugar');
+  check('UI-33 40% visibility keeps the text opaque and the dark theme readable',
+    onDark?.appOpacity === '1' && onDark?.white >= 4.5 && onDark?.black >= 4.5,
+    { onDark, onLight });
+  // A theme-less declaration freezes the first theme's colours into the variable
+  // (var() inside a custom property resolves where it is declared), so the two
+  // themes must paint different fills or the panel is stuck on one palette.
+  check('UI-34 the mask is applied to each theme\'s own fill, not a frozen one',
+    Boolean(onLight?.bgImage) && onLight.bgImage !== onDark?.bgImage
+      && onLight?.white >= 4.5 && onLight?.black >= 4.5 && onLight?.alpha <= 0.72,
+    { onLight, painted: { dark: onDark?.bgImage, light: onLight?.bgImage } });
+
+  await fEval(`window.lens.setFloatSettings({ theme: 'void' })`);
+  const beforeKill = Date.now();
+  killTree(serve.child.pid);
+  serve = null;
+  const offlineAt = await waitForValue(async () => (await fEval(`document.body.dataset.stream`)) === 'offline', 20000, 120);
+  const offlineMs = Date.now() - beforeKill;
+  check('UI-35 the float reports offline within ten seconds of serve dying', Boolean(offlineAt) && offlineMs < 10000, { offlineMs });
+
+  const offlineUi = await fEval(`(() => {
+    const time = document.getElementById('last-update');
+    const body = document.getElementById('f-body');
+    const sweep = getComputedStyle(document.querySelector('.th-sweep'));
+    return {
+      status: document.getElementById('status').textContent,
+      timeHidden: time.hidden,
+      timeText: time.textContent,
+      bodyOpacity: getComputedStyle(body).opacity,
+      sweepAnimation: sweep.animationName,
+    };
+  })()`);
+  check('UI-36 an offline float says so and shows when the reading was taken',
+    offlineUi?.status === '离线' && offlineUi?.timeHidden === false && /最后更新 \d{2}:\d{2}/.test(String(offlineUi?.timeText)),
+    offlineUi);
+  check('UI-37 offline dims the readings and parks the heartbeat animations',
+    offlineUi?.bodyOpacity === '0.62' && offlineUi?.sweepAnimation === 'none', offlineUi);
+
+  // Freezing must be behavioural, not just a paused CSS animation: a beat fires
+  // every 3s, so an unchanged trace across 4s proves nothing is being invented.
+  const ecgBefore = await fEval(`document.getElementById('ecg-trace').getAttribute('d')`);
+  const deltaBefore = await fEval(`document.getElementById('th-delta').textContent`);
+  await wait(4000);
+  const ecgAfter = await fEval(`document.getElementById('ecg-trace').getAttribute('d')`);
+  const deltaAfter = await fEval(`document.getElementById('th-delta').textContent`);
+  check('UI-38 the heartbeat and the delta badge stay frozen while offline',
+    Boolean(ecgBefore) && ecgBefore === ecgAfter && deltaBefore === deltaAfter,
+    { same: ecgBefore === ecgAfter && deltaBefore === deltaAfter, ecg: String(ecgBefore).slice(0, 40), deltaBefore, deltaAfter });
+
+  await fEval(`window.lens.setFloatSettings({ mode: 'compact' })`);
+  await wait(400);
+  const compactSignal = await fEval(`(() => ({
+    stream: document.body.dataset.stream,
+    status: getComputedStyle(document.getElementById('status')).display,
+    time: getComputedStyle(document.getElementById('last-update')).display,
+  }))()`);
+  check('UI-39 compact mode keeps the offline signal visible', compactSignal?.stream === 'offline' && compactSignal?.status !== 'none' && compactSignal?.time !== 'none', compactSignal);
+
+  await fEval(`window.lens.setFloatSettings({ mode: 'dock' })`);
+  await wait(600);
+  const dockSignal = await fEval(`(() => {
+    const dot = getComputedStyle(document.getElementById('status'), '::before');
+    return {
+      stream: document.body.dataset.stream,
+      status: getComputedStyle(document.getElementById('status')).display,
+      statusText: document.getElementById('status').textContent,
+      time: getComputedStyle(document.getElementById('last-update')).display,
+      timeText: document.getElementById('last-update').textContent,
+      dotWidth: dot.width,
+      dotColor: dot.backgroundColor,
+    };
+  })()`);
+  check('UI-40 the docked strip shows the state dot and the last-update time',
+    dockSignal?.status !== 'none' && dockSignal?.time !== 'none' && dockSignal?.dotWidth === '6px'
+      && dockSignal?.statusText === '离线' && /最后更新 \d{2}:\d{2}/.test(String(dockSignal?.timeText)),
+    dockSignal);
+
+  serve = await startServe(home, dbPath, port);
+  const recovered = await waitForValue(async () => (await fEval(`document.body.dataset.stream`)) === 'live', 20000);
+  const recoveredUi = await fEval(`(() => ({
+    status: document.getElementById('status').textContent,
+    timeHidden: document.getElementById('last-update').hidden,
+    bodyOpacity: getComputedStyle(document.getElementById('f-body')).opacity,
+  }))()`);
+  check('UI-41 recovery returns the strip to live and clears the stale markers',
+    Boolean(recovered) && recoveredUi?.timeHidden === true && recoveredUi?.bodyOpacity === '1' && ['活跃', '空闲', '在线'].includes(recoveredUi?.status),
+    { recovered: Boolean(recovered), recoveredUi });
+
+  await fEval(`window.lens.setFloatSettings({ mode: 'detailed', opacity: 100 })`);
+  await wait(300);
+  const fullPaint = await fEval(`getComputedStyle(document.querySelector('.float')).backgroundImage.slice(0, 160)`);
+  check('UI-42 the mask actually drives the painted fill, not just the variable',
+    Boolean(fullPaint) && fullPaint !== onDark?.bgImage, { at40: onDark?.bgImage, at100: fullPaint });
+  check('UI-43 the float renderer raised no exception during the outage', floatProbe.exceptions.length === 0, { exceptions: floatProbe.exceptions.slice(0, 3) });
 } catch (error) {
   check('UI-run completed without a harness failure', false, { error: String(error?.message ?? error) });
 } finally {

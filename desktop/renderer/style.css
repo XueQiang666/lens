@@ -46,17 +46,34 @@
   --iris: conic-gradient(from 210deg, #b18cff, #6fd6ff, #63d3a6, #ffd97a, #b18cff);
   --edge: rgba(var(--cyan-rgb), 0.22);
   --edge-strong: rgba(var(--cyan-rgb), 0.58);
-  --float-bg: linear-gradient(160deg, rgba(13, 17, 32, 0.92), rgba(7, 10, 18, 0.90));
-  --glass-bg: linear-gradient(160deg, rgba(13, 17, 32, 0.44), rgba(7, 10, 18, 0.30));
-  --card-bg: linear-gradient(150deg, rgba(19, 26, 46, 0.72), rgba(13, 17, 32, 0.55));
   --inset-line: rgba(var(--cyan-bright-rgb), 0.10);
-  --inset-surface: rgba(7, 10, 18, 0.40);
-  --scroll-track: rgba(7, 10, 18, 0.40);
   --glass-text-shadow: 0 1px 3px rgba(0, 0, 0, 0.80);
   --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   --font-display: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", sans-serif;
   --font-data: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* 可见度只淡化背景。40–100% 映射到 0.70–0.92 的遮罩不透明度：低于 0.70
+     时浅色主题（星糖）在深色壁纸上的正文会掉到 4.5:1 以下，所以滑杆到此为止。
+     文字颜色与透明度永不参与——那是旧实现的毛病（整窗 opacity 0.4，白字在白墙上 1.06:1）。 */
+  --panel-alpha: 0.92;
+}
+
+/* 背景填充由 --panel-alpha 与主题色派生。必须声明在 body 上：自定义属性里的
+   var() 在“声明处”求值，挂在 :root 就会把 void 的 --panel 固化进去，六套主题
+   全都画成墨蓝（verify:ui 的 UI-34“主题各自上色”就是这条的回归守卫）。 */
+body {
+  --float-bg: linear-gradient(160deg,
+    color-mix(in srgb, var(--panel) calc(var(--panel-alpha) * 100%), transparent),
+    color-mix(in srgb, var(--bg) calc(var(--panel-alpha) * 98%), transparent));
+  /* 背景透明模式：同样的遮罩，按面板的 48% 起雾，保留 blur 之外的“薄雾”观感 */
+  --glass-bg: linear-gradient(160deg,
+    color-mix(in srgb, var(--panel) calc(var(--panel-alpha) * 48%), transparent),
+    color-mix(in srgb, var(--bg) calc(var(--panel-alpha) * 33%), transparent));
+  --card-bg: linear-gradient(150deg,
+    color-mix(in srgb, var(--panel-2) calc(var(--panel-alpha) * 78%), transparent),
+    color-mix(in srgb, var(--panel) calc(var(--panel-alpha) * 60%), transparent));
+  --inset-surface: color-mix(in srgb, var(--bg) calc(var(--panel-alpha) * 43%), transparent);
+  --scroll-track: color-mix(in srgb, var(--bg) calc(var(--panel-alpha) * 43%), transparent);
 }
 
 body[data-theme="void"] { color-scheme: dark; }
@@ -87,11 +104,6 @@ body[data-theme="abyss"] {
   --spectrum: linear-gradient(100deg, #8da2ff, #57e6d3 40%, #68e6b4 70%, #ffca6b);
   --hero-gradient: linear-gradient(100deg, #8da2ff, #57e6d3 25%, #68e6b4 50%, #ffca6b 75%, #8da2ff 100%);
   --iris: conic-gradient(from 210deg, #8da2ff, #57e6d3, #68e6b4, #ffca6b, #8da2ff);
-  --float-bg: linear-gradient(160deg, rgba(6, 23, 27, 0.93), rgba(3, 14, 18, 0.92));
-  --glass-bg: linear-gradient(160deg, rgba(6, 23, 27, 0.46), rgba(3, 14, 18, 0.32));
-  --card-bg: linear-gradient(150deg, rgba(10, 32, 37, 0.76), rgba(6, 23, 27, 0.55));
-  --inset-surface: rgba(3, 14, 18, 0.42);
-  --scroll-track: rgba(3, 14, 18, 0.42);
 }
 
 body[data-theme="ember"] {
@@ -120,11 +132,6 @@ body[data-theme="ember"] {
   --spectrum: linear-gradient(100deg, #d98cff, #ff9a76 40%, #7ee0c0 70%, #ffc857);
   --hero-gradient: linear-gradient(100deg, #d98cff, #ff9a76 25%, #7ee0c0 50%, #ffc857 75%, #d98cff 100%);
   --iris: conic-gradient(from 210deg, #d98cff, #ff9a76, #7ee0c0, #ffc857, #d98cff);
-  --float-bg: linear-gradient(160deg, rgba(26, 16, 12, 0.94), rgba(14, 8, 6, 0.93));
-  --glass-bg: linear-gradient(160deg, rgba(26, 16, 12, 0.48), rgba(14, 8, 6, 0.34));
-  --card-bg: linear-gradient(150deg, rgba(36, 22, 17, 0.78), rgba(26, 16, 12, 0.55));
-  --inset-surface: rgba(14, 8, 6, 0.42);
-  --scroll-track: rgba(14, 8, 6, 0.42);
 }
 
 body[data-theme="blueprint"] {
@@ -154,12 +161,7 @@ body[data-theme="blueprint"] {
   --spectrum: linear-gradient(100deg, #6d4aff, #1f6feb 40%, #0f8f7f 70%, #c2571a);
   --hero-gradient: linear-gradient(100deg, #6d4aff, #1f6feb 25%, #0f8f7f 50%, #c2571a 75%, #6d4aff 100%);
   --iris: conic-gradient(from 210deg, #6d4aff, #1f6feb, #0f8f7f, #c2571a, #6d4aff);
-  --float-bg: linear-gradient(160deg, rgba(251, 252, 255, 0.94), rgba(233, 239, 248, 0.94));
-  --glass-bg: linear-gradient(160deg, rgba(251, 252, 255, 0.80), rgba(233, 239, 248, 0.72));
-  --card-bg: linear-gradient(150deg, rgba(241, 245, 251, 0.90), rgba(251, 252, 255, 0.58));
   --inset-line: rgba(255, 255, 255, 0.82);
-  --inset-surface: rgba(28, 52, 88, 0.05);
-  --scroll-track: rgba(28, 52, 88, 0.05);
   --glass-text-shadow: none;
 }
 
@@ -190,12 +192,7 @@ body[data-theme="sugar"] {
   --spectrum: linear-gradient(100deg, #e94f86, #2f8f76 38%, #2f78b7 68%, #b26a16);
   --hero-gradient: linear-gradient(100deg, #e94f86, #2f8f76 25%, #2f78b7 50%, #b26a16 75%, #e94f86 100%);
   --iris: conic-gradient(from 210deg, #e94f86, #2f8f76, #2f78b7, #f2c66d, #e94f86);
-  --float-bg: linear-gradient(160deg, rgba(255, 250, 244, 0.95), rgba(255, 241, 245, 0.94));
-  --glass-bg: linear-gradient(160deg, rgba(255, 250, 244, 0.78), rgba(255, 241, 245, 0.70));
-  --card-bg: linear-gradient(150deg, rgba(255, 255, 255, 0.90), rgba(255, 241, 245, 0.62));
   --inset-line: rgba(255, 255, 255, 0.86);
-  --inset-surface: rgba(255, 255, 255, 0.52);
-  --scroll-track: rgba(120, 91, 116, 0.05);
   --glass-text-shadow: 0 1px 2px rgba(64, 52, 79, 0.10);
 }
 body[data-theme="forest"] {
@@ -225,12 +222,7 @@ body[data-theme="forest"] {
   --spectrum: linear-gradient(100deg, #a8c878, #56b486 38%, #7fc7b1 68%, #f2c66d);
   --hero-gradient: linear-gradient(100deg, #a8c878, #56b486 25%, #7fc7b1 50%, #f2c66d 75%, #a8c878 100%);
   --iris: conic-gradient(from 210deg, #a8c878, #56b486, #7fc7b1, #f2c66d, #a8c878);
-  --float-bg: linear-gradient(160deg, rgba(12, 29, 22, 0.95), rgba(6, 17, 13, 0.94));
-  --glass-bg: linear-gradient(160deg, rgba(12, 29, 22, 0.50), rgba(6, 17, 13, 0.36));
-  --card-bg: linear-gradient(150deg, rgba(18, 41, 31, 0.80), rgba(12, 29, 22, 0.58));
   --inset-line: rgba(201, 221, 164, 0.10);
-  --inset-surface: rgba(6, 17, 13, 0.44);
-  --scroll-track: rgba(6, 17, 13, 0.44);
   --glass-text-shadow: 0 1px 3px rgba(0, 8, 4, 0.72);
 }
 
@@ -314,10 +306,23 @@ body {
   white-space: nowrap;
 }
 .status::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--faint); flex: none; }
-.status.on { color: var(--green); border-color: rgba(var(--green-rgb), 0.3); }
-.status.on::before { background: var(--green); animation: pulse 2.4s ease-out infinite; }
-.status.bad { color: var(--coral); border-color: rgba(var(--coral-rgb), 0.3); }
-.status.bad::before { background: var(--coral); }
+/* 断流三态：body[data-stream] 是唯一信号源（状态点颜色、数字透明度、最后更新时间
+   一起变）。live 绿、stale 琥珀、offline 珊瑚；启动尚未拿到读数时默认 stale。 */
+body[data-stream="live"] .status { color: var(--green); border-color: rgba(var(--green-rgb), 0.3); }
+body[data-stream="live"] .status::before { background: var(--green); animation: pulse 2.4s ease-out infinite; }
+body[data-stream="stale"] .status { color: var(--amber); border-color: rgba(var(--amber-rgb), 0.32); }
+body[data-stream="stale"] .status::before { background: var(--amber); }
+body[data-stream="offline"] .status { color: var(--coral); border-color: rgba(var(--coral-rgb), 0.34); }
+body[data-stream="offline"] .status::before { background: var(--coral); }
+
+/* 最后更新：只在读数可能过期时出现，live 时隐藏，避免常驻噪音。 */
+.last-update {
+  font-family: var(--font-data); font-size: 9.5px;
+  color: var(--muted); white-space: nowrap;
+}
+.last-update[hidden] { display: none; }
+body[data-stream="offline"] .last-update { color: var(--coral); }
+body[data-stream="stale"] .last-update { color: var(--amber); }
 .alert-badge {
   font-family: var(--font-data);
   font-size: 10px; line-height: 1; color: var(--coral);
@@ -414,7 +419,11 @@ body.dock .f-header {
 body.dock .f-brand { gap: 6px; }
 body.dock .iris { width: 8px; height: 8px; }
 body.dock .wordmark { font-size: 13px; }
-body.dock .status { display: none; }
+/* 吸附带保留状态点与最后更新时间：带子常驻屏幕顶端，恰恰是最需要“这数还新吗”
+   的地方，不能和详细模式一样把它藏起来。 */
+body.dock .status { padding: 0; border: 0; background: none; gap: 5px; font-size: 9.5px; }
+body.dock .status::before { width: 6px; height: 6px; }
+body.dock .last-update { font-size: 9.5px; }
 /* 吸附带常驻的穿透提示：详细模式的穿透徽标在 dock 下是隐藏的，这里补一枚
    不依赖徽标的可见信号，顺带说明「悬停即可操作」。 */
 .dock-hint { display: none; }
@@ -515,6 +524,19 @@ body.dock [data-resize] { display: none; }
   100% { filter: drop-shadow(0 0 10px rgba(var(--cyan-rgb), 0.22)); transform: scale(1); }
 }
 .today-hero.tick .th-gauge { box-shadow: 0 0 12px rgba(var(--cyan-rgb), 0.35); }
+
+/* 断流时读数变淡、动效停摆：心电图不再跳、仪表扫光停在原地、增量徽标不再弹。
+   数字仍是最后一笔真实读数，不是“又涨了”。 */
+body[data-stream="stale"] #f-body,
+body[data-stream="offline"] #f-body { opacity: 0.62; }
+body[data-stream="stale"] .th-sweep,
+body[data-stream="offline"] .th-sweep { animation: none; opacity: 0.18; }
+body[data-stream="stale"] .th-ecg .head.beat,
+body[data-stream="offline"] .th-ecg .head.beat { animation: none; }
+body[data-stream="stale"] .th-delta.pop,
+body[data-stream="offline"] .th-delta.pop { animation: none; }
+body[data-stream="stale"] .today-hero.tick .th-value,
+body[data-stream="offline"] .today-hero.tick .th-value { animation: none; }
 .r-label {
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
   font-family: var(--font-data); font-size: 9px; letter-spacing: 0.14em;

@@ -125,9 +125,8 @@ function renderCollectors(data) {
     `<span class="col-sum-text">${esc(summaryText)}</span>` +
     `<span class="col-poll">${esc(poll)}</span>`;
   $('col-list').innerHTML = list.map(collectorCard).join('');
-  const statusEl = $('status');
-  statusEl.textContent = '在线';
-  statusEl.className = 'status on';
+  // 采集器视图读的是采集器健康，但“面板本身还活着吗”仍由三态负责。
+  paintStream();
 }
 
 function setCollectorsMode(on) {
@@ -276,7 +275,8 @@ function setHero(total, input, output, requests, day = null) {
   $('th-sub').textContent = `入 ${fmtTokens(inTok)} / 出 ${fmtTokens(outTok)} · ${reqText} 次请求`;
   // 增量徽标按固定 3 秒节拍采样：同日取窗口差值，跨日从 0 起算，首读记 +0。
   // 两次节拍之间的刷新只更新数字，徽标保持不变，1 秒档才不会每秒归零。
-  if (day !== null) {
+  // 断流时整段跳过：心电图与增量必须停住，不能继续“跑”出没有发生的增量。
+  if (day !== null && streamPhase() === 'live') {
     const now = performance.now();
     if (beatDay === null || beatDay !== day) {
       beatDay = day;
@@ -341,10 +341,9 @@ function render(snap) {
   const tt = snap.today?.total ?? null;
   setHero(tt?.total_tokens ?? 0, tt?.input_tokens ?? 0, tt?.output_tokens ?? 0, tt?.requests ?? 0, snap.today?.day ?? null);
 
-  const statusEl = $('status');
-  const active = lastEventTs && now - lastEventTs < 5000;
-  statusEl.textContent = active ? '活跃' : '空闲';
-  statusEl.className = 'status' + (active ? ' on' : '');
+  // “活跃 / 空闲”只是有没有新请求；链路是否可信由 paintStream 的三态决定。
+  activeNow = Boolean(lastEventTs) && now - lastEventTs < 5000;
+  paintStream();
 }
 
 // Data plane: no sockets in the renderer, everything goes through the preload
@@ -355,17 +354,80 @@ async function request(path) {
   return res.json;
 }
 
+// —— 断流三态 ——
+// live：刚拉到读数且事件通道在；stale：读数可能过期（事件通道断了，或拉取迟到）；
+// offline：明确拉不到。body[data-stream] 是唯一对外信号：状态点的颜色、读数的
+// 透明度、最后更新时间都从它派生，三种展示模式共用同一套判定。
+const link = { streamUp: false, lastOkAt: 0, lastFailAt: 0, lastDataAt: null };
+let activeNow = false;
+
+function streamPhase() {
+  const now = Date.now();
+  // 至少 8 秒、或两个半刷新周期：一次慢请求不该被当成断流，卡死的轮询必须被看见。
+  const staleAfter = Math.max(8000, refreshMs * 2.5);
+  if (link.lastFailAt > link.lastOkAt && !link.streamUp) return 'offline';
+  if (!link.lastOkAt) return 'stale';
+  if (now - link.lastOkAt > staleAfter) return 'stale';
+  if (!link.streamUp || link.lastFailAt > link.lastOkAt) return 'stale';
+  return 'live';
+}
+
+function fmtClock(iso) {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return '—';
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function paintStream() {
+  const phase = streamPhase();
+  if (document.body.dataset.stream !== phase) {
+    // 回到 live 时重开一个心跳窗口：断流期间攒下的增量不该被算成“刚刚 3 秒涨的”。
+    if (phase === 'live') beatDay = null;
+    document.body.dataset.stream = phase;
+  }
+  const statusEl = $('status');
+  const label = phase === 'offline'
+    ? '离线'
+    : phase === 'stale'
+      ? (link.lastOkAt ? '滞后' : '连接中')
+      : collectorsMode ? '在线' : (activeNow ? '活跃' : '空闲');
+  if (statusEl.textContent !== label) statusEl.textContent = label;
+
+  const timeEl = $('last-update');
+  if (phase === 'live') {
+    if (!timeEl.hidden) timeEl.hidden = true;
+    return;
+  }
+  const text = link.lastDataAt ? `最后更新 ${fmtClock(link.lastDataAt)}` : '尚无数据';
+  if (timeEl.textContent !== text) timeEl.textContent = text;
+  if (timeEl.hidden) timeEl.hidden = false;
+}
+
+function markRefreshOk(snap) {
+  link.lastOkAt = Date.now();
+  if (snap?.generatedAt) link.lastDataAt = snap.generatedAt;
+  paintStream();
+}
+
+function markRefreshFail() {
+  link.lastFailAt = Date.now();
+  paintStream();
+}
+
 async function refresh() {
   try {
     if (collectorsMode) {
-      renderCollectors(await request('/api/collectors'));
+      const data = await request('/api/collectors');
+      renderCollectors(data);
+      markRefreshOk(data);
       return;
     }
-    render(await request('/snapshot'));
+    const snap = await request('/snapshot');
+    render(snap);
+    markRefreshOk(snap);
   } catch {
-    const statusEl = $('status');
-    statusEl.textContent = '重连中';
-    statusEl.className = 'status bad';
+    markRefreshFail();
   }
 }
 
@@ -424,14 +486,20 @@ function applyFloatSettings(next, fit = true) {
     if (refreshTimer) clearInterval(refreshTimer);
     refreshTimer = setInterval(refresh, refreshMs);
   }
-  // 背景透明只换面板填充（发丝线/角标保留），可见度按百分比淡化整个浮窗。
+  // 背景透明只换面板填充（发丝线/角标保留）。可见度按百分比淡化背景遮罩，
+  // 文字永不参与——旧实现给 #app 设 opacity，白字压白墙只有 1.06:1。
   if (typeof next.floatGlass === 'boolean') {
     document.body.classList.toggle('glass', next.floatGlass);
   }
-  const opacity = Number(next.floatOpacity);
-  if (opacity >= 40 && opacity <= 100) {
-    document.getElementById('app').style.opacity = String(opacity / 100);
-  }
+  applyVisibility(Number(next.floatOpacity));
+}
+
+// 40–100% 线性映射到 0.70–0.92 的面板遮罩：0.70 是浅色主题（星糖）在深色壁纸
+// 下仍能守住正文 4.5:1 的下限，滑杆到此为止，再低就只能牺牲可读性。
+function applyVisibility(percent) {
+  if (!(percent >= 40 && percent <= 100)) return;
+  const alpha = 0.70 + 0.22 * ((percent - 40) / 60);
+  document.documentElement.style.setProperty('--panel-alpha', alpha.toFixed(3));
 }
 
 // 点击穿透状态：徽标 + 按钮 + 面板描边同步。穿透为可选模式，默认关闭（可交互）。
@@ -561,13 +629,10 @@ function setupControls() {
 }
 
 function setStreamState(connected) {
-  if (connected) {
-    refresh();
-    return;
-  }
-  const statusEl = $('status');
-  statusEl.textContent = '重连中';
-  statusEl.className = 'status bad';
+  link.streamUp = connected === true;
+  // 事件通道刚接上就补一次快照，别等下一个轮询周期。
+  if (link.streamUp) refresh();
+  paintStream();
 }
 
 async function main() {
@@ -578,6 +643,9 @@ async function main() {
   window.lens.onFloatSettings?.((next) => applyFloatSettings(next));
   setupButtons();
   setupControls();
+  // 三态每秒重算一次：卡死的请求不会有新结果，只有时钟能把“过期”暴露出来。
+  paintStream();
+  setInterval(paintStream, 1000);
   await refresh();
   window.lens.onServerFrame(({ event, data }) => {
     if (event === 'usage') {

@@ -148,8 +148,8 @@ test('float collector summary includes partial failures', () => {
     collectors: [],
     summary: { enabled: 3, total: 3, ok: 0, error: 1, partial: 1, unavailable: 1, idle: 0 },
   };
-  new Function('$', 'esc', 'fmtAgo', 'collectorCard', 'data', `${source}\nrenderCollectors(data);`)(
-    $, String, () => '从未', () => '', data,
+  new Function('$', 'esc', 'fmtAgo', 'collectorCard', 'paintStream', 'data', `${source}\nrenderCollectors(data);`)(
+    $, String, () => '从未', () => '', () => {}, data,
   );
   assert.match($('col-summary').innerHTML, /1 错误/);
   assert.match($('col-summary').innerHTML, /1 部分失败/);
