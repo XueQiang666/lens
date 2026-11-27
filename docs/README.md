@@ -13,6 +13,7 @@
 | 第四阶段排期 | [11-phase4-schedule.md](11-phase4-schedule.md) | M44–M47 现行排期；M42/M43/M48 已取消 |
 | 账号与积分路线 | [12-credit-ledger-account-roadmap.md](12-credit-ledger-account-roadmap.md) | M49+ 唯一权威排期；M53 未通过，M54–M56 暂停 |
 | 下一迭代可靠性收尾 | [13-reliability-wrap-up-roadmap.md](13-reliability-wrap-up-roadmap.md) | 2026-11-30 → 12-04；恢复向导、妙手真实验收、完整门禁 |
+| 客户端界面审查 | [14-ui-review-2026-11-27.md](14-ui-review-2026-11-27.md) | 悬浮框与主界面的 IA、层级、状态反馈、尺寸适配与遮挡冲突；P0–P2 问题账与修复批次 |
 | 工程技能规范 | [agents/](agents/) | 问题跟踪器、分诊标签、领域文档消费规则 |
 
 ## 按任务选择入口
@@ -22,6 +23,7 @@
 - **排查回归**：先查 `06` 的验收标准，再到 `audit-*`、`restore-drill.md` 找原始证据。
 - **改桌面安全边界**：读 [ADR-0003](adr/0003-renderer-zero-network-ipc.md)，不要重新打开已废弃的 `webSecurity:false` 方案。
 - **复盘或待办相关改动**：读 [ADR-0004](adr/0004-recap-structural-facts-only.md)，确保正文不落库、状态与审计同事务。
+- **改客户端界面或悬浮框**：先读 `14` 的 P0/P1 清单，确认不重新引入已记录的遮挡、静默失败与精度问题。
 
 ## 历史与证据
 
