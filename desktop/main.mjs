@@ -93,12 +93,23 @@ const ASSETS = path.join(__dirname, 'assets');
 const APP_ICON = path.join(ASSETS, 'icon.ico');
 const TRAY_ICON = nativeImage.createFromPath(path.join(ASSETS, 'tray.png'));
 
-// 吸附模式：贴主屏工作区顶部的一长条观测带，高度固定、宽度铺满、不可拖动/
-// 缩放（避免被误拽走）。切回详细/简洁时恢复进入前的矩形。
+// 吸附模式：贴主屏工作区顶部的一长条观测带，高度固定、宽度铺满、只可整体
+// 拖动（尺寸锁死，避免被误缩放）。切回详细/简洁时恢复进入前的矩形。
 const DOCK_HEIGHT = 52;
 // 通栏太散：720px 居中的观测带，读数与心电图都收在一只眼睛能扫到的宽度里。
 const DOCK_WIDTH = 720;
 let preDockRect = null;
+// Last value handed to win.setIgnoreMouseEvents. The dock override, the hover
+// reclaim path and the saved preference all route through setFloatIgnore(), so
+// this is the single truth an operator (or a test) can read back.
+let effectiveIgnore = null;
+
+function setFloatIgnore(value, reason = '') {
+  const next = Boolean(value);
+  effectiveIgnore = next;
+  win?.setIgnoreMouseEvents(next, { forward: true });
+  if (reason) console.log(JSON.stringify({ event: 'float-ignore', ignore: next, reason }));
+}
 
 // 位置记忆：默认居中贴顶；用户拖过之后沿用拖到的地方（仍限制在屏幕内）。
 const DOCK_SNAP_PX = 48;
@@ -125,6 +136,9 @@ function enterDock() {
   win.setMinimumSize(Math.min(target.width, 260), DOCK_HEIGHT);
   win.setMaximumSize(target.width, DOCK_HEIGHT);
   win.setBounds(target);
+  // 吸附带横在最大化窗口的标签栏上，默认必须不吃点击；渲染端在鼠标移入
+  // 带内时临时收回穿透（然后按钮可点、整条可拖）。
+  setFloatIgnore(true, 'dock');
 }
 
 function leaveDock() {
@@ -137,6 +151,8 @@ function leaveDock() {
   floatRect = applyFloatPatch({ x: base.x, y: base.y, width: base.width, height: base.height }, {}, area);
   preDockRect = null;
   win.setBounds(floatRect);
+  // 吸附期间从不改写用户在设置页里的偏好，退出时按它恢复（开着就还是开着）。
+  setFloatIgnore(settings.clickThrough === true, 'leave-dock');
 }
 
 function createWindow() {
@@ -182,12 +198,13 @@ function createWindow() {
     },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
-  win.setIgnoreMouseEvents(settings.clickThrough, { forward: true });
+  setFloatIgnore(settings.clickThrough);
   if (settings.floatMode === 'dock') enterDock();
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => {
     win = null;
+    effectiveIgnore = null;
   });
 }
 
@@ -196,7 +213,8 @@ function createWindow() {
 function applyClickThrough(value) {
   settings.clickThrough = Boolean(value);
   saveSettings(settings);
-  win?.setIgnoreMouseEvents(settings.clickThrough, { forward: true });
+  // 吸附带始终穿透；这里只记住偏好，退出吸附时 leaveDock() 才让它生效。
+  if (settings.floatMode !== 'dock') setFloatIgnore(settings.clickThrough);
   win?.webContents.send('click-through-changed', settings.clickThrough);
   return settings.clickThrough;
 }
@@ -679,10 +697,18 @@ ipcMain.handle('float-hide', () => {
   return true;
 });
 // Transient hover-aware pass-through: while click-through is on, the renderer
-// makes the header/grips clickable on hover without changing the saved setting.
+// makes the header/grips (and, in dock mode, the whole strip) clickable on
+// hover without changing the saved setting.
 ipcMain.on('float-set-ignore', (_event, value) => {
-  win?.setIgnoreMouseEvents(Boolean(value), { forward: true });
+  setFloatIgnore(value);
 });
+// Observable pointer state: the stored preference and the effective ignore flag
+// legitimately differ while docked, and tests need to see the main-process side.
+ipcMain.handle('float-pointer-state', () => ({
+  docked: settings.floatMode === 'dock',
+  ignore: effectiveIgnore === true,
+  storedClickThrough: settings.clickThrough === true,
+}));
 ipcMain.handle('open-dashboard', (_event, which) => {
   if (which === 'float') {
     if (!win) createWindow();

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // UI acceptance: a real Electron renderer over CDP against a temp serve.
 // Why this seam: ticket 01 is about what the user sees after an action fails on
-// a view whose filter bar is hidden. Source guards can prove the code shape,
-// not the visible outcome, so the first UI invariant lives here.
+// a view whose filter bar is hidden; ticket 02 is about whether the docked strip
+// really lets clicks through and really takes a drag from the readout. Source
+// guards can prove the code shape, not the visible outcome.
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -126,7 +127,7 @@ async function openProbe(target) {
     if (out?.exceptionDetails) exceptions.push(out.exceptionDetails.text ?? 'evaluate failed');
     return out?.result?.value;
   };
-  return { evaluate, exceptions, close: () => ws.close() };
+  return { evaluate, send, exceptions, close: () => ws.close() };
 }
 
 const home = mkdtempSync(join(tmpdir(), 'lens-ui-'));
@@ -147,6 +148,7 @@ writeFileSync(join(home, 'lens.config.json'), JSON.stringify({
 let serve = null;
 let electron = null;
 let probe = null;
+let floatProbe = null;
 try {
   const init = cli(['init', '--db', dbPath], { LENS_HOME: home });
   const ingest = cli(['ingest', '--source', 'workbuddy', '--db', dbPath], { LENS_HOME: home });
@@ -170,15 +172,19 @@ try {
 
   probe = await openProbe(dash);
   const { evaluate } = probe;
-  await waitForValue(async () => evaluate(`document.getElementById('ov-hero-value')?.textContent !== '—'`), 15000);
+  // The CDP target exists before the document finishes parsing; probing then
+  // yields a null #notices and a hero read that silently passes on `undefined`.
+  const domReady = await waitForValue(async () => (await evaluate(`document.readyState`)) === 'complete', 20000);
+  check('UI-2 the dashboard document finished loading', Boolean(domReady), { domReady: Boolean(domReady) });
+  await waitForValue(async () => evaluate(`document.getElementById('ov-hero-value')?.textContent ?? '—'`).then((text) => text !== '—'), 15000);
 
   const liveHost = await evaluate(`(() => { const n = document.getElementById('notices'); return n ? n.getAttribute('role') + '|' + n.getAttribute('aria-live') : ''; })()`);
-  check('UI-2 notice host is an always-present live region', liveHost === 'status|polite', { liveHost });
+  check('UI-3 notice host is an always-present live region', liveHost === 'status|polite', { liveHost });
 
   await evaluate(`document.querySelector('[data-view="collectors"]')?.click()`);
   const gridReady = await waitForValue(async () => (await evaluate(`document.querySelectorAll('.mgr-card').length`)) > 0, 15000);
   const filterHidden = await evaluate(`document.getElementById('filterbar')?.classList.contains('hidden')`);
-  check('UI-3 collector view renders cards and hides the filter bar', Boolean(gridReady) && filterHidden === true, { gridReady, filterHidden });
+  check('UI-4 collector view renders cards and hides the filter bar', Boolean(gridReady) && filterHidden === true, { gridReady, filterHidden });
 
   // Success path: a confirmation must clear itself, not pile up.
   await evaluate(`document.querySelector('.switch[data-source="workbuddy"]')?.click()`);
@@ -186,10 +192,13 @@ try {
     const text = await evaluate(`document.querySelector('#notices [data-level="info"] .notice-text')?.textContent ?? ''`);
     return String(text).includes('采集器') ? text : '';
   }, 5000);
-  check('UI-4 a successful toggle confirms itself', Boolean(infoText), { infoText });
-  await wait(7000);
-  const infoLeft = await evaluate(`document.querySelectorAll('#notices [data-level="info"]').length`);
-  check('UI-5 the confirmation clears itself after the info timeout', infoLeft === 0, { infoLeft });
+  check('UI-5 a successful toggle confirms itself', Boolean(infoText), { infoText });
+  // Not dismissed on the spot, gone on its own soon after: poll instead of
+  // pinning one wall-clock wait, which drifts under a loaded CI machine.
+  await wait(3000);
+  const infoEarly = await evaluate(`document.querySelectorAll('#notices [data-level="info"]').length`);
+  const infoCleared = await waitForValue(async () => (await evaluate(`document.querySelectorAll('#notices [data-level="info"]').length`)) === 0, 9000, 150);
+  check('UI-6 the confirmation clears itself after the info timeout', infoEarly === 1 && Boolean(infoCleared), { infoEarly, cleared: Boolean(infoCleared) });
 
   killTree(serve.child.pid);
   serve = null;
@@ -204,19 +213,19 @@ try {
   const elapsedMs = Date.now() - startedAt;
   const filterNote = await evaluate(`document.getElementById('filter-note')?.textContent ?? ''`);
   const inlineError = await evaluate(`document.querySelector('.switch[data-source="workbuddy"]')?.closest('.mgr-card')?.querySelector('.col-err')?.textContent ?? ''`);
-  check('UI-6 a failed toggle surfaces a visible error within one second', Boolean(clicked) && Boolean(noticeText) && elapsedMs < 1000, { clicked, noticeText, elapsedMs });
-  check('UI-7 the failure is not written into the hidden filter note', !String(filterNote).includes('切换'), { filterNote });
-  check('UI-8 the clicked card carries the error in place', String(inlineError).includes('失败'), { inlineError });
+  check('UI-7 a failed toggle surfaces a visible error within one second', Boolean(clicked) && Boolean(noticeText) && elapsedMs < 1000, { clicked, noticeText, elapsedMs });
+  check('UI-8 the failure is not written into the hidden filter note', !String(filterNote).includes('切换'), { filterNote });
+  check('UI-9 the clicked card carries the error in place', String(inlineError).includes('失败'), { inlineError });
 
   await evaluate(`document.querySelector('.switch[data-source="workbuddy"]')?.click()`);
   await wait(900);
   const noticeCount = await evaluate(`document.querySelectorAll('#notices [data-level="error"]').length`);
-  check('UI-9 repeating the failure refreshes one notice instead of stacking', noticeCount === 1, { noticeCount });
+  check('UI-10 repeating the failure refreshes one notice instead of stacking', noticeCount === 1, { noticeCount });
 
   await wait(6500);
   const errorTexts = await evaluate(`[...document.querySelectorAll('#notices [data-level="error"] .notice-text')].map((n) => n.textContent)`);
   const stillThere = Array.isArray(errorTexts) && errorTexts.some((text) => String(text).includes('切换 WorkBuddy 采集器失败'));
-  check('UI-10 an error notice persists past the info timeout', stillThere, { errorTexts });
+  check('UI-11 an error notice persists past the info timeout', stillThere, { errorTexts });
 
   const viewReport = await evaluate(`(() => {
     const view = document.getElementById('view-collectors');
@@ -228,12 +237,100 @@ try {
     } };
   })()`);
   const health = assertRenderHealth({ viewReport, exceptions: probe.exceptions, consoleErrors: [] });
-  check('UI-11 the collector view renders without horizontal overflow', health.ok, health);
-  check('UI-12 the renderer raised no exception', probe.exceptions.length === 0, { exceptions: probe.exceptions.slice(0, 3) });
+  check('UI-12 the collector view renders without horizontal overflow', health.ok, health);
+  check('UI-13 the renderer raised no exception', probe.exceptions.length === 0, { exceptions: probe.exceptions.slice(0, 3) });
+
+  // ---- ticket 02: the docked strip -----------------------------------------
+  await evaluate(`window.lens.openDashboard('float')`);
+  const floatTarget = await waitForValue(async () => {
+    const list = await cdpTargets(CDP_PORT).catch(() => []);
+    return list.find((target) => target.type === 'page' && String(target.url).includes('renderer/index.html'));
+  }, 15000);
+  check('UI-14 the float window is its own CDP target', Boolean(floatTarget), { found: Boolean(floatTarget) });
+  if (!floatTarget) throw new Error('float target missing');
+  floatProbe = await openProbe(floatTarget);
+  const fEval = floatProbe.evaluate;
+  const pointer = () => evaluate(`window.lens.getFloatPointerState()`);
+
+  // Baseline preference is off, so anything that turns the ignore flag on in
+  // the next step is the dock override, not the saved setting.
+  await evaluate(`window.lens.setClickThrough(false)`);
+  const baseState = await waitForValue(async () => {
+    const state = await pointer();
+    return state?.docked === false && state?.ignore === false ? state : null;
+  }, 5000);
+  check('UI-15 the undocked float stays interactive', Boolean(baseState), baseState);
+
+  await evaluate(`document.getElementById('open-settings')?.click()`);
+  await waitForValue(async () => evaluate(`Boolean(document.querySelector('[data-floatmode="dock"]'))`), 10000);
+  await wait(300);
+  await evaluate(`document.querySelector('[data-floatmode="dock"]')?.click()`);
+  const dockState = await waitForValue(async () => {
+    const state = await pointer();
+    return state?.docked === true ? state : null;
+  }, 10000);
+  check('UI-16 dock mode forces the float to ignore the pointer', dockState?.ignore === true && dockState?.storedClickThrough === false, dockState);
+
+  const row = await waitForValue(async () => {
+    const value = await evaluate(`(() => { const b = document.getElementById('clickthrough'); return { checked: b?.checked, disabled: b?.disabled, desc: document.getElementById('clickthrough-desc')?.textContent ?? '' }; })()`);
+    return value?.disabled === true ? value : null;
+  }, 5000);
+  check('UI-17 settings shows pass-through as on and locked while docked', row?.checked === true && row?.desc.includes('吸附') && row?.desc.includes('关'), row);
+
+  const hint = await fEval(`(() => { const el = document.getElementById('dock-hint'); if (!el) return null; return { display: getComputedStyle(el).display, text: el.textContent.replace(/\\s+/g, ' ').trim() }; })()`);
+  check('UI-18 the dock strip carries a visible pass-through hint', Boolean(hint) && hint.display !== 'none' && hint.text.includes('穿透中'), hint);
+
+  // The hint shares the strip with the readout: it must not push the request
+  // count under the control cluster (which is absolutely positioned on top).
+  const dockLayout = await fEval(`(() => {
+    const app = document.getElementById('app');
+    const sub = document.getElementById('th-sub').getBoundingClientRect();
+    const controls = document.querySelector('.f-controls').getBoundingClientRect();
+    return { overflow: app.scrollWidth - app.clientWidth, subRight: Math.round(sub.right), controlsLeft: Math.round(controls.left) };
+  })()`);
+  check('UI-19 the dock strip still fits its readout beside the hint', dockLayout.overflow <= 1 && dockLayout.subRight <= dockLayout.controlsLeft - 4, dockLayout);
+
+  const point = await fEval(`(() => { const r = document.getElementById('f-body').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+  await floatProbe.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, button: 'none', buttons: 0 });
+  const hoverState = await waitForValue(async () => {
+    const state = await pointer();
+    return state?.ignore === false ? state : null;
+  }, 5000);
+  check('UI-20 hovering the readout reclaims the pointer', Boolean(hoverState) && hoverState.docked === true, hoverState);
+
+  await floatProbe.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1 });
+  const dragging = await waitForValue(async () => (await fEval(`document.body.classList.contains('dragging')`)) === true, 3000);
+  await floatProbe.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1 });
+  check('UI-21 a press on the readout starts a window move', dragging === true, { dragging });
+
+  const buttonDrag = await fEval(`(() => {
+    document.body.classList.remove('dragging');
+    document.getElementById('btn-hide').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+    return document.body.classList.contains('dragging');
+  })()`);
+  check('UI-22 pressing a strip button does not start a drag', buttonDrag === false, { buttonDrag });
+
+  await evaluate(`document.querySelector('[data-floatmode="detailed"]')?.click()`);
+  const leftState = await waitForValue(async () => {
+    const state = await pointer();
+    return state?.docked === false ? state : null;
+  }, 10000);
+  check('UI-23 leaving dock restores the stored pass-through preference', leftState?.ignore === false && leftState?.storedClickThrough === false, leftState);
+
+  const rowBack = await waitForValue(async () => {
+    const value = await evaluate(`(() => { const b = document.getElementById('clickthrough'); return { checked: b?.checked, disabled: b?.disabled }; })()`);
+    return value?.disabled === false ? value : null;
+  }, 5000);
+  check('UI-24 the settings row unlocks after leaving dock', rowBack?.checked === false, rowBack);
+
+  const hintGone = await fEval(`getComputedStyle(document.getElementById('dock-hint')).display`);
+  check('UI-25 the dock hint disappears outside dock mode', hintGone === 'none', { hintGone });
+  check('UI-26 the float renderer raised no exception', floatProbe.exceptions.length === 0, { exceptions: floatProbe.exceptions.slice(0, 3) });
 } catch (error) {
   check('UI-run completed without a harness failure', false, { error: String(error?.message ?? error) });
 } finally {
   probe?.close();
+  floatProbe?.close();
   await stopChild(electron);
   await stopChild(serve?.child);
   await wait(500);

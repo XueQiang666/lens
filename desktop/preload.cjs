@@ -35,6 +35,9 @@ contextBridge.exposeInMainWorld('lens', {
   getCursor: () => ipcRenderer.invoke('float-get-cursor'),
   setFloatBounds: (bounds) => ipcRenderer.send('float-set-bounds', bounds),
   setFloatIgnore: (value) => ipcRenderer.send('float-set-ignore', value),
+  // { docked, ignore, storedClickThrough } — dock mode forces ignore on while
+  // the saved preference is preserved for the way back out.
+  getFloatPointerState: () => ipcRenderer.invoke('float-pointer-state'),
   persistFloat: () => ipcRenderer.invoke('float-persist'),
   hideFloat: () => ipcRenderer.invoke('float-hide'),
   // Loopback data plane: the renderer never opens a socket. `api()` resolves to

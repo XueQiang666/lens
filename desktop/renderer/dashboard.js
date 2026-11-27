@@ -2838,6 +2838,8 @@ function wireSettings() {
       document.querySelectorAll('[data-floatmode]').forEach((b) => {
         b.classList.toggle('active', b.dataset.floatmode === applied.floatMode);
       });
+      // The click-through row mirrors the effective state of the new mode.
+      renderClickThroughRow(await window.lens.getSettings());
     });
   });
   $('float-refresh').addEventListener('change', async (event) => {
@@ -3123,10 +3125,22 @@ function wirePricing() {
   });
 }
 
+// 吸附模式强制穿透：开关显示生效值并暂时锁住，偏好本身没被改写，
+// 退出吸附后原样恢复（描述里把会恢复成什么写清楚）。
+function renderClickThroughRow(settings) {
+  const docked = settings.floatMode === 'dock';
+  const box = $('clickthrough');
+  box.checked = docked || settings.clickThrough === true;
+  box.disabled = docked;
+  $('clickthrough-desc').textContent = docked
+    ? `吸附模式强制穿透（鼠标移入吸附带即可操作）；退出吸附后恢复为「${settings.clickThrough === true ? '开' : '关'}」`
+    : '悬浮框不接收鼠标事件；悬停标题栏仍可操作，托盘可关闭';
+}
+
 async function renderSettings() {
   const settings = await window.lens.getSettings();
   $('autostart').checked = settings.autostart === true;
-  $('clickthrough').checked = settings.clickThrough === true;
+  renderClickThroughRow(settings);
   $('port').textContent = String(await window.lens.getPort());
   renderFloatPanel(settings);
   try {

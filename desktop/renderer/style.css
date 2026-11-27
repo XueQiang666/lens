@@ -404,7 +404,7 @@ body.glass .float {
 
 /* 吸附模式：贴主屏顶部的一条观测带（高度由主进程锁定 52px）。
    一行读完：品牌 ｜ 今日读数 + 增量 ｜ 心电图 ｜ 入/出与请求数 ｜ 窗口控制；
-   控制常驻不靠悬停发现。窗口不可拖动/缩放，两端由主进程接管。 */
+   控制常驻不靠悬停发现。整条可拖动（尺寸锁定），默认整条穿透。 */
 body.dock #app { flex-direction: row; align-items: stretch; }
 body.dock .f-header {
   flex: none; height: 100%; padding: 0 6px 0 12px;
@@ -415,6 +415,15 @@ body.dock .f-brand { gap: 6px; }
 body.dock .iris { width: 8px; height: 8px; }
 body.dock .wordmark { font-size: 13px; }
 body.dock .status { display: none; }
+/* 吸附带常驻的穿透提示：详细模式的穿透徽标在 dock 下是隐藏的，这里补一枚
+   不依赖徽标的可见信号，顺带说明「悬停即可操作」。 */
+.dock-hint { display: none; }
+body.dock .dock-hint {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-family: var(--font-data); font-size: 9.5px; letter-spacing: 0.02em;
+  color: var(--cyan); white-space: nowrap;
+}
+body.dock .dock-hint .tb-dot { animation: pulse-cyan 2.4s ease-out infinite; }
 /* 控制按钮钉在带子右端：品牌留在左，中间整段让给读数与心电图 */
 body.dock .f-controls {
   position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
@@ -422,10 +431,13 @@ body.dock .f-controls {
 }
 body.dock .f-btn { padding: 4px 5px; }
 body.dock #btn-collectors { display: none; }
+/* 吸附态恒为穿透：带内不提供穿透开关，要改到设置页或退出吸附后的悬浮框。 */
+body.dock #btn-through { display: none; }
 body.dock .through-badge { display: none; }
 body.dock .f-body {
   flex: 1; flex-direction: row; align-items: center; gap: 14px;
   padding: 0 118px 0 4px; overflow: hidden;
+  cursor: move;
 }
 body.dock .f-body > .readout:not(.today-hero) { display: none; }
 body.dock .today-hero { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; animation: none; }

@@ -646,6 +646,9 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
   transition: transform 0.18s var(--ease), background 0.18s var(--ease);
 }
 .set-switch:hover { border-color: rgba(var(--interactive-rgb), 0.5); }
+/* 吸附模式锁定的那几行：看得见状态，但不接受点击（描述里说明原因）。 */
+.set-switch:disabled { cursor: not-allowed; opacity: 0.6; }
+.set-switch:disabled:hover { border-color: var(--line); }
 .set-switch:checked { background: var(--cyan-dim); border-color: rgba(var(--interactive-rgb), 0.5); }
 .set-switch:checked::before { transform: translateX(16px); background: var(--cyan); box-shadow: 0 0 8px rgba(var(--interactive-rgb), 0.55); }
 .set-switch:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }

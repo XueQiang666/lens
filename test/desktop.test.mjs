@@ -140,6 +140,29 @@ test('float display mode and refresh cadence persist behind closed value sets', 
   assert.match(main, /可见度须在 40–100 之间/);
 });
 
+test('docked strip is pass-through until hovered and drags from the readout', () => {
+  const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
+  const html = readFileSync(join(desktopDir, 'renderer', 'index.html'), 'utf8');
+  const css = readFileSync(join(desktopDir, 'renderer', 'style.css'), 'utf8');
+  // Main: dock forces the ignore flag on, leaving restores the stored preference,
+  // and the effective value is readable over IPC.
+  assert.match(main, /function enterDock\(\)[\s\S]*?setFloatIgnore\(true, 'dock'\)/);
+  assert.match(main, /function leaveDock\(\)[\s\S]*?setFloatIgnore\(settings\.clickThrough === true, 'leave-dock'\)/);
+  assert.match(main, /function applyClickThrough[\s\S]*?if \(settings\.floatMode !== 'dock'\) setFloatIgnore/);
+  assert.match(main, /'float-pointer-state'/);
+  assert.match(readFileSync(join(desktopDir, 'preload.cjs'), 'utf8'), /getFloatPointerState/);
+  // Renderer: dock ignores by default, any move over the strip reclaims the
+  // pointer, and the readout is a drag surface in dock mode.
+  assert.match(js, /applyIgnore\(throughMode \|\| docked\)/);
+  assert.match(js, /if \(docked\) return applyIgnore\(false\)/);
+  assert.match(js, /if \(floatMode !== 'dock'\) return;[\s\S]*?begin\(e, 'move'\)/);
+  // The hint is visible in dock even though the detailed badge is hidden there.
+  assert.ok(html.includes('id="dock-hint"'));
+  assert.ok(css.includes('body.dock .dock-hint'));
+  assert.match(css, /body\.dock #btn-through \{ display: none; \}/);
+});
+
 test('float theme is persisted and selected independently from the dashboard theme', () => {
   const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
   const dashboardJs = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');

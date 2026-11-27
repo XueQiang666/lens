@@ -1,5 +1,8 @@
 let lastEventTs = 0;
 let throughMode = false;
+// setThrough() owns the first ignore decision: before it runs, a float-settings
+// apply must not send its own (startup would flash interactive then re-ignore).
+let throughReady = false;
 let collectorsMode = false;
 let ignoreState = null;
 let activeMode = null;
@@ -356,6 +359,8 @@ async function refresh() {
 // 悬浮框偏好由设置页写入、主进程校验并广播：展示模式（详细 / 简洁）与
 // 轮询节奏。简洁模式只留今日总 token 区块，隐藏最近请求 / 今日累计 / 活跃会话。
 let floatMode = 'detailed';
+// 吸附态是强制穿透的：窗口忽略鼠标，直到指针进入带内才临时收回。
+let docked = false;
 let refreshMs = 5000;
 let refreshTimer = 0;
 
@@ -390,8 +395,11 @@ function applyFloatSettings(next, fit = true) {
   if (next.floatMode === 'compact' || next.floatMode === 'detailed' || next.floatMode === 'dock') {
     const changed = floatMode !== next.floatMode;
     floatMode = next.floatMode;
+    docked = floatMode === 'dock';
     document.body.classList.toggle('compact', floatMode === 'compact');
-    document.body.classList.toggle('dock', floatMode === 'dock');
+    document.body.classList.toggle('dock', docked);
+    // 吸附默认整条穿透；退出后回到用户保存的穿透偏好。
+    if (throughReady) applyIgnore(throughMode || docked);
     // Startup keeps the persisted size; only a live mode switch re-fits, so a
     // height the user dragged themselves is never trampled on launch. Docked
     // geometry is the main process' call (fixed strip), not a content fit.
@@ -414,6 +422,7 @@ function applyFloatSettings(next, fit = true) {
 }
 
 // 点击穿透状态：徽标 + 按钮 + 面板描边同步。穿透为可选模式，默认关闭（可交互）。
+// 吸附模式强制穿透，与保存的偏好无关，所以生效值统一走 applyIgnore()。
 function setThrough(on) {
   throughMode = Boolean(on);
   document.body.classList.toggle('through', throughMode);
@@ -422,16 +431,26 @@ function setThrough(on) {
   btn.classList.toggle('active', throughMode);
   btn.setAttribute('aria-pressed', String(throughMode));
   btn.title = throughMode ? '点击穿透：开 · 点击关闭' : '点击穿透：关 · 点击开启';
-  ignoreState = throughMode;
-  window.lens.setFloatIgnore(throughMode);
+  throughReady = true;
+  applyIgnore(throughMode || docked);
 }
 
-// 穿透模式下转发 mousemove：悬停标题栏/手柄时临时收回穿透，使按钮与拖动始终可达。
+// 穿透模式下转发 mousemove：悬停可交互区域时临时收回穿透，使按钮与拖动始终可达。
 function applyIgnore(v) {
   if (ignoreState !== v) {
     ignoreState = v;
     window.lens.setFloatIgnore(v);
   }
+}
+
+// mouseleave 也会在指针其实还在窗口上时触发（收回穿透后系统会重新指向窗口），
+// 所以离开前先拿真实光标位置核对，避免带子在指针底下反复抖动。
+async function releaseDockPointer() {
+  const [bounds, cursor] = await Promise.all([window.lens.getFloatBounds(), window.lens.getCursor()]);
+  if (!bounds || !cursor) return;
+  const inside = cursor.x >= bounds.x && cursor.y >= bounds.y
+    && cursor.x < bounds.x + bounds.width && cursor.y < bounds.y + bounds.height;
+  if (!inside) applyIgnore(true);
 }
 
 function setupButtons() {
@@ -443,8 +462,15 @@ function setupButtons() {
   });
   window.lens.onClickThroughChanged((v) => setThrough(v));
   document.addEventListener('mousemove', (e) => {
-    if (!throughMode || activeMode) return;
+    if (activeMode) return;
+    // 吸附带整条都是交互面：指针一进来就收回穿透，按钮与读数区同时可用。
+    if (docked) return applyIgnore(false);
+    if (!throughMode) return;
     applyIgnore(!e.target.closest('#f-drag, [data-resize]'));
+  });
+  document.documentElement.addEventListener('mouseleave', () => {
+    if (!docked || activeMode) return;
+    void releaseDockPointer();
   });
 }
 
@@ -488,6 +514,9 @@ function setupControls() {
     activeMode = null;
     start = null;
     window.lens.persistFloat();
+    // A drag can end with the pointer past the strip's bounds; the leave event
+    // never came because the press kept the capture, so re-check on release.
+    if (docked) void releaseDockPointer();
   }
   async function begin(e, kind, d) {
     // Docked strip keeps its locked size but can be slid around; the main
@@ -506,6 +535,13 @@ function setupControls() {
   }
 
   $('f-drag').addEventListener('mousedown', (e) => begin(e, 'move'));
+  // 吸附带没有标题栏式的空白拖拽区：读数区整段也可拖动，按钮与控件簇
+  // 用 [data-nodrag] 退出拖动。
+  document.addEventListener('mousedown', (e) => {
+    if (floatMode !== 'dock') return;
+    if (e.target.closest('#f-drag, [data-resize], [data-nodrag]')) return;
+    begin(e, 'move');
+  });
   document.querySelectorAll('[data-resize]').forEach((el) => {
     el.addEventListener('mousedown', (e) => begin(e, 'resize', el.dataset.resize));
   });
@@ -523,8 +559,9 @@ function setStreamState(connected) {
 
 async function main() {
   const settings = await window.lens.getSettings();
-  setThrough(settings.clickThrough === true);
+  // Mode first: the through state depends on it (dock is always pass-through).
   applyFloatSettings(settings, false);
+  setThrough(settings.clickThrough === true);
   window.lens.onFloatSettings?.((next) => applyFloatSettings(next));
   setupButtons();
   setupControls();
