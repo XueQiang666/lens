@@ -664,3 +664,27 @@ test('sidebar keeps eleven views and every merged face has a chip and a pane', (
   assert.ok(js.includes('function adoptView'), 'restore path resolves merged views');
   assert.ok(js.includes('function syncTabs'), 'chip state syncs on every nav change');
 });
+
+test('failed collector actions surface in a global notice region, not the hidden filter note', () => {
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  assert.match(html, /id="notices"[^>]*role="status"[^>]*aria-live="polite"/, 'a live notice host must live outside the filter bar');
+  assert.ok(js.includes('function notify('), 'dashboard must expose a global notice helper');
+  assert.ok(js.includes('function dismissNotice('), 'errors must be dismissible by hand');
+
+  const toggle = js.slice(js.indexOf('async function toggleCollector'), js.indexOf('async function enableBackup'));
+  assert.ok(toggle.length > 0, 'toggleCollector must exist');
+  assert.ok(!toggle.includes("$('filter-note')"), 'collector failures must not reach the hidden filter note');
+  assert.ok(toggle.includes('notify('), 'collector failures must raise a notice');
+  assert.ok(toggle.includes('markCollectorError'), 'collector failures must also mark the card in place');
+
+  const backup = js.slice(js.indexOf('async function enableBackup'), js.indexOf('async function restartServe'));
+  assert.ok(backup.length > 0, 'enableBackup must exist');
+  assert.ok(!backup.includes("$('filter-note')"), 'backup failures must not reach the hidden filter note');
+  assert.ok(backup.includes('notify('), 'backup failures must raise a notice');
+
+  const idle = js.slice(js.indexOf("$('collector-idle').addEventListener"), js.indexOf("$('f-autorefresh').addEventListener"));
+  assert.ok(idle.length > 0, 'collector interval handler must exist');
+  assert.ok(!idle.includes("$('filter-note')"), 'interval failures must not reach the hidden filter note');
+  assert.ok(idle.includes('notify('), 'interval failures must raise a notice');
+});

@@ -57,6 +57,7 @@
     "verify:m45": "node scripts/verify-m45.mjs",
     "verify:m46": "node scripts/verify-m46.mjs",
     "verify:m47": "node scripts/verify-m47.mjs",
+    "verify:ui": "node scripts/verify-ui.mjs",
     "verify:restore-drill": "node scripts/restore-drill.mjs",
     "gate": "node scripts/gate.mjs",
     "gate:fast": "node scripts/gate.mjs --fast",

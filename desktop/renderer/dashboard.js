@@ -58,6 +58,72 @@ function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
 
+// ---------- global notices ----------
+// Failed actions used to be written into #filter-note, which is hidden on the
+// collector, settings and live views — a failure looked like a success. This
+// host sits outside the filter bar: errors persist until dismissed, info
+// confirms an action and clears itself.
+const NOTICE_LIMIT = 4;
+const noticeTimers = new Map();
+let noticeSeq = 0;
+let loadErrorNoticeId = null;
+
+function dismissNotice(id) {
+  const el = document.getElementById(id);
+  const timer = noticeTimers.get(id);
+  if (timer) clearTimeout(timer);
+  noticeTimers.delete(id);
+  if (!el || el.classList.contains('leaving')) return;
+  el.classList.add('leaving');
+  setTimeout(() => el.remove(), 180);
+}
+
+function scheduleDismiss(id, timeout) {
+  const timer = noticeTimers.get(id);
+  if (timer) clearTimeout(timer);
+  if (timeout > 0) noticeTimers.set(id, setTimeout(() => dismissNotice(id), timeout));
+  else noticeTimers.delete(id);
+}
+
+function notify(message, { level = 'info', timeout = 6000 } = {}) {
+  const host = $('notices');
+  const text = String(message ?? '').trim();
+  if (!host || !text) return null;
+  // A broken switch clicked twice must refresh the same line, not stack twins.
+  for (const existing of host.querySelectorAll('.notice')) {
+    if (existing.dataset.level === level && existing.querySelector('.notice-text')?.textContent === text) {
+      scheduleDismiss(existing.id, level === 'error' ? 0 : timeout);
+      return existing.id;
+    }
+  }
+  const id = `notice-${++noticeSeq}`;
+  const el = document.createElement('div');
+  el.id = id;
+  el.className = `notice ${level}`;
+  el.dataset.level = level;
+  const body = document.createElement('div');
+  body.className = 'notice-text';
+  body.textContent = text;
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'notice-close';
+  close.setAttribute('aria-label', '关闭提示');
+  close.textContent = '×';
+  close.addEventListener('click', () => dismissNotice(id));
+  el.append(body, close);
+  host.append(el);
+  // Errors are a contract ("stay until dismissed"): only info lines are
+  // evicted when the stack grows, and never the one just added — otherwise a
+  // stack full of errors would immediately eat the new confirmation.
+  const items = [...host.querySelectorAll('.notice')];
+  const infos = items.filter((item) => item.dataset.level !== 'error');
+  const excess = items.length - NOTICE_LIMIT;
+  const evictable = infos.slice(0, Math.max(0, infos.length - 1));
+  for (const old of evictable.slice(0, Math.max(0, excess))) dismissNotice(old.id);
+  scheduleDismiss(id, level === 'error' ? 0 : timeout);
+  return id;
+}
+
 function fmtTokens(n) {
   const num = Number(n) || 0;
   if (num >= 1e8) return `${(num / 1e8).toFixed(2)}亿`;
@@ -2607,16 +2673,36 @@ async function renderCollectors() {
   }
 }
 
+// Collector failures show up twice: a persistent notice (visible on every
+// view, and the one screen readers announce) plus an inline line on the card
+// the user actually clicked. The inline copy stays silent to avoid a double
+// announcement; it reuses the same .col-err language as the server's lastError.
+function markCollectorError(sw, message) {
+  const card = sw.closest('.mgr-card');
+  if (!card) return;
+  let note = card.querySelector('.col-err');
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'col-err';
+    card.append(note);
+  }
+  note.textContent = message;
+}
+
 async function toggleCollector(sw) {
   const source = sw.dataset.source;
   const enabled = sw.getAttribute('aria-checked') !== 'true';
+  const label = srcLabel(source);
   state.colPending.add(source);
   sw.disabled = true;
   try {
     await api('/api/collectors', { method: 'POST', body: { source, enabled } });
     await refreshView();
+    notify(`${enabled ? '已启用' : '已停用'} ${label} 采集器`);
   } catch (err) {
-    $('filter-note').textContent = `切换失败：${err.message}（${source}）`;
+    const message = `切换 ${label} 采集器失败：${err.message}`;
+    notify(message, { level: 'error' });
+    markCollectorError(sw, message);
   } finally {
     state.colPending.delete(source);
     // The grid may have been rebuilt mid-flight; reconcile the live switch.
@@ -2632,8 +2718,9 @@ async function enableBackup(button) {
   try {
     await api('/api/backup', { method: 'POST', body: { enabled: true } });
     await refreshView();
+    notify('备份已开启');
   } catch (err) {
-    $('filter-note').textContent = `备份开启失败：${err.message}`;
+    notify(`备份开启失败：${err.message}`, { level: 'error' });
     button.disabled = false;
     button.textContent = '一键开启备份';
   }
@@ -3518,6 +3605,10 @@ async function refreshView() {
     // A fetch that was in flight when the user switched views must not paint
     // its stale summary/conn state over the now-active view.
     if (state.view !== view) return;
+    if (loadErrorNoticeId) {
+      dismissNotice(loadErrorNoticeId);
+      loadErrorNoticeId = null;
+    }
     if (view !== 'live') setConn(true);
     if (view === 'live' || view === 'settings') {
       $('filter-note').textContent = '';
@@ -3536,7 +3627,9 @@ async function refreshView() {
   } catch (err) {
     if (state.view !== view) return;
     setConn(false);
-    $('filter-note').textContent = `加载失败：${err.message}（请确认 serve 已启动）`;
+    // The filter note is a scope summary now; load failures live in the notice
+    // host so they stay visible on the views that hide the filter bar.
+    loadErrorNoticeId = notify(`加载失败：${err.message}（请确认 serve 已启动）`, { level: 'error' });
   }
 }
 
@@ -3875,12 +3968,14 @@ async function main() {
   connectStream();
   $('collector-idle').addEventListener('change', async (event) => {
     const idleIntervalMs = Number(event.target.value);
+    const intervalLabel = event.target.selectedOptions?.[0]?.textContent ?? `${idleIntervalMs}ms`;
     event.target.disabled = true;
     try {
       await api('/api/collectors/interval', { method: 'POST', body: { idleIntervalMs } });
       await refreshView();
+      notify(`空闲采集间隔已保存为 ${intervalLabel}`);
     } catch (err) {
-      $('filter-note').textContent = `采集间隔保存失败：${err.message}`;
+      notify(`采集间隔保存失败：${err.message}`, { level: 'error' });
     } finally {
       event.target.disabled = false;
     }
