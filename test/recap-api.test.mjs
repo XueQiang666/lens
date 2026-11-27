@@ -78,7 +78,12 @@ test('recap todo mutations persist through the API and stay consistent with proj
 test('recap todo filters and today list keep actionable items separate from terminal states', async () => {
   const { dbPath, cleanup } = makeTempHome();
   const now = Date.now();
-  const todayIso = new Date(now - 600000).toISOString();
+  // "Today" is a local-day bucket, so now-10min falls out of it for the first
+  // ten minutes after midnight. Anchor to today's local start instead (and never
+  // into the future, which the window would exclude).
+  const localDay = new Date(now).toLocaleDateString('en-CA', { timeZone: TZ });
+  const dayStart = new Date(`${localDay}T00:00:00+08:00`).getTime();
+  const todayIso = new Date(Math.min(now, dayStart + 60000)).toISOString();
   const oldIso = new Date(now - 86400000).toISOString();
   const db = openDatabase(dbPath);
   const insert = db.prepare(`INSERT INTO recap_todo(source,session_id,ts_utc,project_key,quote)
