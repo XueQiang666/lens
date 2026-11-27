@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.126",
+  "version": "0.1.127",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -55,6 +55,7 @@
     "verify:m39": "node scripts/verify-m39.mjs",
     "verify:m44": "node scripts/verify-m44.mjs",
     "verify:m45": "node scripts/verify-m45.mjs",
+    "verify:m46": "node scripts/verify-m46.mjs",
     "verify:restore-drill": "node scripts/restore-drill.mjs",
     "gate": "node scripts/gate.mjs",
     "gate:fast": "node scripts/gate.mjs --fast",

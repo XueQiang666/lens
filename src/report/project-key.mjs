@@ -17,7 +17,7 @@ export function normalizeProjectKey(key, projectPath = null) {
   // zcode prefixes rows with "proj_" (not part of any real path).
   text = text.replace(/^proj_/i, '');
   const normalized = text
-    .replace(/[\/:]+/g, '-')
+    .replace(/[\\/:]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-+|-+$/g, '')
     .toLowerCase();

@@ -120,6 +120,21 @@ test('collectors management view exposes per-source switches wired to the toggle
   assert.ok(css.includes('.mgr-card.stale::before'));
 });
 
+test('project archive view renders usage, recap and unavailable memory without direct network access', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
+  const css = readFileSync(join(desktopDir, 'renderer', 'dashboard.css'), 'utf8');
+  for (const id of ['view-projects', 'project-archive-select', 'project-archive-cards', 'project-usage-summary', 'project-cost-models', 'project-sessions', 'project-memory', 'project-recap-summary', 'project-todos']) {
+    assert.ok(html.includes(`id="${id}"`), `missing project archive element ${id}`);
+  }
+  assert.ok(js.includes('async function renderProjectArchive'));
+  assert.ok(js.includes("api('/api/projects')"));
+  assert.ok(js.includes('function openProjectArchive'));
+  assert.ok(js.includes('data-project-archive'));
+  assert.ok(css.includes('.project-toolbar'));
+  assert.ok(css.includes('.kv-grid'));
+});
+
 test('float collector summary includes partial failures', () => {
   const js = readFileSync(join(desktopDir, 'renderer', 'renderer.js'), 'utf8');
   const source = js.match(/function renderCollectors\(data\) \{[\s\S]*?\n\}/)?.[0];
@@ -513,12 +528,12 @@ test('D17-2 idle skip token includes the serve bootId, not lastSeq alone', () =>
   assert.match(js, /state\.tickSkips < 6/, 'skip streak stays capped');
 });
 
-test('sidebar keeps ten views and every merged face has a chip and a pane', () => {
+test('sidebar keeps eleven views and every merged face has a chip and a pane', () => {
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
 
   const views = [...html.matchAll(/class="nav-item[^"]*"\s+data-view="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(views, ['overview', 'time', 'recap', 'dist', 'cost', 'billing', 'credits', 'quality', 'collectors', 'live'],
+  assert.deepEqual(views, ['overview', 'time', 'recap', 'projects', 'dist', 'cost', 'billing', 'credits', 'quality', 'collectors', 'live'],
     'the sidebar keeps one entry per question, not per report kind');
   for (const old of ['source', 'model', 'agent', 'project', 'session', 'matrix', 'composition', 'latency', 'status', 'alerts', 'caliber', 'rhythm']) {
     assert.ok(!html.includes(`data-view="${old}"`), `old view ${old} must not return to the sidebar`);

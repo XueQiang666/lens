@@ -12,6 +12,7 @@ import { getAdapter } from '../adapters/index.mjs';
 import { saveSourceEnabled, saveAlertsConfig, saveRealtimeConfig, saveModelMappings, saveBackupConfig } from '../config.mjs';
 import { latestPriceSummary, upsertPriceRow, deleteManualPrice } from '../pricing/store.mjs';
 import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
+import { buildProjectArchive, buildProjectAudit } from '../report/project-archive.mjs';
 import { ALERT_DEFAULTS, alertThresholds } from '../alerts/rules.mjs';
 import { listAlerts } from '../store/alerts.mjs';
 import { buildCollectors, buildSourceStats } from './collectors.mjs';
@@ -216,6 +217,17 @@ export function createRealtimeServer({
         const stale = buildSourceStale(db, { config, now });
         const risks = currentDataRisk(now);
         return sendJson(res, buildCollectors(db, { config, collector, stats: sourceStats.value, now, stale, risks }));
+      }
+      if (url.pathname === '/api/projects') {
+        if (flags.audit === '1' || flags.audit === 'true') return sendJson(res, buildProjectAudit(db));
+        if (typeof flags.key !== 'string' || !flags.key) return sendJson(res, { projects: buildProjectAudit(db).projects });
+        return sendJson(res, buildProjectArchive(db, {
+          projectKey: flags.key,
+          range: typeof flags.range === 'string' ? flags.range : '7d',
+          since: typeof flags.since === 'string' ? flags.since : null,
+          until: typeof flags.until === 'string' ? flags.until : null,
+          config,
+        }));
       }
       if (url.pathname === '/api/report') {
         const kind = typeof flags.kind === 'string' ? flags.kind : 'source';

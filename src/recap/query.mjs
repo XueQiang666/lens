@@ -1,4 +1,5 @@
 import { localDayKey, wallTimeToUtc } from '../time.mjs';
+import { normalizeProjectKey } from '../report/project-key.mjs';
 
 // The window is a plain IN-list of day keys, so the count must stay a positive
 // integer within SQLite's variable limit (server clamps to the same range).
@@ -23,6 +24,19 @@ export function recapDayKeys(days, timezone = 'Asia/Shanghai', now = new Date())
   return keys;
 }
 
+export function recapDayKeysBetween(sinceIso, untilIso, timezone = 'Asia/Shanghai') {
+  const first = localDayKey(sinceIso, timezone);
+  const last = localDayKey(untilIso, timezone);
+  if (!first || !last || first > last) throw new Error('invalid recap day range');
+  const [year, month, day] = first.split('-').map(Number);
+  const start = Date.UTC(year, month - 1, day);
+  const [endYear, endMonth, endDay] = last.split('-').map(Number);
+  const end = Date.UTC(endYear, endMonth - 1, endDay);
+  const count = Math.floor((end - start) / 86400000) + 1;
+  if (count < 1 || count > RECAP_MAX_DAYS) throw new Error(`recap day range exceeds ${RECAP_MAX_DAYS} days`);
+  return Array.from({ length: count }, (_, index) => new Date(start + index * 86400000).toISOString().slice(0, 10));
+}
+
 function boundsOf(dayKeys, timezone) {
   const [y1, m1, d1] = dayKeys[0].split('-').map(Number);
   const [y2, m2, d2] = dayKeys[dayKeys.length - 1].split('-').map(Number);
@@ -45,14 +59,15 @@ function safeParse(text) {
 // Reads the window back out of recap_*. Sessions carry counts only (no
 // bodies); `human` is a placeholder array so aggregate/summarize can run
 // unchanged against on-the-fly extraction.
-export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Date() }) {
+export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Date(), dayKeys = null } = {}) {
   assertRecapDays(days);
-  const dayKeys = recapDayKeys(days, timezone, now);
-  const { sinceIso, untilIso } = boundsOf(dayKeys, timezone);
-  const placeholders = dayKeys.map(() => '?').join(',');
+  const keys = dayKeys ?? recapDayKeys(days, timezone, now);
+  if (!Array.isArray(keys) || keys.length < 1 || keys.length > RECAP_MAX_DAYS) throw new Error('invalid recap day keys');
+  const { sinceIso, untilIso } = boundsOf(keys, timezone);
+  const placeholders = keys.map(() => '?').join(',');
   const ambiguousIds = new Set(db.prepare('SELECT session_id, meta_json FROM recap_session WHERE source = ?').all('qoder')
     .filter((row) => safeParse(row.meta_json).legacyAmbiguous).map((row) => row.session_id));
-  const dayRows = db.prepare(`SELECT * FROM recap_day WHERE day_key IN (${placeholders})`).all(...dayKeys)
+  const dayRows = db.prepare(`SELECT * FROM recap_day WHERE day_key IN (${placeholders})`).all(...keys)
     .filter((row) => !ambiguousIds.has(row.session_id));
 
   const sessionIds = [...new Set(dayRows.map((row) => row.session_id))];
@@ -76,7 +91,8 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
       recapSessionId: id,
       usageSessionId: metaData.sessionId ?? null,
       projectSlug: null,
-      project: meta?.project_key ?? '未归属',
+      project: meta?.project_key ?? normalizeProjectKey(null, meta?.project_path) ?? '未归属',
+      projectPath: meta?.project_path ?? null,
       subagent: Boolean(meta?.subagent),
       model: meta?.model ?? null,
       human: [],
@@ -115,7 +131,7 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
       WHERE ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc`,
   ).all(sinceIso, untilIso).filter((row) => !ambiguousIds.has(row.session_id)).map((row) => ({
     ts: Date.parse(row.ts_utc),
-    project: row.project_key,
+    project: row.project_key ?? normalizeProjectKey(null, metaById.get(row.session_id)?.project_path) ?? '未归属',
     sessionId: row.session_id,
     displaySessionId: safeParse(metaById.get(row.session_id)?.meta_json).sessionId ?? row.session_id,
     quote: row.quote,
@@ -133,7 +149,7 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
     sessions: [...sessions.values()].sort((a, b) => b.lastTs - a.lastTs),
     todos,
     skills,
-    dayKeys,
+    dayKeys: keys,
     activeDays: activeDays.size,
     sinceIso,
     untilIso,

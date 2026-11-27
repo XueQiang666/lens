@@ -433,11 +433,21 @@ try {
     }
     const renderedViews = Object.values(viewReport).filter((v) => v && v.text > 0 && v.height > 0).length;
     const renderHealth = assertRenderHealth({ viewReport, exceptionsBefore, exceptions: probe.exceptions, consoleErrors: probe.consoleErrors });
-    check('M20-7 all nav views and merged faces render through the bridge (10 views + faces)', (navViews?.length ?? 0) === 10
+    check('M20-7 all nav views and merged faces render through the bridge (11 views + faces)', (navViews?.length ?? 0) === 11
       && renderHealth.ok, {
       navViews: navViews?.length, renderedViews, report: viewReport, exceptions: probe.exceptions.slice(-3),
       consoleErrors: probe.consoleErrors.slice(-3), renderHealth,
     });
+    await evaluate(`document.querySelector('.nav-item[data-view="projects"]').click()`);
+    await wait(700);
+    const projectUi = await evaluate(`({
+      text: document.getElementById('view-projects')?.innerText ?? '',
+      options: document.querySelectorAll('#project-archive-select option').length,
+      memory: document.getElementById('project-memory')?.textContent ?? '',
+    })`);
+    check('M20-7a project archive renders exact-key usage, recap and unavailable memory states', projectUi?.options >= 1
+      && projectUi.text.includes('用量与成本') && projectUi.text.includes('复盘摘要')
+      && projectUi.memory.includes('记忆源未接入'), projectUi);
     await evaluate(`document.querySelector('.nav-item[data-view="dist"]').click()`);
     await evaluate(`document.querySelector('[data-distdim="source"]').click()`);
     await wait(700);

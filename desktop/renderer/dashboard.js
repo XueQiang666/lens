@@ -23,6 +23,7 @@ const state = {
   creditUnit: '',
   creditSession: '',
   activitySnapshot: null,
+  projectArchiveKey: '',
   drill: null,
   alertsMuted: false,
   alertsNav: 0,
@@ -1259,6 +1260,7 @@ async function renderProject() {
   const data = await api(`/api/report?kind=project&${filterQuery()}&limit=100`);
   table($('project-table'), [
     { title: '项目', render: (r) => `${esc(r.display_name)}${r.unassigned ? '<span class="tag approx">未归属</span>' : ''}` },
+    { title: '档案', render: (r) => `<button class="ghost-btn" data-project-archive="${esc(r.project_key)}">打开</button>` },
     { title: '请求数', render: (r) => fmtInt(r.requests) },
     { title: '来源数', render: (r) => fmtInt(r.sources) },
     { title: '会话数', render: (r) => fmtInt(r.sessions) },
@@ -1278,6 +1280,137 @@ async function renderProject() {
     b: (r) => r.output_tokens,
   });
   state.viewSummary = `${fmtInt(data.summary.projects)} 个项目 · 未归属 ${fmtInt(data.summary.unassignedRequests)} 次请求`;
+}
+
+function renderKvGrid(host, items) {
+  host.replaceChildren();
+  for (const item of items) {
+    const cell = document.createElement('div');
+    cell.className = 'kv-item';
+    const key = document.createElement('div');
+    key.className = 'k';
+    key.textContent = item.k;
+    const value = document.createElement('div');
+    value.className = 'v';
+    value.textContent = item.v;
+    cell.append(key, value);
+    host.appendChild(cell);
+  }
+}
+
+function projectArchiveQuery() {
+  const params = new URLSearchParams();
+  if (state.filters.range === 'custom') {
+    if (state.filters.since) params.set('since', state.filters.since);
+    if (state.filters.until) params.set('until', state.filters.until);
+  } else {
+    params.set('range', !state.filters.range || state.filters.range === 'all' ? '3650d' : state.filters.range);
+  }
+  return params;
+}
+
+function openProjectArchive(projectKey) {
+  if (!projectKey) return;
+  state.projectArchiveKey = projectKey;
+  state.view = 'projects';
+  syncNav();
+  refreshView();
+}
+
+async function renderProjectArchive() {
+  const directory = await api('/api/projects');
+  const projects = directory.projects ?? [];
+  const select = $('project-archive-select');
+  select.replaceChildren();
+  if (!projects.length) {
+    $('project-archive-cards').replaceChildren();
+    $('project-usage-summary').replaceChildren();
+    $('project-cost-models').replaceChildren();
+    $('project-sessions').replaceChildren();
+    $('project-recap-summary').replaceChildren();
+    $('project-recap-sessions').replaceChildren();
+    $('project-todos').replaceChildren();
+    $('project-memory').textContent = '暂无可对账的项目键；先采集用量或运行 lens recap。';
+    $('project-archive-note').textContent = '项目目录为空';
+    state.viewSummary = '暂无可对账项目';
+    return;
+  }
+  for (const project of projects) {
+    const option = document.createElement('option');
+    option.value = project.project_key;
+    option.textContent = project.display_name + ' · ' + project.domains.join(' + ');
+    select.appendChild(option);
+  }
+  if (!projects.some((project) => project.project_key === state.projectArchiveKey)) {
+    state.projectArchiveKey = projects[0].project_key;
+  }
+  select.value = state.projectArchiveKey;
+  const params = projectArchiveQuery();
+  params.set('key', state.projectArchiveKey);
+  const data = await api(`/api/projects?${params}`);
+  const usage = data.usage ?? {};
+  const cost = usage.cost ?? {};
+  const recap = data.recap ?? {};
+  const currency = cost.currency ?? 'CNY';
+  renderCards($('project-archive-cards'), [
+    { k: '用量请求', raw: usage.project?.requests ?? null, fmt: (value) => value == null ? '—' : fmtInt(value), s: usage.status === 'no_data' ? '该窗口无用量' : '真实请求口径' },
+    { k: '估算金额', raw: cost.estimatedAmount ?? null, fmt: (value) => value == null ? '—' : fmtMoney(value, currency), s: `币种 ${currency} · 未定价 ${fmtInt(cost.unpricedModels)} 模型` },
+    { k: '真实积分', raw: cost.realCredits ?? null, fmt: (value) => fmtCreditValue(value, cost.creditsByUnit), s: '按积分单位展示，不折算金额' },
+    { k: '复盘会话', raw: recap.summary?.sessions ?? null, fmt: (value) => value == null ? '—' : fmtInt(value), s: recap.status === 'no_data' ? '该窗口无复盘' : 'Qoder CN 结构计数' },
+    { k: '记忆', raw: '未接入', fmt: (value) => value, s: '旧记忆中心已移除' },
+  ]);
+  renderKvGrid($('project-usage-summary'), [
+    { k: '总 token', v: usage.project ? fmtTokens(usage.project.total_tokens) : '—' },
+    { k: '输入', v: usage.project ? fmtTokens(usage.project.input_tokens) : '—' },
+    { k: '输出', v: usage.project ? fmtTokens(usage.project.output_tokens) : '—' },
+    { k: '会话', v: usage.project ? fmtInt(usage.project.sessions) : '—' },
+    { k: '来源', v: usage.project ? fmtInt(usage.project.sources) : '—' },
+    { k: '最近活动', v: usage.project ? fmtTime(usage.project.last_ts) : '—' },
+  ]);
+  table($('project-cost-models'), [
+    { title: '模型', render: (r) => esc(r.model) },
+    { title: '请求', render: (r) => fmtInt(r.requests) },
+    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '估算金额', render: (r) => fmtMoney(r.estimated_amount, currency) },
+    { title: '真实积分', render: (r) => fmtCredits(r) },
+  ], cost.models ?? [], { emptyText: usage.status === 'no_data' ? '该窗口无用量成本数据' : '没有模型成本明细' });
+  table($('project-sessions'), [
+    { title: '会话', render: (r) => esc(r.label || r.session_id) },
+    { title: '来源', render: (r) => esc(srcLabel(r.source)) },
+    { title: '请求', render: (r) => fmtInt(r.requests) },
+    { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
+    { title: '积分', render: (r) => fmtCredits(r) },
+    { title: '最近活动', render: (r) => esc(fmtTime(r.last_ts)) },
+  ], usage.recent_sessions ?? [], {
+    emptyText: usage.status === 'no_data' ? '该窗口无用量会话' : '没有最近会话',
+    onRowClick: (r) => openDrill({ project: data.project_key, session: r.session_id, source: r.source }, '项目档案 · 请求明细'),
+  });
+  $('project-memory').textContent = data.memory?.message ?? '记忆源未接入。';
+  renderKvGrid($('project-recap-summary'), [
+    { k: '会话', v: recap.status === 'no_data' ? '—' : fmtInt(recap.summary?.sessions) },
+    { k: '真人消息', v: recap.status === 'no_data' ? '—' : fmtInt(recap.summary?.human) },
+    { k: '工具调用', v: recap.status === 'no_data' ? '—' : fmtInt(recap.summary?.tools) },
+    { k: '改动', v: recap.status === 'no_data' ? '—' : fmtInt(recap.project?.edits) },
+    { k: '涉及文件', v: recap.status === 'no_data' ? '—' : fmtInt(recap.project?.files) },
+    { k: '活跃天', v: recap.status === 'no_data' ? '—' : fmtInt(recap.summary?.days) },
+  ]);
+  table($('project-recap-sessions'), [
+    { title: '会话', render: (r) => esc(r.display_session_id || r.session_id) },
+    { title: '模型', render: (r) => esc(r.model ?? '—') },
+    { title: '消息', render: (r) => fmtInt(r.messages) },
+    { title: '工具', render: (r) => fmtInt(r.tools) },
+    { title: '改动', render: (r) => fmtInt(r.edits) },
+    { title: '最近活动', render: (r) => esc(fmtTime(r.last_ts)) },
+  ], recap.sessions ?? [], { emptyText: recap.status === 'no_data' ? '该窗口无复盘会话' : '没有复盘会话' });
+  table($('project-todos'), [
+    { title: '候选', render: (r) => esc(r.quote) },
+    { title: '时间', render: (r) => esc(fmtTime(r.ts)) },
+    { title: '会话', render: (r) => esc(String(r.displaySessionId || r.sessionId || '').slice(0, 8)) },
+  ], recap.todos ?? [], { emptyText: '该窗口没有待办候选' });
+  const windowNote = state.filters.range === 'all' ? '全部映射为近 3650 天 · ' : '';
+  $('project-archive-note').textContent = windowNote + String(data.window?.days ?? 0) + ' 天窗口 · 精确项目键对齐 · 记忆源未接入';
+  state.viewSummary = data.project_key + ' · 用量 ' + (usage.status === 'available' ? '有数据' : '无数据')
+    + ' · 复盘 ' + (recap.status === 'available' ? '有数据' : '无数据') + ' · 仅时间筛选';
 }
 
 async function renderMatrix() {
@@ -1419,6 +1552,7 @@ async function renderRecap() {
   ], data.todos, { emptyText: '窗口内没有命中待办词' });
   table($('recap-projects'), [
     { title: '项目', render: (r) => esc(r.project) },
+    { title: '档案', render: (r) => `<button class="ghost-btn" data-project-archive="${esc(r.project)}">打开</button>` },
     { title: '会话', render: (r) => fmtInt(r.sessions) },
     { title: '子代理', render: (r) => fmtInt(r.subagentSessions) },
     { title: '消息', render: (r) => fmtInt(r.human) },
@@ -3060,6 +3194,7 @@ const RENDERERS = {
   overview: renderOverview,
   time: renderTime,
   recap: renderRecap,
+  projects: renderProjectArchive,
   dist: renderDist,
   cost: renderCost,
   billing: renderBilling,
@@ -3083,7 +3218,7 @@ async function refreshView() {
     if (view !== 'live') setConn(true);
     if (view === 'live' || view === 'settings') {
       $('filter-note').textContent = '';
-    } else if (view === 'collectors' || view === 'billing') {
+    } else if (view === 'collectors' || view === 'billing' || view === 'projects') {
       $('filter-note').textContent = state.viewSummary;
     } else {
       const bits = [rangeLabel()];
@@ -3359,6 +3494,20 @@ async function main() {
   $('col-risks').addEventListener('click', (e) => {
     const action = e.target.closest('[data-action="backup"]');
     if (action) enableBackup(action);
+  });
+  const openArchiveFromClick = (event) => {
+    const button = event.target.closest('[data-project-archive]');
+    if (!button) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    openProjectArchive(button.dataset.projectArchive);
+    return true;
+  };
+  $('project-table').addEventListener('click', openArchiveFromClick);
+  $('recap-projects').addEventListener('click', openArchiveFromClick);
+  $('project-archive-select').addEventListener('change', (event) => {
+    state.projectArchiveKey = event.target.value;
+    refreshView();
   });
   $('col-grid').addEventListener('click', (e) => {
     const sw = e.target.closest('.switch');

@@ -26,6 +26,7 @@ import { createRealtimeServer } from './realtime/server.mjs';
 import { createDataVersion, createResultCache } from './realtime/cache.mjs';
 import { createSnapshotState } from './realtime/snapshot-state.mjs';
 import { buildQuery, buildReport, buildDigest, buildExportMeta } from './report/engine.mjs';
+import { buildProjectAudit } from './report/project-archive.mjs';
 import { queryCreditLedgerAll, buildCreditExportMeta } from './credits/ledger.mjs';
 import { ALERT_DEFAULTS, alertThresholds, assertAlertWindow } from './alerts/rules.mjs';
 import { listAlerts } from './store/alerts.mjs';
@@ -49,7 +50,7 @@ import { clearServeAuth, writeServeAuth } from './realtime/auth-token.mjs';
 import { createAccountService } from './accounts/service.mjs';
 import { createCredentialStore } from './accounts/credential-store.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'accounts', 'status', 'serve', 'mcp', 'backup', 'help'];
+const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'accounts', 'project', 'status', 'serve', 'mcp', 'backup', 'help'];
 
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
@@ -1087,6 +1088,11 @@ async function commandBackup(flags, positional) {
   }
 }
 
+function commandProject(flags, positional) {
+  if (positional[0] !== 'audit') throw new Error('project expects audit');
+  return withDatabase(flags, (db) => output(buildProjectAudit(db), flags));
+}
+
 function commandMcp(flags) {
   const config = loadConfig(flagString(flags, 'config'));
   const port = Number(flagString(flags, 'port') ?? config.realtime?.port ?? 8787);
@@ -1140,6 +1146,7 @@ Commands:
   alerts [list|mute|set]       alert history + thresholds; mute on|off; set <key> <value> (requestTokens/ttftMs/errorRate/errorRateWindow/errorRateMinSample/cooldownMinutes/dailyTokenBudget.<source>)
   price [list|seed|set]        price table: list effective rows; seed the bundled catalog (pricing/catalog.json); set <model_key> --input N --output N --version V [--cache-read N --cache-write N --reasoning N --currency CNY --confidence official|assumed --source-url URL --aliases a,b --note text]
   accounts [list|revoke]       list sanitized local accounts; revoke <account-id> --confirm deletes its OS credential
+  project audit               reconcile exact project keys across usage and recap; memory source is reported unavailable
   status                       schema, adapters, event counts, ingest history
   serve [--port N]             resident collector + local HTTP/SSE realtime layer
   mcp [--port N]               stdio MCP proxy; reads the local serve credential and injects Authorization
@@ -1189,6 +1196,9 @@ async function main() {
       break;
     case 'accounts':
       await commandAccounts(flags, positional);
+      break;
+    case 'project':
+      commandProject(flags, positional);
       break;
     case 'status':
       commandStatus(flags);

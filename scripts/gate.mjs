@@ -65,8 +65,8 @@ export function checkReleaseConsistency({ root = ROOT, defaultSources = null, sc
 
 const FAST_SKIP = new Set(['verify:m20']);
 const VERIFY_SCRIPTS = [
-  'verify:m10', 'verify:m44', 'verify:m9', 'verify:m11', 'verify:m20',
-  'verify:m27', 'verify:m28', 'verify:m38', 'verify:m39', 'verify:m45',
+  'verify:m10', 'verify:m44', 'verify:m45', 'verify:m46', 'verify:m9', 'verify:m11', 'verify:m20',
+  'verify:m27', 'verify:m28', 'verify:m38', 'verify:m39',
   'verify:qoder-v01', 'verify:qoder-credits',
 ];
 
