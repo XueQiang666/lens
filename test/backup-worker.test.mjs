@@ -171,6 +171,67 @@ test('D26 backup worker: invalid keep skips backup, preserves snapshots and expo
   }
 });
 
+test('D51 backup worker: an unparseable intervalHours falls back to 24h instead of vacuuming every tick', async () => {
+  const home = makeHome();
+  const usageDb = openDatabase(join(home.dir, 'lens.db'));
+  await ingestSource(usageDb, fixtureAdapter, {}, {});
+  let worker = null;
+  try {
+    for (const intervalHours of ['24h', null, 0, -1, 'Infinity', 'NaN']) {
+      writeConfig(home, { enabled: true, keep: 7, intervalHours });
+      worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), dataDir: home.dir });
+      const status = worker.status();
+      assert.equal(status.intervalHours, 24, `intervalHours=${JSON.stringify(intervalHours)} must fall back to 24`);
+      assert.match(status.warning ?? '', /backup\.intervalHours.*positive number of hours/i);
+      assert.equal(status.error, null, 'a bad interval must not disable the worker outright');
+      worker.stop();
+    }
+
+    // The dangerous shape was `Math.max(1, NaN) === NaN`, which made the
+    // throttle always false: the worker vacuumed the whole db on every tick.
+    writeConfig(home, { enabled: true, keep: 7, intervalHours: '24h' });
+    worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), dataDir: home.dir });
+    const first = await worker.runNow();
+    assert.equal(first.ok, true, JSON.stringify(first));
+    const forced = await worker.runNow(); // force bypasses the throttle by design
+    assert.equal(forced.ok, true);
+    assert.equal(worker.status().totalRuns, 2);
+
+    // The warning is derived from the current config, not sticky state.
+    writeConfig(home, { enabled: true, keep: 7, intervalHours: 6 });
+    const fixed = worker.status();
+    assert.equal(fixed.intervalHours, 6);
+    assert.equal(fixed.warning, null, 'the fallback value is not sticky once config is fixed');
+    worker.stop();
+  } finally {
+    worker?.stop?.();
+    usageDb.close();
+    home.cleanup();
+  }
+});
+
+test('D51 backup worker: legal intervalHours values keep their throttle semantics', async () => {
+  const home = makeHome();
+  const usageDb = openDatabase(join(home.dir, 'lens.db'));
+  await ingestSource(usageDb, fixtureAdapter, {}, {});
+  let worker = null;
+  try {
+    for (const intervalHours of [1, 6, 24, 168]) {
+      writeConfig(home, { enabled: true, keep: 7, intervalHours });
+      worker = createBackupWorker({ configPath: join(home.dir, 'lens.config.json'), usageDbPath: join(home.dir, 'lens.db'), dataDir: home.dir });
+      const status = worker.status();
+      assert.equal(status.intervalHours, intervalHours);
+      assert.equal(status.warning, null, `intervalHours=${intervalHours} is legal`);
+      assert.equal(status.error, null);
+      worker.stop();
+    }
+  } finally {
+    worker?.stop?.();
+    usageDb.close();
+    home.cleanup();
+  }
+});
+
 test('M39 backup worker: same-second snapshots get -N suffix, never clobber', async () => {
   const home = makeHome();
   const usageDb = openDatabase(join(home.dir, 'lens.db'));

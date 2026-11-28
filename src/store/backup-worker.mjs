@@ -7,6 +7,22 @@
 import { loadConfig } from '../config.mjs';
 import { DEFAULT_KEEP, parseRetention, runBackup } from './backup.mjs';
 
+const DEFAULT_INTERVAL_HOURS = 24;
+
+// `Number('24h')`, `Number(null)` and `Number(undefined)` are NaN, and
+// `Math.max(1, NaN)` is NaN too — the old clamp let a NaN interval through, the
+// throttle comparison was always false, and the worker vacuumed the whole
+// database on every 60s tick (D51). Anything that is not a positive finite
+// number falls back to the documented default and reports why.
+function parseIntervalHours(value) {
+  const hours = Number(value);
+  if (Number.isFinite(hours) && hours > 0) return { hours, error: null };
+  return {
+    hours: DEFAULT_INTERVAL_HOURS,
+    error: `invalid backup.intervalHours value: ${JSON.stringify(value)} (expected a positive number of hours); using ${DEFAULT_INTERVAL_HOURS}`,
+  };
+}
+
 export function createBackupWorker({ configPath, usageDbPath, dataDir, onState = null } = {}) {
   let timer = null;
   let bootTimer = null;
@@ -18,6 +34,7 @@ export function createBackupWorker({ configPath, usageDbPath, dataDir, onState =
     lastError: null,
     lastSnapshots: [],
     totalRuns: 0,
+    warning: null,
   };
 
   function readConfig() {
@@ -26,16 +43,33 @@ export function createBackupWorker({ configPath, usageDbPath, dataDir, onState =
       const block = config.backup ?? {};
       const rawKeep = block.keep ?? DEFAULT_KEEP;
       const keep = parseRetention(rawKeep);
+      // `undefined` means "not configured" and is not a problem. Anything else
+      // — including an explicit null or a string like "24h" — has to survive
+      // parseIntervalHours, otherwise it silently becomes NaN (D51).
+      const rawInterval = block.intervalHours;
+      const interval = rawInterval === undefined
+        ? { hours: DEFAULT_INTERVAL_HOURS, error: null }
+        : parseIntervalHours(rawInterval);
+      const keepError = keep === null
+        ? `invalid backup.keep value: ${JSON.stringify(rawKeep)} (expected a non-negative safe integer N or Nd)`
+        : null;
       return {
         enabled: block.enabled === true,
-        intervalHours: Math.max(1, Number(block.intervalHours ?? 24)),
+        intervalHours: interval.hours,
         keep,
-        error: keep === null
-          ? `invalid backup.keep value: ${JSON.stringify(rawKeep)} (expected a non-negative safe integer N or Nd)`
-          : null,
+        // A broken `keep` makes the run unsafe to attempt; a broken interval
+        // only costs us the throttle, so it degrades to a warning (D51).
+        error: keepError,
+        warning: interval.error,
       };
     } catch (error) {
-      return { enabled: false, intervalHours: 24, keep: DEFAULT_KEEP, error: String(error?.message ?? error) };
+      return {
+        enabled: false,
+        intervalHours: DEFAULT_INTERVAL_HOURS,
+        keep: DEFAULT_KEEP,
+        error: String(error?.message ?? error),
+        warning: null,
+      };
     }
   }
 
@@ -47,6 +81,8 @@ export function createBackupWorker({ configPath, usageDbPath, dataDir, onState =
       onState?.(state);
       return { ok: false, error: cfg.error, snapshots: [], errors: [cfg.error] };
     }
+    if (cfg.warning) state.warning = cfg.warning;
+    else state.warning = null;
     if (!cfg.enabled || running) return null;
     if (!force && Date.now() - lastRunAt < cfg.intervalHours * 3600000) return null;
     running = true;
@@ -98,6 +134,7 @@ export function createBackupWorker({ configPath, usageDbPath, dataDir, onState =
         intervalHours: cfg.intervalHours,
         keep: cfg.keep,
         error: cfg.error ?? null,
+        warning: cfg.warning ?? null,
         lastError: cfg.error ?? state.lastError,
       };
     },

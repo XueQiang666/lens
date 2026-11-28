@@ -18,6 +18,7 @@ import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
 import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
+import { toIsoFromMs } from '../time.mjs';
 
 // v2 adds a per-step message ordinal to event ids: a step can carry several
 // usage-bearing assistant/messages without explicit modelRound, and the old
@@ -26,6 +27,19 @@ import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, 
 // emitted ordinal) in the cursor: an incremental read may cut between
 // step/start and its usage, which used to drop the whole request silently.
 const PARSER_VERSION = 3;
+
+// Record types that only make sense attached to a turn/step pair. A record of
+// one of these kinds whose turn/step cannot be read is a lost record, not a
+// benign turn-level event (D49).
+const STEP_SCOPED_TYPES = new Set([
+  'step/start',
+  'step/end',
+  'assistant/message',
+  'assistant/chunk',
+  'request/header',
+  'tool/call',
+  'tool/result',
+]);
 
 function toInt(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -159,8 +173,17 @@ export function parseRaccoonSession(input, prevState = null) {
       continue;
     }
 
-    if (!Number.isFinite(data.turn) || !Number.isFinite(data.step)) continue;
-    const state = stateOf(data.turn, data.step);
+    // `Number.isFinite` rejects numeric strings, so a runtime that serialized
+    // turn/step as "1" made every such record vanish without a trace (D49).
+    const turn = toInt(data.turn);
+    const step = toInt(data.step);
+    if (turn === null || step === null) {
+      // Turn-level records (turn/start, turn/end) legitimately carry no step;
+      // only a step-scoped record that cannot be placed is a lost line.
+      if (STEP_SCOPED_TYPES.has(record.type)) badLines += 1;
+      continue;
+    }
+    const state = stateOf(turn, step);
 
     if (record.type === 'step/start') {
       if (time !== null) state.startedAt = time;
@@ -325,7 +348,7 @@ export function normalizeRaccoon(request, { sessionId = null, cwd = null, origin
   // file-relative identity carried on raw_ref.
   const sessionKey = sessionId ?? (relPath ? `file:${relPath}` : 'file:unknown');
   const eventId = `${sessionKey}:${request.turn}:${request.step}:${request.modelRound ?? 0}:${request.messageIndex ?? 0}`;
-  const tsUtc = request.endedAt !== null ? new Date(request.endedAt).toISOString() : null;
+  const tsUtc = request.endedAt !== null ? toIsoFromMs(request.endedAt) : null;
 
   return {
     source: 'raccoon',

@@ -146,6 +146,52 @@ test('dsh takes the model from request/header when no selection is written', () 
   assert.equal(parseDshSession(mixed).requests[0].model, 'auto/deepseek-v4.1-flash');
 });
 
+test('D49 dsh reads string turn/step instead of dropping the record silently', () => {
+  const t0 = 1_700_000_000_000;
+  const records = [
+    { type: 'session', version: 4, id: 'session-str', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'turn/start', seq: 1, time: t0, data: { turn: 1 } },
+    { type: 'step/start', seq: 2, time: t0 + 1000, data: { turn: '1', step: '1' } },
+    { type: 'model/selection', seq: 3, time: t0 + 1010, data: { turn: '1', model: 'auto/str', provider: 'magpie' } },
+    {
+      type: 'assistant/message',
+      seq: 4,
+      time: t0 + 3000,
+      data: {
+        turn: '1',
+        step: '1',
+        message: { role: 'assistant', content: [] },
+        usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110, cacheReadTokens: 0 },
+      },
+    },
+    { type: 'step/end', seq: 5, time: t0 + 3100, data: { turn: '1', step: '1' } },
+  ];
+
+  const parsed = parseDshSession(records);
+  assert.equal(parsed.badLines, 0, 'a numeric string is not a bad line');
+  assert.equal(parsed.requests.length, 1, 'the record is ingested, not dropped');
+  assert.equal(parsed.requests[0].turn, 1);
+  assert.equal(parsed.requests[0].step, 1);
+  assert.equal(parsed.requests[0].model, 'auto/str');
+  assert.equal(parsed.requests[0].inputTokens, 100);
+});
+
+test('D49 dsh counts a step-scoped record with an unreadable turn as a bad line', () => {
+  const parsed = parseDshSession([
+    { type: 'step/start', time: 1_700_000_001_000, data: { turn: 'nope', step: 1 } },
+    { type: 'assistant/message', time: 1_700_000_002_000, data: { step: 1, usage: { inputTokens: 5, outputTokens: 1 } } },
+  ]);
+  assert.equal(parsed.badLines, 2, 'each unplaceable step-scoped record is accounted for');
+  assert.equal(parsed.requests.length, 0);
+
+  // Turn-level records carry no step and are not losses.
+  const turnOnly = parseDshSession([
+    { type: 'turn/start', time: 1_700_000_000_000, data: { turn: 1 } },
+    { type: 'turn/end', time: 1_700_000_009_000, data: { turn: 1 } },
+  ]);
+  assert.equal(turnOnly.badLines, 0);
+});
+
 test('parseDshSession reports steps without usage instead of dropping them', () => {
   const records = [
     ...sampleSession(),

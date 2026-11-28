@@ -20,8 +20,8 @@ import { defaultMiaoshouDbDir } from './adapters/miaoshou.mjs';
 import { defaultDoubaoWorkSessionsDir } from './adapters/doubaowork.mjs';
 import { defaultQoderCreditsDbPath } from './adapters/qoder-credits.mjs';
 import { ingestSource } from './store/ingest.mjs';
-import { RingBuffer } from './realtime/ring-buffer.mjs';
-import { createCollector } from './realtime/collector.mjs';
+import { RingBuffer, DEFAULT_RING_CAPACITY, MAX_RING_CAPACITY } from './realtime/ring-buffer.mjs';
+import { createCollector, MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS } from './realtime/collector.mjs';
 import { createRecapCollector } from './realtime/recap-collector.mjs';
 import { createRealtimeServer } from './realtime/server.mjs';
 import { createDataVersion, createResultCache } from './realtime/cache.mjs';
@@ -54,6 +54,38 @@ import { createCredentialStore } from './accounts/credential-store.mjs';
 
 const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'accounts', 'project', 'status', 'serve', 'mcp', 'backup', 'help'];
 
+// Boolean flags carry no value. They live in one whitelist so both the
+// `--key=value` form and the space form normalize the same way: `--apply=true`
+// used to arrive as the string "true", and `flags.apply === true` then failed,
+// so `backup restore --apply=true` silently ran a dry-run and exited 0 (D53).
+// The same whitelist is what stops a boolean flag from eating the next token
+// (D66) — parsing rules stay here, not in each command.
+const BOOLEAN_FLAGS = new Set([
+  'apply',
+  'audit',
+  'confirm',
+  'dry-run',
+  'json',
+  'list',
+  'llm',
+  'no-collect',
+  'no-price-seed',
+  'rebuild',
+  'rescan',
+  'rows',
+]);
+
+// Only an explicit true/false is coerced. Anything else stays a string so an
+// unknown value keeps its old truthiness instead of silently flipping a flag to
+// false; D66 turns that case into a hard error.
+function coerceFlagValue(key, value) {
+  if (!BOOLEAN_FLAGS.has(key) || typeof value !== 'string') return value;
+  const lowered = value.trim().toLowerCase();
+  if (lowered === 'true') return true;
+  if (lowered === 'false') return false;
+  return value;
+}
+
 function parseArgs(argv) {
   const [command = 'help', ...rest] = argv;
   const flags = {};
@@ -67,7 +99,8 @@ function parseArgs(argv) {
       // shape the generators write.
       const eq = token.indexOf('=');
       if (eq !== -1) {
-        flags[token.slice(2, eq)] = token.slice(eq + 1);
+        const key = token.slice(2, eq);
+        flags[key] = coerceFlagValue(key, token.slice(eq + 1));
         continue;
       }
       const key = token.slice(2);
@@ -75,7 +108,7 @@ function parseArgs(argv) {
       if (next === undefined || next.startsWith('--')) {
         flags[key] = true;
       } else {
-        flags[key] = next;
+        flags[key] = coerceFlagValue(key, next);
         index += 1;
       }
     } else {
@@ -88,6 +121,46 @@ function parseArgs(argv) {
 
 function flagString(flags, key) {
   return typeof flags[key] === 'string' ? flags[key] : null;
+}
+
+// D52: numeric flags used to be bare `Number()` calls. `--interval abc` became
+// NaN and reached setTimeout, which Node silently downgrades to 1 ms while
+// printing TimeoutNaNWarning — a 1000x CPU regression on a resident service.
+// `--buffer abc` became RingBuffer(NaN) whose `length > NaN` is always false, so
+// the ring never evicted and grew without bound. Both now go through one parser:
+// unparseable falls back to the default, out-of-range clamps to the boundary,
+// and either way the operator gets one line on stderr instead of silence.
+// Bounds come from the modules that own them (collector/ring-buffer), never from
+// copies here, so the CLI path and the live setIntervals path cannot drift.
+//
+// `strict: true` is for values that must not be silently substituted — a port is
+// an address, not a preference: clamping 99999 to 65535 would bind a port the
+// operator never asked for, so out-of-range fails the command instead.
+function numberFlag(flags, key, { min, max, fallback, strict = false, label = `--${key}` } = {}) {
+  const raw = flags[key];
+  if (raw === undefined || raw === null) return fallback;
+  const value = Number(raw);
+  if (typeof raw === 'boolean' || raw === '' || !Number.isFinite(value)) {
+    if (strict) throw new Error(`${label} expects a number, got ${JSON.stringify(raw)}`);
+    console.error(`note: ${label} expects a number, got ${JSON.stringify(raw)}; using ${fallback}.`);
+    return fallback;
+  }
+  const truncated = Math.trunc(value);
+  if (truncated < min || truncated > max) {
+    if (strict) throw new Error(`${label} ${truncated} is outside ${min}..${max}`);
+    const clamped = Math.min(Math.max(truncated, min), max);
+    console.error(`note: ${label} ${truncated} is outside ${min}..${max}; using ${clamped}.`);
+    return clamped;
+  }
+  return truncated;
+}
+
+// Config-file values need the same clamps but no flag note: a bad value in
+// lens.config.json should degrade quietly to the default, not nag every start.
+function numberFromConfig(value, fallback, { min, max }) {
+  const number = Number(value);
+  if (value === undefined || value === null || !Number.isFinite(number)) return fallback;
+  return Math.min(Math.max(Math.trunc(number), min), max);
 }
 
 function output(data, flags) {
@@ -934,9 +1007,9 @@ async function commandServe(flags) {
   const configPath = resolveConfigPath(flagString(flags, 'config'));
   const config = loadConfig(configPath);
   const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
-  const port = Number(flagString(flags, 'port') ?? config.realtime?.port ?? 8787);
+  const port = numberFlag(flags, 'port', { min: 0, max: 65535, strict: true, fallback: numberFromConfig(config.realtime?.port, 8787, { min: 0, max: 65535 }) });
   const bootToken = createBootToken();
-  const ring = new RingBuffer(Number(flagString(flags, 'buffer') ?? 500));
+  const ring = new RingBuffer(numberFlag(flags, 'buffer', { min: 1, max: MAX_RING_CAPACITY, fallback: DEFAULT_RING_CAPACITY }));
   // One connection serves collector and HTTP so the collector's own commits do
   // not look like external writes; PRAGMA data_version then only moves for
   // another process (CLI ingest, price set), which forces a snapshot reload.
@@ -978,14 +1051,14 @@ async function commandServe(flags) {
       dataVersion.bump();
     },
     only: flagString(flags, 'source'),
-    activeIntervalMs: Number(flagString(flags, 'interval') ?? config.realtime?.activeIntervalMs ?? 1000),
-    idleIntervalMs: Number(flagString(flags, 'idle-interval') ?? config.realtime?.idleIntervalMs ?? 5000),
+    activeIntervalMs: numberFlag(flags, 'interval', { min: MIN_POLL_INTERVAL_MS, max: MAX_POLL_INTERVAL_MS, fallback: numberFromConfig(config.realtime?.activeIntervalMs, 1000, { min: MIN_POLL_INTERVAL_MS, max: MAX_POLL_INTERVAL_MS }) }),
+    idleIntervalMs: numberFlag(flags, 'idle-interval', { min: MIN_POLL_INTERVAL_MS, max: MAX_POLL_INTERVAL_MS, fallback: numberFromConfig(config.realtime?.idleIntervalMs, 5000, { min: MIN_POLL_INTERVAL_MS, max: MAX_POLL_INTERVAL_MS }) }),
   });
   const recapCollector = createRecapCollector({
     db,
     config,
-    initialDelayMs: Number(config.realtime?.recapInitialDelayMs ?? 15000),
-    intervalMs: Number(config.realtime?.recapIntervalMs ?? 30000),
+    initialDelayMs: numberFromConfig(config.realtime?.recapInitialDelayMs, 15000, { min: MIN_POLL_INTERVAL_MS, max: MAX_POLL_INTERVAL_MS }),
+    intervalMs: numberFromConfig(config.realtime?.recapIntervalMs, 30000, { min: MIN_POLL_INTERVAL_MS, max: MAX_POLL_INTERVAL_MS }),
     onCommit: () => dataVersion.bump(),
   });
   const accountService = createAccountService({ db, credentialStore: createCredentialStore() });
@@ -1060,7 +1133,20 @@ async function commandBackup(flags, positional) {
   if (positional[0] === 'restore') {
     const from = flagString(flags, 'from');
     if (!from) throw new Error('backup restore requires --from <snapshot>');
+    // Anything that is neither `--apply` nor `--apply=true|false` would fall
+    // through the `=== true` test and restore nothing while exiting 0 — the one
+    // failure direction that must never be silent (D53).
+    for (const key of ['apply', 'dry-run']) {
+      if (flags[key] !== undefined && typeof flags[key] !== 'boolean') {
+        throw new Error(`backup restore requires --${key} or --${key}=true|false, got --${key}=${flags[key]}`);
+      }
+    }
     if (flags.apply === true && flags['dry-run'] === true) throw new Error('backup restore accepts either --dry-run or --apply');
+    // `--apply=false` is an explicit request for a dry-run, so say so instead of
+    // looking identical to a real restore that did nothing (D53).
+    if (flags.apply === false && !flags.json) {
+      console.error('note: --apply=false requests a dry-run; the database is not modified. Pass --apply to restore.');
+    }
     const result = await restoreBackup({
       backupPath: resolve(from),
       dbPath,
@@ -1110,7 +1196,7 @@ function commandProject(flags, positional) {
 
 function commandMcp(flags) {
   const config = loadConfig(flagString(flags, 'config'));
-  const port = Number(flagString(flags, 'port') ?? config.realtime?.port ?? 8787);
+  const port = numberFlag(flags, 'port', { min: 0, max: 65535, strict: true, fallback: numberFromConfig(config.realtime?.port, 8787, { min: 0, max: 65535 }) });
   return runUsageMcpStdio({ port, dataDir: config.dataDir });
 }
 

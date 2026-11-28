@@ -13,8 +13,11 @@ export function readSqliteIdentity(dbPath) {
     return {
       file: `${stat.dev}:${stat.ino}`,
       size: stat.size,
+      // Offset 24 is the file change counter, offset 40 the schema cookie and
+      // offset 96 the SQLITE_VERSION_NUMBER of whoever wrote the file. Reading
+      // 96 here made every writer upgrade look like a schema change (D47).
       changeCounter: header.readUInt32BE(24),
-      schemaCookie: header.readUInt32BE(96),
+      schemaCookie: header.readUInt32BE(40),
     };
   } finally {
     if (fd !== undefined) closeSync(fd);

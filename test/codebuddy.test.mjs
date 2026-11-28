@@ -208,6 +208,70 @@ test('codebuddy rotation rescans the file and reports it', async () => {
   }
 });
 
+test('D48 codebuddy detects an equal-size same-path replacement as a rotation', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { logsDir, full } = setupLog(dir, basicLines());
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const first = await codebuddyAdapter.readIncremental({}, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+    assert.equal(first.events.length, 1);
+
+    // Same byte count, same path: the old `size < offset` test saw nothing.
+    const swapped = basicLines().map((text) => text.replace(CONV, '6906aec5dc394742aaa25952b7c6842d'));
+    writeFileSync(full, `${swapped.join('\n')}\n`, 'utf8');
+
+    const replaced = await codebuddyAdapter.readIncremental(first.cursor, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+    assert.deepEqual(replaced.rotatedFiles, [REL], 'a same-size rewrite is a rotation, not an append');
+    assert.equal(replaced.events.length, 1);
+    assert.equal(replaced.events[0].conversationId, '6906aec5dc394742aaa25952b7c6842d');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D48 codebuddy detects a larger replacement whose head is unchanged', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { logsDir, full } = setupLog(dir, basicLines());
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const first = await codebuddyAdapter.readIncremental({}, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+    assert.equal(first.events.length, 1);
+
+    // First 256 bytes untouched (head digest matches), size grows past the
+    // cursor: only the boundary anchor can tell this is a rewrite.
+    const rewritten = basicLines();
+    rewritten[4] = stepEndLine('2026/11/20 13:52:29.342');
+    writeFileSync(full, `${rewritten.join('\n')}\n${agentEndLine('2026/11/20 13:52:29.500')}\n`, 'utf8');
+
+    const replaced = await codebuddyAdapter.readIncremental(first.cursor, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+    assert.deepEqual(replaced.rotatedFiles, [REL]);
+    assert.equal(replaced.events.length, 1, 'the rewritten step is re-emitted once');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D48 codebuddy still treats a plain append as an append, not a rotation', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { logsDir, full } = setupLog(dir, basicLines());
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const first = await codebuddyAdapter.readIncremental({}, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+    writeFileSync(full, `${stepStartLine('2026/11/20 12:53:00.000', { step: 2, messageId: MSG2 })}\n${stepEndLine('2026/11/20 12:53:10.000', { step: 2, messageId: MSG2 })}\n`, { flag: 'a' });
+
+    const appended = await codebuddyAdapter.readIncremental(first.cursor, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+    assert.deepEqual(appended.rotatedFiles, []);
+    assert.equal(appended.events.length, 1);
+    assert.equal(appended.events[0].messageId, MSG2);
+
+    const idle = await codebuddyAdapter.readIncremental(appended.cursor, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+    assert.equal(idle.events.length, 0, 'an untouched file is still skipped');
+    assert.equal(idle.bytesRead, 0);
+  } finally {
+    cleanup();
+  }
+});
+
 test('codebuddy infers the conversation for subagent steps and counts the inference', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

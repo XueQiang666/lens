@@ -34,6 +34,7 @@ import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
 import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
+import { toIsoFromMs } from '../time.mjs';
 
 const SOURCE = 'minimax';
 const SESSION_PREFIX = 'session_';
@@ -134,22 +135,36 @@ export function parseMiniMaxLines(text, { lineNo = 0 } = {}) {
       continue;
     }
 
+    // `toInt` only guarantees a finite integer; 1e300 and friends still make
+    // `new Date(ms).toISOString()` throw, and that RangeError used to escape
+    // this loop and leave the cursor stuck forever (D46).
     const timestamp = toInt(message.timestamp);
-    events.push({
-      messageId: record.message_id ?? null,
-      turnId: record.turn_id ?? null,
-      model: message.model ?? null,
-      provider: message.provider ?? null,
-      api: message.api ?? null,
-      stopReason: message.stopReason ?? null,
-      endedAt: timestamp !== null ? new Date(timestamp).toISOString() : null,
-      input,
-      cacheRead,
-      cacheWrite,
-      output,
-      total: input + cacheRead + cacheWrite + output,
-      lineNo: current,
-    });
+    const endedAt = timestamp !== null ? toIsoFromMs(timestamp) : null;
+    if (timestamp !== null && endedAt === null) {
+      badLines += 1;
+      continue;
+    }
+
+    try {
+      events.push({
+        messageId: record.message_id ?? null,
+        turnId: record.turn_id ?? null,
+        model: message.model ?? null,
+        provider: message.provider ?? null,
+        api: message.api ?? null,
+        stopReason: message.stopReason ?? null,
+        endedAt,
+        input,
+        cacheRead,
+        cacheWrite,
+        output,
+        total: input + cacheRead + cacheWrite + output,
+        lineNo: current,
+      });
+    } catch {
+      // A single malformed record must never abort the rest of the batch.
+      badLines += 1;
+    }
   }
 
   return { events, badLines, skipped, lineNo: current };

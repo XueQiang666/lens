@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.132 — 2026-11-28
+
+修复全库审查排期 R7 的八个 P0：采集器静默失效与无界读取、SQLite 版本号误判、备份节流失效、CLI 布尔与数值 flag 未校验。
+
+- **采集不再被单行数据打死**：新增 `toIsoFromMs`（±275760 年 `Date` 上限）替换 MiniMax / Qoder 积分 / ZCode / Raccoon / DSH 里的裸 `new Date(x).toISOString()`；越界时间戳计入 `badLines` 并继续读后续行，游标正常前进，不再整源永久停摆。
+- **类型硬判改为记账**：DSH 与 Raccoon 的 `turn` / `step` 由 `Number.isFinite` 硬判改为 `toInt`，字符串数字正常入库；确实读不出的、且属于 step 级记录的行才记 `badLines`（`turn/start`、`turn/end` 这类天然无 step 的记录不计）。
+- **无界读取加硬上限**：`readFileSnapshot` 改为 4MB 分块读取并设 256MB 上限，超限抛 `file_too_large`；DSH 把超限文件记入 `result.errors` 而不是抛出，`source_state.last_error` 可见、游标保留，避免整进程 OOM 或整源停摆。
+- **轮转判定带文件身份**：CodeBuddy 接入 `file-state` 的 dev:ino:birthtime 身份、256B 头部摘要与边界锚点，等长同路径替换、以及"头部不变但更长"的替换都判为轮转，普通追加不再误判为重建。
+- **备份节流恢复生效**：`backup.intervalHours` 非法（`"24h"`、`0`、`-1`、`Infinity` 等）回落 24 小时并降级为 warning，不再因 `Math.max(1, NaN)` 变成每 60 秒一次全库 `VACUUM INTO`；`status()` 的 warning 只读当前配置，改好配置后不会黏住旧告警。
+- **CLI 布尔 flag 归一（行为变更）**：`backup restore --apply=true` 现在真正执行恢复——此前 `parseArgs` 把 `=true` 留成字符串，`flags.apply === true` 恒假，恢复被静默降级为 dry-run；`--apply=false` 明确等价 dry-run 并打印说明；`--apply=yes` 等非布尔值报错退出。`--dry-run` 与 `--apply` 的互斥检查现在在归一之后执行。
+- **CLI 数值 flag 校验**：新增 `numberFlag` / `numberFromConfig`。`--interval` / `--idle-interval` 非法值回落 1000 / 5000 并打印提示，不再产生 1ms 定时器；`--buffer` 非法值回落 500，不再造出永不淘汰的环形缓冲；越界值钳制到共享边界（100ms–1h、1–100000）。`--port` 越界直接报错，不再静默绑到 operator 没要求的端口。
+- **SQLite 源版本号误判**：schema cookie 改读数据库头 offset 40（原读的 96 是写入器版本号 `SQLITE_VERSION_NUMBER`），上游 SQLite 升级不再被当成 schema 变更而清空重灌；真实 schema 变更仍会触发重建。
+- 验证：`npm test` 671/671；`npm run gate:fast` 全绿；新增 `test/sqlite-state.test.mjs` 与 `test/cli-number-flags.test.mjs`，八个缺陷各有独立回归用例。
+
 ## 0.1.131 — 2026-11-27
 
 修复总览与悬浮框请求 token 不一致，并整理积分合计卡片布局。

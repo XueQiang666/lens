@@ -10,6 +10,24 @@ import { insertAlert } from '../store/alerts.mjs';
 import { evaluateAlerts } from '../alerts/rules.mjs';
 import { closeDatabase, openDatabase } from '../db/index.mjs';
 
+// D52: one boundary set for every poll cadence. Two floors on purpose:
+//   - MIN_POLL_INTERVAL_MS (100 ms) is the user-facing floor: `--interval`,
+//     `--idle-interval` and the live setIntervals call never go below it,
+//     because polling faster than the sources write only burns CPU.
+//   - MIN_TIMER_INTERVAL_MS (1 ms) is the programmatic floor: the constructor
+//     still accepts the small values tests use to exercise backoff, but never
+//     arms a 0 ms timer (a NaN timeout is what Node silently downgrades to 1 ms
+//     while printing TimeoutNaNWarning — D52).
+export const MIN_POLL_INTERVAL_MS = 100;
+export const MIN_TIMER_INTERVAL_MS = 1;
+export const MAX_POLL_INTERVAL_MS = 60 * 60 * 1000;
+
+export function normalizePollInterval(value, fallback, { min = MIN_TIMER_INTERVAL_MS } = {}) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < min) return fallback;
+  return Math.min(Math.trunc(number), MAX_POLL_INTERVAL_MS);
+}
+
 export function createCollector({
   config,
   dbPath,
@@ -27,8 +45,10 @@ export function createCollector({
   // writes, so the version counter is driven by onCommit instead of polling.
   const db = dbOverride ?? openDatabase(dbPath);
   const ownsDb = !dbOverride;
-  let activeMs = activeIntervalMs;
-  let idleMs = idleIntervalMs;
+  // D52: a NaN/0/negative cadence used to reach setTimeout, which Node quietly
+  // downgrades to 1 ms (plus a TimeoutNaNWarning) — a 1000x CPU regression.
+  let activeMs = normalizePollInterval(activeIntervalMs, 1000);
+  let idleMs = normalizePollInterval(idleIntervalMs, 5000);
   let timer = null;
   let stopped = false;
   let lastNew = 0;
@@ -111,8 +131,8 @@ export function createCollector({
     // Client-side cadence changes take effect immediately: re-arm the pending
     // tick so the next poll uses the new interval instead of the old one.
     setIntervals({ activeIntervalMs: nextActive = null, idleIntervalMs: nextIdle = null } = {}) {
-      if (Number.isFinite(nextActive) && nextActive >= 100) activeMs = nextActive;
-      if (Number.isFinite(nextIdle) && nextIdle >= 100) idleMs = nextIdle;
+      if (Number.isFinite(nextActive) && nextActive >= MIN_POLL_INTERVAL_MS) activeMs = Math.min(Math.trunc(nextActive), MAX_POLL_INTERVAL_MS);
+      if (Number.isFinite(nextIdle) && nextIdle >= MIN_POLL_INTERVAL_MS) idleMs = Math.min(Math.trunc(nextIdle), MAX_POLL_INTERVAL_MS);
       if (timer && !stopped && !ticking) {
         clearTimeout(timer);
         timer = setTimeout(tick, idleMs);

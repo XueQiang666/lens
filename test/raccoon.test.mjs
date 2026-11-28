@@ -158,6 +158,47 @@ test('parseRaccoonSession tolerates torn JSONL lines and unknown record types', 
   assert.equal(parsed.requests.length, 2);
 });
 
+test('D49 raccoon reads string turn/step instead of dropping the record silently', () => {
+  const t0 = 1_700_000_000_000;
+  const records = [
+    { type: 'session', version: 1, id: 'sess-str', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'turn/start', seq: 0, time: t0, data: { turn: 1 } },
+    { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: '1', step: '1' } },
+    { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: '1', step: '1', header: { config: { provider: 'openai', model: 'sn-qwen4-max-p' } } } },
+    {
+      type: 'assistant/message',
+      seq: 3,
+      time: t0 + 4000,
+      data: {
+        turn: '1',
+        step: '1',
+        message: { role: 'assistant', content: 'Hi', usage: { prompt_tokens: 1000, completion_tokens: 20, total_tokens: 1020 } },
+      },
+    },
+    { type: 'step/end', seq: 4, time: t0 + 4200, data: { turn: '1', step: '1' } },
+  ];
+
+  const parsed = parseRaccoonSession(jsonl(records));
+  assert.equal(parsed.badLines, 0, 'a numeric string is not a bad line');
+  assert.equal(parsed.requests.length, 1, 'the record is ingested, not dropped');
+  assert.equal(parsed.requests[0].model, 'sn-qwen4-max-p');
+});
+
+test('D49 raccoon counts a step-scoped record with an unreadable turn as a bad line', () => {
+  const parsed = parseRaccoonSession([
+    { type: 'step/start', time: 1_700_000_001_000, data: { turn: 'nope', step: 1 } },
+    { type: 'assistant/chunk', time: 1_700_000_002_000, data: { step: 1, kind: 'text', content: 'x' } },
+  ]);
+  assert.equal(parsed.badLines, 2, 'each unplaceable step-scoped record is accounted for');
+  assert.equal(parsed.requests.length, 0);
+
+  const turnOnly = parseRaccoonSession([
+    { type: 'turn/start', time: 1_700_000_000_000, data: { turn: 1 } },
+    { type: 'turn/end', time: 1_700_000_009_000, data: { turn: 1 } },
+  ]);
+  assert.equal(turnOnly.badLines, 0, 'turn-level records carry no step and are not losses');
+});
+
 test('extractSessionEvents yields one event per usage-bearing request', () => {
   const events = extractSessionEvents(sampleRecords(), { timezone: 'Asia/Shanghai' });
   assert.equal(events.length, 2);

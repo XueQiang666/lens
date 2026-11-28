@@ -21,7 +21,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 import { defineAdapter } from './base.mjs';
+import { MAX_SNAPSHOT_BYTES } from './file-state.mjs';
 import { projectKeyFromPath } from './raccoon.mjs';
+import { toIsoFromMs } from '../time.mjs';
 
 const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 
@@ -41,6 +43,18 @@ const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 // v6 tracks step/start independently of its timestamp so coverage remains true
 // for undated starts and does not count orphan step/end records.
 const PARSER_VERSION = 6;
+
+// Record types that only make sense attached to a turn/step pair. A record of
+// one of these kinds whose turn/step cannot be read is a lost record, not a
+// benign turn-level event (D49).
+const STEP_SCOPED_TYPES = new Set([
+  'step/start',
+  'step/end',
+  'assistant/message',
+  'assistant/chunk',
+  'tool/call',
+  'tool/result',
+]);
 
 function toInt(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -243,7 +257,8 @@ export function parseDshSession(input, prevState = null) {
     if (record.type === 'model/selection') {
       resume.model = data.model ?? resume.model;
       resume.provider = data.provider ?? resume.provider;
-      if (Number.isFinite(data.turn)) resume.modelByTurn[data.turn] = { model: resume.model, provider: resume.provider };
+      const selectedTurn = toInt(data.turn);
+      if (selectedTurn !== null) resume.modelByTurn[selectedTurn] = { model: resume.model, provider: resume.provider };
       continue;
     }
     if (record.type === 'request/header') {
@@ -253,13 +268,23 @@ export function parseDshSession(input, prevState = null) {
       const config = data.header?.config;
       if (config?.model) resume.model = config.model;
       if (config?.provider) resume.provider = config.provider;
-      if (Number.isFinite(data.turn)) resume.modelByTurn[data.turn] = { model: resume.model, provider: resume.provider };
+      const headerTurn = toInt(data.turn);
+      if (headerTurn !== null) resume.modelByTurn[headerTurn] = { model: resume.model, provider: resume.provider };
       continue;
     }
 
-    if (!Number.isFinite(data.turn) || !Number.isFinite(data.step)) continue;
-    const stepState = touch(data.turn, data.step);
-    const turnModel = resume.modelByTurn[data.turn] ?? { model: resume.model, provider: resume.provider };
+    // `Number.isFinite` rejects numeric strings, so a runtime that serialized
+    // turn/step as "1" made every such record vanish without a trace (D49).
+    const turn = toInt(data.turn);
+    const step = toInt(data.step);
+    if (turn === null || step === null) {
+      // Turn-level records (turn/start, turn/end) legitimately carry no step;
+      // only a step-scoped record that cannot be placed is a bad line.
+      if (STEP_SCOPED_TYPES.has(record.type)) badLines += 1;
+      continue;
+    }
+    const stepState = touch(turn, step);
+    const turnModel = resume.modelByTurn[turn] ?? { model: resume.model, provider: resume.provider };
 
     if (record.type === 'step/start') {
       stepState.started = true;
@@ -397,7 +422,7 @@ export function normalizeDsh(request, { sessionId = null, cwd = null, relPath = 
     model_raw: request.model,
     model_display: request.model,
     provider: request.provider,
-    ts_utc: request.endedAt !== null ? new Date(request.endedAt).toISOString() : null,
+    ts_utc: request.endedAt !== null ? toIsoFromMs(request.endedAt) : null,
     input_tokens: request.inputTokens,
     cache_read_tokens: request.cacheReadTokens,
     cache_write_tokens: request.cacheWriteTokens,
@@ -494,6 +519,7 @@ export const dshAdapter = defineAdapter({
     // drop history the rebuild cannot re-emit in this pass. Without a cursor
     // entry the next run re-reads them whole and the unique key dedupes.
     const unreadable = new Set();
+    const errors = [];
     let bytesRead = 0;
     let badFrames = 0;
     let badLines = 0;
@@ -512,9 +538,25 @@ export const dshAdapter = defineAdapter({
       }
       if (rotated) rotatedFiles.push(file.relPath);
 
+      // Frames are decoded whole, so the read is one Buffer: a runaway session
+      // file would OOM the collector process instead of failing one source.
+      // Report it per file and keep the old cursor so the tail is retried.
+      if (file.size > MAX_SNAPSHOT_BYTES) {
+        errors.push(`${file.relPath}: file_too_large: ${file.size} bytes exceeds the ${MAX_SNAPSHOT_BYTES} byte read limit`);
+        unreadable.add(file.relPath);
+        if (prev && !rotated && !staleParser) nextFiles[file.relPath] = { ...prev };
+        continue;
+      }
+
       let buffer;
       try {
         buffer = await fs.readFile(file.path);
+        if (buffer.length > MAX_SNAPSHOT_BYTES) {
+          errors.push(`${file.relPath}: file_too_large: ${buffer.length} bytes exceeds the ${MAX_SNAPSHOT_BYTES} byte read limit`);
+          unreadable.add(file.relPath);
+          if (prev && !rotated && !staleParser) nextFiles[file.relPath] = { ...prev };
+          continue;
+        }
         bytesRead += buffer.length;
       } catch {
         unreadable.add(file.relPath);
@@ -610,6 +652,7 @@ export const dshAdapter = defineAdapter({
       filesScanned: files.length,
       bytesRead,
       badLines,
+      errors,
       rotatedFiles,
       rebuild,
       scannedFiles: files.map((file) => file.relPath).filter((relPath) => !unreadable.has(relPath)),

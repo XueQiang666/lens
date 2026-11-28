@@ -320,6 +320,68 @@ test('cli backup restore defaults to dry-run and applies only with --apply', () 
   }
 });
 
+// D53: `--apply=true` used to arrive as the string "true", so `flags.apply === true`
+// failed and the restore silently degraded to a dry-run with exit code 0 — the one
+// failure direction a restore must never take. Booleans now normalize in parseArgs.
+function seedBackupForRestore() {
+  const { dbPath, env, cleanup } = makeTempHome();
+  runCli(['init', '--json', '--db', dbPath], { env });
+  runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+  const backup = runCli(['backup', '--json', '--db', dbPath], { env });
+  assert.equal(backup.status, 0, backup.stderr);
+  const snapshot = JSON.parse(backup.stdout).path;
+  const db = openDatabase(dbPath);
+  insertEvents(db, [{ source: 'fixture', event_id: 'after-backup', ts_utc: '2026-11-27T00:00:00.000Z', input_tokens: 1, output_tokens: 1 }], { timezone: 'Asia/Shanghai' });
+  closeDatabase(db);
+  return { dbPath, env, snapshot, cleanup };
+}
+
+test('D53 backup restore --apply=true actually restores instead of silently dry-running', () => {
+  const { dbPath, env, snapshot, cleanup } = seedBackupForRestore();
+  try {
+    const applied = runCli(['backup', 'restore', '--from', snapshot, '--db', dbPath, '--apply=true', '--json'], { env });
+    assert.equal(applied.status, 0, applied.stderr);
+    const payload = JSON.parse(applied.stdout);
+    assert.equal(payload.applied, true, '--apply=true must not degrade to a dry-run');
+    assert.equal(payload.verified, true);
+    const restored = openDatabase(dbPath, { readOnly: true });
+    assert.equal(restored.prepare('SELECT COUNT(*) c FROM usage_event').get().c, 10);
+    closeDatabase(restored);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D53 backup restore rejects contradictory and non-boolean apply flags', () => {
+  const { dbPath, env, snapshot, cleanup } = seedBackupForRestore();
+  try {
+    const both = runCli(['backup', 'restore', '--from', snapshot, '--db', dbPath, '--apply=true', '--dry-run=true', '--json'], { env });
+    assert.notEqual(both.status, 0, 'contradictory flags must fail, not pick a winner');
+    assert.match(`${both.stderr}${both.stdout}`, /either --dry-run or --apply/);
+
+    const nonsense = runCli(['backup', 'restore', '--from', snapshot, '--db', dbPath, '--apply=yes', '--json'], { env });
+    assert.notEqual(nonsense.status, 0, 'an unparsable boolean must not fall through to dry-run');
+    assert.match(`${nonsense.stderr}${nonsense.stdout}`, /--apply/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D53 backup restore --apply=false is an explicit dry-run and says so', () => {
+  const { dbPath, env, snapshot, cleanup } = seedBackupForRestore();
+  try {
+    const dry = runCli(['backup', 'restore', '--from', snapshot, '--db', dbPath, '--apply=false'], { env });
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.match(dry.stdout, /applied: false/);
+    assert.match(dry.stderr, /--apply=false requests a dry-run/);
+    const current = openDatabase(dbPath, { readOnly: true });
+    assert.equal(current.prepare('SELECT COUNT(*) c FROM usage_event').get().c, 11, 'dry-run must not touch the database');
+    closeDatabase(current);
+  } finally {
+    cleanup();
+  }
+});
+
 test('backup refuses to run when the database is missing', () => {
   const { dir, cleanup } = makeTempHome();
   try {

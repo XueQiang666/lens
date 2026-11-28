@@ -35,6 +35,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
+import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { wallTimeToUtc } from '../time.mjs';
 
 const PREFIX_RE = /^\[(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})\]/;
@@ -118,14 +119,15 @@ async function walkLogs(rootDir) {
         continue;
       }
       if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.log')) continue;
-      let stat;
-      try {
-        stat = await fs.stat(full);
-      } catch {
-        continue;
-      }
       const relPath = path.relative(rootDir, full).split(path.sep).join('/');
-      files.push({ path: full, relPath, size: stat.size, mtimeMs: stat.mtimeMs });
+      // `inspectFile` carries dev:ino:birthtime plus a head digest, which is what
+      // lets the rotation check notice a same-name replacement that is the same
+      // size or larger than the cursor offset (D48).
+      try {
+        files.push(await inspectFile(full, relPath));
+      } catch {
+        // A log can disappear between readdir and inspect; retry next tick.
+      }
     }
   }
 
@@ -354,6 +356,7 @@ export const codebuddyAdapter = defineAdapter({
     const nextFiles = {};
     const events = [];
     const rotatedFiles = [];
+    const snapshots = [];
     let bytesRead = 0;
     let badLines = 0;
     let stepStarts = 0;
@@ -363,8 +366,17 @@ export const codebuddyAdapter = defineAdapter({
 
     for (const file of files) {
       const prev = prevFiles[file.relPath];
-      const rotated = prev !== undefined && file.size < prev.offset;
-      const unchanged = prev && !rotated && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size;
+      let rotated = isReplacement(prev, file);
+      if (!rotated && prev?.anchor && prev.offset > 0) {
+        try {
+          rotated = await readBoundaryAnchor(file.path, prev.offset) !== prev.anchor;
+        } catch {
+          nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: 0, mtimeMs: 0, lines: 0 };
+          continue;
+        }
+      }
+      const unchanged = hasFileTracking(prev) && !rotated && prev.head === file.head && prev.identity === file.identity
+        && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size;
       if (unchanged) {
         nextFiles[file.relPath] = { ...prev };
         continue;
@@ -379,6 +391,9 @@ export const codebuddyAdapter = defineAdapter({
           offset: file.size,
           size: file.size,
           mtimeMs: file.mtimeMs,
+          identity: file.identity,
+          head: file.head,
+          anchor: rotated ? null : (prev?.anchor ?? null),
           lines: prev?.lines ?? 0,
           requests: cloneMap(prev?.requests),
           conversations: cloneMap(prev?.conversations),
@@ -389,32 +404,40 @@ export const codebuddyAdapter = defineAdapter({
         continue;
       }
 
-      let handle;
-      let chunkText = '';
+      let snapshot;
       try {
-        handle = await fs.open(file.path, 'r');
-        const buffer = Buffer.alloc(length);
-        const { bytesRead: read } = await handle.read(buffer, 0, length, offset);
-        bytesRead += read;
-        chunkText = buffer.subarray(0, read).toString('utf8');
+        snapshot = await readFileSnapshot(file, offset);
       } catch {
         nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: 0, mtimeMs: 0, lines: 0 };
         continue;
-      } finally {
-        await handle?.close().catch(() => {});
       }
+      bytesRead += snapshot.bytesRead;
+      const chunkText = snapshot.buffer.toString('utf8');
 
       // Only complete lines are consumed; a trailing partial line stays at the
       // cursor offset and is retried next tick (the app appends while we read).
       const lastNewline = chunkText.lastIndexOf('\n');
       const consumable = lastNewline >= 0 ? chunkText.slice(0, lastNewline + 1) : '';
       const consumedBytes = Buffer.byteLength(consumable, 'utf8');
+      const nextOffset = offset + consumedBytes;
+      let anchor;
+      try {
+        anchor = consumable ? await readBoundaryAnchor(file.path, nextOffset) : (rotated ? null : (prev?.anchor ?? null));
+        assertFileSnapshot(file, snapshot);
+        snapshots.push({ file, snapshot });
+      } catch {
+        nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: 0, mtimeMs: 0, lines: 0 };
+        continue;
+      }
       if (consumable === '') {
         nextFiles[file.relPath] = {
-          ...(prev ?? { lines: 0 }),
-          offset,
-          size: file.size,
-          mtimeMs: file.mtimeMs,
+          ...(rotated ? { lines: 0 } : (prev ?? { lines: 0 })),
+          offset: nextOffset,
+          size: snapshot.stat.size,
+          mtimeMs: snapshot.stat.mtimeMs,
+          identity: snapshot.identity,
+          head: snapshot.head,
+          anchor,
         };
         continue;
       }
@@ -429,9 +452,12 @@ export const codebuddyAdapter = defineAdapter({
       for (const event of parsed.events) events.push({ ...event, relPath: file.relPath });
 
       nextFiles[file.relPath] = {
-        offset: offset + consumedBytes,
-        size: file.size,
-        mtimeMs: file.mtimeMs,
+        offset: nextOffset,
+        size: snapshot.stat.size,
+        mtimeMs: snapshot.stat.mtimeMs,
+        identity: snapshot.identity,
+        head: snapshot.head,
+        anchor,
         lines: parsed.lineNo,
         ...parsed.state,
       };
@@ -440,6 +466,7 @@ export const codebuddyAdapter = defineAdapter({
     return {
       events,
       cursor: { files: nextFiles },
+      guard: createSnapshotGuard(snapshots),
       filesScanned: files.length,
       bytesRead,
       badLines,

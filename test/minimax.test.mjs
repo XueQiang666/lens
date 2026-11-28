@@ -125,6 +125,38 @@ test('minimax skips non-assistant records, missing usage and bad lines', () => {
   assert.equal(parsed.skipped, 2);
 });
 
+test('D46 minimax counts an out-of-range timestamp as a bad line instead of throwing', () => {
+  const lines = [
+    record({ messageId: 'msg-huge', timestamp: 1e300 }),
+    record({ messageId: 'msg-max', timestamp: Number.MAX_SAFE_INTEGER }),
+    record({ messageId: 'msg-neg', timestamp: -1e300 }),
+  ].join('\n');
+  const parsed = parseMiniMaxLines(lines);
+  assert.equal(parsed.events.length, 0);
+  assert.equal(parsed.badLines, 3, 'each unrepresentable timestamp is accounted for');
+  assert.equal(parsed.lineNo, 3, 'the cursor still advances past every line');
+
+  const mixed = parseMiniMaxLines([
+    record({ messageId: 'msg-huge', timestamp: 1e300 }),
+    record({ messageId: 'msg-ok', timestamp: 1788318810436 }),
+    record({ messageId: 'msg-neg', timestamp: -1e300 }),
+  ].join('\n'));
+  assert.equal(mixed.events.length, 1, 'a bad line never takes its neighbours down');
+  assert.equal(mixed.events[0].messageId, 'msg-ok');
+  assert.equal(mixed.events[0].endedAt, '2026-09-02T03:13:30.436Z');
+  assert.equal(mixed.badLines, 2);
+});
+
+test('D46 minimax still accepts legal millisecond, second-precision and string timestamps', () => {
+  const parsed = parseMiniMaxLines([
+    record({ messageId: 'msg-ms', timestamp: 1788318810436 }),
+    record({ messageId: 'msg-str', timestamp: '1788318810436' }),
+  ].join('\n'));
+  assert.equal(parsed.events.length, 2);
+  assert.equal(parsed.badLines, 0);
+  assert.equal(parsed.events[0].endedAt, parsed.events[1].endedAt);
+});
+
 test('minimax incremental tail waits for a complete line and keeps the session id', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

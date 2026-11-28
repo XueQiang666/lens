@@ -4,6 +4,20 @@ import { createHash } from 'node:crypto';
 
 const HEAD_BYTES = 256;
 const ANCHOR_BEFORE = 4096;
+// D50: session logs are appended to while we read them, so a runaway or
+// corrupted file can claim any size. Reading it in one Buffer.alloc killed the
+// whole serve process with an OOM; the cap turns that into one recorded
+// `file_too_large` error for one file while every other source keeps ingesting.
+export const MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024;
+// Reads are issued in fixed slices so peak memory never depends on how the OS
+// or the filesystem rounds a huge request.
+const READ_CHUNK_BYTES = 4 * 1024 * 1024;
+
+function fileTooLarge(filePath, size, limit) {
+  const error = new Error(`file_too_large: ${filePath} has ${size} bytes remaining, above the ${limit} byte read limit`);
+  error.code = 'file_too_large';
+  return error;
+}
 
 export function fileIdentity(stat) {
   return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
@@ -109,7 +123,7 @@ export function assertFileSnapshot(file, snapshot) {
   }
 }
 
-export async function readFileSnapshot(file, offset = 0) {
+export async function readFileSnapshot(file, offset = 0, { limit = MAX_SNAPSHOT_BYTES } = {}) {
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('invalid file offset');
   const handle = await fs.open(file.path, 'r');
   let result;
@@ -117,14 +131,30 @@ export async function readFileSnapshot(file, offset = 0) {
     const before = await handle.stat();
     if (file.identity && file.identity !== fileIdentity(before)) throw new Error('file identity changed since discovery');
     if (offset > before.size) throw new Error('file shrank before read');
-    const buffer = Buffer.alloc(before.size - offset);
-    const bytesRead = await readExact(handle, buffer, offset);
+    const remaining = before.size - offset;
+    // Refuse instead of truncating: every caller needs the whole tail to parse a
+    // frame or a JSON body, and a truncated read would just be retried next tick.
+    if (remaining > limit) throw fileTooLarge(file.path, remaining, limit);
+    const parts = [];
+    let read = 0;
+    while (read < remaining) {
+      // Never allocate the tail in one go: a runaway session file must fail as
+      // one source instead of OOM-killing the collector process.
+      const size = Math.min(remaining - read, READ_CHUNK_BYTES);
+      const chunk = Buffer.alloc(size);
+      const bytes = await readExact(handle, chunk, offset + read);
+      if (!bytes) break;
+      parts.push(chunk.subarray(0, bytes));
+      read += bytes;
+      if (bytes < size) break;
+    }
+    const buffer = parts.length === 1 ? parts[0] : Buffer.concat(parts, read);
     const head = await readHead(handle);
     const after = await handle.stat();
     if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) {
       throw new Error('file changed while reading');
     }
-    result = { buffer: buffer.subarray(0, bytesRead), bytesRead, head, stat: before, identity: fileIdentity(before) };
+    result = { buffer, bytesRead: read, head, stat: before, identity: fileIdentity(before) };
   } finally {
     await handle.close();
   }

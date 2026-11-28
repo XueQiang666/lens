@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { defineAdapter } from './base.mjs';
 import { readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-state.mjs';
+import { toIsoFromMs } from '../time.mjs';
 
 const APP_ID = 'com.qodercn.app.stable';
 const OVERLAP_MS = 1000;
@@ -46,6 +47,11 @@ function normalizeTurn(raw) {
   if (!sessionId || !turnId || !Number.isFinite(createdAt) || createdAt <= 0 || !Number.isFinite(credits) || credits < 0) {
     return null;
   }
+  // An out-of-range `created_at` used to throw from `toISOString()` inside the
+  // read transaction and abort the whole source (D46). Treat it as an invalid
+  // row so the caller can count it instead.
+  const tsUtc = toIsoFromMs(createdAt);
+  if (tsUtc === null) return null;
   const model = typeof raw.sessionModel === 'string' && raw.sessionModel && raw.sessionModel !== 'auto'
     ? raw.sessionModel
     : null;
@@ -59,7 +65,7 @@ function normalizeTurn(raw) {
     model_raw: model,
     model_display: model,
     provider: 'qoder-cn',
-    ts_utc: new Date(createdAt).toISOString(),
+    ts_utc: tsUtc,
     credits,
     credit_unit: 'qoder-credit',
     agent_role: 'turn',

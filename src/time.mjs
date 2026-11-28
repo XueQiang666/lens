@@ -9,6 +9,22 @@ export class RangeInputError extends Error {
   }
 }
 
+// Largest magnitude `Date` can represent, in ms (±275760-09-13). Anything
+// outside makes `new Date(ms).toISOString()` throw a RangeError, which used to
+// escape an adapter's per-line loop and stall that source forever (D46).
+export const MAX_TIME_MS = 8_640_000_000_000_000;
+
+export function isRepresentableMs(ms) {
+  return Number.isFinite(ms) && Math.abs(ms) <= MAX_TIME_MS;
+}
+
+// Shared millisecond -> ISO conversion for adapters. Returns null for
+// anything the Date range cannot hold so callers can count it as a bad line
+// instead of letting a RangeError kill the whole read.
+export function toIsoFromMs(ms) {
+  return isRepresentableMs(ms) ? new Date(ms).toISOString() : null;
+}
+
 export function localDayKey(iso, timezone = 'Asia/Shanghai') {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;

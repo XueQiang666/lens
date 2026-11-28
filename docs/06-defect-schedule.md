@@ -902,7 +902,7 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D53：`backup restore --apply=true` 静默降级为 dry-run
 
-- 状态：待修。
+- 状态：已修（0.1.132，待发布）。实测结论：`src/cli.mjs` 新增模块级 `BOOLEAN_FLAGS`（12 个布尔 flag）与 `coerceFlagValue()`，`parseArgs` 的 `=` 与空格两个分支都走归一；`commandBackup` 的 restore 分支对 `apply`/`dry-run` 做 `typeof !== 'boolean'` 拦截，`--apply=false` 打印 dry-run 说明。回归 3 条（`--apply=true` 真恢复 10 行、`--apply=true --dry-run=true` 与 `--apply=yes` 非零退出、`--apply=false` 显式 dry-run），`test/backup.test.mjs` 16/16。**行为变更需写进 CHANGELOG**。
 - 泳道：数据可信；严重度：High；批次：R7；依赖：无。
 - 现状：`src/cli.mjs:69-70` 对 `--key=value` 形式直接返回字符串，`:1063` 的 `apply: flags.apply === true` 严格比较失败，`--apply=true` 走成 dry-run 且退出码 0；`:1057` 的 `--apply` 与 `--dry-run` 互斥检查同样失效。
 - 范围：`parseArgs` 对布尔型 flag 维护白名单，`=` 形式的值按 `value === 'true'` 归一；`apply` 读取改用归一后的值；互斥检查在归一后执行。此卡同时为 D66（布尔 flag 吞位置参数）建立归一层，但不改位置参数消费规则——那是 D66 的范围。
@@ -916,7 +916,7 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D46：MiniMax 越界时间戳抛 RangeError，整源永久停摆
 
-- 状态：待修。
+- 状态：已修（0.1.132，待发布）。实测结论：`src/time.mjs` 新增 `MAX_TIME_MS = 8_640_000_000_000_000`、`isRepresentableMs(ms)`（`Number.isFinite(ms) && Math.abs(ms) <= MAX_TIME_MS`）、`toIsoFromMs(ms)`；用 `<=` 而非 `<`，因为 `new Date(8640000000000000).toISOString()` 实测合法返回 `+275760-09-13T00:00:00.000Z`，而 `8640000000000001`、`1e300`、`Number.MAX_SAFE_INTEGER` 均抛 `RangeError: Invalid time value`。接入 5 处：`minimax.mjs:142`（越界行 `badLines += 1` 并 continue，`events.push` 另包 try/catch）、`qoder-credits.mjs:53`（`normalizeTurn` 返 null，`coverage.invalidRows` 可见）、`zcode.mjs:19`、`raccoon.mjs:329`、`dsh.mjs:401`。回归 `test/minimax.test.mjs` 17/17（三条越界行 → events 0、badLines 3；混一条合法行 → events 1、badLines 2）、`test/qoder-credits.test.mjs` 7/7（`created_at = 1e300` → invalidRows 1）。
 - 泳道：数据可信；严重度：High；批次：R7；依赖：无。
 - 现状：`src/adapters/minimax.mjs:145` 的 `new Date(timestamp).toISOString()` 未做有效范围检查。`toInt`（`:41-45`）只保证有限整数，`1e300` 通过后 `toISOString()` 抛 `RangeError: Invalid time value`（已实测）。异常穿出 `parseMiniMaxLines`，被 `src/store/ingest.mjs:202-204` 吞成 `run.error`，而游标不前进，下一 tick 读到同一条又炸。
 - 范围：`toInt` 之后加时间有效区间检查（`|ms| < 8.64e15`），越界返回 null 并 `badLines += 1`；整行 `events.push` 包进 try/catch，单行失败只记账不外抛。同类越界在 `src/adapters/qoder-credits.mjs:62`、`src/adapters/minimax.mjs:137` 的时间单位问题上与 D88 共用同一个校验函数。
@@ -929,7 +929,7 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D47：SQLite 源把库版本号当 schema cookie
 
-- 状态：待修。
+- 状态：已修（0.1.132，待发布）。实测结论：`src/adapters/sqlite-state.mjs:20` 与 `src/adapters/miaoshou.mjs:48` 均改 `readUInt32BE(40)`（原 96），并补注释说明 24/40/96 三者含义。新建 `test/sqlite-state.test.mjs` 3/3：cookie 与 `PRAGMA schema_version` 一致且为 2；只改 offset 96 的 writer version 时 `sqliteSourceRebuilt` 返 false（上游库升级不再误判重建）；`ALTER TABLE ADD COLUMN` 后 cookie 变且 rebuilt 为 true（真实 schema 变更仍重建）。zcode/miaoshou 既有 D17-1/D33/D39 用例全绿。
 - 泳道：数据可信；严重度：High；批次：R7；依赖：无。
 - 现状：`src/adapters/sqlite-state.mjs:17` 读 `header.readUInt32BE(96)`。SQLite 文件头 100 字节中，offset 24 是 file change counter、offset 40 是 schema cookie、offset 96 是写入方库的 `SQLITE_VERSION_NUMBER`。
 - 范围：改成 `readUInt32BE(40)`。判定逻辑（`sqliteSourceRebuilt`，`:28`）不动。
@@ -942,7 +942,7 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D48：CodeBuddy 轮转判定缺文件身份
 
-- 状态：待修。
+- 状态：已修（0.1.132，待发布）。实测结论：`src/adapters/codebuddy.mjs` 的 `walkLogs` 改用 `inspectFile()`（dev:ino:birthtime 身份 + 256B head），`readIncremental` 的 `rotated` 改 `isReplacement(prev, file)` + `readBoundaryAnchor` 双重判定，读块改 `readFileSnapshot(file, offset)`，游标写 `identity/head/anchor`，返回 `guard: createSnapshotGuard(snapshots)`。回归 3 条（同尺寸同路径替换判轮转、头 256B 不变的更大替换仍判轮转、纯追加不判轮转且二次读 `bytesRead 0`），`test/codebuddy.test.mjs` 15/15；既有 `codebuddy rotation rescans the file and reports it` 未回归。
 - 泳道：数据可信；严重度：High；批次：R7；依赖：无。
 - 现状：`src/adapters/codebuddy.mjs:366-367` 只比“新尺寸小于旧 offset”，是仓里唯一不用 `file-state.mjs` 三重判定的文件适配器。
 - 范围：迁到 `src/adapters/file-state.mjs` 的 `identity + head + anchor` 判定，与 raccoon/codearts 统一。此卡是 A04（轮转逻辑分裂两套）的止血部分，完整统一在 R13。
@@ -955,7 +955,7 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D49：dsh / raccoon 类型硬判静默丢整条记录
 
-- 状态：待修。
+- 状态：已修（0.1.132，待发布）。实测结论：`src/adapters/dsh.mjs` 与 `src/adapters/raccoon.mjs` 均改用 `toInt` + 新增模块级 `STEP_SCOPED_TYPES` 集合，只有“本应带 step 的记录”才 `badLines += 1`——**不能无条件记账**，否则 `turn/start`、`turn/end` 这类合法地不带 step 的记录会把既有 `extractSessionEvents tolerates torn JSONL lines`（断言 `badLines === 1`）打成 3。dsh 另把 `model/selection`、`request/header` 分支的 turn 也改用 `toInt`，避免字符串 turn 丢模型。回归各 2 条：字符串 turn/step 正常入库（badLines 0、requests 1）、`turn: 'nope'` 的 step 域记录记 badLines 2 而 turn/start+turn/end 记 0。`test/dsh.test.mjs` 22/22、`test/raccoon.test.mjs` 21/21。
 - 泳道：数据可信；严重度：High；批次：R7；依赖：无。
 - 现状：`src/adapters/dsh.mjs:260` 与 `src/adapters/raccoon.mjs:162` 用 `if (!Number.isFinite(data.turn) || !Number.isFinite(data.step)) continue;` 硬判，而同文件已有 `toInt()`。上游把 `turn` 写成字符串 `"3"` 即整条记录消失，且 `badLines` 与 `coverage.steps` 都为零。
 - 范围：改用 `toInt`，`null` 时 `badLines += 1` 再 `continue`。这是 dsh 与 raccoon 两个默认启用、数据量最大的源。
@@ -968,7 +968,7 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D50：三处无上限整文件读入内存
 
-- 状态：待修。
+- 状态：已修（0.1.132，待发布）。实测结论：`src/adapters/file-state.mjs` 新增 `MAX_SNAPSHOT_BYTES = 256MB`、`READ_CHUNK_BYTES = 4MB`、`fileTooLarge()`（`error.code = 'file_too_large'`），`readFileSnapshot` 改 4MB 分块 + `Buffer.concat`，超限**拒绝而非截断**（9 个调用方都要整条尾巴解析 frame/JSON，截断只会在下一 tick 重试）；第一版曾加 `windowBytes` 提前停，因会打挂 `test/qoder.test.mjs:779-814` 的 `bytesRead` 断言而整体删除。`codebuddy.mjs:396` 的分配点已在 D48 收敛进 `file-state.mjs`，无需再改。`dsh.mjs` 保留整帧解码，`fs.readFile` 前后各加一处上限检查，超限时 `errors.push('<relPath>: file_too_large: ...')` + `unreadable.add()` + 保留旧游标 + continue——**推 `result.errors` 而非 throw**，因为 `src/store/ingest.mjs:179-185` 会把它合并进 `run.error` 并写 `source_state.last_error`，throw 则走 catch 且游标不前进 = 整源永久停摆。回归 `test/file-state.test.mjs` 4/4（跨 4MB 块的中文多字节逐字节一致、注入 `{limit:1024}` 触发 `file_too_large`、末尾无换行读到 EOF），adapter 组 149/149。
 - 泳道：工程硬化；严重度：High；批次：R7；依赖：无。
 - 现状：`src/adapters/file-state.mjs:120` 的 `Buffer.alloc(before.size - offset)`、`src/adapters/codebuddy.mjs:396` 的 `Buffer.alloc(length)`、`src/adapters/dsh.mjs:516` 的 `await fs.readFile(file.path)` 都按文件剩余大小一次性分配。dsh 的整帧解码是刻意设计（`:506-507` 注释记录 9MB 实测 55ms），但没有上限。
 - 范围：`file-state.mjs` 与 `codebuddy.mjs` 改分块读（4MB 一块）并用 `lastIndexOf('\n')` 对齐行边界；`dsh.mjs` 保留整帧解码但加硬上限（256MB），超限时明确报 `file_too_large` 而不是静默失败。切块逻辑不要新写——仓里已有六份实现（A03），本卡挑一份最完整的抽出来复用即可，避免制造第七份。
@@ -981,7 +981,7 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D51：`intervalHours` 为 NaN 时每 60 秒做一次全库 VACUUM INTO
 
-- 状态：待修。
+- 状态：已修（0.1.132，待发布）。实测结论：`src/store/backup-worker.mjs` 新增 `DEFAULT_INTERVAL_HOURS = 24` 与 `parseIntervalHours()`；`readConfig()` 对 `undefined` 走默认（未配置不算错），非法值降级为 `warning` 而非 `error`——坏 keep 会让 `runBackup` 不安全必须阻断，坏 interval 只丢节流。`status()` 只读 `cfg.warning`（第一版写成 `cfg.warning ?? state.warning` 会让配置修好后旧警告黏住，测试抓到后改掉）。回归 2 条：`['24h', null, 0, -1, 'Infinity', 'NaN']` 均回落 24h 且 `warning` 匹配 `/backup\.intervalHours.*positive number of hours/i`、`error === null`，两次 `runNow()` 后 `totalRuns === 2`；合法 1/6/24/168 语义不变。`test/backup-worker.test.mjs` 8/8。
 - 泳道：工程硬化；严重度：High；批次：R7；依赖：无。
 - 现状：`src/store/backup-worker.mjs:26` 的 `Math.max(1, Number(block.intervalHours ?? 24))` 在配置写 `"24h"` 时得到 `NaN`（已实测 `Math.max(1, NaN) === NaN`），`:51` 的 `Date.now() - lastRunAt < NaN` 恒为 false，节流失效，而 `:90` 每 60 秒 tick 一次。
 - 范围：改成显式有限性校验并回落 24，非法值走该文件已有的 `error` 上报机制（`:28-30`）。同时把 tick 周期与节流判定分离，避免今后再出现“节流常量失效即全速”。
@@ -994,7 +994,7 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D52：`serve --interval` / `--buffer` 无校验
 
-- 状态：待修。
+- 状态：已修（0.1.132，待发布）。实测结论：`src/realtime/ring-buffer.mjs` 新增 `DEFAULT_RING_CAPACITY = 500`、`MAX_RING_CAPACITY = 100_000` 与 `normalizeCapacity()`（NaN/0/负数/非数字/Infinity 一律回落 500，超上限钳到 100000）；`src/realtime/collector.mjs` 新增 `MIN_POLL_INTERVAL_MS = 100`、`MIN_TIMER_INTERVAL_MS = 1`、`MAX_POLL_INTERVAL_MS = 3600000` 与 `normalizePollInterval()`，构造路径用 1ms 下限（放行测试用的小值）、`setIntervals` 用 100ms 用户面下限；`src/cli.mjs` 抽 `numberFlag(flags, key, { min, max, fallback, strict })` 与 `numberFromConfig()`，`serve` 的 `port`/`buffer`/`interval`/`idle-interval` 与 `mcp` 的 `port` 全部走它。**`port` 用 `strict: true`**：端口是地址不是偏好，把 99999 钳到 65535 会绑到 operator 没要求的端口，故越界直接报错退出。新建 `test/cli-number-flags.test.mjs` 6/6：RingBuffer 七种非法容量回落且仍淘汰、collector 不 arm NaN 定时器（`process.on('warning')` 断言 0 次 `TimeoutNaNWarning`）、`setIntervals` 与构造共用下限、`serve --interval abc --buffer abc` 打印三条 note 且 `/health` 无 `"activeIntervalMs": 1`、`--port 99999` 非零退出、`--interval 99999999` 钳到 3600000。
 - 泳道：工程硬化；严重度：High；批次：R7；依赖：无。
 - 现状：`src/cli.mjs:939` 的 `new RingBuffer(Number(flagString(flags, 'buffer') ?? 500))` 与 `:981-982` 的 `activeIntervalMs: Number(...)` 只做 `Number()`。`--interval abc` 得 NaN，Node 的 `setTimeout(fn, NaN)` 降级为 1ms 并打 `TimeoutNaNWarning`，collector 进入 1ms 轮询；`--buffer abc` 得 `RingBuffer(NaN)`，`items.length > NaN` 恒 false，永不淘汰。对比 `src/realtime/collector.mjs:114-115` 的 `setIntervals` 有校验，构造入参却没有。
 - 范围：抽 `numberFlag(flags, key, { min, max, fallback })`，所有数值 flag 走它；`serve` 的构造路径与 `setIntervals` 共用同一组边界常量。此卡同时为 D91（report 的 limit 未校验）与 D99（alerts --limit）提供同一个工具函数。

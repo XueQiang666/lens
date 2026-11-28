@@ -80,6 +80,31 @@ test('qoder-credits reads real turn credits without request tokens or message bo
   }
 });
 
+test('D46 qoder-credits treats an out-of-range created_at as an invalid row, not a crash', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    sourceDatabase(dbPath);
+    const db = new DatabaseSync(dbPath);
+    db.prepare(
+      `INSERT INTO chat_session_messages
+         (session_id, message_id, turn_id, created_at, updated_at, turn_credits, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run('session-1', 'assistant:turn-huge', 'turn-huge', 1e300, 4000, 5, 'secret-body-4');
+    db.close();
+
+    const discovery = await qoderCreditsAdapter.discover({ dbPath });
+    const result = await qoderCreditsAdapter.readIncremental({}, { dbPath }, discovery);
+    assert.equal(result.coverage.rowsScanned, 3, 'the bad row is still scanned');
+    assert.equal(result.coverage.turnsProduced, 2, 'the valid turns still come through');
+    assert.equal(result.coverage.invalidRows, 1, 'the unrepresentable timestamp is counted');
+    assert.equal(result.badLines, 1);
+    assert.equal(qoderCreditsAdapter.normalize(result.creditEvents.find((row) => row.turnId === 'turn-huge')), null);
+    assert.doesNotMatch(JSON.stringify(result.creditEvents), /secret-body/);
+  } finally {
+    cleanup();
+  }
+});
+
 test('qoder-credits incrementally re-reads updated turns and tolerates old schemas', async () => {
   const { dir, dbPath, cleanup } = makeTempHome();
   try {

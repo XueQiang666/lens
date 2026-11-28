@@ -2,9 +2,22 @@
 // monotonic seq used as the SSE event id, so reconnecting clients can resume
 // from Last-Event-ID. Full history always lives in SQLite, not here.
 
+// D52: the capacity comes from a CLI/config value, so it must never be able to
+// disable eviction. `length > NaN` is always false — a NaN capacity silently
+// turns the ring into an unbounded array that grows until the process dies.
+export const DEFAULT_RING_CAPACITY = 500;
+export const MAX_RING_CAPACITY = 100_000;
+
+function normalizeCapacity(capacity) {
+  if (capacity === undefined || capacity === null) return DEFAULT_RING_CAPACITY;
+  const value = Number(capacity);
+  if (!Number.isFinite(value) || value < 1) return DEFAULT_RING_CAPACITY;
+  return Math.min(Math.trunc(value), MAX_RING_CAPACITY);
+}
+
 export class RingBuffer {
-  constructor(capacity = 500) {
-    this.capacity = capacity;
+  constructor(capacity = DEFAULT_RING_CAPACITY) {
+    this.capacity = normalizeCapacity(capacity);
     this.items = [];
     this.seq = 0;
   }

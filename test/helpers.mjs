@@ -18,10 +18,11 @@ export function makeTempHome() {
   };
 }
 
-export function runCli(args, { env = {} } = {}) {
+export function runCli(args, { env = {}, timeout } = {}) {
   return spawnSync(process.execPath, [CLI_PATH, ...args], {
     encoding: 'utf8',
     env: { ...process.env, ...env },
+    ...(timeout ? { timeout, killSignal: 'SIGTERM' } : {}),
   });
 }
 

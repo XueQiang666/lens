@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 
 import { defineAdapter } from './base.mjs';
 import { readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-state.mjs';
+import { toIsoFromMs } from '../time.mjs';
 
 function openReadOnly(dbPath) {
   return new DatabaseSync(dbPath, { readOnly: true });
@@ -16,7 +17,7 @@ function toInt(value) {
 
 export function normalizeZCode(row, { timezone = 'Asia/Shanghai' } = {}) {
   const completedAt = toInt(row?.completed_at);
-  const tsUtc = completedAt !== null ? new Date(completedAt).toISOString() : null;
+  const tsUtc = completedAt !== null ? toIsoFromMs(completedAt) : null;
   const eventId = `${row.logical_request_id}:${toInt(row.attempt_index) ?? 0}`;
 
   const ttft = toInt(row.time_to_first_token_ms);
