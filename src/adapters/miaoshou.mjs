@@ -2,9 +2,9 @@ import { promises as fs } from 'node:fs';
 import { openSync, readSync, closeSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 
 import { defineAdapter } from './base.mjs';
+import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS } from './sqlite-source.mjs';
 
 const SOURCE = 'miaoshou';
 const PARSER_VERSION = 1;
@@ -59,9 +59,10 @@ function sourceIdentity(dbPath) {
 }
 
 function openSource(dbPath) {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  // D58: miaoshou already waited 2000ms; it now shares the one source timeout
+  // so all three upstream SQLite sources behave the same under an editor lock.
+  const db = openReadOnlySource(dbPath, { label: SOURCE });
   try {
-    db.exec('PRAGMA busy_timeout = 2000');
     const required = {
       chat_messages: ['conversation_id', 'seq', 'message_id', 'updated_at_ms', 'payload'],
       chat_conversations: ['conversation_id', 'workspace_id', 'parent_conversation_id'],
@@ -74,7 +75,7 @@ function openSource(dbPath) {
     return db;
   } catch (error) {
     db.close();
-    throw error;
+    throw describeBusyFailure(error, { label: SOURCE, timeout: SOURCE_BUSY_TIMEOUT_MS });
   }
 }
 

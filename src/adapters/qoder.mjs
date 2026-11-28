@@ -4,7 +4,7 @@ import { defineAdapter } from './base.mjs';
 import { scanSessionFiles } from '../qoder/scan.mjs';
 import { initialFileState, parseSessionChunk } from '../qoder/parse.mjs';
 import { resolveModelName } from '../qoder/models.mjs';
-import { accumulateRecords, calibratedEstimate, emptySums, factorsFromSums } from '../qoder/calibration.mjs';
+import { accumulateRecords, calibratedEstimate, cloneSums, emptySums, factorsFromSums } from '../qoder/calibration.mjs';
 import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 
 // Bump when parse semantics change: cursors written by older parsers trigger
@@ -156,7 +156,9 @@ export function createQoderAdapter({ id, provider, label, parserVersion = 3 }) {
       const snapshots = [];
 
       let nextFiles = {};
-      let sums = { ...prevSums };
+      // D57: buckets are mutated in place, so a shallow copy would rewrite the
+      // caller's cursor while it is still the last committed state.
+      let sums = cloneSums(prevSums);
       let records = [];
       let bytesRead = 0;
       // D15: a file that cannot be read is isolated (like dsh/raccoon): it stays

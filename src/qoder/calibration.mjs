@@ -2,25 +2,59 @@
 // with per-direction sample counts so lens can persist them. Bucket-level
 // thresholds: estIn >= 2000 and estOut >= 500 (summed estimated tokens).
 
+// D57: the buckets are serialized into source_state.cursor on every tick, so a
+// raw pair list grows without bound — the live qoder cursor already reached
+// 340KB with only 69 samples, and it is re-read and re-written each round.
+// Factors and sample counts come from O(1) running sums, so only the pairs that
+// feed deviation stats need storing; a fixed tail keeps the cursor constant
+// while still describing recent behavior (the point of a deviation metric).
+export const SAMPLE_WINDOW = 500;
+
+function emptyBucket() {
+  return { recIn: 0, estIn: 0, recOut: 0, estOut: 0, inSamples: 0, outSamples: 0, pairsIn: [], pairsOut: [] };
+}
+
+function pushPair(pairs, pair) {
+  pairs.push(pair);
+  // Trim on every push, so a cursor written by an older unbounded version is
+  // repaired by the next round instead of demanding a rebuild.
+  if (pairs.length > SAMPLE_WINDOW) pairs.splice(0, pairs.length - SAMPLE_WINDOW);
+}
+
 export function emptySums() {
   return {};
+}
+
+// D57: `{ ...prevSums }` copies the top level only, so accumulateRecords wrote
+// into the caller's buckets. A caller that keeps the old cursor for a retry then
+// saw its own samples double-counted. Buckets are cloned before mutation.
+export function cloneSums(sums) {
+  const copy = {};
+  for (const [model, bucket] of Object.entries(sums ?? {})) {
+    copy[model] = {
+      ...bucket,
+      pairsIn: [...(bucket.pairsIn ?? [])],
+      pairsOut: [...(bucket.pairsOut ?? [])],
+    };
+  }
+  return copy;
 }
 
 export function accumulateRecords(sums, records) {
   for (const rec of records) {
     if (rec.tokensIn === null && rec.tokensOut === null) continue;
-    const bucket = sums[rec.model] ?? { recIn: 0, estIn: 0, recOut: 0, estOut: 0, inSamples: 0, outSamples: 0, pairsIn: [], pairsOut: [] };
+    const bucket = sums[rec.model] ?? emptyBucket();
     if (rec.tokensIn !== null && rec.tokensInEst > 0) {
       bucket.recIn += rec.tokensIn;
       bucket.estIn += rec.tokensInEst;
       bucket.inSamples += 1;
-      (bucket.pairsIn ??= []).push([rec.tokensIn, rec.tokensInEst]);
+      pushPair((bucket.pairsIn ??= []), [rec.tokensIn, rec.tokensInEst]);
     }
     if (rec.tokensOut !== null && rec.tokensOutEst > 0) {
       bucket.recOut += rec.tokensOut;
       bucket.estOut += rec.tokensOutEst;
       bucket.outSamples += 1;
-      (bucket.pairsOut ??= []).push([rec.tokensOut, rec.tokensOutEst]);
+      pushPair((bucket.pairsOut ??= []), [rec.tokensOut, rec.tokensOutEst]);
     }
     sums[rec.model] = bucket;
   }

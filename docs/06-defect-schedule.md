@@ -1034,14 +1034,16 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D57：Qoder cursor 里存无界样本数组
 
-- 状态：待修。泳道：成本与价值；严重度：High；依赖：D56。
+- 状态：已修（0.1.135，待发布）。实测结论：`src/qoder/calibration.mjs` 新增 `export const SAMPLE_WINDOW = 500`、`emptyBucket()`、`pushPair(pairs, pair)`（每次 push 后 `if (pairs.length > SAMPLE_WINDOW) pairs.splice(0, pairs.length - SAMPLE_WINDOW)`，因此旧版无界 cursor 在下一轮自动收敛，不需要 rebuild）与 `export function cloneSums(sums)`（逐 model 复制 bucket 并复制 `pairsIn`/`pairsOut`）；`accumulateRecords` 改走 `emptyBucket()`/`pushPair()`；`src/adapters/qoder.mjs:159` 的 `let sums = { ...prevSums };` 改为 `cloneSums(prevSums)`。实测：真实库 `qoder` cursor 曾达 340177B 而样本只有 69 对；回归 `test/qoder-calibration-window.test.mjs` 4/4（600 条后 pairs 恒为 500、`inSamples` 仍为 600，追加 100 条后 cursor 增长 < 200B；2000 对的旧 cursor 一轮内被裁到 500 且 `rebuild === false`），qoder 组 48/48 全绿。`scripts/verify-m13.mjs` 的 M13-3/M13-4 已改用 `tailPairs(pairs)` 对独立重放的尾部窗口比对（该脚本刻意不 import `src/qoder/`，`SAMPLE_WINDOW = 500` 以字面量同步），`verify:m13` 8/8 仍绿。
+- 泳道：成本与价值；严重度：High；依赖：D56。
 - 现状：`src/adapters/qoder.mjs:149` 的 `let sums = { ...prevSums }` 只复制顶层，`bucket` 是同一对象引用，`src/qoder/calibration.mjs:17,23` 的 `accumulateRecords` 原地 `push`，`pairsIn`/`pairsOut` 每条记录存一对样本，最终整份 `sums` 序列化进 `source_state.cursor`（`qoder.mjs:289`）。
 - 范围：样本只保留固定窗口（如最近 500 对），或改成流式充分统计量（sum/sumsq/count）不存原始对。
 - 验收标准：1. cursor 大小在长跑后保持常数（断言字节数上限）；2. 校准结果与保留全量样本时在给定容差内一致；3. 错误路径复用 `prevSums` 时拿到的是未被改写的值（当前被同步污染）；4. 旧 cursor 可平滑升级，不要求用户重建。
 
 #### D58：两个 SQLite 源未设 `busy_timeout`
 
-- 状态：待修。泳道：工程硬化；严重度：High；依赖：无。
+- 状态：已修（0.1.135，待发布）。实测结论：新建 `src/adapters/sqlite-source.mjs`，`export const SOURCE_BUSY_TIMEOUT_MS = 5000`（三源统一，miaoshou 原为 2000）；`openReadOnlySource(dbPath, { label, busyTimeoutMs })` 先 `PRAGMA busy_timeout = N` 并读回校验，再主动执行 `SELECT count(*) FROM sqlite_master` 提前取读锁（实测 `DatabaseSync` 构造与 pragma 读回都不取锁，而 `sqlite_master` 查询会取锁，故等待与超时报告必须收敛在 open 这一处），失败时 `describeBusyFailure` 抛 `${label} is locked by another process: waited ${timeout}ms ...`（`code: 'sqlite_source_busy'`）；`src/adapters/zcode.mjs`、`src/adapters/qoder-credits.mjs`、`src/adapters/miaoshou.mjs` 三处 `openSource`/`openReadOnly` 全部改走 helper，`grep DatabaseSync src` 确认上游编辑器库只剩 helper 一条路径（其余命中均为自有库或临时快照）。实测：不设 pragma 时持锁下 29ms 即 `database is locked`，设 3000ms 后等 1245ms 成功；回归 `test/sqlite-source.test.mjs` 4/4（zcode 等锁 933.9ms、qoder-credits 等锁 938.9ms、超时错误命名、结构守卫）。
+- 泳道：工程硬化；严重度：High；依赖：无。
 - 现状：`src/adapters/qoder-credits.mjs:30` 与 `src/adapters/zcode.mjs:8` 的 `new DatabaseSync(dbPath, { readOnly: true })` 未设 busy_timeout，三处 `openSource` 里只有 `src/adapters/miaoshou.mjs:61` 设了 2000ms；同仓 `src/db/index.mjs:33` 对自家库设了 5000ms。
 - 范围：抽 `adapters/sqlite-source.mjs` 统一 open + busy_timeout + identity + rebuild 判定（完整抽取在 R13 的 A03，本卡先做最小统一）。
 - 验收标准：1. 上游库被独占写时采集等待而非立即 `SQLITE_BUSY` 失败；2. 超时后错误信息含源名与超时值；3. 三个 SQLite 源的 busy_timeout 来自同一常量；4. 只读连接仍只读。

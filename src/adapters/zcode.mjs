@@ -1,12 +1,14 @@
-import { DatabaseSync } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
 import { defineAdapter } from './base.mjs';
 import { readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-state.mjs';
+import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS } from './sqlite-source.mjs';
 import { toIsoFromMs } from '../time.mjs';
 
+const SOURCE_LABEL = 'zcode';
+
 function openReadOnly(dbPath) {
-  return new DatabaseSync(dbPath, { readOnly: true });
+  return openReadOnlySource(dbPath, { label: SOURCE_LABEL });
 }
 
 function toInt(value) {
@@ -158,7 +160,7 @@ export const zcodeAdapter = defineAdapter({
       return result;
     } catch (error) {
       if (db?.isTransaction) db.exec('ROLLBACK');
-      throw error;
+      throw describeBusyFailure(error, { label: SOURCE_LABEL, timeout: SOURCE_BUSY_TIMEOUT_MS });
     } finally {
       db?.close();
     }

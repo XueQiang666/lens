@@ -135,16 +135,34 @@ test('D52 serve rejects an out-of-range port instead of binding something unexpe
 });
 
 // The non-strict path still clamps where a value is a preference, not an address.
-test('D52 serve clamps an out-of-range interval to the shared boundaries', () => {
+// serve stays resident, so wait for the note instead of guessing a kill deadline:
+// under a loaded suite the child can take longer than any fixed timeout to boot.
+test('D52 serve clamps an out-of-range interval to the shared boundaries', async () => {
   const { dir, cleanup } = makeTempHome();
+  const configPath = join(dir, 'lens.config.json');
+  writeFileSync(configPath, JSON.stringify({ dataDir: dir, timezone: 'Asia/Shanghai', sources: {} }), 'utf8');
+  const child = spawn(process.execPath, [
+    new URL('../src/cli.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
+    'serve', '--port', '0', '--interval', '99999999', '--config', configPath,
+    '--db', join(dir, 'lens.db'), '--json',
+  ], {
+    env: { ...process.env, LENS_HOME: dir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
   try {
-    const configPath = join(dir, 'lens.config.json');
-    writeFileSync(configPath, JSON.stringify({ dataDir: dir, timezone: 'Asia/Shanghai', sources: {} }), 'utf8');
-    // serve stays resident, so the note has to be read off a killed child: the
-    // clamp is printed before listen(), which is why 2.5s is plenty.
-    const result = runCli(['serve', '--port', '0', '--interval', '99999999', '--config', configPath, '--db', join(dir, 'lens.db'), '--json'], { env: { LENS_HOME: dir }, timeout: 2500 });
-    assert.match(result.stderr, /--interval 99999999 is outside 100\.\.3600000; using 3600000/);
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline && !/--interval 99999999 is outside/.test(stderr) && child.exitCode === null) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.match(stderr, /--interval 99999999 is outside 100\.\.3600000; using 3600000/);
   } finally {
+    if (child.exitCode === null) {
+      const exited = new Promise((resolve) => child.once('exit', resolve));
+      child.kill('SIGTERM');
+      await exited;
+    }
     cleanup();
   }
 });

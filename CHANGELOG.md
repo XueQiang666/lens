@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.135 — 2026-11-29
+
+修复全库审查排期 R8 的第三组两卡：Qoder 校准把每条样本都存进 cursor 导致无界增长，以及三个上游 SQLite 源在编辑器持写锁时直接采集失败。
+
+- **校准样本改为有界窗口（cursor 不再无界增长）**：`src/qoder/calibration.mjs` 新增 `SAMPLE_WINDOW = 500`、`pushPair()` 与 `cloneSums()`。因子与样本数本来就来自 O(1) 的累计和，只有喂偏差统计的原始对需要留存，因此每次 push 后立刻裁掉窗口外的样本；旧版留下的超大 cursor 在下一轮自动收敛，不需要用户重建。实测真实库里 `qoder` 的 cursor 已达 340177 字节而样本只有 69 对，完全按记录数线性增长。
+- **旧 cursor 不再被下一轮改写**：`src/adapters/qoder.mjs` 的 `{ ...prevSums }` 只复制顶层，bucket 仍是同一对象引用，`accumulateRecords` 原地修改会连带改写调用方手里的"上一份已提交状态"，重试路径因此会看到被重复计入的样本。改为 `cloneSums(prevSums)` 逐 model 深拷贝 bucket 与两个样本数组。
+- **三个上游 SQLite 源统一等待写锁**：新增 `src/adapters/sqlite-source.mjs`，`SOURCE_BUSY_TIMEOUT_MS = 5000` 一处定义，`openReadOnlySource()` 统一完成只读打开、`PRAGMA busy_timeout` 设置与读回校验，并主动查一次 `sqlite_master` 提前取读锁——实测 `DatabaseSync` 构造与 pragma 读回都不取锁，只有真正触碰数据库的语句才会，所以"等编辑器"和"报出是哪个源超时"必须收敛在 open 这一处。`zcode`、`qoder-credits`、`miaoshou` 三处 `openSource` 全部改走它，miaoshou 原本单独设的 2000ms 并入统一常量。
+- **超时错误说得清是哪个源**：`describeBusyFailure()` 只包装 `SQLITE_BUSY`（`errcode === 5`），消息形如 `zcode is locked by another process: waited 5000ms for the write transaction to finish (SQLITE_BUSY)`，并带 `code: "sqlite_source_busy"` 与 `source` / `busyTimeoutMs` 字段，从 `source_state.last_error` 就能直接看出是等待超时而非 schema 不兼容。
+- 验证：`npm test` 687/687；`npm run gate:fast` 全绿；新增 8 条回归——`test/qoder-calibration-window.test.mjs` 四条（窗口满后 cursor 停止增长、因子仍覆盖全量样本、上一轮 cursor 不被改写、超大旧 cursor 被裁剪而非触发重建），`test/sqlite-source.test.mjs` 四条（两个源都等得住编辑器写锁、超时错误带源名与超时值、三源共用同一常量且只读连接仍只读）。实测未设 `busy_timeout` 时持锁下 29ms 即 `database is locked`，设 3000ms 后等到持锁者提交才成功读取。
+
 ## 0.1.134 — 2026-11-28
 
 修复全库审查排期 R8 的第二组两卡：并发下先读后写的批量 upsert 会被 `SQLITE_BUSY_SNAPSHOT` 整批打回，以及 activity 第二个唯一索引让行静默消失。

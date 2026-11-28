@@ -178,9 +178,15 @@ function devStats(pairs, factor) {
   return { mean: devs.reduce((a, b) => a + b, 0) / devs.length, p50: rank(50), p90: rank(90) };
 }
 
+// D57: the stored sample pairs are a fixed tail window (the running sums carry
+// the factors), so the comparison below uses the last SAMPLE_WINDOW pairs of the
+// independent replay. Kept as a literal because this script deliberately does
+// not import src/qoder/.
+const SAMPLE_WINDOW = 500;
 const close = (a, b) => (a === null && b === null) || (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b)));
 const pairKey = (p) => `${p[0]}|${p[1]}`;
 const sortedKeys = (pairs) => (pairs ?? []).map(pairKey).sort();
+const tailPairs = (pairs) => (pairs ?? []).slice(-SAMPLE_WINDOW);
 
 // ---- frozen snapshots of both live sources ----
 const sourceRoots = {
@@ -264,10 +270,12 @@ for (const source of Object.keys(roots)) {
   const sums = JSON.parse(state.cursor_json).sums ?? {};
   const models = new Set([...Object.keys(sums), ...Object.keys(scan[source].cal)]);
   for (const model of models) {
+    // D57: lens stores only the trailing window, so compare against the tail of
+    // the independent replay rather than its full history.
     const lensIn = sortedKeys(sums[model]?.pairsIn);
     const lensOut = sortedKeys(sums[model]?.pairsOut);
-    const indIn = sortedKeys(scan[source].cal[model]?.pairsIn);
-    const indOut = sortedKeys(scan[source].cal[model]?.pairsOut);
+    const indIn = sortedKeys(tailPairs(scan[source].cal[model]?.pairsIn));
+    const indOut = sortedKeys(tailPairs(scan[source].cal[model]?.pairsOut));
     if (JSON.stringify(lensIn) !== JSON.stringify(indIn) || JSON.stringify(lensOut) !== JSON.stringify(indOut)) {
       pairProblems.push({ source, model, lensIn: lensIn.length, indIn: indIn.length, lensOut: lensOut.length, indOut: indOut.length });
     }
@@ -287,7 +295,7 @@ for (const source of Object.keys(roots)) {
       expectedCalRows += 1;
       const row = calRows.find((r) => r.model_raw === model && r.direction === dir && r.version === `${source}-m13`);
       if (!row) { calProblems.push({ source, model, dir, missing: true }); continue; }
-      const dev = devStats(pairs, factor);
+      const dev = devStats(tailPairs(pairs), factor);
       if (!close(row.factor, factor) || row.sample_count !== samples || !close(row.dev_mean, dev?.mean ?? null) || !close(row.dev_p50, dev?.p50 ?? null) || !close(row.dev_p90, dev?.p90 ?? null)) {
         calProblems.push({ source, model, dir, row: { f: row.factor, n: row.sample_count, dev: [row.dev_mean, row.dev_p50, row.dev_p90] }, expected: { f: factor, n: samples, dev: dev ? [dev.mean, dev.p50, dev.p90] : null } });
       }

@@ -1,13 +1,14 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { defineAdapter } from './base.mjs';
 import { readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-state.mjs';
+import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS } from './sqlite-source.mjs';
 import { toIsoFromMs } from '../time.mjs';
 
 const APP_ID = 'com.qodercn.app.stable';
 const OVERLAP_MS = 1000;
+const SOURCE_LABEL = 'qoder-credits';
 
 export function defaultQoderCreditsDbPath() {
   if (process.platform === 'win32' && process.env.APPDATA) {
@@ -28,7 +29,7 @@ function projectKeyFromCwd(cwd) {
 }
 
 function openSource(dbPath) {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const db = openReadOnlySource(dbPath, { label: SOURCE_LABEL });
   const columns = new Set(db.prepare('PRAGMA table_info(chat_session_messages)').all().map((row) => row.name));
   const required = ['session_id', 'message_id', 'turn_id', 'created_at', 'updated_at', 'turn_credits'];
   const missing = required.filter((column) => !columns.has(column));
@@ -162,7 +163,7 @@ export const qoderCreditsAdapter = defineAdapter({
       return result;
     } catch (error) {
       if (db.isTransaction) db.exec('ROLLBACK');
-      throw error;
+      throw describeBusyFailure(error, { label: SOURCE_LABEL, timeout: SOURCE_BUSY_TIMEOUT_MS });
     } finally {
       db.close();
     }
