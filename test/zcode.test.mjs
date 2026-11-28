@@ -7,6 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { normalizeZCode, zcodeAdapter } from '../src/adapters/zcode.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
+import { ingestSource } from '../src/store/ingest.mjs';
+import { loadSourceState } from '../src/store/state.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 function createSourceDb(dbPath) {
@@ -234,6 +236,84 @@ test('zcode incremental watermark, dedup and null-completed exclusion', async ()
     assert.equal(third.cursor.completedAtWatermark, 3000);
     closeDatabase(lensDb);
   } finally {
+    cleanup();
+  }
+});
+
+// D63: `model_usage` is the only table `discover` used to verify, but every
+// read joins `session` for project attribution. An upstream that drops
+// `session` therefore looked healthy to discovery and then failed on every
+// tick forever. Losing the join must cost attribution, not the whole source.
+test('D63 zcode reads usage rows without the session table instead of failing every tick', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const dbPath = join(dir, 'zcode.sqlite');
+    const src = createSourceDb(dbPath);
+    insertUsage(src, { id: 'u1', logical_request_id: 'req1', completed_at: 1000 });
+    src.exec('DROP TABLE session');
+    src.close();
+
+    const discovery = await zcodeAdapter.discover({ dbPath });
+    assert.equal(discovery.available, true, 'usage rows are still readable without the join');
+    assert.equal(discovery.hasSession, false);
+    assert.equal(discovery.count, 1);
+    assert.equal(discovery.errors.length, 1, 'discovery reports the missing attribution');
+    assert.match(discovery.errors[0].reason, /session/);
+
+    const result = await zcodeAdapter.readIncremental({}, { dbPath });
+    assert.equal(result.events.length, 1, 'the usage row still comes through');
+    const event = zcodeAdapter.normalize(result.events[0], { dbPath });
+    assert.equal(event.raw_ref, 'model_usage:u1');
+    assert.equal(event.project_key, null, 'attribution is null, not a crash');
+    assert.equal(event.project_path, null);
+    assert.equal(event.total_tokens, 120, 'the measurement itself is intact');
+  } finally {
+    cleanup();
+  }
+});
+
+// D63: the degradation has to be visible on the source state, not only in the
+// adapter. ingestSource turns discovery errors into `last_error`, so an
+// operator sees the source as degraded while the rows keep landing.
+test('D63 zcode missing session table degrades the source state and recovers', async () => {
+  const { dir, dbPath: lensDbPath, cleanup } = makeTempHome();
+  const lensDb = openDatabase(lensDbPath);
+  try {
+    const dbPath = join(dir, 'zcode.sqlite');
+    const src = createSourceDb(dbPath);
+    insertUsage(src, { id: 'u1', logical_request_id: 'req1', completed_at: 1000 });
+    src.close();
+
+    const cfg = { enabled: true, dbPath };
+    const first = await ingestSource(lensDb, zcodeAdapter, cfg, { timezone: 'Asia/Shanghai' });
+    assert.equal(first.run.rowsNew, 1);
+    assert.equal(first.run.error, null);
+    assert.equal(loadSourceState(lensDb, 'zcode').lastError, null);
+
+    const broken = new DatabaseSync(dbPath);
+    broken.exec('DROP TABLE session');
+    insertUsage(broken, { id: 'u2', logical_request_id: 'req2', completed_at: 2000 });
+    broken.close();
+
+    const second = await ingestSource(lensDb, zcodeAdapter, cfg, { timezone: 'Asia/Shanghai' });
+    assert.equal(second.run.rowsNew, 2, 'both rows are re-read after the schema change');
+    assert.ok(second.run.rebuild, 'the dropped table changes the schema cookie');
+    assert.match(second.run.error ?? '', /session/, 'the degradation is reported, not silent');
+    const degraded = loadSourceState(lensDb, 'zcode');
+    assert.match(degraded.lastError ?? '', /session/, 'last_error stays readable');
+    assert.equal(lensDb.prepare("SELECT COUNT(*) AS c FROM usage_event WHERE source = 'zcode'").get().c, 2);
+
+    const restored = new DatabaseSync(dbPath);
+    restored.exec("CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, directory TEXT); INSERT INTO session VALUES ('sess1', 'proj_a', 'D:\\\\workspace\\\\a');");
+    restored.close();
+
+    const third = await ingestSource(lensDb, zcodeAdapter, cfg, { timezone: 'Asia/Shanghai' });
+    assert.equal(third.run.error, null, 'attribution is back, so the source is healthy again');
+    assert.equal(loadSourceState(lensDb, 'zcode').lastError, null);
+    const joined = lensDb.prepare("SELECT project_key FROM usage_event WHERE source = 'zcode' AND event_id = 'req2:0'").get();
+    assert.equal(joined.project_key, 'proj_a', 'the join is used again once the table returns');
+  } finally {
+    closeDatabase(lensDb);
     cleanup();
   }
 });

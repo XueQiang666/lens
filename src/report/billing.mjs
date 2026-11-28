@@ -54,6 +54,10 @@ function blankMonth(month) {
     credits_by_unit: Object.create(null),
     priced_tokens: 0,
     unpriced_tokens: 0,
+    // D64: counters survive the month → year fold, so a year row can still say
+    // whether any of its months priced a guessed band.
+    peak_rule_groups: 0,
+    calendar_uncovered_groups: 0,
     amountsByCurrency: new Map(),
     officialAmountsByCurrency: new Map(),
     assumedAmountsByCurrency: new Map(),
@@ -65,12 +69,18 @@ function displayAmounts(row, partial = false) {
     amountsByCurrency,
     officialAmountsByCurrency,
     assumedAmountsByCurrency,
+    peak_rule_groups: peakRuleGroups,
+    calendar_uncovered_groups: calendarUncoveredGroups,
     ...rest
   } = row;
   const currencies = [...currenciesOf(amountsByCurrency)].sort();
   const credits = creditView(row);
   return {
     ...rest,
+    // D64: null = this month/year has no peak rule at all, so the question does
+    // not apply; false = at least one priced bucket guessed its band.
+    peak_calendar_covered: peakRuleGroups > 0 ? calendarUncoveredGroups === 0 : null,
+    peak_calendar_uncovered_groups: calendarUncoveredGroups ?? 0,
     credits: credits.credits === null ? null : round4(credits.credits),
     credits_by_unit: Object.fromEntries(Object.entries(credits.credits_by_unit).map(([unit, amount]) => [unit, round4(amount)])),
     estimated_amount: singleCurrencyAmount(currenciesOf(amountsByCurrency), amountsByCurrency),
@@ -139,8 +149,14 @@ export function buildBillingReport(db, { clause, params, creditClause = clause, 
     if (cost.missing.length) target.unpriced_tokens += Number(group.total_tokens) || 0;
     else target.priced_tokens += Number(group.total_tokens) || 0;
     if (cost.peakContext.calendarVersion) peakCalendarVersions.add(cost.peakContext.calendarVersion);
-    if (!cost.peakContext.calendarCovered) peakCalendarUncovered = true;
-    if (cost.rule) hasPeakRule = true;
+    if (cost.rule) {
+      hasPeakRule = true;
+      target.peak_rule_groups += 1;
+      if (!cost.peakContext.calendarCovered) {
+        peakCalendarUncovered = true;
+        target.calendar_uncovered_groups += 1;
+      }
+    }
     addAmount(target.amountsByCurrency, price.currency, cost.amount);
     const confidenceAmounts = (price.confidence ?? 'official') === 'official'
       ? target.officialAmountsByCurrency
@@ -231,11 +247,13 @@ export function buildBillingReport(db, { clause, params, creditClause = clause, 
     credits_by_unit: Object.create(null),
       priced_tokens: 0,
       unpriced_tokens: 0,
+      peak_rule_groups: 0,
+      calendar_uncovered_groups: 0,
       amountsByCurrency: new Map(),
       officialAmountsByCurrency: new Map(),
       assumedAmountsByCurrency: new Map(),
     };
-    for (const field of ['requests', 'input_tokens', 'output_tokens', 'total_tokens', 'credits', 'priced_tokens', 'unpriced_tokens']) {
+    for (const field of ['requests', 'input_tokens', 'output_tokens', 'total_tokens', 'credits', 'priced_tokens', 'unpriced_tokens', 'peak_rule_groups', 'calendar_uncovered_groups']) {
       bucket[field] += row[field];
     }
     mergeCreditUnits(bucket, row);

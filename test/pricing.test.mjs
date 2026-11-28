@@ -13,6 +13,7 @@ import {
   upsertPriceRow,
 } from '../src/pricing/store.mjs';
 import { bucketCost, parsePeakRule, periodFor } from '../src/pricing/peak.mjs';
+import * as holidays from '../src/pricing/holidays.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 const CONFIG = { timezone: 'Asia/Shanghai' };
@@ -337,7 +338,7 @@ test('D29 peak pricing uses the rule timezone and excludes published holidays', 
     assert.equal(row.estimated_amount, 3);
     assert.equal(row.periods.peak_amount, 2);
     assert.equal(row.periods.offpeak_amount, 1);
-    assert.deepEqual(report.summary.peakCalendarVersions, ['2026.11.25']);
+    assert.deepEqual(report.summary.peakCalendarVersions, ['2026.11.29']);
     assert.equal(report.summary.peakCalendarCovered, true);
   } finally {
     cleanup();
@@ -345,6 +346,34 @@ test('D29 peak pricing uses the rule timezone and excludes published holidays', 
 });
 
 test('D29 fractional-hour rule timezones keep minute buckets separate', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    upsertPriceRow(db, {
+      modelKey: 'kathmandu-model', isManual: true,
+      currency: 'CNY', unit: '1M tokens', input: 1, output: 4,
+      peakRuleJson: JSON.stringify({
+        // D64: the rule opts out of the holiday calendar, so the peak split
+        // stays available in a timezone the bundled calendar cannot describe.
+        timezone: 'Asia/Kathmandu', excludeHolidays: false, weekdays: [1, 2, 3, 4, 5],
+        windows: [['09:00', '12:00']], peak: { input: 2, output: 8 }, offpeak: { input: 1, output: 4 },
+      }),
+      version: 'manual-kathmandu', fetchedAt: '2026-11-25T00:00:00.000Z', confidence: 'official',
+      aliasesJson: JSON.stringify(['kathmandu-model']),
+    });
+    insertEvent(db, { source: 'dsh', eventId: 'before', modelRaw: 'kathmandu-model', ts: '2026-11-19T03:00:00.000Z', input: 1_000_000 });
+    insertEvent(db, { source: 'dsh', eventId: 'after', modelRaw: 'kathmandu-model', ts: '2026-11-19T03:30:00.000Z', input: 1_000_000 });
+    const report = buildReport(db, { kind: 'cost', flags: {}, config: { timezone: 'UTC' } });
+    assert.equal(report.summary.estimatedAmount, 3);
+    assert.equal(report.rows[0].periods.offpeak_amount, 1);
+    assert.equal(report.rows[0].periods.peak_amount, 2);
+    assert.equal(report.summary.peakCalendarCovered, true);
+    assert.deepEqual(report.summary.peakCalendarVersions, [], 'opting out means no calendar version was applied');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D64 a rule timezone the calendar cannot describe is priced flat and marked', () => {
   const { db, cleanup } = seededDb();
   try {
     upsertPriceRow(db, {
@@ -360,16 +389,18 @@ test('D29 fractional-hour rule timezones keep minute buckets separate', () => {
     insertEvent(db, { source: 'dsh', eventId: 'before', modelRaw: 'kathmandu-model', ts: '2026-11-19T03:00:00.000Z', input: 1_000_000 });
     insertEvent(db, { source: 'dsh', eventId: 'after', modelRaw: 'kathmandu-model', ts: '2026-11-19T03:30:00.000Z', input: 1_000_000 });
     const report = buildReport(db, { kind: 'cost', flags: {}, config: { timezone: 'UTC' } });
-    assert.equal(report.summary.estimatedAmount, 3);
-    assert.equal(report.rows[0].periods.offpeak_amount, 1);
-    assert.equal(report.rows[0].periods.peak_amount, 2);
+    assert.equal(report.rows[0].peak_calendar_covered, false);
+    assert.equal(report.rows[0].estimated_amount, 2, 'both hours fall back to the flat base rate instead of a guessed band');
+    assert.equal(report.rows[0].periods.peak_amount, 0);
+    assert.equal(report.rows[0].periods.offpeak_amount, 0);
     assert.equal(report.summary.peakCalendarCovered, false);
+    assert.equal(report.summary.peakCalendarUncoveredRows, 1);
   } finally {
     cleanup();
   }
 });
 
-test('D29 uncovered holiday years are marked instead of silently claimed complete', () => {
+test('D64 uncovered holiday years are priced flat and marked instead of silently claimed complete', () => {
   const { db, cleanup } = seededDb();
   try {
     insertEvent(db, {
@@ -377,11 +408,85 @@ test('D29 uncovered holiday years are marked instead of silently claimed complet
       ts: '2027-10-01T02:00:00.000Z', input: 1_000_000, output: 0,
     });
     const report = buildReport(db, { kind: 'cost', flags: {}, config: { timezone: 'UTC' } });
+    const row = report.rows.find((entry) => entry.model_key === 'deepseek-v4.1-flash');
+    assert.equal(row.peak_calendar_covered, false, 'the row itself says the calendar did not cover its date');
+    assert.equal(row.estimated_amount, 1, 'a Friday inside the peak window is billed flat, not at the peak band');
+    assert.equal(row.periods.peak_amount, 0);
+    assert.equal(row.periods.offpeak_amount, 0);
+    assert.equal(row.periods.peak_tokens, 0);
     assert.equal(report.summary.peakCalendarCovered, false);
+    assert.equal(report.summary.peakCalendarUncoveredRows, 1);
     assert.deepEqual(report.summary.peakCalendarVersions, []);
   } finally {
     cleanup();
   }
+});
+
+test('D64 the row-level calendar marker separates covered rows from guessed ones', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    insertEvent(db, {
+      source: 'dsh', eventId: 'covered', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash',
+      ts: '2026-11-19T01:00:00.000Z', input: 1_000_000, output: 0,
+    });
+    insertEvent(db, {
+      source: 'dsh', eventId: 'uncovered', modelRaw: 'deepseek-v4-pro', modelDisplay: 'DeepSeek-V4-Pro',
+      ts: '2027-10-01T02:00:00.000Z', input: 1_000_000, output: 0,
+    });
+    const report = buildReport(db, { kind: 'cost', flags: {}, config: { timezone: 'UTC' } });
+    const covered = report.rows.find((entry) => entry.model_key === 'deepseek-v4.1-flash');
+    const guessed = report.rows.find((entry) => entry.model_key === 'deepseek-v4-pro');
+    assert.equal(covered.peak_calendar_covered, true);
+    assert.equal(guessed.peak_calendar_covered, false);
+    assert.equal(report.summary.peakCalendarCovered, false, 'the summary still aggregates to "not fully covered"');
+    assert.equal(report.summary.peakCalendarUncoveredRows, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D65 makeup workdays are priced as peak even though they fall on a weekend', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    // 2026-10-10 is a Saturday, but 国办发明电〔2025〕7号 makes it a work day.
+    insertEvent(db, { source: 'dsh', eventId: 'makeup', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-10-10T02:00:00.000Z', input: 1_000_000, output: 0 });
+    // An ordinary Saturday stays off-peak, and a published holiday stays off-peak.
+    insertEvent(db, { source: 'dsh', eventId: 'weekend', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-10-17T02:00:00.000Z', input: 1_000_000, output: 0 });
+    insertEvent(db, { source: 'dsh', eventId: 'holiday', modelRaw: 'dfmodel', modelDisplay: 'DeepSeek-V4-Flash', ts: '2026-10-01T02:00:00.000Z', input: 1_000_000, output: 0 });
+    const report = buildReport(db, { kind: 'cost', flags: {}, config: { timezone: 'UTC' } });
+    const row = report.rows.find((entry) => entry.model_key === 'deepseek-v4.1-flash');
+    assert.equal(row.estimated_amount, 4, 'makeup 2 + weekend 1 + holiday 1');
+    assert.equal(row.periods.peak_amount, 2);
+    assert.equal(row.periods.offpeak_amount, 2);
+    assert.equal(row.periods.peak_tokens, 1_000_000);
+    assert.equal(row.periods.offpeak_tokens, 2_000_000);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D65 periodFor lets a makeup workday override the weekday list', () => {
+  const rule = { weekdays: [1, 2, 3, 4, 5], windows: [['09:00', '12:00']], peak: { input: 2 }, offpeak: { input: 1 } };
+  assert.equal(periodFor(rule, 6, 10), 'offpeak');
+  assert.equal(periodFor(rule, 6, 10, { makeupWorkday: true }), 'peak');
+  assert.equal(periodFor(rule, 0, 10, { makeupWorkday: true }), 'peak');
+  assert.equal(periodFor(rule, 0, 10), 'offpeak');
+  assert.equal(periodFor(null, 6, 10, { makeupWorkday: true }), 'flat');
+});
+
+test('D65 the bundled calendar declares its makeup workdays and schema version', () => {
+  assert.equal(holidays.HOLIDAY_CALENDAR_VERSION, '2026.11.29');
+  assert.deepEqual(holidays.HOLIDAY_CALENDAR_WARNINGS, [], 'the bundled calendar satisfies the current schema');
+  assert.equal(holidays.holidayStatus({}, '2026-10-10').isMakeupWorkday, true);
+  assert.equal(holidays.holidayStatus({}, '2026-10-17').isMakeupWorkday, false);
+  assert.equal(holidays.holidayStatus({}, '2026-10-01').isHoliday, true);
+  assert.equal(holidays.holidayStatus({}, '2026-10-01').isMakeupWorkday, false);
+  // A year outside the calendar cannot answer either question, so both are
+  // reported as unknown rather than "not a makeup day".
+  assert.equal(holidays.holidayStatus({}, '2027-10-10').covered, false);
+  assert.equal(holidays.holidayStatus({}, '2027-10-10').isMakeupWorkday, false);
+  assert.equal(holidays.holidayStatus({ excludeHolidays: false }, '2026-10-10').covered, true);
+  assert.equal(holidays.holidayStatus({ excludeHolidays: false }, '2026-10-10').isMakeupWorkday, false);
 });
 
 test('a manual price set supersedes the effective row but keeps the old version', () => {

@@ -18,7 +18,9 @@ import {
 } from '../pricing/amounts.mjs';
 
 const TOKEN_FIELDS = ['input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens', 'total_tokens'];
-const CELL_NUMBER_FIELDS = ['requests', ...TOKEN_FIELDS, 'credits', 'estimated_requests', 'priced_tokens', 'unpriced_tokens'];
+// D64: peak_rule_groups / calendar_uncovered_groups are counters, not flags, so
+// merging two project cells keeps "did any group guess a band" answerable.
+const CELL_NUMBER_FIELDS = ['requests', ...TOKEN_FIELDS, 'credits', 'estimated_requests', 'priced_tokens', 'unpriced_tokens', 'peak_rule_groups', 'calendar_uncovered_groups'];
 
 function emptyCell() {
   return {
@@ -34,18 +36,22 @@ function emptyCell() {
     estimated_requests: 0,
     priced_tokens: 0,
     unpriced_tokens: 0,
+    peak_rule_groups: 0,
+    calendar_uncovered_groups: 0,
     amountsByCurrency: new Map(),
     peakAmountsByCurrency: new Map(),
     offpeakAmountsByCurrency: new Map(),
   };
 }
 
-function addInto(target, row, amount, period, currency, fullyPriced = true) {
+function addInto(target, row, amount, period, currency, fullyPriced = true, calendar = null) {
   target.requests += Number(row.requests) || 0;
   for (const field of TOKEN_FIELDS) target[field] += Number(row[field]) || 0;
   target.credits += Number(row.credits) || 0;
   addCreditUnit(target, row.credits, row.credit_unit);
   target.estimated_requests += Number(row.estimated_requests) || 0;
+  if (calendar?.hasPeakRule) target.peak_rule_groups += 1;
+  if (calendar?.hasPeakRule && !calendar.covered) target.calendar_uncovered_groups += 1;
   if (amount === null) {
     target.unpriced_tokens += Number(row.total_tokens) || 0;
     return;
@@ -87,6 +93,10 @@ function displayCell(cell) {
     peak_amounts_by_currency: amountsObject(cell.peakAmountsByCurrency),
     offpeak_amount: singleCurrencyAmount(currenciesOf(cell.offpeakAmountsByCurrency), cell.offpeakAmountsByCurrency),
     offpeak_amounts_by_currency: amountsObject(cell.offpeakAmountsByCurrency),
+    // D64: null = no peak rule anywhere in this cell, so the question does not
+    // apply; false = at least one group inside it priced a guessed band.
+    peak_calendar_covered: cell.peak_rule_groups > 0 ? cell.calendar_uncovered_groups === 0 : null,
+    peak_calendar_uncovered_groups: cell.calendar_uncovered_groups,
   };
 }
 
@@ -223,8 +233,14 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
       unpricedModels.add(identity.display ?? group.model_name);
     }
 
-    addInto(cell, group, amount, period, price?.currency, amount !== null && cost?.missing.length === 0);
-    addInto(acc.total, group, amount, period, price?.currency, amount !== null && cost?.missing.length === 0);
+    addInto(cell, group, amount, period, price?.currency, amount !== null && cost?.missing.length === 0, {
+      hasPeakRule: Boolean(cost?.rule),
+      covered: cost?.peakContext?.calendarCovered ?? true,
+    });
+    addInto(acc.total, group, amount, period, price?.currency, amount !== null && cost?.missing.length === 0, {
+      hasPeakRule: Boolean(cost?.rule),
+      covered: cost?.peakContext?.calendarCovered ?? true,
+    });
     addCreditUnit(creditsByUnit, group.credits, group.credit_unit);
     acc.bySource.set(group.source, cell);
 
@@ -332,6 +348,7 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
       peakSplit: hasPeakRule,
       peakCalendarVersions: [...peakCalendarVersions].sort(),
       peakCalendarCovered: hasPeakRule ? !peakCalendarUncovered : null,
+      peakCalendarUncoveredRows: all.filter((row) => row.peak_calendar_covered === false).length,
       missingPriceFields: [...missingFields],
       note: '成本列与模型成本视图同口径（价目表 + 峰谷逐小时 + cache/reasoning 子集不重复计费）；无价目模型只贡献 token 与“未定价”列，不计入金额；积分单列不折算，Qoder CN 新版按轮次实扣并入且不增加请求数；跨源 token 不直接加总；跨币种不提供单一合计',
     },

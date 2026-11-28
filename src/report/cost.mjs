@@ -120,6 +120,11 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
         priced: Boolean(price),
         price: null,
         priceVariants: new Map(),
+        // D64: coverage is tracked per model so a row can say "this number is
+        // exact" or "this number guessed a band" without the reader having to
+        // cross-reference a single report-wide flag.
+        hasPeakRule: false,
+        peakCalendarUncovered: false,
         periods: { peak_tokens: 0, offpeak_tokens: 0, peak_amount: 0, offpeak_amount: 0 },
         price_version: price?.version ?? null,
         price_fetched_at: price?.fetched_at ?? null,
@@ -183,7 +188,11 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
       agg.priced_tokens += Number(group.total_tokens) || 0;
     }
     if (cost.peakContext.calendarVersion) peakCalendarVersions.add(cost.peakContext.calendarVersion);
-    if (!cost.peakContext.calendarCovered) peakCalendarUncovered = true;
+    if (cost.rule) agg.hasPeakRule = true;
+    if (!cost.peakContext.calendarCovered) {
+      peakCalendarUncovered = true;
+      agg.peakCalendarUncovered = true;
+    }
     agg.currencies.add(price.currency);
     addAmount(agg.amountsByCurrency, price.currency, cost.amount);
     const confidence = price.confidence ?? 'official';
@@ -208,6 +217,8 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
         officialByCurrency,
         assumedByCurrency,
         unpriced_sources,
+        hasPeakRule,
+        peakCalendarUncovered: rowCalendarUncovered,
         ...rest
       } = row;
       return {
@@ -225,6 +236,9 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
         estimated_amounts_by_currency: amountsObject(amountsByCurrency),
         price_mixed: priceVariants.size > 1,
         price_variants: [...priceVariants.values()],
+        // D64: null means the row has no peak rule at all, so the question does
+        // not apply; false means a band was guessed and the amount is soft.
+        peak_calendar_covered: hasPeakRule ? !rowCalendarUncovered : null,
         periods: {
           peak_tokens: row.periods.peak_tokens,
           offpeak_tokens: row.periods.offpeak_tokens,
@@ -314,6 +328,7 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
       peakSplit: variants.some((price) => price.peak_priced),
       peakCalendarVersions: [...peakCalendarVersions].sort(),
       peakCalendarCovered: variants.some((price) => price.peak_priced) ? !peakCalendarUncovered : null,
+      peakCalendarUncoveredRows: amountRows.filter((row) => row.hasPeakRule && row.peakCalendarUncovered).length,
       missingPriceFields: [...missingFields],
       crossCurrencySum: null,
       note: '估算金额按价目表计并标“估”；真实积分只在有记录的来源单列，不折算成金额；Qoder CN 新版实扣积分来自本地轮次库，不增加请求数；跨源 token 不直接加总；未定价 token 不参与金额合计；跨币种不提供单一合计'

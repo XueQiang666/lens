@@ -70,11 +70,19 @@ export function normalizeZCode(row, { timezone = 'Asia/Shanghai' } = {}) {
   };
 }
 
-const SELECT_SQL = `
-  SELECT m.*, s.project_id AS project_id, s.directory AS directory
-  FROM model_usage m
-  LEFT JOIN session s ON m.session_id = s.id
-  WHERE m.completed_at IS NOT NULL`;
+// D63: `session` only carries project attribution. Discovery used to verify
+// `model_usage` alone, so an upstream that dropped `session` looked healthy and
+// then every read failed on the join — forever, because the cursor never moved.
+// Attribution is optional; the usage rows are not.
+function selectSql(hasSession) {
+  return hasSession
+    ? 'SELECT m.*, s.project_id AS project_id, s.directory AS directory FROM model_usage m LEFT JOIN session s ON m.session_id = s.id WHERE m.completed_at IS NOT NULL'
+    : 'SELECT m.*, NULL AS project_id, NULL AS directory FROM model_usage m WHERE m.completed_at IS NOT NULL';
+}
+
+function hasSessionTable(db) {
+  return Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session'").get());
+}
 
 export const zcodeAdapter = defineAdapter({
   id: 'zcode',
@@ -91,11 +99,22 @@ export const zcodeAdapter = defineAdapter({
       db = openReadOnly(dbPath);
       const table = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'model_usage'").get();
       if (!table) return { available: false, reason: 'model_usage table missing', dbPath, files: [] };
+      const hasSession = hasSessionTable(db);
       const count = db.prepare('SELECT COUNT(*) AS c FROM model_usage').get().c;
       // D17-1: a source-db identity (file change counter + schema cookie) lets
       // readIncremental detect an external rebuild and reset the watermark.
       const identity = readSqliteIdentity(dbPath);
-      return { available: true, dbPath, count, changeCounter: identity?.changeCounter ?? null, schemaCookie: identity?.schemaCookie ?? null, files: [] };
+      return {
+        available: true,
+        dbPath,
+        count,
+        hasSession,
+        changeCounter: identity?.changeCounter ?? null,
+        schemaCookie: identity?.schemaCookie ?? null,
+        files: [],
+        // D63: degraded, not unavailable — rows still flow, attribution is gone.
+        errors: hasSession ? [] : [{ reason: 'session table missing: project attribution is unavailable', table: 'session' }],
+      };
     } finally {
       db?.close();
     }
@@ -139,7 +158,10 @@ export const zcodeAdapter = defineAdapter({
       }
 
       // >= watermark re-reads the boundary millisecond; (source, event_id) uniqueness dedups it.
-      const sql = watermark !== null ? `${SELECT_SQL} AND m.completed_at >= ? ORDER BY m.completed_at ASC, m.id ASC` : `${SELECT_SQL} ORDER BY m.completed_at ASC, m.id ASC`;
+      // D63: the join is chosen from the live schema, not from discovery, so a
+      // table that disappears between discover and read degrades instead of throwing.
+      const base = selectSql(hasSessionTable(db));
+      const sql = watermark !== null ? `${base} AND m.completed_at >= ? ORDER BY m.completed_at ASC, m.id ASC` : `${base} ORDER BY m.completed_at ASC, m.id ASC`;
       const rows = watermark !== null ? db.prepare(sql).all(watermark) : db.prepare(sql).all();
       rowsScanned = rows.length;
       for (const row of rows) {

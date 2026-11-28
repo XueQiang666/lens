@@ -43,9 +43,12 @@ function hourOf(text) {
 }
 
 // dow follows SQLite strftime('%w'): 0=Sunday..6=Saturday.
-export function periodFor(rule, dow, hour) {
+// D65: a State Council makeup workday is a work day even when it falls on a
+// weekend, so it has to win over the weekday list — otherwise the Saturday
+// before a long holiday is billed at the off-peak band.
+export function periodFor(rule, dow, hour, { makeupWorkday = false } = {}) {
   if (!rule) return 'flat';
-  const weekday = rule.weekdays?.includes(Number(dow)) ?? true;
+  const weekday = makeupWorkday || (rule.weekdays?.includes(Number(dow)) ?? true);
   if (!weekday) return 'offpeak';
   const windows = rule.windows ?? [];
   for (const [start, end] of windows) {

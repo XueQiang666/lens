@@ -1082,21 +1082,24 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D63：ZCode 查询依赖 `session` 表但 `discover` 不校验
 
-- 状态：待修。泳道：数据可信；严重度：High；依赖：无。
+- 状态：已修（0.1.138，待发布）。实测结论：`discover` 现在同时检查 `session` 表并把结论作为 `hasSession` 传下去；`readIncremental` 不信任 discover 的快照，读前按活 schema 重新选 SQL，所以 discover 与 read 之间删表也不会炸。缺表时源仍 available，但 `errors` 里带一条 `session table missing: project attribution is unavailable`，行照常入账、`project_key` 为 null，`last_error` 可读，恢复后 `project_key` 回到真实值。回归 `test/zcode.test.mjs` 9/9（新增 2 条：缺表仍读出行、`ingestSource` 降级→恢复）。
+- 泳道：数据可信；严重度：High；依赖：无。
 - 现状：`src/adapters/zcode.mjs:64` 的 `FROM model_usage m LEFT JOIN session s ON m.session_id = s.id`，而 `discover`（`:80-81`）只校验 `model_usage` 存在。上游删表时 prepare 抛错，`discover` 仍返回 available，每 tick 失败且永不降级。
 - 范围：`discover` 校验查询涉及的全部表；或把 `LEFT JOIN` 改成子查询，表缺失时降级为不取 session 字段。
 - 验收标准：1. `session` 表缺失时源状态明确降级，不是“正常但没数据”；2. 表存在时行为不变；3. 降级后 `last_error` 可读；4. 恢复后状态可回到正常。
 
 #### D64：假日日历只覆盖 2026
 
-- 状态：待修。泳道：成本与价值；严重度：High；依赖：无。
+- 状态：已修（0.1.138，待发布）。实测结论：`costForBucket` 的 `canSplit` 增加 `holiday.covered` 条件，日历说不清的日期直接按平价计，`peakContext` 透出 `calendarCovered`/`isHoliday`/`isMakeupWorkday`；三个报表各加行级 `peak_calendar_covered`（null = 该行无峰谷价目，问题不适用）与 `summary.peakCalendarUncoveredRows`，matrix/billing 用 `peak_rule_groups`/`calendar_uncovered_groups` 计数而非布尔，合并 cell 后仍能回答“猜没猜过”；CLI 三种报表加“峰谷日历”列与 `calendarNote()` 汇总句，桌面端 cost/matrix/billing 三页同口径。回归：`test/pricing.test.mjs` 新增 3 条 D64（时区不可描述、年份未覆盖、行级标记区分），全量 707/707。
+- 泳道：成本与价值；严重度：High；依赖：无。
 - 现状：`pricing/holidays.json`（仓库根，经 `src/pricing/holidays.mjs:3` 的 `new URL('../../pricing/holidays.json', import.meta.url)` 加载）实测 `version: "2026.11.25"`、`ranges` 7 段、年份集合仅 `["2026"]`、无调休记录。`src/pricing/holidays.mjs:22` 在年份不覆盖时返回 `covered: false`，而 `src/report/cost.mjs:22` 仍照常判峰谷，`:57` 对外声称 `excludeHolidays` 默认 true。
 - 范围：`covered: false` 时金额标记为估算并在 UI 显式提示；年份不覆盖时拒绝出峰谷金额而不是猜。
 - 验收标准：1. 2025/2027 的日期不再按工作日高峰静默计价，而是标记未覆盖；2. 2026 覆盖区间行为不变；3. 行级标记而非只有 `summary.peakCalendarCovered` 一个汇总位；4. 报表页与 CLI 都能看出哪些行是猜的。
 
 #### D65：无调休补班日数据
 
-- 状态：待修。泳道：成本与价值；严重度：High；依赖：D64。
+- 状态：已修（0.1.138，待发布）。实测结论：`pricing/holidays.json` 升到 `version 2026.11.29` + `schema 2`，新增 6 天调休（`2026-01-04`、`02-14`、`02-28`、`05-09`、`09-20`、`10-10`，据国办发明电〔2025〕7号原文），`source` 从转载页换成 gov.cn 原文；`src/pricing/holidays.mjs` 加载时校验调休日期（格式、年份覆盖、与法定假日冲突则假日优先），并导出 `HOLIDAY_CALENDAR_SCHEMA` 与 `HOLIDAY_CALENDAR_WARNINGS`（旧文件可加载，schema 不匹配给 warning 而不是崩）；`periodFor(rule, dow, hour, { makeupWorkday })` 让调休压过 weekday 列表。回归：`test/pricing.test.mjs` 新增 3 条 D65（调休周六按高峰计价、`periodFor` 第四参、日历自带 schema 与调休声明），全量 707/707。
+- 泳道：成本与价值；严重度：High；依赖：D64。
 - 现状：`src/pricing/peak.mjs:48` 的 `rule.weekdays?.includes(Number(dow)) ?? true` 默认周一至周五，无 `makeupWorkdays` 概念，调休上班的周六被判低谷。
 - 范围：`holidays.json` 增加 `makeupWorkdays` 段并在判峰谷时优先于 `weekdays`。
 - 验收标准：1. 调休周六按工作日计价，不判低谷；2. 法定假日仍判非高峰；3. 数据缺失年份走 D64 的未覆盖路径；4. 日历文件 schema 变更带版本号，旧文件可加载并提示。

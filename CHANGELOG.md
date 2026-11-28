@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.138 — 2026-11-29
+
+修复全库审查排期 R8 的第六至八卡：ZCode 的查询依赖 `session` 表却只校验 `model_usage`，假日日历只覆盖 2026 年却对任何年份都照常判峰谷，以及日历里没有调休补班日导致长假前的周六被按低谷计价。
+
+- **ZCode 缺表降级而不是每 tick 失败**：`src/adapters/zcode.mjs` 的 `discover` 现在同时检查 `session` 表并把结论作为 `hasSession` 传下去，`readIncremental` 不信任 discover 的快照、读前按活 schema 重新选 SQL（有表走 `LEFT JOIN`，无表走 `NULL AS project_id`），所以 discover 与 read 之间删表也不会炸。缺表时源仍 available，但 `errors` 里带一条 `session table missing: project attribution is unavailable`，行照常入账、`project_key` 为 null，`last_error` 可读，恢复后项目归属自动回来。
+- **日历说不清的日期不再猜峰谷**：`src/pricing/cost.mjs` 的 `canSplit` 增加 `holiday.covered` 条件——时区不在日历内、或年份尚未发布节假日安排时，该笔按平价计，`peakContext` 同时透出 `calendarCovered`、`isHoliday`、`isMakeupWorkday`。原先 `covered: false` 只是记在一个汇总布尔里，金额照样按“猜的档位”算出，报表却看不出哪一行是猜的。
+- **行级标记而不只是汇总位**：`src/report/cost.mjs`、`matrix.mjs`、`billing.mjs` 各加 `peak_calendar_covered`（null 表示该行没有峰谷价目、问题不适用）与 `summary.peakCalendarUncoveredRows`；matrix 与 billing 用 `peak_rule_groups` / `calendar_uncovered_groups` 计数而非布尔，两个项目 cell 合并后仍能回答“这一格猜没猜过”。CLI 三种报表加“峰谷日历”列与统一的 `calendarNote()` 汇总句，桌面端 cost / matrix / billing 三页同口径。
+- **调休补班日进日历**：`pricing/holidays.json` 升到 `version 2026.11.29` + `schema 2`，按国办发明电〔2025〕7号原文补入 2026 年六个调休上班日（`2026-01-04`、`02-14`、`02-28`、`05-09`、`09-20`、`10-10`），`source` 从转载页换成 gov.cn 原文。`src/pricing/holidays.mjs` 加载时校验每条调休（格式、年份是否在覆盖范围、与法定假日冲突则假日优先），并导出 `HOLIDAY_CALENDAR_SCHEMA` 与 `HOLIDAY_CALENDAR_WARNINGS`——旧日历文件仍可加载，schema 不匹配给 warning 而不是崩。
+- **`periodFor` 接受调休信号**：`src/pricing/peak.mjs` 的 `periodFor(rule, dow, hour, { makeupWorkday })` 让调休压过 weekday 列表。少了这一层，调休上班的周六会被判成低谷，价格直接对半。
+- 验证：`npm test` 707/707；`npm run gate:fast` 全绿；`test/pricing.test.mjs` 新增六条回归（时区不可描述、年份未覆盖、行级标记区分覆盖与猜测、调休周六按高峰计价、`periodFor` 第四参、日历自带 schema 与调休声明），`test/zcode.test.mjs` 新增两条（缺表仍读出行、`ingestSource` 降级后恢复）。
+
 ## 0.1.137 — 2026-11-29
 
 修复全库审查排期 R8 的第五卡：妙手（miaoshou）在一条完成事件只带单侧 token 时把整条记录丢掉，已经消耗的那一侧随之归零；同时 minimax 与 zcode 对同一情形各自处理成第三种口径，三家源的 token 总量无法互相校验。

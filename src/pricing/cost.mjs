@@ -17,9 +17,15 @@ export function costForBucket({ price, bucket, timestamp = null, dow = null, hou
       timezoneSupported = false;
     }
   }
-  const holiday = rule ? holidayStatus(rule, context.date) : { isHoliday: false, covered: true, version: null };
-  const canSplit = Boolean(rule && peakSplit && timezoneSupported && context.dow !== null && context.hour !== null);
-  const period = canSplit ? (holiday.isHoliday ? 'offpeak' : periodFor(rule, context.dow, context.hour)) : 'flat';
+  const holiday = rule ? holidayStatus(rule, context.date) : { isHoliday: false, isMakeupWorkday: false, covered: true, version: null };
+  // D64: an uncovered date (unknown year, or a rule in a timezone the calendar
+  // cannot describe) must not be guessed into a peak or off-peak band. Without
+  // the holiday calendar we cannot tell a statutory holiday from a work day, so
+  // the row is priced at the flat base rate and the gap is reported instead.
+  const canSplit = Boolean(rule && peakSplit && timezoneSupported && holiday.covered && context.dow !== null && context.hour !== null);
+  const period = canSplit
+    ? (holiday.isHoliday ? 'offpeak' : periodFor(rule, context.dow, context.hour, { makeupWorkday: holiday.isMakeupWorkday }))
+    : 'flat';
   const prices = unitPricesFor(price, period);
   const { amount, missing } = bucketCost(bucket, prices);
   return {
@@ -36,6 +42,8 @@ export function costForBucket({ price, bucket, timestamp = null, dow = null, hou
       timezoneSupported,
       calendarCovered: holiday.covered,
       calendarVersion: holiday.version,
+      isHoliday: holiday.isHoliday,
+      isMakeupWorkday: holiday.isMakeupWorkday,
     },
   };
 }

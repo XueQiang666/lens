@@ -185,6 +185,13 @@ function priceTag(confidence) {
   return '';
 }
 
+// D64: null means the row carries no peak rule at all, so the question does not
+// apply — rendering "已覆盖" there would claim a check that never ran.
+function fmtCalendar(covered) {
+  if (covered === null || covered === undefined) return '—';
+  return covered ? '<span class="tag rec">已覆盖</span>' : '<span class="tag est">未覆盖（估）</span>';
+}
+
 function fmtMs(n) {
   if (n === null || n === undefined) return '—';
   return n >= 1000 ? `${(n / 1000).toFixed(1)}s` : `${Math.round(n)}ms`;
@@ -1486,7 +1493,12 @@ async function renderCost() {
   const fetchedText = s.priceFetchedAt ? String(s.priceFetchedAt).slice(0, 10) : '—';
   const sourcesText = s.priceSources.length ? s.priceSources.join(' ; ') : '—';
   const calendarText = s.peakCalendarVersions?.length ? s.peakCalendarVersions.join(', ') : '无';
-  const calendarNote = s.peakSplit ? ` · 峰谷日历 ${calendarText}${s.peakCalendarCovered ? '' : '（未覆盖全部日期）'}` : '';
+  // D64: the summary flag only says "some row guessed". The row count is what
+  // tells a reader how much of the table is an estimate.
+  const calendarUncovered = !s.peakCalendarCovered && typeof s.peakCalendarUncoveredRows === 'number' && s.peakCalendarUncoveredRows > 0
+    ? `，${fmtInt(s.peakCalendarUncoveredRows)} 行按平价估算`
+    : '';
+  const calendarNote = s.peakSplit ? ` · 峰谷日历 ${calendarText}${s.peakCalendarCovered ? '' : `（未覆盖全部日期${calendarUncovered}）`}` : '';
   $('cost-sub').textContent = `${rangeLabel()} · ${versionsText} · 抓取 ${fetchedText}`;
   $('cost-trace').textContent = `币种 ${currenciesText} · 价格版本 ${versionsText} · 抓取 ${fetchedText} · 来源 ${sourcesText}${calendarNote}`;
 
@@ -1503,6 +1515,7 @@ async function renderCost() {
         ? `${fmtMoney(r.estimated_amount, r.price.currency)} <span class="tag est">估</span>${r.partial ? ' <span class="tag bad">部分定价</span>' : ''}`
         : '<span class="tag bad">—</span>'),
     },
+    { title: '峰谷日历', render: (r) => fmtCalendar(r.peak_calendar_covered) },
     { title: '真实积分', render: (r) => fmtCredits(r) },
     {
       title: '单价 峰/谷（元/百万）',
@@ -1573,6 +1586,7 @@ async function renderBilling() {
     { title: '估算金额', render: (r) => (r.estimated_amount ? `${fmtBill(r.estimated_amount)} <span class=”tag est”>估</span>${r.pricing_partial ? ' <span class=”tag bad”>部分定价</span>' : ''}` : '<span class=”tag bad”>—</span>') },
     { title: '官方价 / 假设价', render: (r) => (r.estimated_amount ? `${fmtBill(r.official_amount)} / ${fmtBill(r.assumed_amount)}` : '—') },
     { title: '真实积分', render: (r) => fmtCredits(r) },
+    { title: '峰谷日历', render: (r) => fmtCalendar(r.peak_calendar_covered) },
     { title: '已定价 token', render: (r) => (r.priced_token_ratio == null ? '—' : pct(r.priced_token_ratio)) },
   ], data.months, { emptyText: '该筛选条件下没有请求' });
   table($('billing-years'), [
@@ -1581,6 +1595,7 @@ async function renderBilling() {
     { title: '总 token', render: (r) => fmtTokens(r.total_tokens) },
     { title: '估算金额', render: (r) => (r.estimated_amount ? `${fmtBill(r.estimated_amount)} <span class=”tag est”>估</span>${r.pricing_partial ? ' <span class=”tag bad”>部分定价</span>' : ''}` : '<span class=”tag bad”>—</span>') },
     { title: '真实积分', render: (r) => fmtCredits(r) },
+    { title: '峰谷日历', render: (r) => fmtCalendar(r.peak_calendar_covered) },
     { title: '已定价 token', render: (r) => (r.priced_token_ratio == null ? '—' : pct(r.priced_token_ratio)) },
   ], data.years, { emptyText: '该筛选条件下没有请求' });
 
@@ -1588,7 +1603,10 @@ async function renderBilling() {
   const projectedText = p.projected == null ? '—' : fmtBill(p.projected);
   const appliedText = applied.length ? '，其余筛选生效：' + applied.join(' / ') : '';
   const calendarText = data.summary.peakCalendarVersions?.length ? data.summary.peakCalendarVersions.join(', ') : '无';
-  const calendarNote = data.summary.peakCalendarCovered ? '' : '，节假日日历未覆盖全部日期';
+  const calendarUncovered = !data.summary.peakCalendarCovered && typeof data.summary.peakCalendarUncoveredRows === 'number' && data.summary.peakCalendarUncoveredRows > 0
+    ? `，${fmtInt(data.summary.peakCalendarUncoveredRows)} 行按平价估算`
+    : '';
+  const calendarNote = data.summary.peakCalendarCovered ? '' : `，节假日日历未覆盖全部日期${calendarUncovered}`;
   state.viewSummary = `账单窗口：全部自然月（顶部时间筛选不适用${appliedText}） · 本月预测 ${projectedText} · 峰谷日历 ${calendarText}${calendarNote}`;
 }
 
@@ -1767,7 +1785,10 @@ async function renderMatrix() {
   const fetchedText = s.priceFetchedAt ? String(s.priceFetchedAt).slice(0, 10) : '—';
   const sourcesText = s.priceSources?.length ? s.priceSources.join(' ; ') : '—';
   const calendarText = s.peakCalendarVersions?.length ? s.peakCalendarVersions.join(', ') : '无';
-  const calendarNote = s.peakSplit ? ` · 峰谷日历 ${calendarText}${s.peakCalendarCovered ? '' : '（未覆盖全部日期）'}` : '';
+  const calendarUncovered = !s.peakCalendarCovered && typeof s.peakCalendarUncoveredRows === 'number' && s.peakCalendarUncoveredRows > 0
+    ? `，${fmtInt(s.peakCalendarUncoveredRows)} 行按平价估算`
+    : '';
+  const calendarNote = s.peakSplit ? ` · 峰谷日历 ${calendarText}${s.peakCalendarCovered ? '' : `（未覆盖全部日期${calendarUncovered}）`}` : '';
   $('matrix-sub').textContent = `${rangeLabel()} · ${fmtInt(s.projects)} 个项目 · ${fmtInt(data.sources.length)} 个编辑器`;
   $('matrix-trace').textContent = `币种 ${currency} · 价格版本 ${versionsText} · 抓取 ${fetchedText} · 来源 ${sourcesText}${calendarNote}`;
   renderMatrixTable(data);
@@ -1807,7 +1828,7 @@ function renderMatrixTable(data) {
         html += `<td class="heat-td" data-source="${esc(source)}"><span class="heat-cell" style="${style}">${fmt(value)}</span></td>`;
       }
     }
-    html += `<td>${fmtTokens(row.total_tokens)}</td><td>${fmtMoney(row.estimated_amount, currency)}${row.partial ? ' <span class="tag bad">部分定价</span>' : ''}</td><td>${fmtCredits(row)}</td><td>${fmtTokens(row.unpriced_tokens)}</td></tr>`;
+    html += `<td>${fmtTokens(row.total_tokens)}</td><td>${fmtMoney(row.estimated_amount, currency)}${row.partial ? ' <span class="tag bad">部分定价</span>' : ''}${row.peak_calendar_covered === false ? ' <span class="tag est">峰谷未覆盖</span>' : ''}</td><td>${fmtCredits(row)}</td><td>${fmtTokens(row.unpriced_tokens)}</td></tr>`;
   });
   html += '</tbody></table>';
   const finalHtml = rows.length ? html : '<div class="empty">当前筛选下没有项目</div>';

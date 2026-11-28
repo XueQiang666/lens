@@ -496,6 +496,18 @@ function formatCredits(value, byUnit = {}) {
 }
 
 function renderReportMd(data) {
+  // D64: the summary flag says "some row guessed"; only the row marker says
+  // which. One formatter keeps CLI, matrix, cost and billing wording identical.
+  const calendarCell = (covered) => (covered === null || covered === undefined ? '' : covered ? '已覆盖' : '未覆盖（估）');
+  const calendarNote = (s) => {
+    const versions = (s.peakCalendarVersions ?? []).join(', ') || '无';
+    if (s.peakCalendarCovered === null || s.peakCalendarCovered === undefined) return `> 峰谷日历 ${versions}（无峰谷价目，不适用）`;
+    const uncovered = s.peakCalendarUncoveredRows;
+    const suffix = s.peakCalendarCovered
+      ? ''
+      : `（未覆盖全部日期${typeof uncovered === 'number' && uncovered > 0 ? `，${uncovered} 行按平价估算` : ''}）`;
+    return `> 峰谷日历 ${versions}${suffix}`;
+  };
   if (data.kind === 'matrix') {
     const s = data.summary;
     const sources = data.sources ?? [];
@@ -507,6 +519,7 @@ function renderReportMd(data) {
       }
       flat.total_tokens = row.total_tokens;
       flat.estimated_amount = formatMoney(row.estimated_amount, row.currencies?.length === 1 ? row.currencies[0] : null, row.estimated_amounts_by_currency);
+      flat.peak_calendar = calendarCell(row.peak_calendar_covered);
       flat.credits = formatCredits(row.credits, row.credits_by_unit);
       flat.unpriced_tokens = row.unpriced_tokens;
       return flat;
@@ -516,12 +529,12 @@ function renderReportMd(data) {
       '',
       `> 项目 × 来源 · 项目 ${s.projects} · 请求 ${s.totalRequests} · 估算金额 ${formatMoney(s.estimatedAmount, s.currency, s.estimatedAmountsByCurrency)}（official ${formatMoney(s.officialAmount, s.currency, s.officialAmountsByCurrency)} / assumed ${formatMoney(s.assumedAmount, s.currency, s.assumedAmountsByCurrency)}）· 真实积分 ${formatCredits(s.credits, s.creditsByUnit)}（不折算金额）`,
       `> 价格版本 ${s.priceVersions.join(', ') || '—'} · 抓取 ${s.priceFetchedAt ?? '—'} · 币种 ${(s.currencies ?? []).join('/') || '—'} · 未定价模型 ${s.unpricedModels}`,
-      `> 峰谷日历 ${(s.peakCalendarVersions ?? []).join(', ') || '无'}${s.peakCalendarCovered ? '' : '（未覆盖全部日期）'}`,
+      calendarNote(s),
       `> ${s.note}`,
       '',
       '## 项目 × 来源（总 token，括号内为请求数）',
       '',
-      mdTable(rows, ['project', ...sources, 'total_tokens', 'estimated_amount', 'credits', 'unpriced_tokens']),
+      mdTable(rows, ['project', ...sources, 'total_tokens', 'estimated_amount', 'peak_calendar', 'credits', 'unpriced_tokens']),
     ];
     if ((s.unpricedModelNames ?? []).length) {
       lines.push('## 未定价模型', '', s.unpricedModelNames.join(' / '), '');
@@ -539,6 +552,7 @@ function renderReportMd(data) {
       output_tokens: row.output_tokens,
       credits: formatCredits(row.credits, row.credits_by_unit),
       estimated_amount: row.priced ? `${formatMoney(row.estimated_amount, row.currencies?.length === 1 ? row.currencies[0] : null, row.estimated_amounts_by_currency)}${row.partial ? '（部分定价）' : ''}` : '',
+      peak_calendar: calendarCell(row.peak_calendar_covered),
       currency: (row.currencies ?? []).join('|'),
       price_version: row.price?.version ?? '',
       confidence: row.price?.confidence ?? '未定价',
@@ -555,12 +569,12 @@ function renderReportMd(data) {
       `> 估算金额合计 ${formatMoney(s.estimatedAmount, s.currency, s.estimatedAmountsByCurrency)}（official ${formatMoney(s.officialAmount, s.currency, s.officialAmountsByCurrency)} / assumed ${formatMoney(s.assumedAmount, s.currency, s.assumedAmountsByCurrency)}）· 真实积分 ${formatCredits(s.realCredits, s.creditsByUnit)}（不折算金额）`,
       `> 价格版本 ${s.priceVersions.join(', ') || '—'} · 抓取 ${s.priceFetchedAt ?? '—'} · 币种 ${s.currencies.join('/') || '—'} · 未定价模型 ${s.unpricedModels}`,
       `> 价格来源 ${s.priceSources.join(' ; ') || '—'}`,
-      `> 峰谷日历 ${(s.peakCalendarVersions ?? []).join(', ') || '无'}${s.peakCalendarCovered ? '' : '（未覆盖全部日期）'}`,
+      calendarNote(s),
       `> ${s.note}`,
       '',
       '## 按模型',
       '',
-      mdTable(rows, ['model', 'sources', 'requests', 'input_tokens', 'cache_read_tokens', 'output_tokens', 'credits', 'estimated_amount', 'currency', 'price_version', 'confidence']),
+      mdTable(rows, ['model', 'sources', 'requests', 'input_tokens', 'cache_read_tokens', 'output_tokens', 'credits', 'estimated_amount', 'peak_calendar', 'currency', 'price_version', 'confidence']),
     ];
     if (unpriced.length) {
       lines.push('## 未定价模型', '', mdTable(unpriced, ['model', 'requests', 'total_tokens', 'sources']));
@@ -578,6 +592,7 @@ function renderReportMd(data) {
       official_amount: formatMoney(row.official_amount, row.currency, row.official_amounts_by_currency),
       assumed_amount: formatMoney(row.assumed_amount, row.currency, row.assumed_amounts_by_currency),
       credits: formatCredits(row.credits, row.credits_by_unit),
+      peak_calendar: calendarCell(row.peak_calendar_covered),
       priced_token_ratio: row.priced_token_ratio == null ? '' : (row.priced_token_ratio * 100).toFixed(1) + '%',
     }));
     const yearRows = (data.years ?? []).map((row) => ({
@@ -586,6 +601,7 @@ function renderReportMd(data) {
       total_tokens: row.total_tokens,
       estimated_amount: formatMoney(row.estimated_amount, row.currency, row.estimated_amounts_by_currency),
       credits: formatCredits(row.credits, row.credits_by_unit),
+      peak_calendar: calendarCell(row.peak_calendar_covered),
       priced_token_ratio: row.priced_token_ratio == null ? '' : (row.priced_token_ratio * 100).toFixed(1) + '%',
     }));
     const lines = [
@@ -593,16 +609,16 @@ function renderReportMd(data) {
       '',
       `> 预测本月 ${formatMoney(p.projected, p.currency, p.projectedAmountsByCurrency)}（按当月节奏）· 按上月节奏 ${formatMoney(p.projectedByLastMonth, p.currency, p.projectedByLastMonthAmountsByCurrency)} · 本月至今 ${formatMoney(p.monthToDate, p.currency, p.monthToDateAmountsByCurrency)} · 上月同期 ${formatMoney(p.lastMonthSamePeriod, p.currency, p.lastMonthSamePeriodAmountsByCurrency)} · 环比 ${p.momRatio == null ? '—' : (p.momRatio >= 0 ? '+' : '') + (p.momRatio * 100).toFixed(1) + '%'}`,
       `> ${s.note}`,
-      `> 峰谷日历 ${(s.peakCalendarVersions ?? []).join(', ') || '无'}${s.peakCalendarCovered ? '' : '（未覆盖全部日期）'}`,
+      calendarNote(s),
       `> ${p.note}`,
       '',
       '## 月度账单',
       '',
-      mdTable(monthRows, ['month', 'requests', 'total_tokens', 'estimated_amount', 'official_amount', 'assumed_amount', 'credits', 'priced_token_ratio']),
+      mdTable(monthRows, ['month', 'requests', 'total_tokens', 'estimated_amount', 'official_amount', 'assumed_amount', 'credits', 'peak_calendar', 'priced_token_ratio']),
       '',
       '## 年度账单',
       '',
-      mdTable(yearRows, ['year', 'requests', 'total_tokens', 'estimated_amount', 'credits', 'priced_token_ratio']),
+      mdTable(yearRows, ['year', 'requests', 'total_tokens', 'estimated_amount', 'credits', 'peak_calendar', 'priced_token_ratio']),
     ];
     return lines.join('\n');
   }
