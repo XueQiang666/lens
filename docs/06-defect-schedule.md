@@ -685,3 +685,547 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 - 完整回归：整批完成后运行 `npm test`、`npm run verify:miaoshou`、`npm run verify:m8`、`npm run verify:m15`、`npm run verify:m20`；schema 升版后同步相关快照与版本断言。
 - 隐私与只读：错误、日志、API、桌面与报表页均不得出现秘密或正文；采集源 mtime 不变。
 - 出口：D42–D45 全部验收通过，独立复审无阻塞，方可将 R6 标记完成并升 patch；push 仍须明确指令。
+
+## 九、2026-11-28 全库审查修复排期（D46–D116、A01–A15、S01–S23）
+
+> 基线：审查对象 `D:\workspace\lens` v0.1.131，HEAD `67d9e21`（工作区干净）。证据为 `docs/audit-2026-11-28-full.md`（1316 行，108 项），该文件为不可变审查快照，本节的编号与它一一对应。本轮**未运行**任何真实采集源、未改动业务代码，全部结论来自源码定位与本地 `node -e` 复现。
+
+### 9.1 编号续接与本轮口径
+
+- **编号续接**：审查报告初稿把代码缺陷编成 D01–D71，与本章一至八节已关闭的 D01–D45 冲突。按本文件既有约定，已把报告全量平移 +45 后定稿为 **D46–D116**（70 个编号，136 处引用），本文件与报告现在使用同一套编号，不再存在两套 D01。
+- **D73 为空档**：D73 对应报告初稿的 D28，该编号在报告总表中从未出现（初稿自身的编号空档）。此处显式留空，不复用，避免与已发布的审查快照对不上。同理 D105 之后的编号为三位数，是本文件首次进入三位数区间，检索时用 `\bD\d{2,3}\b` 而非 `\bD\d{2}\b`。
+- **三类编号各司其职**：`D` 为可独立复现的代码缺陷，`S` 为安全问题，`A` 为架构缺陷。架构项不进严重度排序表，因为它们全部是结构性成因而非独立故障点；它们与 D/S 是因果交叉关系（如 A03 直接产出 D58，A04 直接产出 D48 与 D50）。
+- **严重度与优先级不必一致**：严重度描述“坏了多严重”，优先级描述“多急”。本轮 P0 八项全部是 High，但 High 不等于 P0——例如 S09 凭据自锁死是 High 却排在 P1，因为要连续 92 次删除失败才触发。
+- **工时**：按人日估，逐卡加 15% 缓冲后四舍五入到分位再相加，不对总数一次性取整（沿用本章既有口径）。本轮合计 **108 卡、49.5 人日、含缓冲 56.89 人日**。
+- **本轮口径修订**：本章七、八节把“每轮复审新增卡片”限制在个位数。本轮是首次全库审查，108 项一次性进账，因此拆成 R7–R14 八个批次，而不是并入 R6。R6 已随 0.1.118 收口，不再追加内容。
+
+### 9.2 分批缺陷总表
+
+批次按“先止血、再正确性、再一致性、最后结构”排列。同一批次内按依赖顺序列出，**没有声明依赖的卡片默认文件面不相交，可并行**。
+
+#### 9.2.1 R7 — P0 止血（8 卡）
+
+| 代码 | 缺陷 | 泳道 | 严重度 | 人日 | 含缓冲 | 依赖 |
+|---|---|---|---|---:|---:|---|
+| D53 | backup restore --apply=true 静默降级为 dry-run，退出码 0 | 数据可信 | High | 0.5 | 0.57 | 无 |
+| D46 | MiniMax 越界时间戳抛 RangeError，整源永久停摆 | 数据可信 | High | 0.5 | 0.57 | 无 |
+| D47 | SQLite 源把库版本号当 schema cookie（读 96 应为 40） | 数据可信 | High | 0.25 | 0.29 | 无 |
+| D48 | CodeBuddy 轮转判定缺文件身份，历史静默丢失 | 数据可信 | High | 1 | 1.15 | 无 |
+| D49 | dsh / raccoon 类型硬判静默丢整条记录且不记账 | 数据可信 | High | 0.25 | 0.29 | 无 |
+| D50 | 三处无上限整文件读入内存 | 工程硬化 | High | 1.5 | 1.73 | 无 |
+| D51 | intervalHours 为 NaN 时每 60 秒做一次全库 VACUUM INTO | 工程硬化 | High | 0.25 | 0.29 | 无 |
+| D52 | serve --interval / --buffer 无校验，NaN 直入定时器与缓冲区 | 工程硬化 | High | 0.5 | 0.57 | 无 |
+
+小计 **8 卡、4.75 人日、含缓冲 5.46 人日**。
+
+#### 9.2.2 R8 — P1 正确性（20 卡）
+
+| 代码 | 缺陷 | 泳道 | 严重度 | 人日 | 含缓冲 | 依赖 |
+|---|---|---|---|---:|---:|---|
+| D54 | 延迟事务先读后写，busy_timeout 对 BUSY_SNAPSHOT 无效 | 数据可信 | High | 0.5 | 0.57 | 无 |
+| D55 | activity 第二个唯一索引导致静默丢行 | 数据可信 | High | 0.5 | 0.57 | D54 |
+| D56 | Qoder 校准因子每变必全量重建，O(n²) | 成本与价值 | High | 1 | 1.15 | 无 |
+| D57 | Qoder cursor 里存无界样本数组 | 成本与价值 | High | 0.5 | 0.57 | D56 |
+| D58 | 两个 SQLite 源未设 busy_timeout | 工程硬化 | High | 0.25 | 0.29 | 无 |
+| D59 | 轮转分支不清 credit_event，重复计费 | 成本与价值 | High | 0.25 | 0.29 | 无 |
+| D60 | 妙手单侧 usage 整条丢弃，已消耗 input 归零 | 数据可信 | High | 0.25 | 0.29 | 无 |
+| D61 | Qoder 畸形行永久静默丢弃，badLines 恒 0 | 数据可信 | High | 0.25 | 0.29 | 无 |
+| D62 | Qoder 兜底 event_id 依赖块内偏移，插入一行即重复计费 | 成本与价值 | High | 0.25 | 0.29 | D56 |
+| D63 | ZCode 查询依赖 session 表但 discover 不校验 | 数据可信 | High | 0.25 | 0.29 | 无 |
+| D64 | 假日日历只覆盖 2026，其余年份静默按工作日计价 | 成本与价值 | High | 1 | 1.15 | 无 |
+| D65 | 无调休补班日数据，调休周六被判低谷 | 成本与价值 | High | 0.5 | 0.57 | D64 |
+| D66 | 布尔 flag 吞掉位置参数；--json=false 仍为真 | 产品化 | High | 1 | 1.15 | 无 |
+| D67 | 快照窗口只在读取时裁剪，无轮询即无界增长 | 工程硬化 | High | 0.5 | 0.57 | 无 |
+| D83 | DST 时区日切错一天、date-only 上界越界 | 数据可信 | High | 0.5 | 0.57 | 无 |
+| S01 | /report 免鉴权下发凭据 cookie，且缺 frame-ancestors | 安全边界 | High | 0.5 | 0.57 | 无 |
+| S02 | 请求体按字符数限长，逐块 toString 破坏多字节 | 安全边界 | High | 0.25 | 0.29 | 无 |
+| S03 | 畸形 req.url 使 new URL 抛错，请求回调无异常边界 | 安全边界 | High | 0.25 | 0.29 | S02 |
+| S09 | 凭据 stale 列表无写入上限，可自锁死且无法 revoke | 安全边界 | High | 0.5 | 0.57 | 无 |
+| S12 | 声明 CASCADE 但全库未开 PRAGMA foreign_keys | 安全边界 | High | 0.5 | 0.57 | 无 |
+
+小计 **20 卡、9.5 人日、含缓冲 10.9 人日**。
+
+#### 9.2.3 R9 — P2 采集与存储一致性（17 卡）
+
+| 代码 | 缺陷 | 泳道 | 严重度 | 人日 | 含缓冲 | 依赖 |
+|---|---|---|---|---:|---:|---|
+| D69 | /api/report?range=today 跨日不失效 | 数据可信 | Medium | 0.25 | 0.29 | 无 |
+| D71 | 复盘重建路径不清旧行，计数翻倍 | 数据可信 | Medium | 0.5 | 0.57 | 无 |
+| D72 | 空解码文本不推进游标，每 30 秒重读整文件 | 工程硬化 | Medium | 0.25 | 0.29 | 无 |
+| D77 | 触发器改写 credits 后回读为 NULL | 数据可信 | Medium | 0.5 | 0.57 | 无 |
+| D78 | needsMigration 算出后从不使用 | 工程硬化 | Medium | 0.25 | 0.29 | 无 |
+| D80 | 迁移跳过判定与必检表清单过窄 | 工程硬化 | Medium | 0.25 | 0.29 | 无 |
+| D82 | 无时区时间按进程本地时区解释 | 数据可信 | Medium | 0.25 | 0.29 | 无 |
+| D84 | 快照失败无退让，活跃文件可能永久卡住 | 数据可信 | Medium | 0.5 | 0.57 | 无 |
+| D85 | 中间态 map 按插入序截断，时长/模型归属降级 | 数据可信 | Medium | 0.5 | 0.57 | 无 |
+| D86 | unchanged 判定缺 offset === size，尾行永久丢失 | 数据可信 | Medium | 0.25 | 0.29 | 无 |
+| D87 | 根层跳过名单失效 | 工程硬化 | Medium | 0.25 | 0.29 | 无 |
+| D88 | 时间单位无校验，秒级时间戳落到 1970 | 数据可信 | Medium | 0.25 | 0.29 | 无 |
+| D98 | ingest 无 try/finally，异常时连接泄漏 | 工程硬化 | Medium | 0.25 | 0.29 | 无 |
+| D103 | 配置读写可能指向不同文件 | 工程硬化 | Medium | 0.5 | 0.57 | 无 |
+| D104 | 损坏配置抛裸 SyntaxError，不含路径 | 工程硬化 | Medium | 0.25 | 0.29 | 无 |
+| D105 | 淘汰无 truncated 标记；重启后全量重放产生重复 seq | 工程硬化 | Medium | 0.5 | 0.57 | 无 |
+| D106 | 每条插入后再 SELECT * 全行回读（N+1） | 工程硬化 | Medium | 0.5 | 0.57 | 无 |
+
+小计 **17 卡、6 人日、含缓冲 6.89 人日**。
+
+#### 9.2.4 R10 — P2 报表口径与 CLI（12 卡）
+
+| 代码 | 缺陷 | 泳道 | 严重度 | 人日 | 含缓冲 | 依赖 |
+|---|---|---|---|---:|---:|---|
+| D75 | TODO 规则过宽，引文截断导致去重碰撞 | 产品化 | Medium | 0.5 | 0.57 | 无 |
+| D89 | 零金额币种污染币种集合，单币种合计变 null | 成本与价值 | Medium | 0.25 | 0.29 | 无 |
+| D90 | 二次截断丢行，top-N 不是真 top-N | 成本与价值 | Medium | 0.5 | 0.57 | 无 |
+| D91 | limit 未校验，-1/NaN 直传 SQL | 产品化 | Medium | 0.25 | 0.29 | 无 |
+| D92 | 多币种金额排序量纲混算 | 成本与价值 | Medium | 0.25 | 0.29 | 无 |
+| D93 | project-key 归一化与短名合并误合并 | 成本与价值 | Medium | 0.5 | 0.57 | 无 |
+| D94 | session 元信息键用 : 拼接，与同文件键策略冲突 | 成本与价值 | Medium | 0.25 | 0.29 | 无 |
+| D95 | usage_event.credits 与 credit_event.credits 可能双计 | 成本与价值 | Medium | 0.5 | 0.57 | 无 |
+| D99 | alerts --limit 无校验 | 产品化 | Medium | 0.25 | 0.29 | 无 |
+| D100 | shutdown 用 process.exit(0) 且无 once 守卫 | 工程硬化 | Medium | 0.25 | 0.29 | 无 |
+| D101 | recap --llm 失败仍退出 0 | 产品化 | Medium | 0.25 | 0.29 | 无 |
+| D102 | 未知参数静默忽略 | 产品化 | Medium | 0.5 | 0.57 | D66 |
+
+小计 **12 卡、4.25 人日、含缓冲 4.88 人日**。
+
+#### 9.2.5 R11 — P2 实时稳态与告警（4 卡）
+
+| 代码 | 缺陷 | 泳道 | 严重度 | 人日 | 含缓冲 | 依赖 |
+|---|---|---|---|---:|---:|---|
+| D68 | SSE 广播无 error 监听、无背压 | 工程硬化 | Medium | 0.5 | 0.57 | 无 |
+| D70 | 全表聚合被每秒版本 bump 打穿 | 工程硬化 | Medium | 0.5 | 0.57 | 无 |
+| D74 | 错误率规则把“无状态”当失败 | 观测与告警 | Medium | 0.25 | 0.29 | 无 |
+| D81 | 告警日界用进程时区，且先 COUNT 再插有 TOCTOU | 观测与告警 | Medium | 0.5 | 0.57 | 无 |
+
+小计 **4 卡、1.75 人日、含缓冲 2 人日**。
+
+#### 9.2.6 R12 — P2 安全边界与桌面端（15 卡）
+
+| 代码 | 缺陷 | 泳道 | 严重度 | 人日 | 含缓冲 | 依赖 |
+|---|---|---|---|---:|---:|---|
+| D76 | pruneBackups 的 unlink 无 try/catch | 工程硬化 | Medium | 0.25 | 0.29 | 无 |
+| D79 | CLI 恢复路径无目录白名单 | 安全边界 | Medium | 0.25 | 0.29 | 无 |
+| S04 | JSON 解析失败统一 500 并回显解析器原文 | 安全边界 | Medium | 0.25 | 0.29 | S02 |
+| S05 | 500 响应普遍回显内部 error.message | 安全边界 | Medium | 0.5 | 0.57 | S04 |
+| S06 | MCP origin 校验接受 null，不校验端口与协议 | 安全边界 | Medium | 0.25 | 0.29 | 无 |
+| S07 | 六个变更端点不校验 Content-Type | 安全边界 | Medium | 0.25 | 0.29 | 无 |
+| S08 | powershell.exe 用相对名启动 | 安全边界 | Medium | 0.25 | 0.29 | 无 |
+| S10 | tombstone 重置路径存在崩溃孤儿窗口 | 安全边界 | Medium | 0.5 | 0.57 | 无 |
+| S11 | 脱敏模块未接线，且键名覆盖有洞 | 安全边界 | Medium | 0.5 | 0.57 | 无 |
+| S14 | LLM 出口无白名单、无脱敏，文档宣称仅回环 | 安全边界 | Medium | 0.5 | 0.57 | 无 |
+| S15 | recap Markdown 未转义插值 | 安全边界 | Medium | 0.25 | 0.29 | 无 |
+| S16 | 20 处 IPC 无 sender 校验 | 安全边界 | Medium | 0.5 | 0.57 | 无 |
+| S17 | 无单实例锁 | 安全边界 | Medium | 0.25 | 0.29 | 无 |
+| S18 | 未拦截导航与新窗口 | 安全边界 | Medium | 0.25 | 0.29 | 无 |
+| S19 | 设置直写文件，无 tmp+rename、无锁、无 mode | 安全边界 | Medium | 0.5 | 0.57 | 无 |
+
+小计 **15 卡、5.25 人日、含缓冲 6.03 人日**。
+
+#### 9.2.7 R13 — P2 架构重构（11 卡）
+
+| 代码 | 缺陷 | 泳道 | 严重度 | 人日 | 含缓冲 | 依赖 |
+|---|---|---|---|---:|---:|---|
+| A01 | engine.mjs 单函数 653 行装 14 类报表 | 工程硬化 | High | 2 | 2.3 | 无 |
+| A02 | 同一套九列 GROUP BY 在四个文件里各写一遍 | 工程硬化 | High | 1 | 1.15 | A01 |
+| A03 | 工具函数与 IO 骨架大量重复 | 工程硬化 | High | 3 | 3.45 | 无 |
+| A04 | 轮转/游标逻辑分裂两套 | 工程硬化 | High | 1 | 1.15 | A03 |
+| A05 | server.mjs 单文件 659 行职责过载 | 工程硬化 | Medium | 1.5 | 1.73 | A06 |
+| A06 | 错误分类靠消息前缀匹配 | 工程硬化 | Medium | 1 | 1.15 | 无 |
+| A07 | readBody 双实现语义分裂 | 工程硬化 | Medium | 0.5 | 0.57 | S02 |
+| A10 | 命令注册三处维护，COMMANDS 零引用 | 工程硬化 | Medium | 0.5 | 0.57 | D66 |
+| A11 | 两套配置持久化，正确性不同 | 工程硬化 | Medium | 0.5 | 0.57 | S19 |
+| A14 | 事件插入后逐条回读（N+1） | 工程硬化 | Medium | 0.5 | 0.57 | D106 |
+| A15 | 无跨进程互斥，ticking 只是进程内单飞 | 工程硬化 | Medium | 1 | 1.15 | D54 |
+
+小计 **11 卡、12.5 人日、含缓冲 14.36 人日**。
+
+#### 9.2.8 R14 — P3 顺手（21 卡）
+
+| 代码 | 缺陷 | 泳道 | 严重度 | 人日 | 含缓冲 | 依赖 |
+|---|---|---|---|---:|---:|---|
+| D96 | PRAGMA 失败时把基线清空，漏一次失效通知 | 工程硬化 | Low | 0.25 | 0.29 | 无 |
+| D97 | 无条件 BEGIN/ROLLBACK，不检查 db.isTransaction | 工程硬化 | Low | 0.25 | 0.29 | 无 |
+| D107 | 输出 limit+1 行，破坏分页契约 | 成本与价值 | Low | 0.25 | 0.29 | D91 |
+| D108 | estimatedModels 不套时间过滤，口径不一致 | 成本与价值 | Low | 0.25 | 0.29 | 无 |
+| D109 | Markdown 导出未转义竖线 | 产品化 | Low | 0.25 | 0.29 | 无 |
+| D110 | 引用 meta.filters，该字段从不返回 | 产品化 | Low | 0.25 | 0.29 | 无 |
+| D111 | 未定价时 peak_amount 返回 0 而非 null | 成本与价值 | Low | 0.25 | 0.29 | 无 |
+| D112 | 重挂 pending 定时器固定用 idleMs | 工程硬化 | Low | 0.25 | 0.29 | 无 |
+| D113 | 未来时间戳得负 age，永不判 stale | 数据可信 | Low | 0.25 | 0.29 | 无 |
+| D114 | includes(“子代理”) 使会话被整体误标 | 产品化 | Low | 0.25 | 0.29 | 无 |
+| D115 | undo 可连续执行，状态机允许来回翻转 | 产品化 | Low | 0.25 | 0.29 | 无 |
+| D116 | findTodoByKey 全表扫描并逐行算 sha256 | 工程硬化 | Low | 0.25 | 0.29 | 无 |
+| S13 | 查表未做 own-property 校验 | 安全边界 | Low | 0.25 | 0.29 | 无 |
+| S20 | chmod 0o600 在 Windows 不映射 ACL | 安全边界 | Low | 0.25 | 0.29 | 无 |
+| S21 | 状态码靠消息字符串匹配 | 安全边界 | Low | 0.25 | 0.29 | A06 |
+| S22 | table() 不转义，依赖调用方隐式契约 | 安全边界 | Low | 0.25 | 0.29 | 无 |
+| S23 | 妙手正则先跑全串再截断 | 安全边界 | Low | 0.25 | 0.29 | 无 |
+| A08 | 跨适配器 import 造成耦合 | 工程硬化 | Low | 0.25 | 0.29 | A03 |
+| A09 | base.mjs 的 chunked 只是声明 | 工程硬化 | Low | 0.5 | 0.57 | 无 |
+| A12 | countQuery 模板拼进 SQL | 工程硬化 | Low | 0.25 | 0.29 | 无 |
+| A13 | 注册表重复 id 静默覆盖，未知 source 静默跳过 | 工程硬化 | Low | 0.25 | 0.29 | 无 |
+
+小计 **21 卡、5.5 人日、含缓冲 6.37 人日**。
+
+合计 **108 卡、49.5 人日、含逐卡 15% 缓冲 56.89 人日**。
+
+### 9.3 批次与开工顺序
+
+| 批次 | 内容 | 卡数 | 人日（含缓冲） | 出口条件 |
+|---|---|---:|---:|---|
+| R7 | P0 止血：静默丢数据与资源失控 | 8 | 4.75（5.46） | 八个 P0 各有先红后绿的回归；`npm test` 全绿；真实源在临时副本上零丢失 |
+| R8 | P1 正确性：数据、金额、积分、安全边界 | 20 | 9.5（10.90） | 积分与金额口径可复算；DST 与假日日历有实测断言；`/report` 无点击劫持面 |
+| R9 | P2 采集与存储一致性 | 17 | 6.0（6.89） | 每个适配器都有“坏行必记账”契约测试；迁移与恢复路径幂等 |
+| R10 | P2 报表口径与 CLI | 12 | 4.25（4.88） | top-N 是真 top-N；`--limit`/`--json` 边界有断言；退出码语义正确 |
+| R11 | P2 实时稳态与告警 | 4 | 1.75（2.00） | 长跑 24 小时内存平稳；告警不因“无状态”误报 |
+| R12 | P2 安全边界与桌面端 | 15 | 5.25（6.03） | 错误响应不含内部细节；IPC 统一守卫；设置写入原子 |
+| R13 | P2 架构重构 | 11 | 12.5（14.36） | 三个抽取（adapters/util、report/buckets、server/routes）落地且行为不变 |
+| R14 | P3 顺手 | 21 | 5.5（6.37） | 无新增依赖；纯卫生改动，不夹带行为变更 |
+
+合计 **108 卡、49.5 人日、含缓冲 56.89 人日**。
+
+**串行约束**（其余可并行）：
+
+1. R7 全部完成后才进入 R8。理由：P0 里有五个是“数据没进来但没人知道”，在它们修好之前，R8 的任何口径验证都建立在不可信的输入上。
+2. R8 内 D56 → D57、D56 → D62 必须串行（同一份 `calibration` 与 `parse.mjs`）；D64 → D65 串行（同一份 `holidays.json` 结构）；S02 → S03、S02 → S04 → S05 串行（同一个 `readBody` 与错误出口）。
+3. R9 内 D54 → D55 串行（同一个事务边界）；D106 与 R13 的 A14 是同一处，先做 D106 的 `RETURNING` 再说 A14。
+4. R12 内 S19 → A11 串行（先把 `saveSettings` 改成原子写，再抽公共 `atomic-write.mjs`）；A06 → S21 串行。
+5. R13 的三次抽取必须按 A03 → A02 → A01/A05 的顺序，每次抽取单独提交并跑全量测试；A03 抽出 `adapters/util.mjs` + `sqlite-source.mjs` + `line-source.mjs` 后，D58 的正确性才有一处可依。
+6. S12（开 `foreign_keys`）必须单独一个迁移，先清存量孤儿行再开 PRAGMA，不能与任何 schema 变更同批。
+
+**与审查报告路线图的两处偏差**（报告第六节是四批粗排，本节细化为八批，差异在此说明）：
+
+1. 报告把 D61 与 D46/D49 一起列进第一批（同属“静默丢数据”）。本节把 D61 留在 R8，因为 D61 改的是 `src/qoder/parse.mjs` 的 catch 分支，而 D62 改的是同一文件的兜底 `event_id`（`:150`），D56 又会重写该文件的调用方——三者合成一次改动只需一轮回归，拆到两批反而要把同一个文件读两遍、测两遍。R7 只保留不依赖 `parse.mjs` 的八个 P0。
+2. 报告把 P2 与 P3 各压成一批。本节拆成 R9–R14 六批，按“改哪些文件”而非“严重度”分组：R9 动适配器与 store，R10 动 report 与 cli，R11 动 realtime 与 alerts，R12 动 server、accounts 与 desktop，R13 只做抽取不动行为，R14 按文件顺手改。这样每批的文件面基本不相交，可以并行认领；R13 单独成批是因为它要求“行为零变化”，与任何功能修复混在一起就无法证明这一点。
+
+### 9.4 R7 逐缺陷范围与验收（P0，8 卡）
+
+#### D53：`backup restore --apply=true` 静默降级为 dry-run
+
+- 状态：待修。
+- 泳道：数据可信；严重度：High；批次：R7；依赖：无。
+- 现状：`src/cli.mjs:69-70` 对 `--key=value` 形式直接返回字符串，`:1063` 的 `apply: flags.apply === true` 严格比较失败，`--apply=true` 走成 dry-run 且退出码 0；`:1057` 的 `--apply` 与 `--dry-run` 互斥检查同样失效。
+- 范围：`parseArgs` 对布尔型 flag 维护白名单，`=` 形式的值按 `value === 'true'` 归一；`apply` 读取改用归一后的值；互斥检查在归一后执行。此卡同时为 D66（布尔 flag 吞位置参数）建立归一层，但不改位置参数消费规则——那是 D66 的范围。
+- 验收标准：
+  1. `backup restore --from <x> --apply=true` 真实执行恢复，退出码 0 且库内容变化；`--apply` 空格形式行为不变。
+  2. `backup restore --apply=true --dry-run=true` 报错退出非零，不静默按 dry-run 跑。
+  3. `--apply=false` 明确等价 dry-run 且输出说明，不是静默降级。
+  4. 既有 `--apply`（布尔形式）与不带该 flag 的默认 dry-run 行为不变，现有 backup/restore 测试全绿。
+  5. 新增回归必须在沙箱临时库上跑，不碰 `~/.lens`。
+- 备注：这是本轮唯一一个“最危险的失败方向”型缺陷——用户以为恢复了，实际没动，且没有任何提示。修完后在 CHANGELOG 显式写明该行为变更。
+
+#### D46：MiniMax 越界时间戳抛 RangeError，整源永久停摆
+
+- 状态：待修。
+- 泳道：数据可信；严重度：High；批次：R7；依赖：无。
+- 现状：`src/adapters/minimax.mjs:145` 的 `new Date(timestamp).toISOString()` 未做有效范围检查。`toInt`（`:41-45`）只保证有限整数，`1e300` 通过后 `toISOString()` 抛 `RangeError: Invalid time value`（已实测）。异常穿出 `parseMiniMaxLines`，被 `src/store/ingest.mjs:202-204` 吞成 `run.error`，而游标不前进，下一 tick 读到同一条又炸。
+- 范围：`toInt` 之后加时间有效区间检查（`|ms| < 8.64e15`），越界返回 null 并 `badLines += 1`；整行 `events.push` 包进 try/catch，单行失败只记账不外抛。同类越界在 `src/adapters/qoder-credits.mjs:62`、`src/adapters/minimax.mjs:137` 的时间单位问题上与 D88 共用同一个校验函数。
+- 验收标准：
+  1. 喂入 `timestamp = 1e300`、`Number.MAX_SAFE_INTEGER`、负数极值的行，采集不抛错、游标正常前进、`badLines` 逐条递增。
+  2. 合法毫秒、秒级（按 D88 的口径处理）、字符串数字时间戳行为不变。
+  3. 单行异常不影响同批其他行入库。
+  4. 回归用临时 JSONL 夹具，源文件只读。
+- 备注：这类“一条坏记录让整源永久停摆”的模式在本仓至少还有 D61（Qoder）同构，修完本卡后把 try/catch 边界抽成公共写法，R9 复用。
+
+#### D47：SQLite 源把库版本号当 schema cookie
+
+- 状态：待修。
+- 泳道：数据可信；严重度：High；批次：R7；依赖：无。
+- 现状：`src/adapters/sqlite-state.mjs:17` 读 `header.readUInt32BE(96)`。SQLite 文件头 100 字节中，offset 24 是 file change counter、offset 40 是 schema cookie、offset 96 是写入方库的 `SQLITE_VERSION_NUMBER`。
+- 范围：改成 `readUInt32BE(40)`。判定逻辑（`sqliteSourceRebuilt`，`:28`）不动。
+- 验收标准：
+  1. 用真实 SQLite 文件断言读到的 schema cookie 与 `PRAGMA schema_version` 一致。
+  2. 上游库版本号变化（同一 schema）不再触发全量 purge 重灌。
+  3. 真实 schema 变更（建表/加列）能触发重建。
+  4. 既有 sqlite 源测试全绿；回归用临时库，不碰编辑器真实库。
+- 备注：这个缺陷的双向影响都要在验收里体现——它既造成不该重建时重建（放大 D56 的 O(n²)），也造成该重建时不重建（等查询报错才发现）。
+
+#### D48：CodeBuddy 轮转判定缺文件身份
+
+- 状态：待修。
+- 泳道：数据可信；严重度：High；批次：R7；依赖：无。
+- 现状：`src/adapters/codebuddy.mjs:366-367` 只比“新尺寸小于旧 offset”，是仓里唯一不用 `file-state.mjs` 三重判定的文件适配器。
+- 范围：迁到 `src/adapters/file-state.mjs` 的 `identity + head + anchor` 判定，与 raccoon/codearts 统一。此卡是 A04（轮转逻辑分裂两套）的止血部分，完整统一在 R13。
+- 验收标准：
+  1. 同名替换且新文件比旧 offset 长时，正确识别为轮转并从 0 重读，不产生半行错位。
+  2. `size` 与 `mtime` 都没变但内容替换时，不漏采。
+  3. 正常追加不触发重建；游标与 `rotatedFiles` 语义与 raccoon 一致。
+  4. 临时夹具覆盖上述三种情形，源目录只读。
+- 备注：`file-state.mjs` 已有 `assertFileSnapshot`/`readFileSnapshot` 的四重比对，本卡只是把 codebuddy 接上去，不应改动 `file-state.mjs` 本身——它的改动风险归 D84（快照失败无退让）。
+
+#### D49：dsh / raccoon 类型硬判静默丢整条记录
+
+- 状态：待修。
+- 泳道：数据可信；严重度：High；批次：R7；依赖：无。
+- 现状：`src/adapters/dsh.mjs:260` 与 `src/adapters/raccoon.mjs:162` 用 `if (!Number.isFinite(data.turn) || !Number.isFinite(data.step)) continue;` 硬判，而同文件已有 `toInt()`。上游把 `turn` 写成字符串 `"3"` 即整条记录消失，且 `badLines` 与 `coverage.steps` 都为零。
+- 范围：改用 `toInt`，`null` 时 `badLines += 1` 再 `continue`。这是 dsh 与 raccoon 两个默认启用、数据量最大的源。
+- 验收标准：
+  1. `turn`/`step` 为字符串数字时正常入库，不再丢弃。
+  2. 真正非数字时丢弃并 `badLines += 1`，`coverage` 可见。
+  3. `run.badLines` 与 `coverage.badLines` 一致，不为零。
+  4. 回归夹具覆盖字符串、浮点、null、缺失四种形态。
+- 备注：本卡修完应能立刻暴露历史上被静默丢掉的量——建议在验收时记录修复前后同一夹具的 `coverage.steps` 差值，写进 CHANGELOG 作为证据。
+
+#### D50：三处无上限整文件读入内存
+
+- 状态：待修。
+- 泳道：工程硬化；严重度：High；批次：R7；依赖：无。
+- 现状：`src/adapters/file-state.mjs:120` 的 `Buffer.alloc(before.size - offset)`、`src/adapters/codebuddy.mjs:396` 的 `Buffer.alloc(length)`、`src/adapters/dsh.mjs:516` 的 `await fs.readFile(file.path)` 都按文件剩余大小一次性分配。dsh 的整帧解码是刻意设计（`:506-507` 注释记录 9MB 实测 55ms），但没有上限。
+- 范围：`file-state.mjs` 与 `codebuddy.mjs` 改分块读（4MB 一块）并用 `lastIndexOf('\n')` 对齐行边界；`dsh.mjs` 保留整帧解码但加硬上限（256MB），超限时明确报 `file_too_large` 而不是静默失败。切块逻辑不要新写——仓里已有六份实现（A03），本卡挑一份最完整的抽出来复用即可，避免制造第七份。
+- 验收标准：
+  1. 构造 GB 级夹具时进程堆不爆，读取按块推进，行边界不错位。
+  2. 超过 dsh 硬上限的文件产生 `file_too_large` 明确错误，`source_state.last_error` 可见，不是 `run.error` 里的一句堆栈。
+  3. 正常尺寸文件（含 9MB 量级）读取结果与改动前逐字节一致。
+  4. 分块读的边界用例：末尾无换行、单行超块大小、多字节字符跨块。
+- 备注：多字节跨块是这类改动最常见的坑，验收第 4 条必须真的构造跨块的中文/emoji 用例。
+
+#### D51：`intervalHours` 为 NaN 时每 60 秒做一次全库 VACUUM INTO
+
+- 状态：待修。
+- 泳道：工程硬化；严重度：High；批次：R7；依赖：无。
+- 现状：`src/store/backup-worker.mjs:26` 的 `Math.max(1, Number(block.intervalHours ?? 24))` 在配置写 `"24h"` 时得到 `NaN`（已实测 `Math.max(1, NaN) === NaN`），`:51` 的 `Date.now() - lastRunAt < NaN` 恒为 false，节流失效，而 `:90` 每 60 秒 tick 一次。
+- 范围：改成显式有限性校验并回落 24，非法值走该文件已有的 `error` 上报机制（`:28-30`）。同时把 tick 周期与节流判定分离，避免今后再出现“节流常量失效即全速”。
+- 验收标准：
+  1. `intervalHours` 为 `"24h"`、`null`、`0`、`-1`、`Infinity` 时均回落 24 小时，且 `error` 字段有记录。
+  2. 连续 10 分钟运行只产生一次备份，不是十次。
+  3. 合法值 1、6、24、168 的节流行为与改动前一致。
+  4. 备份目录磁盘占用可预期；回归用临时备份目录。
+- 备注：这个缺陷的破坏力是双向的——先写满磁盘，再因为写不下而失败，恰好把最需要备份的时刻变成最没空间的时刻。
+
+#### D52：`serve --interval` / `--buffer` 无校验
+
+- 状态：待修。
+- 泳道：工程硬化；严重度：High；批次：R7；依赖：无。
+- 现状：`src/cli.mjs:939` 的 `new RingBuffer(Number(flagString(flags, 'buffer') ?? 500))` 与 `:981-982` 的 `activeIntervalMs: Number(...)` 只做 `Number()`。`--interval abc` 得 NaN，Node 的 `setTimeout(fn, NaN)` 降级为 1ms 并打 `TimeoutNaNWarning`，collector 进入 1ms 轮询；`--buffer abc` 得 `RingBuffer(NaN)`，`items.length > NaN` 恒 false，永不淘汰。对比 `src/realtime/collector.mjs:114-115` 的 `setIntervals` 有校验，构造入参却没有。
+- 范围：抽 `numberFlag(flags, key, { min, max, fallback })`，所有数值 flag 走它；`serve` 的构造路径与 `setIntervals` 共用同一组边界常量。此卡同时为 D91（report 的 limit 未校验）与 D99（alerts --limit）提供同一个工具函数。
+- 验收标准：
+  1. `serve --interval abc` 回落默认值并打印一条明确提示，不进入 1ms 轮询。
+  2. `serve --buffer abc` 回落 500，环形缓冲正常淘汰。
+  3. `--interval 0`、负数、超大值按边界钳制，不产生 0ms 定时器。
+  4. 合法值行为与改动前一致；`setIntervals` 与构造路径的边界常量来自同一处。
+- 备注：验收第 1 条要真的断言“没有 TimeoutNaNWarning”，而不是只断言配置值——这个缺陷的症状在警告里，不在配置里。
+
+### 9.5 R8 逐缺陷范围与验收（P1，20 卡）
+
+#### D54：延迟事务先读后写，`busy_timeout` 救不了 `BUSY_SNAPSHOT`
+
+- 状态：待修。泳道：数据可信；严重度：High；依赖：无。
+- 现状：`src/store/credits.mjs:93,102,104` 与 `src/store/activity.mjs:73,82,84` 均为 `BEGIN`（deferred）→ 读 → 写。WAL 下读快照建立后若其他进程提交了写，升级为写立即返回 `SQLITE_BUSY_SNAPSHOT`，且 busy handler 不被调用，`src/db/index.mjs:33` 的 `busy_timeout=5000` 完全无效。
+- 范围：需要读后写的批量操作改用 `BEGIN IMMEDIATE`（`src/config.mjs:125` 已是此写法），或把“先读判重”改成纯写 + `ON CONFLICT`。
+- 验收标准：1. 两个连接并发执行同一批 upsert，无整批 ROLLBACK；2. `test/db-busy.test.mjs` 补上“有读再写”的场景（现有测试只覆盖无读直接写，掩盖了这条路径）；3. 单进程路径性能不回退；4. 冲突时表现为逐行去重而非整体失败。
+
+#### D55：`activity` 第二个唯一索引导致静默丢行
+
+- 状态：待修。泳道：数据可信；严重度：High；依赖：D54。
+- 现状：`src/store/activity.mjs:68,84-89` 用 `INSERT OR IGNORE`，`changes === 0` 时直接 `continue`，既不 `inserted++` 也不进 `bad`/`duplicates`。而 `activity_session` 除主键外还有 `UNIQUE(source, raw_ref)`（`src/db/migrations.mjs:500`）。
+- 范围：`changes === 0` 时定位冲突索引，按结果记 `duplicates` 或 `bad`；或把 `raw_ref` 的唯一性显式建模成 UPSERT。
+- 验收标准：1. `raw_ref` 相同但 `session_id`/`agent_id` 变化的行不再静默消失；2. `run.activityBad` 与实际丢弃数一致；3. 主键冲突仍按 duplicates 计；4. 会话重命名、切换 agent 两个场景各一条回归。
+
+#### D56：Qoder 校准因子每变必全量重建
+
+- 状态：待修。泳道：成本与价值；严重度：High；依赖：无。
+- 现状：`src/adapters/qoder.mjs:218-220` 的 `factorSignature(calibration) !== factorSignature(prevCalibration)` 恒为真（`sums` 随每条带 recorded token 的记录变化），于是每条新记录都触发 `:223-264` 从 offset 0 重读所有 jsonl，配合 ingest 的 purge + reinsert 全表重写，呈 O(n²)。
+- 范围：把“校准因子变化”与“需要重解析”解耦——因子变化只重算金额（一次 UPDATE），只有 `pendingRebuild`/`rotatedSet`/`staleParser` 才触发重建。
+- 验收标准：1. 连续追加 100 条记录，只发生一次解析（用读取计数器断言），不是 100 次；2. 因子变化后金额确实被重算且结果与全量重建一致；3. 真实轮转与 parserVersion 升级仍触发重建；4. 长历史（1 万条）场景下单轮耗时从 O(n²) 降到 O(n)，记录实测数字。
+
+#### D57：Qoder cursor 里存无界样本数组
+
+- 状态：待修。泳道：成本与价值；严重度：High；依赖：D56。
+- 现状：`src/adapters/qoder.mjs:149` 的 `let sums = { ...prevSums }` 只复制顶层，`bucket` 是同一对象引用，`src/qoder/calibration.mjs:17,23` 的 `accumulateRecords` 原地 `push`，`pairsIn`/`pairsOut` 每条记录存一对样本，最终整份 `sums` 序列化进 `source_state.cursor`（`qoder.mjs:289`）。
+- 范围：样本只保留固定窗口（如最近 500 对），或改成流式充分统计量（sum/sumsq/count）不存原始对。
+- 验收标准：1. cursor 大小在长跑后保持常数（断言字节数上限）；2. 校准结果与保留全量样本时在给定容差内一致；3. 错误路径复用 `prevSums` 时拿到的是未被改写的值（当前被同步污染）；4. 旧 cursor 可平滑升级，不要求用户重建。
+
+#### D58：两个 SQLite 源未设 `busy_timeout`
+
+- 状态：待修。泳道：工程硬化；严重度：High；依赖：无。
+- 现状：`src/adapters/qoder-credits.mjs:30` 与 `src/adapters/zcode.mjs:8` 的 `new DatabaseSync(dbPath, { readOnly: true })` 未设 busy_timeout，三处 `openSource` 里只有 `src/adapters/miaoshou.mjs:61` 设了 2000ms；同仓 `src/db/index.mjs:33` 对自家库设了 5000ms。
+- 范围：抽 `adapters/sqlite-source.mjs` 统一 open + busy_timeout + identity + rebuild 判定（完整抽取在 R13 的 A03，本卡先做最小统一）。
+- 验收标准：1. 上游库被独占写时采集等待而非立即 `SQLITE_BUSY` 失败；2. 超时后错误信息含源名与超时值；3. 三个 SQLite 源的 busy_timeout 来自同一常量；4. 只读连接仍只读。
+
+#### D59：轮转分支不清 `credit_event`，重复计费
+
+- 状态：待修。泳道：成本与价值；严重度：High；依赖：无。
+- 现状：`src/store/ingest.mjs:135-138` 的轮转分支只删 `usage_event` 与 `activity`，而 rebuild 分支（`:118`）会调 `purgeRebuildCredits`。
+- 范围：轮转分支补 `deleteCreditsByRawRefPrefix`。
+- 验收标准：1. 文件轮转后旧积分行被清除，不出现同一请求两条积分；2. 积分总额在轮转前后可复算一致；3. rebuild 分支行为不变；4. 回归需先确认轮转路径下 `credit_event` 的 `raw_ref` 前缀格式与本卡假设一致（报告标注置信度为“较可能”），不一致则先修前缀格式再改删除。
+
+#### D60：妙手单侧 usage 整条丢弃
+
+- 状态：待修。泳道：数据可信；严重度：High；依赖：无。
+- 现状：`src/adapters/miaoshou.mjs:174-177` 的 `if (input === null || output === null) { badEvents += 1; continue; }` 要求两侧都在；对比 `minimax.mjs:128` 缺失记 0、`zcode.mjs` 单侧保留。
+- 范围：缺失侧记 0，保留记录，用已有的 `token_quality` 机制标记不完整。
+- 验收标准：1. 仅缺 `output_tokens` 的完成事件入库且 `input` 不为零；2. `token_quality` 标记为不完整，报表口径能区分；3. 三家源对同一情形的处理一致（minimax/zcode/miaoshou 各一条回归）；4. 两侧都缺时才记 `badEvents`。
+
+#### D61：Qoder 畸形行永久静默丢弃
+
+- 状态：待修。泳道：数据可信；严重度：High；依赖：无。
+- 现状：`src/qoder/parse.mjs:61-65` 的 `catch { continue; }` 在行已被计入 `consumed`（`:56`）之后，offset 前进、永不重试、无计数；外层 `src/adapters/qoder.mjs:297` 的 `badLines: 0` 是硬编码；`processEntry` 的 try/catch（`:66-70`）同样全吞。
+- 范围：`catch { badLines += 1; continue; }`，并把真实 `badLines` 透出。
+- 验收标准：1. 畸形行被计数且 `coverage.badLines` 可见；2. 正常行不受影响；3. `processEntry` 内异常同样计数；4. 回归覆盖 JSON 语法错、字段类型错、截断行三种。
+
+#### D62：Qoder 兜底 `event_id` 依赖块内偏移
+
+- 状态：待修。泳道：成本与价值；严重度：High；依赖：D56。
+- 现状：`src/qoder/parse.mjs:150` 的 `id: entry.uuid ?? \`${fileMeta.sessionId}:${state.offset}:${records.length}\`` 中 `state.offset` 在整块解析期间不变，只靠 `records.length` 区分，上游插入或删除一行则后续所有记录 id 全部错位，`INSERT OR IGNORE` 失效导致重复计费。
+- 范围：兜底 id 改用内容哈希（`sha256(sessionId + lineText)`），与行位置解耦。
+- 验收标准：1. 在文件中间插入一行后重新解析，已有记录 id 不变、无重复计费；2. 有 `entry.uuid` 时行为不变；3. 哈希计算不显著拖慢解析（记录实测耗时）；4. 迁移时旧 id 与新 id 的对应关系不产生重复行。
+
+#### D63：ZCode 查询依赖 `session` 表但 `discover` 不校验
+
+- 状态：待修。泳道：数据可信；严重度：High；依赖：无。
+- 现状：`src/adapters/zcode.mjs:64` 的 `FROM model_usage m LEFT JOIN session s ON m.session_id = s.id`，而 `discover`（`:80-81`）只校验 `model_usage` 存在。上游删表时 prepare 抛错，`discover` 仍返回 available，每 tick 失败且永不降级。
+- 范围：`discover` 校验查询涉及的全部表；或把 `LEFT JOIN` 改成子查询，表缺失时降级为不取 session 字段。
+- 验收标准：1. `session` 表缺失时源状态明确降级，不是“正常但没数据”；2. 表存在时行为不变；3. 降级后 `last_error` 可读；4. 恢复后状态可回到正常。
+
+#### D64：假日日历只覆盖 2026
+
+- 状态：待修。泳道：成本与价值；严重度：High；依赖：无。
+- 现状：`pricing/holidays.json`（仓库根，经 `src/pricing/holidays.mjs:3` 的 `new URL('../../pricing/holidays.json', import.meta.url)` 加载）实测 `version: "2026.11.25"`、`ranges` 7 段、年份集合仅 `["2026"]`、无调休记录。`src/pricing/holidays.mjs:22` 在年份不覆盖时返回 `covered: false`，而 `src/report/cost.mjs:22` 仍照常判峰谷，`:57` 对外声称 `excludeHolidays` 默认 true。
+- 范围：`covered: false` 时金额标记为估算并在 UI 显式提示；年份不覆盖时拒绝出峰谷金额而不是猜。
+- 验收标准：1. 2025/2027 的日期不再按工作日高峰静默计价，而是标记未覆盖；2. 2026 覆盖区间行为不变；3. 行级标记而非只有 `summary.peakCalendarCovered` 一个汇总位；4. 报表页与 CLI 都能看出哪些行是猜的。
+
+#### D65：无调休补班日数据
+
+- 状态：待修。泳道：成本与价值；严重度：High；依赖：D64。
+- 现状：`src/pricing/peak.mjs:48` 的 `rule.weekdays?.includes(Number(dow)) ?? true` 默认周一至周五，无 `makeupWorkdays` 概念，调休上班的周六被判低谷。
+- 范围：`holidays.json` 增加 `makeupWorkdays` 段并在判峰谷时优先于 `weekdays`。
+- 验收标准：1. 调休周六按工作日计价，不判低谷；2. 法定假日仍判非高峰；3. 数据缺失年份走 D64 的未覆盖路径；4. 日历文件 schema 变更带版本号，旧文件可加载并提示。
+
+#### D66：布尔 flag 吞掉位置参数
+
+- 状态：待修。泳道：产品化；严重度：High；依赖：无。
+- 现状：`src/cli.mjs:75-80` 只以 `--` 前缀判断是否带值，不区分布尔型与取值型。实测 `parseArgs(['report','--json','cost'])` 得 `flags.json = "cost"`、`positional = []`；`--json=false` 得字符串 `"false"`，真值判断仍输出 JSON。
+- 范围：每个命令声明 flag 规格（布尔 / 取值 / 可选取值），解析器按规格消费。此卡同时解掉 D102（未知参数静默忽略）。
+- 验收标准：1. `report --json cost` 的 `cost` 进 positional，报表类型正确；2. `--json=false` 不输出 JSON；3. 所有现有命令的 flag 解析行为有回归（逐命令表格化断言）；4. 未知参数报错非零退出；5. 与 D53 的布尔归一层共用同一份白名单，不出现两套真值判断。
+
+#### D67：快照窗口只在读取时裁剪
+
+- 状态：待修。泳道：工程硬化；严重度：High；依赖：无。
+- 现状：`src/realtime/snapshot-state.mjs:91` 每条事件都 `window.push`，`:109` 的 `window = window.filter((row) => row.ts_utc >= since)` 只在 `snapshot()` 内执行，而 `snapshot()` 只在客户端拉 `/snapshot` 时调用。
+- 范围：`push` 时按 `ACTIVE_WINDOW_MS` 做惰性裁剪（每 N 次 push 触发一次），或改成环形结构。
+- 验收标准：1. 只调 `/api/report` 不调 `/snapshot` 的会话，`window` 长度有上界；2. 正常拉取快照的结果不变；3. 长跑 24 小时内存平稳（记录实测 RSS 曲线）；4. 裁剪不丢仍在活跃窗口内的事件。
+
+#### D83：DST 时区日切错一天
+
+- 状态：待修。泳道：数据可信；严重度：High；依赖：无。
+- 现状：`src/time.mjs:121-128` 的 `startOfLocalDay` 用单次 `localOffsetMs` 修正，跳变日不收敛；`:89-94` 的 `parseWall` end 用硬拼 `23:59:59.999`。实测 `America/Santiago` 2026-04-05：`startOfLocalDay` 返回 `2026-04-05T03:00:00.000Z`，而该时刻 `localDayKey` 为 `2026-04-04`；`since=2026-09-05&until=2026-09-06` 得 `until=2026-09-07T02:59:59.999Z`，多出一天。
+- 范围：offset 修正改成迭代到稳定（最多两次）；`parseWall` 的 end 改用 `startOfNextDay` 减 1ms 而不是硬拼。
+- 验收标准：1. `America/Santiago` 与 `America/New_York` 的春/秋跳变日各一条回归，`localDayKey(startOfLocalDay(d)) === d` 恒成立；2. date-only 上界不多出一天；3. `Asia/Shanghai` 默认行为不变；4. 不存在的本地时间仍按 `RangeInputError` 报错（既有行为不回退）。
+
+#### S01：`/report` 免鉴权下发凭据 cookie，且缺 `frame-ancestors`
+
+- 状态：待修。泳道：安全边界；严重度：High；依赖：无。
+- 现状：`src/realtime/server.mjs:566` 的 `publicRoute = req.url === '/health' || req.url === '/report'` 让 `/report` 免鉴权，`:576` 直接 `Set-Cookie: lens_auth=${bootToken}`，`:573` 的 CSP 无 `frame-ancestors`，全文件也无 `X-Frame-Options`。任意网页可 iframe 嵌入后发起同源 POST（重载、改采集间隔、关备份、吊销账户），`SameSite=Strict` 与 `sec-fetch-site` 对 iframe 内的同源请求都不拦。
+- 范围：CSP 加 `frame-ancestors 'none'`，响应头加 `X-Frame-Options: DENY`。更彻底的做法是 `/report` 不下发 cookie，改成页面加载时用一次性 code 换 cookie——本卡先做头加固，换 code 方案若采纳另开卡。
+- 验收标准：1. `/report` 响应含 `frame-ancestors 'none'` 与 `X-Frame-Options: DENY`；2. 其他路由的 CSP 不被削弱；3. 真实浏览器 iframe 嵌入被拒（记录 CDP 证据）；4. `/health` 行为不变。
+
+#### S02：请求体按字符数限长，逐块 `toString` 破坏多字节
+
+- 状态：待修。泳道：安全边界；严重度：High；依赖：无。
+- 现状：`src/realtime/server.mjs:322-325` 的 `body += chunk; if (body.length > maxBytes)` 中 `body.length` 是 UTF-16 码元数（实测 `'中'.length === 1` 而 `Buffer.byteLength('中') === 3`），64KB 名义上限实际可达约 192KB；且每块独立 `toString('utf8')`，跨 TCP 分片的多字节序列被替换成 U+FFFD，JSON 损坏后 500。
+- 范围：`chunks.push(chunk)` + 累计 `chunk.length` 判限 + `Buffer.concat(chunks).toString('utf8')`。`src/mcp/usage.mjs:47-49` 已是正确写法，直接照搬（这也是 A07 的收敛方向）。
+- 验收标准：1. 中文/emoji 载荷跨 chunk 边界时 JSON 不再损坏；2. 字节上限真实生效（构造 65KB 中文载荷被拒）；3. 正常 ASCII 请求行为不变；4. 回归需能模拟 TCP 分片，不能只测单块。
+
+#### S03：畸形 `req.url` 使 `new URL` 抛错，请求回调无异常边界
+
+- 状态：待修。泳道：安全边界；严重度：High；依赖：S02。
+- 现状：`src/realtime/server.mjs:563` 的 `http.createServer((req, res) => {...})` 回调无 try/catch，`:568` 的 `new URL(req.url, 'http://127.0.0.1')` 遇 `GET //[ HTTP/1.1` 抛 `ERR_INVALID_URL`（已实测），冒泡成进程级 `uncaughtException`（`src/cli.mjs:931` 只 `console.error` 后继续），该连接永不响应。
+- 范围：`new URL` 包 try/catch 回 400；整个回调加顶层 try/catch 兜底 500 且不回显内部消息（与 S05 共用出口）。
+- 验收标准：1. 畸形 URL 返回 400 且连接正常关闭；2. 回调内任意异常不产生 `uncaughtException`；3. 兜底 500 响应不含内部消息；4. 需要 token 才能到达该行，验收同时断言未授权请求仍是 401。
+
+#### S09：凭据 stale 列表无写入上限，可自锁死
+
+- 状态：待修。泳道：安全边界；严重度：High；依赖：无。
+- 现状：`src/accounts/credential-store.mjs:247` 每次 `set()` 都把旧 generation 追加进 `stale`，只有 `tryDelete` 成功才回写清空（`:274`）；而 `parseMeta`（`:183`）硬性要求 `stale.length <= MAX_CHUNKS * 2`（= 92），写入侧完全没有上限校验。删除持续失败（如 `CredDeleteW` 返回访问被拒）时 stale 只增不减，92 次 `set()` 后写出的 meta 自己都解析不了，此后 `get()`/`delete()` 在 `readMeta` 阶段全部抛错——凭据永久不可读且**无法通过 revoke 清除**。
+- 范围：`set()` 里 stale 超阈值时拒绝写入并报错，或强制先清理；`parseMeta` 的阈值与写入侧共享同一常量。
+- 验收标准：1. 模拟删除持续失败，第 92 次 `set()` 返回明确错误而不是写出不可解析的 meta；2. 阈值常量只有一处定义；3. 正常路径（删除成功）行为不变；4. 已有自锁死的 meta 提供恢复路径（如按 generation 前缀扫描清理）；5. 全程不把明文 secret 写进日志。
+
+#### S12：声明了 CASCADE 但没开 `foreign_keys`
+
+- 状态：待修。泳道：安全边界；严重度：High；依赖：无。
+- 现状：`src/db/migrations.mjs:567,579` 声明 `REFERENCES credit_account(account_id) ON DELETE CASCADE`，但 `src/db/index.mjs:29-43` 的 `openDatabase` 只设了 `busy_timeout` 与 WAL，全仓 `grep foreign_keys` 零命中。SQLite 外键默认关闭且需每连接开启。
+- 范围：`openDatabase` 里 `db.exec('PRAGMA foreign_keys = ON')`。**注意**：必须先清理存量孤儿行，否则开启后历史数据会触发约束错误——因此本卡拆两步：先加一个只清孤儿行的迁移，再开 PRAGMA。
+- 验收标准：1. 孤儿行迁移在真实库副本上演练，删除行数有记录；2. 开启后删除账号确实级联清理 `account_sync_state`/`account_audit`；3. 现有全部写入路径不因外键约束报错（全量测试即验证）；4. 迁移幂等，重复执行不报错；5. 演练只在副本上做，不碰真实库。
+
+### 9.6 R9–R14 分组范围与验收
+
+P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次给分组验收，**每张卡的具体位置与机制见 `docs/audit-2026-11-28-full.md` 对应条目**；开工时按卡号取用，不依赖本节复述。
+
+#### R9 采集与存储一致性（17 卡）
+
+- 卡片：D69、D71、D72、D77、D78、D80、D82、D84、D85、D86、D87、D88、D98、D103、D104、D105、D106。
+- 分组验收：
+  1. **适配器记账契约**（D84、D85、D86、D87、D88、D82）：每个适配器在任何 `continue` 之前必须使 `badLines`/`skipped` 至少加一；新增一组契约测试，对全部适配器遍历断言“丢弃必记账”。这是本轮最重要的结构性修复，修完后再出现静默丢数据会被测试拦住。
+  2. **存储一致性**（D77、D106、D105）：触发器改写后回读不为 NULL；事件插入改用 `INSERT ... RETURNING *`（SQLite 3.35+，Node 22 内置版本支持）；ring buffer 增加 truncated 标记，重启后不全量重放。
+  3. **配置与恢复**（D103、D104、D78、D80）：配置读写指向同一文件；损坏配置的报错含路径；恢复路径的 `needsMigration` 真正被使用；迁移跳过判定与必检表清单补全。
+  4. **游标与重建**（D69、D71、D72）：跨日缓存失效；复盘重建清旧行；空解码文本也推进游标。
+- 出口：上述四组的回归全部先红后绿；`npm test` 全绿；契约测试对每个适配器都有断言。
+
+#### R10 报表口径与 CLI（12 卡）
+
+- 卡片：D75、D89、D90、D91、D92、D93、D94、D95、D99、D100、D101、D102。
+- 分组验收：
+  1. **口径正确性**（D89、D90、D92、D93、D94、D95）：零金额币种不进币种集合；top-N 是真 top-N（SQL 层一次截断）；多币种排序不混量纲；`project_key` 归一化收敛到一处算法；session 元信息键用 `JSON.stringify` 而非 `:` 拼接；`usage_event.credits` 与 `credit_event.credits` 不双计。
+  2. **CLI 边界**（D91、D99、D102、D66 已完成部分）：所有 `limit` 走 `numberFlag` 并钳制（`activity.mjs:51-52` 已有正确写法）；未知参数报错；退出码语义正确（D100、D101）。
+  3. **导出**（D75）：TODO 规则收窄，引文去重改用完整哈希而非截断 60 字。
+- 出口：报表在边界条件下（空集、单币种、多币种、`--limit -1`、`--limit NaN`）各有一条断言；CLI 的每个数值 flag 有边界回归。
+
+#### R11 实时稳态与告警（4 卡）
+
+- 卡片：D68、D70、D74、D81。
+- 分组验收：
+  1. SSE 广播注册 `error` 监听并加背压上限，慢客户端不导致写缓冲无界增长（D68）。
+  2. 全表聚合缓存不再被每秒 version bump 打穿（D70）——实测同一秒内多次 `/api/report` 的耗时。
+  3. 错误率规则不再把 `'unknown'` 当失败，zcode/qoder 不再恒 100% 错误率（D74）。
+  4. 告警日界用配置时区；先 COUNT 再插的 TOCTOU 改成单语句（D81）。
+- 出口：24 小时长跑内存与告警数量平稳；三类状态（成功/失败/无状态）各有断言。
+
+#### R12 安全边界与桌面端（15 卡）
+
+- 卡片：D76、D79、S04、S05、S06、S07、S08、S10、S11、S14、S15、S16、S17、S18、S19。
+- 分组验收：
+  1. **错误出口**（S04、S05、S21 后续）：对外统一 `{ error: code }`，细节只进服务端日志；JSON 语法错从 500 改 400；`test/server-guards.test.mjs:74-82` 把 500 写成断言的用例同步改掉。
+  2. **请求入口**（S06、S07）：MCP 的 origin 校验与 `trustedLoopbackSource` 对齐（`null` 拒绝、比 `host:port` 而非仅 hostname）；六个变更端点统一走 `requireJson`。
+  3. **凭据与进程**（S08、S10、S11）：`powershell.exe` 改绝对路径；tombstone 重置路径消除崩溃孤儿窗口；`redactAccountText` 接线并把 `SENSITIVE_KEY` 改成前缀/包含匹配。
+  4. **外发与转义**（S14、S15）：非回环 `baseUrl` 在 CLI 与渲染产物里显式警告，文档改成准确描述；recap Markdown 全部走 `mdEscape`。
+  5. **桌面端**（S16、S17、S18、S19、D76、D79）：IPC 统一 `guard(handler)` 默认要求 `trustedSender`，例外显式标注；加 `requestSingleInstanceLock`；两个窗口加 `setWindowOpenHandler` 与 `will-navigate` 白名单；`saveSettings` 改原子写并加防抖；`pruneBackups` 的 unlink 加 try/catch；CLI 恢复路径加目录白名单。
+- 出口：错误响应不含内部细节（逐个端点断言）；IPC 全部有守卫（静态检查 + 运行时断言）；设置文件断电后不留半截 JSON。
+
+#### R13 架构重构（11 卡）
+
+- 卡片：A01、A02、A03、A04、A05、A06、A07、A10、A11、A14、A15。
+- 分组验收（必须按此顺序，每次抽取单独提交）：
+  1. **A03 工具与 IO 抽取**：`adapters/util.mjs`（toInt/toToken）、`adapters/walk.mjs`（walker）、`adapters/line-source.mjs`（切块 + offset + anchor）、`adapters/sqlite-source.mjs`（open + busy_timeout + identity + rebuild 判定）。`projectKeyFromPath` 四份算法收敛到 `src/report/project-key.mjs` 一处。验收：全量测试通过；四个 `projectKey` 实现在同一 cwd 上输出一致；适配器行为零变化。
+  2. **A04 轮转统一**：全部文件适配器走 `file-state.mjs`。验收：与 R7 的 D48 共用回归。
+  3. **A02 分桶抽取**：`report/buckets.mjs` 导出 `dayBucket`/`hourBucket`/`minuteBucket` 与对应 `GROUP BY` 片段，四个文件改用。验收：四个文件的 SQL 快照一致；报表输出逐字节不变。
+  4. **A01 报表拆分**：按 kind 拆 `report/kinds/*.mjs`，每个导出 `build(ctx)`，注册表分发。验收：14 类报表输出不变；单报表可独立测试。
+  5. **A05/A06/A07 服务端拆分**：`server/routes/*.mjs` 声明 `{method, path, public, handler, errors}`；`HttpError { status, code }` 替代消息前缀匹配；`realtime/body.mjs` 统一 `readBody`。验收：路由表可枚举且与实际分发一致；改文案不再改变状态码。
+  6. **A10/A11/A14/A15**：命令注册收敛到注册表；抽 `atomic-write.mjs` 两处共用；事件插入改 `RETURNING`；ingest 层加文件锁（复用 `src/store/restore.mjs:148-165` 的 `acquireRestoreMutex` 实现）。
+- 出口：三次抽取后 `src/` 文件数与平均文件长度下降（记录前后数字）；行为零变化的证据是全量测试与关键报表快照逐字节一致。
+
+#### R14 P3 顺手（21 卡）
+
+- 卡片：D96、D97、D107、D108、D109、D110、D111、D112、D113、D114、D115、D116、S13、S20、S21、S22、S23、A08、A09、A12、A13。
+- 分组验收：
+  1. **代码卫生**（D96、D97、D116、A08、A12、A13）：PRAGMA 失败不清基线；`calibration.mjs` 检查 `db.isTransaction`；`findTodoByKey` 不再全表算 sha256；跨适配器 import 收敛；`countQuery`/表名加 `assertTableName`；注册表重复 id 抛错、未知 source 抛错并列可用 id。
+  2. **契约边界**（D107、D110、D111、D112、D113）：`matrix` 不输出 `limit+1` 行；不再引用不存在的 `meta.filters`；未定价返回 null 而非 0；pending 定时器保留原间隔；未来时间戳不产生负 age。
+  3. **转义与校验**（D109、S13、S22、S23）：Markdown 导出转义竖线；`TRANSITIONS` 查表用 `Object.hasOwn`；`table()` 内部统一 `esc`；妙手正则先截断再匹配。
+  4. **文档性修正**（D108、D114、D115、S20、A09）：`estimatedModels` 套时间过滤；`includes('子代理')` 判定收窄；`undo` 只能执行一次；Windows `chmod` 限制写进文档；`chunked` 契约在 `resolveAdapters` 里断言而非靠 grep。
+- 出口：无新增依赖；纯卫生改动不夹带行为变更，每条都有对应回归。
+
+### 9.7 本轮护栏、证据与缺口
+
+- **采集只读**：全部验收在临时夹具、临时库与真实库副本上进行，不写、不迁移、不删除任何 WorkBuddy / ZCode / Qoder / CodeBuddy / MiniMax / CodeArts / Miaoshou / dsh / raccoon 源文件。真实源只在 R7 收口时做一次只读对账（记录 mtime 不变）。
+- **隐私最小化**：中心库不新增消息正文、完整提示词或密钥；复盘待办引文仍不超过 60 字；错误与日志不记录 token。S11 的脱敏接线要覆盖 `secret_key`、`private_key`、`x-api-token`、`session_token` 等变体。
+- **回环与零直连**：serve 仍只绑 127.0.0.1；renderer 仍零网络权限（`connect-src 'none'`）；S01/S02/S03 的加固不放宽 CSP，S16 的 IPC 守卫不增加 renderer 的 socket 能力。
+- **口径不混**：recorded/estimated/mixed、token/积分/金额、cache 子集、跨币种与跨积分单位继续分列。D64/D65 引入的“未覆盖年份”是新口径，必须在 UI 与 CLI 同时可见，不能只落一个汇总位。
+- **数据恢复**：D47（schema cookie）、S12（foreign_keys）、D54/D55（事务与索引）、R13 的 A14 涉及主键或迁移，必须先备份临时库并在验收中证明可重复执行；不在真实库上做首次试验。
+- **版本纪律**：每批收口只自裁升 patch；minor/major 与 push 须明确指令。本文件不预占版本号。
+- **本轮未覆盖**（不得因其他卡片通过而被视为已验证）：
+  - 真实源故障注入与长时间（>24 小时）稳定性；
+  - 双进程 Windows 竞态的真实复现（D54 的验收靠模拟，非真实双进程压测）；
+  - 浏览器侧 DNS rebinding 与点击劫持的完整利用链（S01 只验证头存在与 iframe 被拒）；
+  - Electron 真窗 / 高 DPI / 打包产物的桌面端行为（S16–S19 靠静态断言）；
+  - 依赖漏洞云扫（本轮只核对了依赖面极窄：运行时仅 `@modelcontextprotocol/sdk ^1.32.2`，未做 CVE 比对）；
+  - 性能压测（D50、D56、D67 的耗时数字来自单次实测，非基准套件）。
+- **D73 空档**：D73 在审查快照中不存在，此处不复用。若后续复审需要新编号，从 D117 起继续。

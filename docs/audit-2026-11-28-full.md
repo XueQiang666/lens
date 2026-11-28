@@ -40,34 +40,34 @@
 
 | ID | 位置 | 问题 | 严重度 | 置信度 |
 | --- | --- | --- | --- | --- |
-| D08 | `src/cli.mjs:1057,1063` | `backup restore --apply=true` 静默降级为 dry-run，退出码 0 | High | 确定 |
-| D01 | `src/adapters/minimax.mjs:145` | 越界时间戳抛 RangeError，整源永久停摆 | High | 确定 |
-| D02 | `src/adapters/sqlite-state.mjs:17` | schemaCookie 读错偏移（96 应为 40） | High | 确定 |
-| D03 | `src/adapters/codebuddy.mjs:366` | 轮转判定缺文件身份，历史静默丢失 | High | 确定 |
-| D04 | `src/adapters/dsh.mjs:260`、`src/adapters/raccoon.mjs:162` | 类型硬判静默丢整条记录，且不记账 | High | 确定 |
-| D05 | `src/adapters/file-state.mjs:120`、`src/adapters/codebuddy.mjs:396`、`src/adapters/dsh.mjs:516` | 无上限整文件读入内存 | High | 确定 |
-| D06 | `src/store/backup-worker.mjs:26,46` | `intervalHours` 为 NaN 时每 60 秒全库 VACUUM INTO | High | 确定 |
-| D07 | `src/cli.mjs:939,981-982` | `--interval`/`--buffer` 无校验，NaN 直入定时器与缓冲区 | High | 确定 |
+| D53 | `src/cli.mjs:1057,1063` | `backup restore --apply=true` 静默降级为 dry-run，退出码 0 | High | 确定 |
+| D46 | `src/adapters/minimax.mjs:145` | 越界时间戳抛 RangeError，整源永久停摆 | High | 确定 |
+| D47 | `src/adapters/sqlite-state.mjs:17` | schemaCookie 读错偏移（96 应为 40） | High | 确定 |
+| D48 | `src/adapters/codebuddy.mjs:366` | 轮转判定缺文件身份，历史静默丢失 | High | 确定 |
+| D49 | `src/adapters/dsh.mjs:260`、`src/adapters/raccoon.mjs:162` | 类型硬判静默丢整条记录，且不记账 | High | 确定 |
+| D50 | `src/adapters/file-state.mjs:120`、`src/adapters/codebuddy.mjs:396`、`src/adapters/dsh.mjs:516` | 无上限整文件读入内存 | High | 确定 |
+| D51 | `src/store/backup-worker.mjs:26,46` | `intervalHours` 为 NaN 时每 60 秒全库 VACUUM INTO | High | 确定 |
+| D52 | `src/cli.mjs:939,981-982` | `--interval`/`--buffer` 无校验，NaN 直入定时器与缓冲区 | High | 确定 |
 
 ## 1.2 P1 — 本迭代修
 
 | ID | 位置 | 问题 | 严重度 | 置信度 |
 | --- | --- | --- | --- | --- |
-| D09 | `src/store/credits.mjs:93,102,104`；`src/store/activity.mjs:73,82,84` | 延迟事务先读后写，busy_timeout 对 BUSY_SNAPSHOT 无效 | High | 确定 |
-| D10 | `src/store/activity.mjs:68,84-89` | `UNIQUE(source, raw_ref)` 冲突时静默丢行 | High | 确定 |
-| D11 | `src/adapters/qoder.mjs:218-220` | 校准因子每变必全量重建，O(n²) | High | 确定 |
-| D12 | `src/adapters/qoder.mjs:149`、`src/qoder/calibration.mjs:17,23` | cursor 里存无界样本数组 | High | 确定 |
-| D13 | `src/adapters/qoder-credits.mjs:30`、`src/adapters/zcode.mjs:8` | 未设 `busy_timeout` | High | 确定 |
-| D14 | `src/store/ingest.mjs:135-138` | 轮转分支不清 `credit_event`，重复计费 | High | 较可能 |
-| D15 | `src/adapters/miaoshou.mjs:174-177` | 单侧 usage 整条丢弃，已消耗 input 归零 | High | 确定 |
-| D16 | `src/qoder/parse.mjs:61-65`、`src/adapters/qoder.mjs:297` | 畸形行永久静默丢弃，`badLines` 恒 0 | High | 确定 |
-| D17 | `src/qoder/parse.mjs:150` | 兜底 event_id 依赖块内偏移，插入/删除一行即重复计费 | High | 较可能 |
-| D18 | `src/adapters/zcode.mjs:64,80-81` | 查询依赖 `session` 表但 discover 不校验 | High | 较可能 |
-| D19 | `src/pricing/holidays.mjs:22`、`pricing/holidays.json`（仓库根，经 `holidays.mjs:3` 的 `new URL('../../pricing/holidays.json', import.meta.url)` 加载） | 假日日历只覆盖 2026，其余年份静默按工作日计价 | High | 确定 |
-| D20 | `src/pricing/peak.mjs:48`、`src/pricing/store.mjs:108-120` | 无调休补班日数据，调休周六被判低谷 | High | 确定 |
-| D21 | `src/cli.mjs:75-80` | 布尔 flag 吞掉位置参数；`--json=false` 仍为真 | High | 确定 |
-| D22 | `src/realtime/snapshot-state.mjs:91,109` | 快照窗口只在读取时裁剪，无轮询即无界增长 | High | 确定 |
-| D38 | `src/time.mjs:121-128,89-94` | DST 时区日切错一天、date-only 上界越界 | High | 确定 |
+| D54 | `src/store/credits.mjs:93,102,104`；`src/store/activity.mjs:73,82,84` | 延迟事务先读后写，busy_timeout 对 BUSY_SNAPSHOT 无效 | High | 确定 |
+| D55 | `src/store/activity.mjs:68,84-89` | `UNIQUE(source, raw_ref)` 冲突时静默丢行 | High | 确定 |
+| D56 | `src/adapters/qoder.mjs:218-220` | 校准因子每变必全量重建，O(n²) | High | 确定 |
+| D57 | `src/adapters/qoder.mjs:149`、`src/qoder/calibration.mjs:17,23` | cursor 里存无界样本数组 | High | 确定 |
+| D58 | `src/adapters/qoder-credits.mjs:30`、`src/adapters/zcode.mjs:8` | 未设 `busy_timeout` | High | 确定 |
+| D59 | `src/store/ingest.mjs:135-138` | 轮转分支不清 `credit_event`，重复计费 | High | 较可能 |
+| D60 | `src/adapters/miaoshou.mjs:174-177` | 单侧 usage 整条丢弃，已消耗 input 归零 | High | 确定 |
+| D61 | `src/qoder/parse.mjs:61-65`、`src/adapters/qoder.mjs:297` | 畸形行永久静默丢弃，`badLines` 恒 0 | High | 确定 |
+| D62 | `src/qoder/parse.mjs:150` | 兜底 event_id 依赖块内偏移，插入/删除一行即重复计费 | High | 较可能 |
+| D63 | `src/adapters/zcode.mjs:64,80-81` | 查询依赖 `session` 表但 discover 不校验 | High | 较可能 |
+| D64 | `src/pricing/holidays.mjs:22`、`pricing/holidays.json`（仓库根，经 `holidays.mjs:3` 的 `new URL('../../pricing/holidays.json', import.meta.url)` 加载） | 假日日历只覆盖 2026，其余年份静默按工作日计价 | High | 确定 |
+| D65 | `src/pricing/peak.mjs:48`、`src/pricing/store.mjs:108-120` | 无调休补班日数据，调休周六被判低谷 | High | 确定 |
+| D66 | `src/cli.mjs:75-80` | 布尔 flag 吞掉位置参数；`--json=false` 仍为真 | High | 确定 |
+| D67 | `src/realtime/snapshot-state.mjs:91,109` | 快照窗口只在读取时裁剪，无轮询即无界增长 | High | 确定 |
+| D83 | `src/time.mjs:121-128,89-94` | DST 时区日切错一天、date-only 上界越界 | High | 确定 |
 | S01 | `src/realtime/server.mjs:566,573,576` | `/report` 免鉴权下发 cookie 且无 `frame-ancestors` | High | 较可能 |
 | S02 | `src/realtime/server.mjs:322-325` | 请求体按字符数限长，逐块 toString 破坏多字节 | High | 确定 |
 | S03 | `src/realtime/server.mjs:563,568` | 畸形 `req.url` 使 `new URL` 抛错，回调无异常边界 | High | 确定 |
@@ -78,41 +78,41 @@
 
 | ID | 位置 | 问题 | 严重度 |
 | --- | --- | --- | --- |
-| D23 | `src/realtime/server.mjs:170-183,628-630` | SSE 广播无 error 监听、无背压 | Medium |
-| D24 | `src/realtime/server.mjs:218-226` | `/api/report?range=today` 跨日不失效 | Medium |
-| D25 | `src/realtime/collectors.mjs:59-91` | 全表聚合被每秒版本 bump 打穿 | Medium |
-| D26 | `src/recap/store.mjs:310,219-224,393-396` | 重建路径不清旧行，计数翻倍 | Medium |
-| D27 | `src/recap/expanded-store.mjs:185` | 空解码文本不推进游标，每轮重读整文件 | Medium |
-| D29 | `src/alerts/rules.mjs:84`、`src/adapters/zcode.mjs:55`、`src/adapters/qoder.mjs:109` | 错误率规则把“无状态”当失败 | Medium |
-| D30 | `src/recap/parse.mjs:7`、`src/recap/store.mjs:170,227-231` | TODO 规则过宽，引文截断导致去重碰撞 | Medium |
-| D31 | `src/store/backup.mjs:87,91` | `pruneBackups` 的 unlink 无 try/catch | Medium |
-| D32 | `src/db/migrations.mjs:6-15`、`src/store/events.mjs:148,167` | 触发器改写 credits 后回读为 NULL | Medium |
-| D33 | `src/store/restore.mjs:90` | `needsMigration` 算出后从不使用 | Medium |
-| D34 | `src/store/restore.mjs:198` | CLI 恢复路径无目录白名单 | Medium |
-| D35 | `src/db/index.mjs:48-49,4` | 迁移跳过判定与必检表清单过窄 | Medium |
-| D36 | `src/store/alerts.mjs:6,30` | 告警日界用进程时区，且先 COUNT 再插有 TOCTOU | Medium |
-| D37 | `src/adapters/codearts.mjs:15-16` | 无时区时间按进程本地时区解释 | Medium |
-| D39 | `src/adapters/file-state.mjs:124-131` | 快照失败无退让，活跃文件可能永久卡住 | Medium |
-| D40 | `src/adapters/codebuddy.mjs:92-97` | 中间态 map 按插入序截断，时长/模型归属降级 | Medium |
-| D41 | `src/adapters/doubaowork.mjs:383-384` | unchanged 判定缺 `offset === size`，尾行永久丢失 | Medium |
-| D42 | `src/qoder/scan.mjs:27,43-44` | 根层跳过名单失效 | Medium |
-| D43 | `src/adapters/qoder-credits.mjs:62`、`src/adapters/minimax.mjs:137` | 时间单位无校验，秒级时间戳落到 1970 | Medium |
-| D44 | `src/pricing/amounts.mjs:5-7`、`src/report/cost.mjs:188` | 零金额币种污染币种集合，单币种合计变 null | Medium |
-| D45 | `src/report/engine.mjs:523,544-548` | 二次截断丢行，top-N 不是真 top-N | Medium |
-| D46 | `src/report/engine.mjs:911,523,699`；`src/report/cost.mjs:201`；`src/report/matrix.mjs:291` | limit 未校验，-1/NaN 直传 SQL | Medium |
-| D47 | `src/report/matrix.mjs:288`、`src/report/cost.mjs:236-240` | 多币种金额排序量纲混算 | Medium |
-| D48 | `src/report/project-key.mjs:20,29,47` | project-key 归一化与短名合并误合并 | Medium |
-| D49 | `src/report/engine.mjs:553,555` | session 元信息键用 `:` 拼接，与同文件键策略冲突 | Medium |
-| D50 | `src/report/engine.mjs:492-501` | `usage_event.credits` 与 `credit_event.credits` 可能双计 | Medium |
-| D53 | `src/cli.mjs:243,257` | ingest 无 try/finally，异常时连接泄漏 | Medium |
-| D54 | `src/cli.mjs:888`、`src/store/alerts.mjs:22` | `alerts --limit` 无校验 | Medium |
-| D55 | `src/cli.mjs:1037-1052` | shutdown 用 `process.exit(0)` 且无 once 守卫 | Medium |
-| D56 | `src/cli.mjs:797` | recap `--llm` 失败仍退出 0 | Medium |
-| D57 | `src/cli.mjs:62-84` | 未知参数静默忽略 | Medium |
-| D58 | `src/config.mjs:88-92,97-101,117` | 配置读写可能指向不同文件 | Medium |
-| D59 | `src/config.mjs:99` | 损坏配置抛裸 SyntaxError，不含路径 | Medium |
-| D60 | `src/realtime/ring-buffer.mjs:16,26` | 淘汰无 truncated 标记；重启后全量重放产生重复 seq | Medium |
-| D61 | `src/store/events.mjs:167` | 每条插入后再 `SELECT *` 全行回读（N+1） | Medium |
+| D68 | `src/realtime/server.mjs:170-183,628-630` | SSE 广播无 error 监听、无背压 | Medium |
+| D69 | `src/realtime/server.mjs:218-226` | `/api/report?range=today` 跨日不失效 | Medium |
+| D70 | `src/realtime/collectors.mjs:59-91` | 全表聚合被每秒版本 bump 打穿 | Medium |
+| D71 | `src/recap/store.mjs:310,219-224,393-396` | 重建路径不清旧行，计数翻倍 | Medium |
+| D72 | `src/recap/expanded-store.mjs:185` | 空解码文本不推进游标，每轮重读整文件 | Medium |
+| D74 | `src/alerts/rules.mjs:84`、`src/adapters/zcode.mjs:55`、`src/adapters/qoder.mjs:109` | 错误率规则把“无状态”当失败 | Medium |
+| D75 | `src/recap/parse.mjs:7`、`src/recap/store.mjs:170,227-231` | TODO 规则过宽，引文截断导致去重碰撞 | Medium |
+| D76 | `src/store/backup.mjs:87,91` | `pruneBackups` 的 unlink 无 try/catch | Medium |
+| D77 | `src/db/migrations.mjs:6-15`、`src/store/events.mjs:148,167` | 触发器改写 credits 后回读为 NULL | Medium |
+| D78 | `src/store/restore.mjs:90` | `needsMigration` 算出后从不使用 | Medium |
+| D79 | `src/store/restore.mjs:198` | CLI 恢复路径无目录白名单 | Medium |
+| D80 | `src/db/index.mjs:48-49,4` | 迁移跳过判定与必检表清单过窄 | Medium |
+| D81 | `src/store/alerts.mjs:6,30` | 告警日界用进程时区，且先 COUNT 再插有 TOCTOU | Medium |
+| D82 | `src/adapters/codearts.mjs:15-16` | 无时区时间按进程本地时区解释 | Medium |
+| D84 | `src/adapters/file-state.mjs:124-131` | 快照失败无退让，活跃文件可能永久卡住 | Medium |
+| D85 | `src/adapters/codebuddy.mjs:92-97` | 中间态 map 按插入序截断，时长/模型归属降级 | Medium |
+| D86 | `src/adapters/doubaowork.mjs:383-384` | unchanged 判定缺 `offset === size`，尾行永久丢失 | Medium |
+| D87 | `src/qoder/scan.mjs:27,43-44` | 根层跳过名单失效 | Medium |
+| D88 | `src/adapters/qoder-credits.mjs:62`、`src/adapters/minimax.mjs:137` | 时间单位无校验，秒级时间戳落到 1970 | Medium |
+| D89 | `src/pricing/amounts.mjs:5-7`、`src/report/cost.mjs:188` | 零金额币种污染币种集合，单币种合计变 null | Medium |
+| D90 | `src/report/engine.mjs:523,544-548` | 二次截断丢行，top-N 不是真 top-N | Medium |
+| D91 | `src/report/engine.mjs:911,523,699`；`src/report/cost.mjs:201`；`src/report/matrix.mjs:291` | limit 未校验，-1/NaN 直传 SQL | Medium |
+| D92 | `src/report/matrix.mjs:288`、`src/report/cost.mjs:236-240` | 多币种金额排序量纲混算 | Medium |
+| D93 | `src/report/project-key.mjs:20,29,47` | project-key 归一化与短名合并误合并 | Medium |
+| D94 | `src/report/engine.mjs:553,555` | session 元信息键用 `:` 拼接，与同文件键策略冲突 | Medium |
+| D95 | `src/report/engine.mjs:492-501` | `usage_event.credits` 与 `credit_event.credits` 可能双计 | Medium |
+| D98 | `src/cli.mjs:243,257` | ingest 无 try/finally，异常时连接泄漏 | Medium |
+| D99 | `src/cli.mjs:888`、`src/store/alerts.mjs:22` | `alerts --limit` 无校验 | Medium |
+| D100 | `src/cli.mjs:1037-1052` | shutdown 用 `process.exit(0)` 且无 once 守卫 | Medium |
+| D101 | `src/cli.mjs:797` | recap `--llm` 失败仍退出 0 | Medium |
+| D102 | `src/cli.mjs:62-84` | 未知参数静默忽略 | Medium |
+| D103 | `src/config.mjs:88-92,97-101,117` | 配置读写可能指向不同文件 | Medium |
+| D104 | `src/config.mjs:99` | 损坏配置抛裸 SyntaxError，不含路径 | Medium |
+| D105 | `src/realtime/ring-buffer.mjs:16,26` | 淘汰无 truncated 标记；重启后全量重放产生重复 seq | Medium |
+| D106 | `src/store/events.mjs:167` | 每条插入后再 `SELECT *` 全行回读（N+1） | Medium |
 | S04 | `src/realtime/server.mjs:336-343` | JSON 解析失败统一 500 并回显解析器原文 | Medium |
 | S05 | `src/realtime/server.mjs:311,339,342,444,465`；`src/mcp/usage.mjs:315` | 500 响应普遍回显内部 `error.message` | Medium |
 | S06 | `src/mcp/usage.mjs:30,33,40-41` | MCP origin 校验接受 `null`，不校验端口与协议 | Medium |
@@ -131,18 +131,18 @@
 
 | ID | 位置 | 问题 | 严重度 |
 | --- | --- | --- | --- |
-| D51 | `src/realtime/cache.mjs:71-73` | PRAGMA 失败时把基线清空，漏一次失效通知 | Low |
-| D52 | `src/store/calibration.mjs:8,22` | 无条件 BEGIN/ROLLBACK，不检查 `db.isTransaction` | Low |
-| D62 | `src/report/matrix.mjs:294` | 输出 `limit+1` 行，破坏分页契约 | Low |
-| D63 | `src/report/engine.mjs:356-362` | `estimatedModels` 不套时间过滤，口径不一致 | Low |
-| D64 | `src/cli.mjs:292` | Markdown 导出未转义 `|` | Low |
-| D65 | `src/cli.mjs:392` | 引用 `meta.filters`，该字段从不返回 | Low |
-| D66 | `src/report/cost.mjs:231-232` | 未定价时 `peak_amount` 返回 0 而非 null | Low |
-| D67 | `src/realtime/collector.mjs:116-119` | 重挂 pending 定时器固定用 idleMs | Low |
-| D68 | `src/realtime/data-risk.mjs:22-24` | 未来时间戳得负 age，永不判 stale | Low |
-| D69 | `src/recap/store.mjs:167`、`src/recap/extract.mjs:93` | `includes('子代理')` 使会话被整体误标 | Low |
-| D70 | `src/recap/todo-state.mjs:9,98` | `undo` 可连续执行，状态机允许来回翻转 | Low |
-| D71 | `src/recap/todo-state.mjs:36-42` | `findTodoByKey` 全表扫描并逐行算 sha256 | Low |
+| D96 | `src/realtime/cache.mjs:71-73` | PRAGMA 失败时把基线清空，漏一次失效通知 | Low |
+| D97 | `src/store/calibration.mjs:8,22` | 无条件 BEGIN/ROLLBACK，不检查 `db.isTransaction` | Low |
+| D107 | `src/report/matrix.mjs:294` | 输出 `limit+1` 行，破坏分页契约 | Low |
+| D108 | `src/report/engine.mjs:356-362` | `estimatedModels` 不套时间过滤，口径不一致 | Low |
+| D109 | `src/cli.mjs:292` | Markdown 导出未转义 `|` | Low |
+| D110 | `src/cli.mjs:392` | 引用 `meta.filters`，该字段从不返回 | Low |
+| D111 | `src/report/cost.mjs:231-232` | 未定价时 `peak_amount` 返回 0 而非 null | Low |
+| D112 | `src/realtime/collector.mjs:116-119` | 重挂 pending 定时器固定用 idleMs | Low |
+| D113 | `src/realtime/data-risk.mjs:22-24` | 未来时间戳得负 age，永不判 stale | Low |
+| D114 | `src/recap/store.mjs:167`、`src/recap/extract.mjs:93` | `includes('子代理')` 使会话被整体误标 | Low |
+| D115 | `src/recap/todo-state.mjs:9,98` | `undo` 可连续执行，状态机允许来回翻转 | Low |
+| D116 | `src/recap/todo-state.mjs:36-42` | `findTodoByKey` 全表扫描并逐行算 sha256 | Low |
 | S13 | `src/accounts/authorization.mjs:10-11` | 查表未做 own-property 校验 | Low |
 | S20 | `src/realtime/auth-token.mjs:11-24` | `chmod 0o600` 在 Windows 不映射 ACL | Low |
 | S21 | `src/realtime/server.mjs:309-313,557` | 状态码靠消息字符串匹配 | Low |
@@ -151,7 +151,7 @@
 
 ## 1.5 架构缺陷索引（A01-A15，详述见第 3 节）
 
-架构项不进上面的严重度排序表，因为它们全部是“结构性成因”而非独立可复现的故障点；它们与上表的 D/S 项是因果交叉关系（如 A03 直接产出 D13，A04 直接产出 D03/D05）。
+架构项不进上面的严重度排序表，因为它们全部是“结构性成因”而非独立可复现的故障点；它们与上表的 D/S 项是因果交叉关系（如 A03 直接产出 D58，A04 直接产出 D48/D50）。
 
 | ID | 位置 | 问题 | 严重度 | 优先级 |
 | --- | --- | --- | --- | --- |
@@ -177,7 +177,7 @@
 
 ## 2.1 P0 级
 
-### D08 `backup restore --apply=true` 静默降级为 dry-run
+### D53 `backup restore --apply=true` 静默降级为 dry-run
 
 **位置**：`src/cli.mjs:1057`、`src/cli.mjs:1063`
 
@@ -204,7 +204,7 @@ if (eq !== -1) { flags[token.slice(2, eq)] = token.slice(eq + 1); continue; }
 
 ---
 
-### D01 MiniMax 越界时间戳抛 RangeError，整源永久停摆
+### D46 MiniMax 越界时间戳抛 RangeError，整源永久停摆
 
 **位置**：`src/adapters/minimax.mjs:145`，`toInt` 在 `:41-45`
 
@@ -228,7 +228,7 @@ endedAt: timestamp !== null ? new Date(timestamp).toISOString() : null,
 
 ---
 
-### D02 SQLite 源把库版本号当 schema cookie
+### D47 SQLite 源把库版本号当 schema cookie
 
 **位置**：`src/adapters/sqlite-state.mjs:17`
 
@@ -241,7 +241,7 @@ schemaCookie: header.readUInt32BE(96),
 
 **影响**：双向都错。
 
-1. 上游 IDE 升级内置 SQLite → 版本号变化 → `sqliteSourceRebuilt`（`:28`）返回 true → 该源全量 purge 重灌。重建本身有代价（qoder 的 O(n²) 重建见 D11），且期间数据短暂不可见。
+1. 上游 IDE 升级内置 SQLite → 版本号变化 → `sqliteSourceRebuilt`（`:28`）返回 true → 该源全量 purge 重灌。重建本身有代价（qoder 的 O(n²) 重建见 D56），且期间数据短暂不可见。
 2. 真正的 schema 变更（表结构变了）不被这条判定捕获，只能等查询报错。
 
 **修法**：改成 `header.readUInt32BE(40)`。同时加一条单测，用真实 SQLite 文件断言读到的 schema cookie 与 `PRAGMA schema_version` 一致。
@@ -250,7 +250,7 @@ schemaCookie: header.readUInt32BE(96),
 
 ---
 
-### D03 CodeBuddy 轮转判定缺文件身份
+### D48 CodeBuddy 轮转判定缺文件身份
 
 **位置**：`src/adapters/codebuddy.mjs:366-367`
 
@@ -274,7 +274,7 @@ const unchanged = prev && !rotated && prev.size === file.size && prev.mtimeMs ==
 
 ---
 
-### D04 dsh / raccoon 类型硬判静默丢记录
+### D49 dsh / raccoon 类型硬判静默丢记录
 
 **位置**：`src/adapters/dsh.mjs:260`、`src/adapters/raccoon.mjs:162`
 
@@ -292,7 +292,7 @@ if (!Number.isFinite(data.turn) || !Number.isFinite(data.step)) continue;
 
 ---
 
-### D05 无上限整文件读入内存
+### D50 无上限整文件读入内存
 
 **位置**：`src/adapters/file-state.mjs:120`、`src/adapters/codebuddy.mjs:396`、`src/adapters/dsh.mjs:516`
 
@@ -312,7 +312,7 @@ buffer = await fs.readFile(file.path);                // dsh.mjs:516
 
 ---
 
-### D06 `intervalHours` 为 NaN 时每 60 秒做一次全库备份
+### D51 `intervalHours` 为 NaN 时每 60 秒做一次全库备份
 
 **位置**：`src/store/backup-worker.mjs:26`、`:46`
 
@@ -332,7 +332,7 @@ if (!force && Date.now() - lastRunAt < cfg.intervalHours * 3600000) return null;
 
 ---
 
-### D07 `serve --interval` / `--buffer` 无校验
+### D52 `serve --interval` / `--buffer` 无校验
 
 **位置**：`src/cli.mjs:939`、`:981-982`
 
@@ -356,7 +356,7 @@ activeIntervalMs: Number(flagString(flags, 'interval') ?? ... ?? 1000),
 
 ## 2.2 P1 级（节选说明，完整清单见总表）
 
-### D09 延迟事务先读后写，busy_timeout 救不了 BUSY_SNAPSHOT
+### D54 延迟事务先读后写，busy_timeout 救不了 BUSY_SNAPSHOT
 
 **位置**：`src/store/credits.mjs:93,102,104`、`src/store/activity.mjs:73,82,84`
 
@@ -376,7 +376,7 @@ const inserted = insert.run(...);         // 104 —— 升级为写
 
 ---
 
-### D10 activity 表第二个唯一索引导致静默丢行
+### D55 activity 表第二个唯一索引导致静默丢行
 
 **位置**：`src/store/activity.mjs:68,84-89`，索引定义在 `src/db/migrations.mjs:500`
 
@@ -396,7 +396,7 @@ if (changes === 0) continue;   // 既不 inserted++ 也不进 bad / duplicates
 
 ---
 
-### D11 Qoder 校准因子每变必全量重建
+### D56 Qoder 校准因子每变必全量重建
 
 **位置**：`src/adapters/qoder.mjs:218-220`
 
@@ -415,7 +415,7 @@ const rebuild = files.length > 0 && (pendingRebuild || rotatedSet.size > 0 || fa
 
 ---
 
-### D12 Qoder cursor 里存无界样本数组
+### D57 Qoder cursor 里存无界样本数组
 
 **位置**：`src/adapters/qoder.mjs:149`、`src/qoder/calibration.mjs:17,23`
 
@@ -434,7 +434,7 @@ let sums = { ...prevSums };                                    // 浅拷贝
 
 ---
 
-### D13 两个 SQLite 源未设 busy_timeout
+### D58 两个 SQLite 源未设 busy_timeout
 
 **位置**：`src/adapters/qoder-credits.mjs:30`、`src/adapters/zcode.mjs:8`
 
@@ -452,7 +452,7 @@ const db = new DatabaseSync(dbPath, { readOnly: true });
 
 ---
 
-### D14 轮转分支不清 credit_event，重复计费
+### D59 轮转分支不清 credit_event，重复计费
 
 **位置**：`src/store/ingest.mjs:135-138`
 
@@ -471,7 +471,7 @@ if (activity) run.rowsRemoved += deleteActivityByRawRefPrefix(...);
 
 ---
 
-### D15 妙手单侧 usage 整条丢弃
+### D60 妙手单侧 usage 整条丢弃
 
 **位置**：`src/adapters/miaoshou.mjs:174-177`
 
@@ -489,7 +489,7 @@ if (input === null || output === null) { badEvents += 1; continue; }
 
 ---
 
-### D16 Qoder 畸形行永久静默丢弃
+### D61 Qoder 畸形行永久静默丢弃
 
 **位置**：`src/qoder/parse.mjs:61-65`、`src/adapters/qoder.mjs:297`
 
@@ -501,7 +501,7 @@ badLines: 0,   // 硬编码
 
 **成因**：行已被计入 `consumed`（`parse.mjs:56`），offset 前进，永不重试，且无计数。外层 `badLines: 0` 是硬编码；`processEntry` 的 try/catch（`:66-70`）同样全吞。
 
-**影响**：上游 schema 漂移时数据静默消失，`coverage` 显示 complete。与 D04 同类，但这里连 `continue` 前的计数都没有。
+**影响**：上游 schema 漂移时数据静默消失，`coverage` 显示 complete。与 D49 同类，但这里连 `continue` 前的计数都没有。
 
 **修法**：`catch { badLines += 1; continue; }`，并把 `badLines` 真实透出。
 
@@ -509,7 +509,7 @@ badLines: 0,   // 硬编码
 
 ---
 
-### D17 Qoder 兜底 event_id 依赖块内偏移
+### D62 Qoder 兜底 event_id 依赖块内偏移
 
 **位置**：`src/qoder/parse.mjs:150`
 
@@ -519,7 +519,7 @@ id: entry.uuid ?? `${fileMeta.sessionId}:${state.offset}:${records.length}`
 
 **成因**：`state.offset` 在整个块解析期间不变，只靠 `records.length` 区分。上游插入或删除一行，后续所有记录的 `records.length` 全部错位。
 
-**影响**：同一请求换 id → `INSERT OR IGNORE` 失效 → 重复计费。这正是 D11 全量重建时会踩的路径。
+**影响**：同一请求换 id → `INSERT OR IGNORE` 失效 → 重复计费。这正是 D56 全量重建时会踩的路径。
 
 **修法**：兜底 id 用内容哈希（`sha256(sessionId + lineText)`），与行位置解耦。
 
@@ -527,7 +527,7 @@ id: entry.uuid ?? `${fileMeta.sessionId}:${state.offset}:${records.length}`
 
 ---
 
-### D18 ZCode 查询依赖 session 表但 discover 不校验
+### D63 ZCode 查询依赖 session 表但 discover 不校验
 
 **位置**：`src/adapters/zcode.mjs:64`、`:80-81`
 
@@ -545,7 +545,7 @@ FROM model_usage m LEFT JOIN session s ON m.session_id = s.id
 
 ---
 
-### D19 / D20 计价日历只覆盖 2026 且无调休
+### D64 / D65 计价日历只覆盖 2026 且无调休
 
 **位置**：`src/pricing/holidays.mjs:22`、`pricing/holidays.json`（在仓库根，不在 `src/` 下）、`src/pricing/peak.mjs:48`、`src/pricing/store.mjs:108-120`
 
@@ -567,7 +567,7 @@ rule.weekdays?.includes(Number(dow)) ?? true   // 默认 [1,2,3,4,5]
 
 ---
 
-### D21 布尔 flag 吞掉位置参数
+### D66 布尔 flag 吞掉位置参数
 
 **位置**：`src/cli.mjs:75-80`
 
@@ -580,13 +580,13 @@ else { flags[key] = next; index += 1; }
 
 **影响**：`lens report --json cost` → `flags.json = "cost"`，`positional = []`，report 退化为默认 kind，用户要的 `cost` 报表没出来。`--json=false` 得到字符串 `"false"`，真值判断仍输出 JSON。
 
-**修法**：每个命令声明 flag 规格（布尔 / 取值 / 可选取值），解析器按规格消费。这个改动同时解掉 D57（未知参数静默忽略）。
+**修法**：每个命令声明 flag 规格（布尔 / 取值 / 可选取值），解析器按规格消费。这个改动同时解掉 D102（未知参数静默忽略）。
 
 **严重度** High · **优先级** P1 · **置信度** 确定
 
 ---
 
-### D22 快照窗口只在读取时裁剪
+### D67 快照窗口只在读取时裁剪
 
 **位置**：`src/realtime/snapshot-state.mjs:91`、`:109`
 
@@ -606,7 +606,7 @@ window = window.filter((row) => row.ts_utc >= since);   // 只在 snapshot() 里
 
 ---
 
-### D38 DST 时区日切错一天
+### D83 DST 时区日切错一天
 
 **位置**：`src/time.mjs:121-128`、`:89-94`
 
@@ -685,7 +685,7 @@ const offset = localOffsetMs(new Date(guess - ms), timezone);   // 单次修正
 | `lastIndexOf('\n')` 切块 | 6 | `minimax.mjs:271`、`workbuddy.mjs:342`、`doubaowork.mjs:407`、`codearts.mjs:227`、`codebuddy.mjs:409`、`raccoon.mjs:478` |
 | `openSource`/`openReadOnly` | 3 | `miaoshou.mjs:58`、`qoder-credits.mjs:29`、`zcode.mjs:7` |
 
-**影响**：`projectKeyFromPath` 四份算法不同（一份替换分隔符、一份归 `-`、一份取相对路径首段），同一个 cwd 在不同源会得到不同 `project_key`，维度聚合必然分裂。`openSource` 三份的 `busy_timeout` 差异直接产生了 D13。
+**影响**：`projectKeyFromPath` 四份算法不同（一份替换分隔符、一份归 `-`、一份取相对路径首段），同一个 cwd 在不同源会得到不同 `project_key`，维度聚合必然分裂。`openSource` 三份的 `busy_timeout` 差异直接产生了 D58。
 
 **修法**：抽 `adapters/util.mjs`（toInt/toToken）、`adapters/walk.mjs`（walker）、`adapters/line-source.mjs`（切块 + offset + anchor）、`adapters/sqlite-source.mjs`（open + busy_timeout + identity + rebuild 判定）。`projectKey` 收归 `src/report/project-key.mjs` 一处。
 
@@ -699,7 +699,7 @@ const offset = localOffsetMs(new Date(guess - ms), timezone);   // 单次修正
 
 **成因**：`file-state.mjs` 是后加的，两个老适配器没迁。
 
-**影响**：这正是 D03 与 D05 的土壤。两套实现的正确性不在同一水平，而用户看不出哪个源用了哪套。
+**影响**：这正是 D48 与 D50 的土壤。两套实现的正确性不在同一水平，而用户看不出哪个源用了哪套。
 
 **修法**：同 A03，强制全部文件适配器走 `file-state.mjs`。
 
@@ -846,7 +846,7 @@ registry.set(adapter.id, adapter);        // 重复 id 静默覆盖
 
 **成因**：`INSERT OR IGNORE` 后需要拿到真实行（含触发器改写后的值），于是重新 `SELECT *`。
 
-**影响**：36 列 + 长 `raw_ref`，N+1 查询。批量 1 万事件即 1 万次往返。这个模式还直接导致了 D32（触发器把 `credits` 挪走后回读到 NULL）。
+**影响**：36 列 + 长 `raw_ref`，N+1 查询。批量 1 万事件即 1 万次往返。这个模式还直接导致了 D77（触发器把 `credits` 挪走后回读到 NULL）。
 
 **修法**：`INSERT ... RETURNING *`（SQLite 3.35+，Node 22 内置的版本支持），一次拿到。
 
@@ -1284,16 +1284,16 @@ el.innerHTML = html + '</tbody>';
 
 ## 第一批：P0，一周内，每项单独提交
 
-1. **D08** `--apply=true` 静默失败。改 `parseArgs` 布尔归一 + 加回归测试。这是唯一会让用户以为数据已恢复的缺陷，排第一。
-2. **D01 / D04 / D16** 三个“静默丢数据”的适配器问题。统一改成“能救则救，不能救必须记账”。
-3. **D02** schemaCookie 偏移。一行改动 + 用真实 SQLite 文件断言。
-4. **D03** CodeBuddy 迁到 `file-state.mjs`。
-5. **D06 / D07** 两个 NaN 入口。抽 `numberFlag` 与 `finiteOr` 工具。
-6. **D05** 分块读。这项工作量最大，可以最后做，但要在同一批里，因为它和 D03 改的是同一批文件。
+1. **D53** `--apply=true` 静默失败。改 `parseArgs` 布尔归一 + 加回归测试。这是唯一会让用户以为数据已恢复的缺陷，排第一。
+2. **D46 / D49 / D61** 三个“静默丢数据”的适配器问题。统一改成“能救则救，不能救必须记账”。
+3. **D47** schemaCookie 偏移。一行改动 + 用真实 SQLite 文件断言。
+4. **D48** CodeBuddy 迁到 `file-state.mjs`。
+5. **D51 / D52** 两个 NaN 入口。抽 `numberFlag` 与 `finiteOr` 工具。
+6. **D50** 分块读。这项工作量最大，可以最后做，但要在同一批里，因为它和 D48 改的是同一批文件。
 
 ## 第二批：P1，本迭代
 
-按“用户可感知”排序：D19/D20（计价金额错，直接看到错数字）→ D11/D12（Qoder 越用越慢，最终不可用）→ D09/D10/D13/D14（并发与重复计费）→ S01/S02/S03（安全纵深与随机 500）→ D21/D38（CLI 与时间口径）→ D22/S09/S12。
+按“用户可感知”排序：D64/D65（计价金额错，直接看到错数字）→ D56/D57（Qoder 越用越慢，最终不可用）→ D54/D55/D58/D59（并发与重复计费）→ S01/S02/S03（安全纵深与随机 500）→ D66/D83（CLI 与时间口径）→ D67/S09/S12。
 
 S12 开 `foreign_keys` 之前要先清存量孤儿行，单独一个迁移。
 
@@ -1301,7 +1301,7 @@ S12 开 `foreign_keys` 之前要先清存量孤儿行，单独一个迁移。
 
 架构三项（A01/A02/A03）必须一起做，因为它们动的是同一批文件。建议顺序：
 
-1. 先抽 `adapters/util.mjs` + `adapters/sqlite-source.mjs` + `adapters/line-source.mjs`（A03/A04），这一步会顺手消掉 D13、D03、D05 的一部分。
+1. 先抽 `adapters/util.mjs` + `adapters/sqlite-source.mjs` + `adapters/line-source.mjs`（A03/A04），这一步会顺手消掉 D58、D48、D50 的一部分。
 2. 再拆 `report/engine.mjs`（A01），同时抽 `report/buckets.mjs`（A02）。
 3. 最后拆 `server.mjs`（A05/A06/A07），因为它的错误分类依赖前两步抽出的错误类型。
 
@@ -1313,4 +1313,4 @@ S12 开 `foreign_keys` 之前要先清存量孤儿行，单独一个迁移。
 
 # 7. 一句话总结
 
-**安全面可以放心，采集面需要重建。** 这个项目的鉴权、凭据、SQL 参数化、CSP 都做得比同类工具扎实；真正的风险在“数据没进来但没人知道”——八个 P0 里有五个是纯粹的静默丢数据（D08/D01/D02/D03/D04），两个是资源失控（D05 无上限读、D06 每 60 秒全库 VACUUM），一个是参数未校验（D07）。修完第一批之后，建议补一组“适配器必须记账”的契约测试：任何 `continue` 之前，`badLines` 或 `skipped` 必须加一，用测试强制这个纪律，比逐个修更有价值。
+**安全面可以放心，采集面需要重建。** 这个项目的鉴权、凭据、SQL 参数化、CSP 都做得比同类工具扎实；真正的风险在“数据没进来但没人知道”——八个 P0 里有五个是纯粹的静默丢数据（D53/D46/D47/D48/D49），两个是资源失控（D50 无上限读、D51 每 60 秒全库 VACUUM），一个是参数未校验（D52）。修完第一批之后，建议补一组“适配器必须记账”的契约测试：任何 `continue` 之前，`badLines` 或 `skipped` 必须加一，用测试强制这个纪律，比逐个修更有价值。
