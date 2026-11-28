@@ -1023,10 +1023,12 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D56：Qoder 校准因子每变必全量重建
 
-- 状态：待修。泳道：成本与价值；严重度：High；依赖：无。
+- 状态：已修（0.1.133，待发布）。实测结论：`rebuild` 判定（`src/adapters/qoder.mjs:220`）去掉 `factorsChanged`，只留 `pendingRebuild || rotatedSet.size > 0 || staleParser`；新增 `modelSignature()` 逐 model 比对前后校准，因子变化时返回 `recalibrate: [model...]` 而不重建。落库侧新增 migration 18 `usage-token-estimates`（`usage_event.tokens_in_est` / `tokens_out_est` + `idx_event_source_model`），`src/store/events.mjs` 新增 `recalibrateEvents()` 用 `CASE WHEN tokens_in_est IS NULL THEN input_tokens ELSE MAX(0, CAST(ROUND(tokens_in_est * ?) AS INTEGER)) END` 就地重定价，`src/store/ingest.mjs` 在 `result.recalibrate` 时调用并记 `run.rowsRepriced`。**踩坑**：单条 UPDATE 里把同一 CASE 表达式在 `total_tokens` 中重复展开会产生 8 个占位符而只绑 6 个参数，`run()` 静默匹配 0 行、`changes: 0`；改为两条语句（先 token、后 `total_tokens = input_tokens + output_tokens`）才对。实测 1 万条历史：全量重放 131.8ms / 3015560B，增量 1.6ms / 291B。回归 `test/qoder.test.mjs` 40/40（含 100 次追加只解析一次、因子变化重定价与全量重建一致、轮转与 parserVersion 升级仍重建、1 万条 O(delta)）。
+- 泳道：成本与价值；严重度：High；依赖：无。
 - 现状：`src/adapters/qoder.mjs:218-220` 的 `factorSignature(calibration) !== factorSignature(prevCalibration)` 恒为真（`sums` 随每条带 recorded token 的记录变化），于是每条新记录都触发 `:223-264` 从 offset 0 重读所有 jsonl，配合 ingest 的 purge + reinsert 全表重写，呈 O(n²)。
 - 范围：把“校准因子变化”与“需要重解析”解耦——因子变化只重算金额（一次 UPDATE），只有 `pendingRebuild`/`rotatedSet`/`staleParser` 才触发重建。
 - 验收标准：1. 连续追加 100 条记录，只发生一次解析（用读取计数器断言），不是 100 次；2. 因子变化后金额确实被重算且结果与全量重建一致；3. 真实轮转与 parserVersion 升级仍触发重建；4. 长历史（1 万条）场景下单轮耗时从 O(n²) 降到 O(n)，记录实测数字。
+- 备注：`recalibrateEvents` 只更新 token 列，不碰 `credits`，因此 `trg_usage_credit_turn_update`（`UPDATE OF source, session_id, turn_id, credits`）不会触发，已冻结的 `credits_excluded` 语义不受影响。
 
 #### D57：Qoder cursor 里存无界样本数组
 
@@ -1058,17 +1060,21 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D61：Qoder 畸形行永久静默丢弃
 
-- 状态：待修。泳道：数据可信；严重度：High；依赖：无。
+- 状态：已修（0.1.133，待发布）。实测结论：`src/qoder/parse.mjs` 的 `initialFileState()` 新增 `badLines: 0`（累计值，跨块继承），JSON.parse 的 catch 与 `processEntry` 的 catch 均改 `state.badLines += 1`；`parseSessionChunk` 返回 `{ records, state, badLines: 增量, badLinesTotal: 累计 }`；`src/adapters/qoder.mjs` 按文件取增量（`prevBad = rebuild ? 0 : prevState?.badLines ?? 0`，仿 `skippedNoEnd` 算法）并替换 `:297` 的硬编码 `badLines: 0`，`src/store/ingest.mjs:154` 的 `run.rowsBad` 自动并入。回归 `test/qoder.test.mjs` 40/40 全绿。
+- 泳道：数据可信；严重度：High；依赖：无。
 - 现状：`src/qoder/parse.mjs:61-65` 的 `catch { continue; }` 在行已被计入 `consumed`（`:56`）之后，offset 前进、永不重试、无计数；外层 `src/adapters/qoder.mjs:297` 的 `badLines: 0` 是硬编码；`processEntry` 的 try/catch（`:66-70`）同样全吞。
 - 范围：`catch { badLines += 1; continue; }`，并把真实 `badLines` 透出。
 - 验收标准：1. 畸形行被计数且 `coverage.badLines` 可见；2. 正常行不受影响；3. `processEntry` 内异常同样计数；4. 回归覆盖 JSON 语法错、字段类型错、截断行三种。
+- 备注：`badLines` 存成累计值而非增量，是因为 cursor 里的 `state` 会跨块继承；只在适配器出口换算成增量，才能既保证“不忘记”又保证 `rowsBad` 不被重复累加。
 
 #### D62：Qoder 兜底 `event_id` 依赖块内偏移
 
-- 状态：待修。泳道：成本与价值；严重度：High；依赖：D56。
+- 状态：已修（0.1.133，待发布）。实测结论：`src/qoder/parse.mjs` 新增 `contentId(fileMeta, rawLine)` = `createHash('sha256').update(`${sessionId}\u0000${rawLine}`).digest('hex').slice(0, 32)`；`parseSessionChunk` 逐行算 `lineId` 并作为第五参传入 `processEntry`/`processCompactBoundary`；两处兜底 id 由 `${sessionId}:${offset}:${n}` 改为 `lineId`，`entry.uuid` 与 `modelRequestIds[0]` 的优先级不变。回归 `test/qoder.test.mjs` 40/40 全绿（含 100 次追加与 1 万条 O(delta) 用例）。
+- 泳道：成本与价值；严重度：High；依赖：D56。
 - 现状：`src/qoder/parse.mjs:150` 的 `id: entry.uuid ?? \`${fileMeta.sessionId}:${state.offset}:${records.length}\`` 中 `state.offset` 在整块解析期间不变，只靠 `records.length` 区分，上游插入或删除一行则后续所有记录 id 全部错位，`INSERT OR IGNORE` 失效导致重复计费。
 - 范围：兜底 id 改用内容哈希（`sha256(sessionId + lineText)`），与行位置解耦。
 - 验收标准：1. 在文件中间插入一行后重新解析，已有记录 id 不变、无重复计费；2. 有 `entry.uuid` 时行为不变；3. 哈希计算不显著拖慢解析（记录实测耗时）；4. 迁移时旧 id 与新 id 的对应关系不产生重复行。
+- 备注：`processCompactBoundary`（原 `:193`）的兜底 id 同样依赖 `state.offset`，本卡一并改掉；哈希取前 32 个 hex 字符，在 1 万条量级下碰撞概率可忽略。
 
 #### D63：ZCode 查询依赖 `session` 表但 `discover` 不校验
 

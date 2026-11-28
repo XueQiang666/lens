@@ -1,6 +1,6 @@
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 17;
+export const CURRENT_SCHEMA_VERSION = 18;
 
 const QODER_TURN_PRIORITY_TRIGGERS = `
 CREATE TRIGGER trg_usage_credit_turn_insert
@@ -612,6 +612,21 @@ CREATE TABLE recap_todo_audit (
   created_at TEXT NOT NULL
 );
 CREATE INDEX idx_recap_todo_audit_key_time ON recap_todo_audit(todo_key, audit_id DESC);
+`);
+    },
+  },
+  {
+    version: 18,
+    name: 'usage-token-estimates',
+    up(db) {
+      // D56: keep the raw (uncalibrated) estimate next to the calibrated
+      // amount so a calibration factor change can be applied with one UPDATE
+      // instead of re-reading every session file. Without these columns the
+      // only way to reprice history was a full rebuild.
+      db.exec(`
+ALTER TABLE usage_event ADD COLUMN tokens_in_est INTEGER;
+ALTER TABLE usage_event ADD COLUMN tokens_out_est INTEGER;
+CREATE INDEX idx_event_source_model ON usage_event(source, model_raw);
 `);
     },
   },

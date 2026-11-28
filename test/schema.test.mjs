@@ -64,7 +64,7 @@ test('migrations create the full schema', () => {
 
     for (const table of EXPECTED_TABLES) assert.ok(tables.includes(table), `missing table ${table}`);
     for (const index of EXPECTED_INDEXES) assert.ok(indexes.includes(index), `missing index ${index}`);
-    assert.equal(schemaVersion(db), 17);
+    assert.equal(schemaVersion(db), 18);
 
     const unique = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
@@ -82,8 +82,8 @@ test('migrations are idempotent across reopens', () => {
   closeDatabase(first);
   const second = openDatabase(dbPath);
   try {
-    assert.equal(schemaVersion(second), 17);
-    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 17);
+    assert.equal(schemaVersion(second), 18);
+    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 18);
   } finally {
     closeDatabase(second);
     cleanup();
@@ -114,7 +114,7 @@ test('migration v12 deactivates legacy errors and adds retention audit fields', 
 
     runMigrations(db);
 
-    assert.equal(schemaVersion(db), 17);
+    assert.equal(schemaVersion(db), 18);
     const columnInfo = db.prepare('PRAGMA table_info(ingest_run)').all();
     const columns = columnInfo.map((column) => column.name);
     assert.ok(columns.includes('rows_updated'));
@@ -193,7 +193,7 @@ test('migration v14 adds Qoder turn priority columns and triggers without touchi
     }
     db.prepare("INSERT INTO usage_event(source,event_id,session_id,ts_utc,ingested_at) VALUES('qoder','legacy','s1','2026-11-24T10:00:00Z','2026-11-24T10:00:00Z')").run();
     runMigrations(db);
-    assert.equal(schemaVersion(db), 17);
+    assert.equal(schemaVersion(db), 18);
     const accountColumns = db.prepare('PRAGMA table_info(credit_account)').all().map((column) => column.name);
     assert.ok(accountColumns.includes('credential_ref'));
     assert.ok(!accountColumns.some((column) => /token|secret|password|cookie/i.test(column)));
@@ -268,7 +268,7 @@ END;
     assert.equal(before.credits, 2);
     assert.equal(before.credits_excluded, null);
     runMigrations(db);
-    assert.equal(schemaVersion(db), 17);
+    assert.equal(schemaVersion(db), 18);
     const repaired = db.prepare("SELECT credits,credits_excluded FROM usage_event WHERE event_id='request-1'").get();
     assert.equal(repaired.credits, null);
     assert.equal(repaired.credits_excluded, 2);
@@ -276,6 +276,21 @@ END;
     const row = db.prepare("SELECT credits, credits_excluded FROM usage_event WHERE event_id='request-1'").get();
     assert.equal(row.credits, 2);
     assert.equal(row.credits_excluded, null);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('migration v18 keeps the raw token estimate beside the calibrated amount', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const columns = db.prepare('PRAGMA table_info(usage_event)').all().map((c) => c.name);
+    assert.ok(columns.includes('tokens_in_est'), 'missing column tokens_in_est');
+    assert.ok(columns.includes('tokens_out_est'), 'missing column tokens_out_est');
+    const indexes = listIndexes(db).map((row) => row.name);
+    assert.ok(indexes.includes('idx_event_source_model'), 'missing idx_event_source_model');
   } finally {
     closeDatabase(db);
     cleanup();
@@ -295,7 +310,7 @@ test('migration v17 adds recap todo workflow tables without touching business ro
     }
     db.prepare("INSERT INTO usage_event(source,event_id,ts_utc,ingested_at) VALUES('qoder','legacy','2026-11-27T00:00:00Z','2026-11-27T00:00:00Z')").run();
     runMigrations(db);
-    assert.equal(schemaVersion(db), 17);
+    assert.equal(schemaVersion(db), 18);
     const tables = listTables(db);
     for (const table of ['credit_account', 'account_sync_state', 'account_audit', 'recap_todo_state', 'recap_todo_audit']) assert.ok(tables.includes(table));
     const accountColumns = db.prepare('PRAGMA table_info(credit_account)').all().map((column) => column.name);

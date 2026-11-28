@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.133 — 2026-11-28
+
+修复全库审查排期 R8 的首组三卡：Qoder 采集的畸形行静默丢弃、兜底事件 ID 随行偏移错位、校准因子每变必全量重建；新增 schema v18 承载原始 token 估算值。
+
+- **畸形行不再静默消失**：`parseSessionChunk` 现在按文件累计 `badLines`（JSON 语法错与 `processEntry` 内异常都计数），并在返回值里同时给出本轮增量与累计值；适配器按 `skippedNoEnd` 的既有算法换算成增量，`run.rowsBad` 与 `coverage` 都能看到真实数字。此前这两处 `catch` 直接 `continue`，行已被计入 `consumed`、offset 前进、永不重试，坏行彻底消失。
+- **兜底 event_id 与行位置解耦**：`entry.uuid` 缺失时不再用 `${sessionId}:${offset}:${records.length}`，改为该行内容的 `sha256(sessionId + 行文本)` 前 32 位十六进制；compact 边界记录的兜底 ID 同样改掉。上游在会话文件中插入或删除一行，已有记录的 ID 不再整体错位，`INSERT OR IGNORE` 重新生效，不会重复计费。
+- **校准因子变化只重算金额（O(n²) → O(delta)）**：`rebuild` 判定去掉 `factorsChanged`，只保留 `pendingRebuild` / 真实轮转 / `parserVersion` 升级三种；因子变化改为返回待重定价的模型列表，由 ingest 调 `recalibrateEvents()` 用一条 UPDATE 就地重算。实测 1 万条历史：全量重放 131.8ms / 3015560B，增量 1.6ms / 291B。
+- **schema v18 `usage-token-estimates`**：`usage_event` 新增 `tokens_in_est` / `tokens_out_est` 两列与 `idx_event_source_model` 索引，把原始估算值留在库里——没有它就无法在不重读文件的前提下重定价。升级自动迁移，旧行两列为 NULL 时保持原金额不变。
+- 验证：`npm test` 676/676；`npm run gate:fast` 全绿；`test/qoder.test.mjs` 40/40，新增 4 条 D56 回归（100 次追加只解析一次、因子变化重定价与全量重建结果一致、轮转与 parser 升级仍重建、1 万条 O(delta)）与 1 条 schema v18 回归。
 ## 0.1.132 — 2026-11-28
 
 修复全库审查排期 R7 的八个 P0：采集器静默失效与无界读取、SQLite 版本号误判、备份节流失效、CLI 布尔与数值 flag 未校验。

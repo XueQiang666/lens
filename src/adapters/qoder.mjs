@@ -12,6 +12,10 @@ import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, isReplacement
 // Qoder CN needs v4 to backfill turn_id for credit dedup. Desktop keeps v3
 // until it has an independent turn-level credit source.
 
+function modelSignature(calibration) {
+  return JSON.stringify({ in: calibration?.in ?? null, out: calibration?.out ?? null });
+}
+
 function factorSignature(calibration) {
   const sig = {};
   for (const [model, cal] of Object.entries(calibration ?? {})) {
@@ -58,6 +62,8 @@ export function normalizeQoder(raw, { source = 'qoder', provider = 'qoder-cn' } 
       output_tokens: raw.tokensOut ?? null,
       reasoning_tokens: null,
       total_tokens: null,
+      tokens_in_est: null,
+      tokens_out_est: null,
       token_quality: 'recorded',
       ttft_ms: null,
       duration_ms: Number.isFinite(raw.durationMs) ? raw.durationMs : null,
@@ -98,6 +104,10 @@ export function normalizeQoder(raw, { source = 'qoder', provider = 'qoder-cn' } 
     output_tokens: raw.calibratedOut ?? null,
     reasoning_tokens: null,
     total_tokens: null,
+    // D56: the uncalibrated estimate is persisted so a factor change can
+    // reprice this row with one UPDATE instead of re-reading every file.
+    tokens_in_est: raw.tokensInEst ?? null,
+    tokens_out_est: raw.tokensOutEst ?? null,
     token_quality: 'estimated',
     ttft_ms: ttft,
     duration_ms: duration,
@@ -217,7 +227,10 @@ export function createQoderAdapter({ id, provider, label, parserVersion = 3 }) {
 
       let calibration = factorsFromSums(sums);
       const factorsChanged = factorSignature(calibration) !== factorSignature(prevCalibration);
-      const rebuild = files.length > 0 && (pendingRebuild || rotatedSet.size > 0 || factorsChanged || staleParser);
+      // D56: a factor change reprices history with one UPDATE; it does not
+      // require re-reading a single byte. Only the three structural reasons
+      // below force a full replay, because they change which records exist.
+      const rebuild = files.length > 0 && (pendingRebuild || rotatedSet.size > 0 || staleParser);
       rotatedFiles.push(...rotatedSet);
 
       if (rebuild) {
@@ -275,12 +288,23 @@ export function createQoderAdapter({ id, provider, label, parserVersion = 3 }) {
       });
 
       let skippedNoEnd = 0;
+      let badLines = 0;
       // Incremental runs report the delta; rebuild runs report the all-time total.
       for (const [relPath, fileState] of Object.entries(nextFiles)) {
-        const prevCount = rebuild ? 0 : (prevFiles[relPath]?.state?.skippedNoEnd ?? 0);
+        const prevState = prevFiles[relPath]?.state;
+        const prevCount = rebuild ? 0 : (prevState?.skippedNoEnd ?? 0);
         skippedNoEnd += (fileState.state?.skippedNoEnd ?? 0) - prevCount;
+        const prevBad = rebuild ? 0 : (prevState?.badLines ?? 0);
+        badLines += (fileState.state?.badLines ?? 0) - prevBad;
       }
       const recordedRecords = records.filter((rec) => rec.tokensIn !== null || rec.tokensOut !== null).length;
+
+      // D56: models whose factor moved while nothing needed re-parsing. Their
+      // stored rows are repriced in place by the caller; a rebuild already
+      // rewrites every row it touches, so it never asks for this.
+      const repricedModels = factorsChanged && !rebuild
+        ? Object.keys(calibration).filter((model) => modelSignature(calibration[model]) !== modelSignature(prevCalibration?.[model]))
+        : [];
 
       return {
         events,
@@ -294,7 +318,8 @@ export function createQoderAdapter({ id, provider, label, parserVersion = 3 }) {
         filesScanned: files.length,
         scannedFiles: files.map((file) => file.relPath).filter((relPath) => !unreadable.has(relPath)),
         bytesRead,
-        badLines: 0,
+        badLines,
+        recalibrate: repricedModels.length > 0 ? repricedModels : null,
         errors,
         guard: createSnapshotGuard(snapshots),
         rotatedFiles,

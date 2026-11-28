@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { buildFilters, buildReport, buildQuery, buildDigest, listDimensions } from '../src/report/engine.mjs';
-import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { closeDatabase, openDatabase, CURRENT_SCHEMA_VERSION } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { upsertCalibration } from '../src/store/calibration.mjs';
 import { saveSourceState } from '../src/store/state.mjs';
@@ -451,7 +451,7 @@ test('engine digest respects local-week boundaries and carries the export waterm
     assert.equal(digest.summary.totalRequests, 2);
     assert.equal(digest.summary.estimatedRatio, 0.5);
     assert.equal(digest.watermark.dataThrough, '2026-11-22T15:59:59.000Z');
-    assert.equal(digest.watermark.schemaVersion, 17);
+    assert.equal(digest.watermark.schemaVersion, CURRENT_SCHEMA_VERSION);
     assert.equal(digest.watermark.window.since, '2026-11-15T16:00:00.000Z');
     assert.equal(digest.watermark.window.until, '2026-11-22T15:59:59.999Z');
     assert.equal(digest.watermark.quality.recorded, 1);

@@ -22,6 +22,8 @@ export const EVENT_COLUMNS = [
   'text_output_tokens',
   'think_output_tokens',
   'total_tokens',
+  'tokens_in_est',
+  'tokens_out_est',
   'token_quality',
   'ttft_ms',
   'text_ttft_ms',
@@ -49,6 +51,8 @@ const INTEGER_COLUMNS = new Set([
   'text_output_tokens',
   'think_output_tokens',
   'total_tokens',
+  'tokens_in_est',
+  'tokens_out_est',
   'ttft_ms',
   'text_ttft_ms',
   'think_ttft_ms',
@@ -178,6 +182,62 @@ export function insertEvents(db, events, { timezone = 'Asia/Shanghai', transacti
   }
 
   return { inserted, duplicates, bad, insertedEvents };
+}
+
+// D56: apply a calibration factor to history without re-reading any source
+// file. The raw estimate is stored beside the calibrated amount, so repricing
+// is one UPDATE over the rows of the affected model. Token columns are absent
+// from every trigger's UPDATE OF list, so the credit-dedup triggers stay quiet.
+export function recalibrateEvents(db, source, calibration, { models = null, transaction = true } = {}) {
+  const wanted = models ? new Set(models.filter((model) => typeof model === 'string' && model)) : null;
+  if (wanted && wanted.size === 0) return 0;
+
+  // Two statements on purpose: SQLite evaluates every SET expression against
+  // the pre-update row, so a single statement cannot derive total_tokens from
+  // the freshly repriced columns without repeating the CASE expression (and
+  // its bind parameters) twice. The second statement sees the first one's
+  // writes, which also mirrors normalizeEvent: total is only input + output
+  // when both sides are present.
+  const repriced = (column, estimate) =>
+    `CASE WHEN ${estimate} IS NULL THEN ${column} ELSE MAX(0, CAST(ROUND(${estimate} * ?) AS INTEGER)) END`;
+  const tokens = db.prepare(
+    `UPDATE usage_event
+        SET input_tokens = ${repriced('input_tokens', 'tokens_in_est')},
+            output_tokens = ${repriced('output_tokens', 'tokens_out_est')}
+      WHERE source = ? AND model_raw = ?`,
+  );
+  const totals = db.prepare(
+    `UPDATE usage_event
+        SET total_tokens = input_tokens + output_tokens
+      WHERE source = ? AND model_raw = ? AND input_tokens IS NOT NULL AND output_tokens IS NOT NULL`,
+  );
+
+  const entries = Object.entries(calibration ?? {}).filter(([model, bucket]) => {
+    if (wanted && !wanted.has(model)) return false;
+    const inFactor = Number(bucket?.in ?? 1);
+    const outFactor = Number(bucket?.out ?? 1);
+    return Number.isFinite(inFactor) && Number.isFinite(outFactor) && (inFactor !== 1 || outFactor !== 1);
+  });
+  if (entries.length === 0) return 0;
+
+  let changed = 0;
+  if (transaction) db.exec('BEGIN');
+  try {
+    for (const [model, bucket] of entries) {
+      const inFactor = Number(bucket?.in ?? 1);
+      const outFactor = Number(bucket?.out ?? 1);
+      const result = tokens.run(inFactor, outFactor, source, model);
+      if (result.changes > 0) {
+        totals.run(source, model);
+        changed += result.changes;
+      }
+    }
+    if (transaction) db.exec('COMMIT');
+  } catch (error) {
+    if (transaction) db.exec('ROLLBACK');
+    throw error;
+  }
+  return changed;
 }
 
 export function upsertSession(db, session) {

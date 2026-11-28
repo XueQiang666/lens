@@ -8,6 +8,8 @@
 // The output estimate sums the whole chain; the input estimate is snapshotted
 // before the chain's first fragment.
 
+import { createHash } from 'node:crypto';
+
 import { estimateTokens, extractText } from './estimate.mjs';
 
 export function initialFileState() {
@@ -29,6 +31,9 @@ export function initialFileState() {
     currentTurnId: null,
     chainOpen: false,
     skippedNoEnd: 0,
+    // D61: lines this parser could not turn into a record. Cumulative per file
+    // so a chunk that keeps failing is not forgotten; callers report the delta.
+    badLines: 0,
     skipCompactSummary: false,
   };
 }
@@ -42,9 +47,22 @@ function isToolResultLine(record) {
   return Boolean(record.toolUseResult) || Boolean(record.sourceToolAssistantUUID);
 }
 
+// D62: the fallback id must be a function of the line content, not of where the
+// line happens to sit in the chunk. The old `${sessionId}:${offset}:${n}` form
+// only varied by record index, so an upstream insert or delete shifted every
+// later id, INSERT OR IGNORE stopped matching and the turn was billed twice.
+function contentId(fileMeta, rawLine) {
+  return createHash('sha256')
+    .update(`${fileMeta.sessionId ?? ''}\u0000${rawLine}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
 export function parseSessionChunk(chunkText, prevState, fileMeta) {
   const state = { ...initialFileState(), ...prevState };
   const records = [];
+  // Counted from the state so a chunk reports the file's cumulative bad lines.
+  const badLinesBefore = state.badLines;
 
   let consumed = 0;
   let lineStart = 0;
@@ -61,20 +79,24 @@ export function parseSessionChunk(chunkText, prevState, fileMeta) {
     try {
       entry = JSON.parse(line);
     } catch {
+      // D61: the line is already inside `consumed`, so the offset moves past it
+      // and it is never retried. Count it instead of dropping it silently.
+      state.badLines += 1;
       continue;
     }
     try {
-      processEntry(entry, state, records, fileMeta);
+      processEntry(entry, state, records, fileMeta, contentId(fileMeta, rawLine));
     } catch {
-      // tolerate per-line schema drift
+      // D61: schema drift on one line must not disappear without a trace.
+      state.badLines += 1;
     }
   }
 
   state.offset = (prevState?.offset ?? 0) + Buffer.byteLength(chunkText.slice(0, consumed), 'utf8');
-  return { records, state };
+  return { records, state, badLines: state.badLines - badLinesBefore, badLinesTotal: state.badLines };
 }
 
-function processEntry(entry, state, records, fileMeta) {
+function processEntry(entry, state, records, fileMeta, lineId) {
   const type = entry.type;
 
   if (type === 'runtime-config') {
@@ -85,7 +107,7 @@ function processEntry(entry, state, records, fileMeta) {
 
   if (type === 'system') {
     if (entry.subtype === 'compact_boundary' && entry.compactUsage && typeof entry.compactUsage === 'object') {
-      processCompactBoundary(entry, state, records, fileMeta);
+      processCompactBoundary(entry, state, records, fileMeta, lineId);
     }
     return;
   }
@@ -147,7 +169,7 @@ function processEntry(entry, state, records, fileMeta) {
   const messageModel = typeof message.model === 'string' && message.model ? message.model : null;
 
   records.push({
-    id: typeof entry.uuid === 'string' ? entry.uuid : `${fileMeta.sessionId}:${state.offset}:${records.length}`,
+    id: typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : lineId,
     file: fileMeta.relPath,
     sessionId: fileMeta.sessionId,
     turnId: state.currentTurnId,
@@ -177,7 +199,7 @@ function processEntry(entry, state, records, fileMeta) {
 // Compaction is a real model request whose usage the log records verbatim, and
 // it resets the conversation context to postTokens. Without the reset the
 // estimator would keep accumulating text the model no longer sees.
-function processCompactBoundary(entry, state, records, fileMeta) {
+function processCompactBoundary(entry, state, records, fileMeta, lineId) {
   const cu = entry.compactUsage;
   const meta = entry.compactMetadata && typeof entry.compactMetadata === 'object' ? entry.compactMetadata : {};
   const ts = typeof entry.timestamp === 'string' ? entry.timestamp : null;
@@ -190,7 +212,7 @@ function processCompactBoundary(entry, state, records, fileMeta) {
     : null;
   records.push({
     kind: 'compact',
-    id: requestId ?? (typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : `${fileMeta.sessionId}:${state.offset}:compact`),
+    id: requestId ?? (typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : lineId),
     file: fileMeta.relPath,
     sessionId: fileMeta.sessionId,
     turnId: state.currentTurnId,

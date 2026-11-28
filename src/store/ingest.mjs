@@ -3,7 +3,7 @@
 // (rebuild transaction, rotation purge, coverage/calibration, cursor save,
 // run audit). One implementation, two callers; realtime side effects ride in
 // as hooks so the CLI path stays side-effect free.
-import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, upsertProject, upsertSession } from './events.mjs';
+import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, recalibrateEvents, upsertProject, upsertSession } from './events.mjs';
 import { loadSourceState, recordIngestRun, saveSourceState } from './state.mjs';
 import { upsertCalibration } from './calibration.mjs';
 import { upsertCreditEvents, purgeRebuildCredits } from './credits.mjs';
@@ -70,6 +70,7 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     rotatedFiles: [],
     rebuild: false,
     calibrationWritten: 0,
+    rowsRepriced: 0,
     coverage: null,
     error: null,
     errors: [],
@@ -152,6 +153,13 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     run.rowsNew = inserted.inserted;
     run.rowsDup = inserted.duplicates;
     run.rowsBad = inserted.bad.length + Number(result?.badLines ?? 0);
+    // D56: a moved calibration factor reprices stored rows in place. Rows this
+    // run just inserted already carry the new factor (the UPDATE recomputes
+    // from tokens_*_est, so re-applying it is a no-op), and rows from other
+    // sources or models are out of scope by the source/model predicate.
+    if (Array.isArray(result?.recalibrate) && result.recalibrate.length > 0) {
+      run.rowsRepriced = recalibrateEvents(db, adapter.id, result.calibration ?? {}, { models: result.recalibrate });
+    }
     if (creditEvents && !credits) credits = upsertCreditEvents(db, creditEvents, { timezone });
     if (activity && !activityResult) activityResult = upsertActivitySessions(db, activity, { timezone });
     if (activityResult) {
@@ -189,7 +197,7 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
 
     const reset = Boolean(result?.rebuild) || (result?.rotatedFiles?.length ?? 0) > 0;
     // Calibration writes change reconcile reports without adding events.
-    if (hooks.onCommit && (inserted.inserted > 0 || changedCredits.length > 0 || (activityResult?.changedRows?.length ?? 0) > 0 || reset || run.calibrationWritten > 0)) {
+    if (hooks.onCommit && (inserted.inserted > 0 || changedCredits.length > 0 || (activityResult?.changedRows?.length ?? 0) > 0 || reset || run.calibrationWritten > 0 || run.rowsRepriced > 0)) {
       hooks.onCommit({ events: inserted.insertedEvents, creditEvents: changedCredits, activityEvents: activityResult?.changedRows ?? [], reset });
     }
     deriveDimensions(db, [...inserted.insertedEvents, ...changedCredits]);

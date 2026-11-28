@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { CURRENT_SCHEMA_VERSION } from '../src/db/migrations.mjs';
 import { getAppInfo, loadBuildInfo } from '../desktop/app-info.mjs';
 import { compareVersions, normalizeFeedUrl, parseManifest, checkForUpdate } from '../desktop/update-check.mjs';
 import { DEFAULT_SETTINGS } from '../desktop/settings.mjs';
@@ -86,7 +87,7 @@ test('build identity prefers the baked file and never invents a commit', () => {
     writeFileSync(join(dir, 'desktop', 'build-info.json'), JSON.stringify({ version: '0.1.43', commit: 'abc1234', builtAt: '2026-11-20T00:00:00.000Z' }));
     const baked = loadBuildInfo(dir);
     assert.deepEqual([baked.version, baked.commit, baked.source], ['0.1.43', 'abc1234', 'build']);
-    assert.equal(baked.schemaVersion, 17);
+    assert.equal(baked.schemaVersion, CURRENT_SCHEMA_VERSION);
 
     // Packaged without build-info (broken build) must not shell out or invent a hash.
     writeFileSync(join(bare, 'package.json'), JSON.stringify({ version: '0.1.43' }));
@@ -109,7 +110,7 @@ test('build-info script writes version, real HEAD and timestamp', () => {
     const head = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
     assert.equal(info.version, pkg.version);
     assert.equal(info.commit, head);
-    assert.equal(info.schemaVersion, 17);
+    assert.equal(info.schemaVersion, CURRENT_SCHEMA_VERSION);
     assert.ok(!Number.isNaN(Date.parse(info.builtAt)));
   } finally {
     rmSync(dir, { recursive: true, force: true });

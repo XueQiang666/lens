@@ -816,3 +816,171 @@ test('rebuild run accounts bytesRead for the full re-read', async () => {
     cleanup();
   }
 });
+
+// D56: a moved calibration factor used to be a rebuild trigger, so every run
+// that learned a new factor re-read every file from offset 0 (O(n^2) over the
+// history). Appending must now cost only the appended bytes.
+test('D56 appending 100 records parses each one once instead of replaying the file', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir, full } = setupProjects(dir);
+    const cfg = { projectsDir };
+    let cursor = (await qoderAdapter.readIncremental({}, cfg, await qoderAdapter.discover(cfg))).cursor;
+
+    let totalBytes = 0;
+    for (let i = 0; i < 100; i += 1) {
+      const appendText = jsonl([
+        { type: 'user', promptId: `q${i}`, timestamp: `2026-11-19T10:00:${String(i % 60).padStart(2, '0')}.000Z`, message: { content: `prompt ${i}` } },
+        { type: 'assistant', uuid: `u${i}`, parentUuid: null, timestamp: `2026-11-19T10:00:${String(i % 60).padStart(2, '0')}.500Z`, message: { model: 'qfmodel', content: [{ type: 'text', text: `reply ${i}` }], stop_reason: 'stop' } },
+      ]);
+      writeFileSync(full, appendText, { flag: 'a' });
+      const delta = Buffer.byteLength(appendText, 'utf8');
+      totalBytes += delta;
+      const run = await qoderAdapter.readIncremental(cursor, cfg, await qoderAdapter.discover(cfg));
+      assert.equal(run.rebuild, false, `append ${i} must not rebuild`);
+      assert.equal(run.bytesRead, delta, `append ${i} must read only its own bytes`);
+      assert.equal(run.events.length, 1, `append ${i} emits exactly one record`);
+      cursor = run.cursor;
+    }
+    assert.ok(totalBytes > 0);
+  } finally {
+    cleanup();
+  }
+});
+
+// D56: repricing must land on the same numbers a full rebuild would produce,
+// otherwise "one UPDATE instead of a re-read" would quietly change history.
+test('D56 a factor change reprices stored rows exactly like a rebuild would', async () => {
+  const { dir, dbPath: lensDbPath, cleanup } = makeTempHome();
+  try {
+    const { projectsDir, full } = setupProjects(dir);
+    const cfg = { projectsDir };
+    const { ingestSource } = await import('../src/store/ingest.mjs');
+    const readCalibration = () => {
+      const raw = lensDb.prepare("SELECT cursor_json FROM source_state WHERE source = 'qoder'").get();
+      return JSON.parse(raw.cursor_json).calibration.qfmodel;
+    };
+
+    // Seed one recorded sample so the adapter learns a factor from the very
+    // first tick: the estimate is derived from the text, the recorded usage
+    // only feeds the factor.
+    writeFileSync(full, jsonl([
+      { type: 'user', promptId: 'p1', timestamp: '2026-11-18T12:00:00.000Z', message: { content: 'x'.repeat(8000) } },
+      { type: 'assistant', uuid: 'r1', parentUuid: null, timestamp: '2026-11-18T12:00:02.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: 'y'.repeat(2000) }], usage: { input_tokens: 3000, output_tokens: 750 }, stop_reason: 'stop' } },
+    ]), { flag: 'a' });
+
+    const lensDb = openDatabase(lensDbPath);
+    try {
+      const first = await ingestSource(lensDb, qoderAdapter, cfg);
+      // The fixture's own a2 record plus the appended r1 sample.
+      assert.equal(first.run.rowsNew, 2);
+      const seeded = lensDb.prepare("SELECT input_tokens, output_tokens, tokens_in_est, tokens_out_est FROM usage_event WHERE event_id = 'r1'").get();
+      assert.ok(seeded.tokens_in_est > 0, 'the raw estimate is persisted');
+      assert.ok(seeded.tokens_out_est > 0);
+      const before = readCalibration();
+      assert.equal(seeded.input_tokens, Math.round(seeded.tokens_in_est * before.in));
+      assert.equal(seeded.output_tokens, Math.round(seeded.tokens_out_est * before.out));
+
+      // A second, differently calibrated sample moves both factors.
+      writeFileSync(full, jsonl([
+        { type: 'user', promptId: 'p2', timestamp: '2026-11-18T13:00:00.000Z', message: { content: 'x'.repeat(4000) } },
+        { type: 'assistant', uuid: 'r2', parentUuid: null, timestamp: '2026-11-18T13:00:02.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: 'y'.repeat(1000) }], usage: { input_tokens: 2000, output_tokens: 250 }, stop_reason: 'stop' } },
+      ]), { flag: 'a' });
+
+      const second = await ingestSource(lensDb, qoderAdapter, cfg);
+      assert.equal(second.run.rebuild, false, 'a factor change must not force a rebuild');
+      const after = readCalibration();
+      assert.notEqual(`${after.in}/${after.out}`, `${before.in}/${before.out}`, 'the second sample must move the factors');
+      assert.ok(second.run.rowsRepriced >= 1, 'history is repriced in place');
+      const repriced = lensDb.prepare("SELECT input_tokens, output_tokens, total_tokens FROM usage_event WHERE event_id = 'r1'").get();
+      assert.equal(repriced.input_tokens, Math.round(seeded.tokens_in_est * after.in));
+      assert.equal(repriced.output_tokens, Math.round(seeded.tokens_out_est * after.out));
+      assert.equal(repriced.total_tokens, repriced.input_tokens + repriced.output_tokens);
+
+      // The same history through a full rebuild must agree row for row. Qoder
+      // has no forceRebuild switch (only raccoon does), so arm the rebuild the
+      // way a parser upgrade would: drop parserVersion from the stored cursor.
+      const staleCursor = lensDb.prepare("SELECT cursor_json FROM source_state WHERE source = 'qoder'").get();
+      const staleParsed = JSON.parse(staleCursor.cursor_json);
+      delete staleParsed.parserVersion;
+      lensDb.prepare("UPDATE source_state SET cursor_json = ? WHERE source = 'qoder'").run(JSON.stringify(staleParsed));
+      const rebuilt = await ingestSource(lensDb, qoderAdapter, cfg);
+      assert.equal(rebuilt.run.rebuild, true);
+      const afterRebuild = lensDb.prepare("SELECT input_tokens, output_tokens, total_tokens FROM usage_event WHERE event_id = 'r1'").get();
+      assert.deepEqual(afterRebuild, repriced, 'repricing and rebuilding must agree');
+    } finally {
+      closeDatabase(lensDb);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('D56 rotation and a parser upgrade still rebuild instead of repricing', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { projectsDir, full } = setupProjects(dir);
+    const cfg = { projectsDir };
+    const first = await qoderAdapter.readIncremental({}, cfg, await qoderAdapter.discover(cfg));
+
+    const stale = { ...first.cursor };
+    delete stale.parserVersion;
+    const upgraded = await qoderAdapter.readIncremental(stale, cfg, await qoderAdapter.discover(cfg));
+    assert.equal(upgraded.rebuild, true, 'a parser upgrade still replays');
+    assert.equal(upgraded.recalibrate, null, 'a rebuild rewrites rows itself');
+
+    const rotated = await qoderAdapter.readIncremental(upgraded.cursor, cfg, await qoderAdapter.discover(cfg));
+    assert.equal(rotated.rebuild, false);
+    truncateSync(full, Math.floor(statSync(full).size / 2));
+    const truncated = await qoderAdapter.readIncremental(rotated.cursor, cfg, await qoderAdapter.discover(cfg));
+    assert.equal(truncated.rebuild, true, 'a rotation still replays');
+    assert.equal(truncated.recalibrate, null);
+  } finally {
+    cleanup();
+  }
+});
+
+// D56 acceptance 4: the cost of one incremental tick must track the appended
+// bytes, not the size of the history.
+test('D56 a 10k-record history stays O(delta) per incremental tick', async (t) => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const projectsDir = join(dir, 'projects');
+    const full = join(projectsDir, REL);
+    mkdirSync(dirname(full), { recursive: true });
+    const lines = [];
+    for (let i = 0; i < 10000; i += 1) {
+      lines.push({ type: 'user', promptId: `h${i}`, timestamp: '2026-11-18T10:00:00.000Z', message: { content: `prompt ${i}` } });
+      lines.push({ type: 'assistant', uuid: `h${i}`, parentUuid: null, timestamp: '2026-11-18T10:00:01.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: `reply ${i}` }], stop_reason: 'stop' } });
+    }
+    writeFileSync(full, jsonl(lines), 'utf8');
+    const cfg = { projectsDir };
+    const size = statSync(full).size;
+
+    const startedFull = process.hrtime.bigint();
+    const first = await qoderAdapter.readIncremental({}, cfg, await qoderAdapter.discover(cfg));
+    const fullMs = Number(process.hrtime.bigint() - startedFull) / 1e6;
+    // An empty cursor is also a stale parser (v1 < v4), so the first pass reads
+    // incrementally and then replays: the baseline is deliberately expensive.
+    assert.equal(first.rebuild, true);
+    assert.equal(first.bytesRead, size * 2);
+
+    const appendText = jsonl([
+      { type: 'user', promptId: 'tail', timestamp: '2026-11-18T11:00:00.000Z', message: { content: 'one more' } },
+      { type: 'assistant', uuid: 'tail', parentUuid: null, timestamp: '2026-11-18T11:00:01.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: 'done' }], stop_reason: 'stop' } },
+    ]);
+    writeFileSync(full, appendText, { flag: 'a' });
+    const delta = Buffer.byteLength(appendText, 'utf8');
+
+    const started = process.hrtime.bigint();
+    const second = await qoderAdapter.readIncremental(first.cursor, cfg, await qoderAdapter.discover(cfg));
+    const incrementalMs = Number(process.hrtime.bigint() - started) / 1e6;
+
+    assert.equal(second.rebuild, false);
+    assert.equal(second.bytesRead, delta, 'one tick reads only the appended bytes');
+    assert.equal(second.events.length, 1);
+    t.diagnostic(`full replay ${fullMs.toFixed(1)}ms over ${size}B; incremental ${incrementalMs.toFixed(1)}ms over ${delta}B`);
+  } finally {
+    cleanup();
+  }
+});
