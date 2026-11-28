@@ -1084,6 +1084,10 @@ export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
     activityReplayTokens: activityMeta.replay_tokens,
     creditUnits,
     estimatedRatio: ratio(quality.estimated, total),
+    // D60: a row that only recorded one token side is neither a clean
+    // measurement nor an estimate. Keeping its share separate lets a reader of
+    // the export tell "we saw everything" from "we saw half of it".
+    incompleteRatio: ratio(quality.mixed ?? 0, total),
     note: note + (creditUnits.length ? `；积分单位 ${creditUnits.map(safeCreditUnitLabel).join('/')}` : ''),
   };
 }

@@ -1056,8 +1056,9 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D60：妙手单侧 usage 整条丢弃
 
-- 状态：待修。泳道：数据可信；严重度：High；依赖：无。
-- 现状：`src/adapters/miaoshou.mjs:174-177` 的 `if (input === null || output === null) { badEvents += 1; continue; }` 要求两侧都在；对比 `minimax.mjs:128` 缺失记 0、`zcode.mjs` 单侧保留。
+- 状态：已修（0.1.137，待发布）。实测结论：三家口径统一为“保留行 + 缺失侧记 0 + `token_quality = 'mixed'`”，只有两侧都缺才记坏行。`src/adapters/miaoshou.mjs` 的守卫从 `input === null || output === null` 改为 `input === null && output === null`，新增 `incomplete` 标记随 raw 透传，`normalizeMiaoshou` 据此写 `mixed`；`src/adapters/minimax.mjs` 原先只对 input 记 0、output 缺失仍丢整条，现同样改为双侧判定 + `incomplete`；`src/adapters/zcode.mjs` 原先单侧写 null（与“该源无此列”不可区分），现写 0 + `mixed`，`total_tokens` 回退为 `computed_total_tokens ?? input + output`，`output_tps` 仍只在真实 output 存在时计算。报表侧 `src/report/engine.mjs` 的 `buildExportMeta` 新增 `incompleteRatio`（`mixed / total`），`src/cli.mjs` 的 CSV/Markdown 水位注释同步输出 `incompleteRatio=`，与既有的 `estimatedRatio` 分开（mixed 不计入估算率）。回归 `test/token-quality-partial.test.mjs` 9/9（三家各一条单侧用例 + 一条三家一致性用例 + 两侧都缺的坏行用例 + 导出水位用例），并同步更新 `test/miaoshou.test.mjs` 与 `test/cli.test.mjs` 的既有断言；全量 `npm test` 700/700、`npm run gate:fast` exit=0 零失败。
+- 泳道：数据可信；严重度：High；依赖：无。
+- 现状：`src/adapters/miaoshou.mjs` 的 `if (input === null || output === null) { badEvents += 1; continue; }` 曾要求两侧都在，对比 `minimax.mjs` 只对 input 记 0、`zcode.mjs` 单侧写 null，三家同一情形三种口径。
 - 范围：缺失侧记 0，保留记录，用已有的 `token_quality` 机制标记不完整。
 - 验收标准：1. 仅缺 `output_tokens` 的完成事件入库且 `input` 不为零；2. `token_quality` 标记为不完整，报表口径能区分；3. 三家源对同一情形的处理一致（minimax/zcode/miaoshou 各一条回归）；4. 两侧都缺时才记 `badEvents`。
 

@@ -126,14 +126,19 @@ export function parseMiniMaxLines(text, { lineNo = 0 } = {}) {
       continue;
     }
 
-    const input = toInt(usage.input) ?? 0;
+    // D60: one missing side keeps the record (the turn really ran) with a zero
+    // placeholder; only a usage block with neither side is unreadable.
+    const rawInput = toInt(usage.input);
     const cacheRead = toInt(usage.cacheRead) ?? 0;
     const cacheWrite = toInt(usage.cacheWrite) ?? 0;
-    const output = toInt(usage.output);
-    if (output === null) {
+    const rawOutput = toInt(usage.output);
+    if (rawInput === null && rawOutput === null) {
       badLines += 1;
       continue;
     }
+    const input = rawInput ?? 0;
+    const output = rawOutput ?? 0;
+    const incomplete = rawInput === null || rawOutput === null;
 
     // `toInt` only guarantees a finite integer; 1e300 and friends still make
     // `new Date(ms).toISOString()` throw, and that RangeError used to escape
@@ -160,6 +165,7 @@ export function parseMiniMaxLines(text, { lineNo = 0 } = {}) {
         output,
         total: input + cacheRead + cacheWrite + output,
         lineNo: current,
+        incomplete,
       });
     } catch {
       // A single malformed record must never abort the rest of the batch.
@@ -194,7 +200,7 @@ export function normalizeMiniMax(raw, { source = SOURCE } = {}) {
     text_output_tokens: null,
     think_output_tokens: null,
     total_tokens: inputTokens + raw.output,
-    token_quality: 'recorded',
+    token_quality: raw.incomplete ? 'mixed' : 'recorded',
     ttft_ms: null,
     text_ttft_ms: null,
     think_ttft_ms: null,

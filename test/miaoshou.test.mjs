@@ -163,14 +163,24 @@ test('miaoshou keeps cache writes and marks errors and subagents', () => {
 });
 
 test('miaoshou reports malformed payloads and missing usage without leaking content', () => {
+  // D60: only a completed event with no token side at all is unreadable now;
+  // one-sided usage is kept and flagged as `mixed` downstream.
   const missingUsage = JSON.stringify({ blocks: [{ value: { v2ModelEvents: { events: [{
     eventId: 'sevt-bad', eventType: 'conversation.model_request.completed', occurredAt: 1,
+    payload: { model_usage: {} },
+  }] } } }] });
+  const oneSided = JSON.stringify({ blocks: [{ value: { v2ModelEvents: { events: [{
+    eventId: 'sevt-one', eventType: 'conversation.model_request.completed', occurredAt: 1,
     payload: { model_usage: { input_tokens: 1 } },
   }] } } }] });
   const parsed = parseMiaoshouPayload(JSON.parse(payload()));
   const bad = parseMiaoshouPayload(JSON.parse(missingUsage));
   assert.equal(bad.events.length, 0);
   assert.equal(bad.badEvents, 1);
+  const partial = parseMiaoshouPayload(JSON.parse(oneSided));
+  assert.equal(partial.events.length, 1);
+  assert.equal(partial.badEvents, 0);
+  assert.equal(normalizeMiaoshou(partial.events[0]).token_quality, 'mixed');
   const serialized = JSON.stringify(parsed.events.map((raw) => normalizeMiaoshou(raw)));
   assert.ok(!serialized.includes('miaoshou-secret-prompt'));
   assert.ok(!serialized.includes('content'));

@@ -199,6 +199,8 @@ test('cli report --out writes csv with watermark comments and parseable rows', (
     assert.ok(lines[0].startsWith('# lens export'), 'csv carries a watermark comment header');
     assert.ok(lines[0].includes('generated=') && lines[0].includes(`schema=` + CURRENT_SCHEMA_VERSION) && lines[0].includes('dataThrough='));
     assert.ok(lines[1].startsWith('# caliber') && lines[1].includes('estimatedRatio='));
+    // D60: the watermark also states how much of the window was incomplete.
+    assert.ok(lines[1].includes('incompleteRatio='));
     const body = lines.filter((l) => l && !l.startsWith('#'));
     assert.ok(body[0].startsWith('source,requests'));
     assert.ok(body[1].startsWith('fixture,10'));

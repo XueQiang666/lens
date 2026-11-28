@@ -25,10 +25,19 @@ export function normalizeZCode(row, { timezone = 'Asia/Shanghai' } = {}) {
   const ttft = toInt(row.time_to_first_token_ms);
   const duration = toInt(row.duration_ms);
   const generationMs = duration !== null && ttft !== null && duration >= ttft ? duration - ttft : null;
-  const outputTokens = toInt(row.output_tokens);
+  // D60: zcode used to store a bare null on the missing side, which reads the
+  // same as "this source never has that column". A zero placeholder plus a
+  // `mixed` caliber keeps the row comparable with miaoshou and minimax.
+  const rawInput = toInt(row.input_tokens);
+  const rawOutput = toInt(row.output_tokens);
+  const incomplete = rawInput === null || rawOutput === null;
+  const inputTokens = rawInput ?? 0;
+  const outputTokens = rawOutput ?? 0;
+  const computedTotal = toInt(row.computed_total_tokens);
+  const totalTokens = computedTotal ?? inputTokens + outputTokens;
   const outputTps =
-    outputTokens !== null && generationMs !== null && generationMs > 0
-      ? (outputTokens * 1000) / generationMs
+    rawOutput !== null && generationMs !== null && generationMs > 0
+      ? (rawOutput * 1000) / generationMs
       : null;
 
   return {
@@ -42,13 +51,13 @@ export function normalizeZCode(row, { timezone = 'Asia/Shanghai' } = {}) {
     model_display: row.model_id || null,
     provider: row.provider_id || null,
     ts_utc: tsUtc,
-    input_tokens: toInt(row.input_tokens),
+    input_tokens: inputTokens,
     cache_read_tokens: toInt(row.cache_read_input_tokens),
     cache_write_tokens: toInt(row.cache_creation_input_tokens),
     output_tokens: outputTokens,
     reasoning_tokens: toInt(row.reasoning_tokens),
-    total_tokens: toInt(row.computed_total_tokens),
-    token_quality: 'recorded',
+    total_tokens: totalTokens,
+    token_quality: incomplete ? 'mixed' : 'recorded',
     ttft_ms: ttft,
     duration_ms: duration,
     generation_ms: generationMs,

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.137 — 2026-11-29
+
+修复全库审查排期 R8 的第五卡：妙手（miaoshou）在一条完成事件只带单侧 token 时把整条记录丢掉，已经消耗的那一侧随之归零；同时 minimax 与 zcode 对同一情形各自处理成第三种口径，三家源的 token 总量无法互相校验。
+
+- **单侧 usage 保留而不是丢弃**：`src/adapters/miaoshou.mjs` 的守卫从“任一侧缺失即记坏行”改为“两侧都缺才记坏行”，缺失的一侧记 0，事件本身照常入库。丢整条等于把真实发生过的 input 消耗抹成零，而记账的本意是宁可标低可信度也不要凭空消失。
+- **用 `token_quality = mixed` 表达部分实测**：三家适配器都在 raw 上带一个 `incomplete` 标记，normalize 时据此写 `mixed`（`CONTEXT.md` 里 recorded / estimated / mixed 三个合法值之一，此前没有任何适配器使用）。没有新增枚举值，也不需要改 schema。
+- **三家口径对齐**：`src/adapters/minimax.mjs` 原先只对 input 缺失记 0、output 缺失仍丢整条，现在同样是双侧判定；`src/adapters/zcode.mjs` 原先单侧写 null，而 null 与“该源根本没有这一列”不可区分，现在写 0 + `mixed`，`total_tokens` 回退成 `computed_total_tokens ?? input + output`，`output_tps` 仍只在真实 output 存在时计算。
+- **报表口径能区分**：`src/report/engine.mjs` 的 `buildExportMeta` 新增 `incompleteRatio`（`mixed / total`），`src/cli.mjs` 的 CSV 与 Markdown 水位注释同步输出 `incompleteRatio=`。它与 `estimatedRatio` 分开统计——mixed 不是估算，不能抬高估算率，但也不能混进干净实测。
+- 验证：`npm test` 700/700；`npm run gate:fast` 全绿；新增 `test/token-quality-partial.test.mjs` 九条回归（三家各一条单侧用例、一条三家一致性用例、两侧都缺仍记坏行、完整行仍是 recorded、导出水位能分开 mixed 与 estimated），并同步更新 `test/miaoshou.test.mjs` 与 `test/cli.test.mjs` 的既有断言。
+
 ## 0.1.136 — 2026-11-29
 
 修复全库审查排期 R8 的第四卡：Qoder 会话文件轮转时只清 `usage_event` 与 `activity_session`，`credit_event` 留在库里，上游已经消失的轮次继续计费。

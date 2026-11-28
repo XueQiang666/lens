@@ -173,12 +173,18 @@ export function parseMiaoshouPayload(payload, context = {}) {
       completedCount += 1;
       const data = event.payload;
       const usage = data?.model_usage;
+      // D60: a completed request that only recorded one side of the usage is
+      // still a request that happened and cost input tokens. Dropping it zeroed
+      // real spend; keeping it with a zero on the missing side plus `incomplete`
+      // lets `token_quality` say "mixed" downstream. Only a record with neither
+      // side is unreadable.
       const input = toToken(usage?.input_tokens);
       const output = toToken(usage?.output_tokens);
-      if (input === null || output === null) {
+      if (input === null && output === null) {
         badEvents += 1;
         continue;
       }
+      const incomplete = input === null || output === null;
       const cacheRead = toToken(usage.cache_read_input_tokens) ?? 0;
       const cacheWrite = toToken(usage.cache_creation_input_tokens) ?? 0;
       const start = starts.get(data.model_request_start_id);
@@ -200,12 +206,13 @@ export function parseMiaoshouPayload(payload, context = {}) {
         provider: typeof data.provider === 'string' && data.provider ? data.provider : null,
         endedAt: toIso(endedAt),
         durationMs,
-        input: input + cacheRead + cacheWrite,
+        input: (input ?? 0) + cacheRead + cacheWrite,
         cacheRead,
         cacheWrite,
-        output,
+        output: output ?? 0,
         reasoning: toToken(usage.reasoning_tokens),
         isError: data.is_error === true,
+        incomplete,
       });
     }
   }
@@ -235,7 +242,9 @@ export function normalizeMiaoshou(raw) {
     text_output_tokens: null,
     think_output_tokens: null,
     total_tokens: raw.input + raw.output,
-    token_quality: 'recorded',
+    // D60: one side missing means the number is partly measured and partly a
+    // zero placeholder, which is exactly what `mixed` means in CONTEXT.md.
+    token_quality: raw.incomplete ? 'mixed' : 'recorded',
     ttft_ms: null,
     text_ttft_ms: null,
     think_ttft_ms: null,

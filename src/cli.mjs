@@ -463,7 +463,7 @@ function watermarkComments(meta) {
   const w = meta.window;
   return [
     `# lens export kind=${meta.kind} generated=${meta.generatedAt} window=${w.label} since=${w.since ?? ''} until=${w.until ?? ''} dataThrough=${meta.dataThrough ?? ''} schema=${meta.schemaVersion}${meta.filters ? ` filters=${meta.filters}` : ''}`,
-    `# caliber recorded=${meta.quality.recorded} estimated=${meta.quality.estimated} mixed=${meta.quality.mixed} estimatedRatio=${meta.estimatedRatio ?? ''}`,
+    `# caliber recorded=${meta.quality.recorded} estimated=${meta.quality.estimated} mixed=${meta.quality.mixed} estimatedRatio=${meta.estimatedRatio ?? ''}${meta.incompleteRatio === undefined ? '' : ` incompleteRatio=${meta.incompleteRatio}`}`,
     `# note ${meta.note}`,
   ].join('\n');
 }
@@ -471,7 +471,7 @@ function watermarkComments(meta) {
 function watermarkQuote(meta) {
   const w = meta.window;
   const span = w.since || w.until ? `（${w.since ?? '…'} → ${w.until ?? '…'}）` : '';
-  return `> lens export · generated=${meta.generatedAt} · window=${w.label}${span} · dataThrough=${meta.dataThrough ?? '—'} · schema=${meta.schemaVersion}${meta.filters ? ` · filters=${meta.filters}` : ''}\n> caliber：recorded ${meta.quality.recorded} / estimated ${meta.quality.estimated} / mixed ${meta.quality.mixed} · estimatedRatio=${meta.estimatedRatio ?? '—'} · ${meta.note}`;
+  return `> lens export · generated=${meta.generatedAt} · window=${w.label}${span} · dataThrough=${meta.dataThrough ?? '—'} · schema=${meta.schemaVersion}${meta.filters ? ` · filters=${meta.filters}` : ''}\n> caliber：recorded ${meta.quality.recorded} / estimated ${meta.quality.estimated} / mixed ${meta.quality.mixed} · estimatedRatio=${meta.estimatedRatio ?? '—'}${meta.incompleteRatio === undefined ? '' : ` · incompleteRatio=${meta.incompleteRatio}`} · ${meta.note}`;
 }
 
 function formatMoney(value, currency, amounts = {}) {
