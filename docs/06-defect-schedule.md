@@ -1050,8 +1050,7 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D59：轮转分支不清 `credit_event`，重复计费
 
-- 状态：待修。泳道：成本与价值；严重度：High；依赖：无。
-- 现状：`src/store/ingest.mjs:135-138` 的轮转分支只删 `usage_event` 与 `activity`，而 rebuild 分支（`:118`）会调 `purgeRebuildCredits`。
+- 状态：已修（0.1.136，待发布）。泳道：成本与价值；严重度：High；依赖：无。实测结论：卡片假设的前缀格式成立——`credit_event` 与 `usage_event` 一样按 `raw_ref` 的 `${relPath}:` 前缀分段（rebuild 分支的 `purgeRebuildCredits` 已在用 `instr(raw_ref, ?) = 1`），故无需先修前缀格式。改动三处：`src/store/credits.mjs` 新增 `deleteCreditsByRawRefPrefix(db, source, prefix)`；`src/store/ingest.mjs` 轮转分支按 `adapter.creditSource ?? adapter.id` 无条件清积分行（`qoder-credits` 适配器 id 与 credit 源名 `qoder` 不同，沿用 rebuild 分支的同一映射）；轮转分支的 `upsertCreditEvents` 从事务提交后移入事务内，插入失败连同清理一起回滚。删除本身会触发 `trg_credit_turn_usage_delete`，把 `usage_event.credits` 从 `credits_excluded` 恢复，计费优先级无需额外处理。新增 `test/ingest-rotation-credits.test.mjs` 四条回归（红→绿：首跑 2 红 2 绿），全量 `npm test` 691/691。
 - 范围：轮转分支补 `deleteCreditsByRawRefPrefix`。
 - 验收标准：1. 文件轮转后旧积分行被清除，不出现同一请求两条积分；2. 积分总额在轮转前后可复算一致；3. rebuild 分支行为不变；4. 回归需先确认轮转路径下 `credit_event` 的 `raw_ref` 前缀格式与本卡假设一致（报告标注置信度为“较可能”），不一致则先修前缀格式再改删除。
 

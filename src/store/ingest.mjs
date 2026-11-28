@@ -6,7 +6,7 @@
 import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, recalibrateEvents, upsertProject, upsertSession } from './events.mjs';
 import { loadSourceState, recordIngestRun, saveSourceState } from './state.mjs';
 import { upsertCalibration } from './calibration.mjs';
-import { upsertCreditEvents, purgeRebuildCredits } from './credits.mjs';
+import { upsertCreditEvents, purgeRebuildCredits, deleteCreditsByRawRefPrefix } from './credits.mjs';
 import { deleteActivityByRawRefPrefix, purgeRebuildActivity, upsertActivitySessions } from './activity.mjs';
 
 // Session/project dimension upserts from normalized events. Single copy shared
@@ -133,11 +133,16 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     } else if ((result?.rotatedFiles?.length ?? 0) > 0) {
       db.exec('BEGIN');
       try {
+        const creditSource = adapter.creditSource ?? adapter.id;
         for (const relPath of result.rotatedFiles) {
           run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
+          // Unconditional: a tick that emits no credit rows must still clear the
+          // ones the previous incarnation of this file wrote.
+          run.rowsRemoved += deleteCreditsByRawRefPrefix(db, creditSource, `${relPath}:`);
           if (activity) run.rowsRemoved += deleteActivityByRawRefPrefix(db, adapter.id, `${relPath}:`);
         }
         inserted = insertEvents(db, events, { timezone, transaction: false });
+        if (creditEvents) credits = upsertCreditEvents(db, creditEvents, { timezone, transaction: false });
         if (activity) activityResult = upsertActivitySessions(db, activity, { timezone, transaction: false });
         validateSnapshots();
         db.exec('COMMIT');

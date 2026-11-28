@@ -63,6 +63,16 @@ export function purgeRebuildCredits(db, source, scannedFiles) {
   return removed;
 }
 
+// D59: rotation replaces one file's rows wholesale, so every table keyed by a
+// `raw_ref` prefix has to be purged together. Credit rows are money — a turn
+// that vanished upstream must stop billing in the same transaction that drops
+// its usage row, or the credit total survives the rotation and double-counts.
+export function deleteCreditsByRawRefPrefix(db, source, prefix) {
+  return db
+    .prepare('DELETE FROM credit_event WHERE source = ? AND instr(raw_ref, ?) = 1')
+    .run(source, prefix).changes;
+}
+
 export function upsertCreditEvents(db, events, { timezone = 'Asia/Shanghai', transaction = true } = {}) {
   const ingestedAt = new Date().toISOString();
   const columns = [

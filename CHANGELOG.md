@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.136 — 2026-11-29
+
+修复全库审查排期 R8 的第四卡：Qoder 会话文件轮转时只清 `usage_event` 与 `activity_session`，`credit_event` 留在库里，上游已经消失的轮次继续计费。
+
+- **轮转分支补清积分行**：`src/store/ingest.mjs` 的轮转分支新增对 `deleteCreditsByRawRefPrefix(db, adapter.creditSource ?? adapter.id, relPath + ':')` 的调用，与 `usage_event`、`activity_session` 在同一事务里按文件前缀删除。删除是**无条件**的——本轮没有产出积分行也必须清掉上一份文件写下的行，否则“本轮没数据”会被当成“本轮不用清”。
+- **新增导出**：`src/store/credits.mjs` 增加 `deleteCreditsByRawRefPrefix(db, source, prefix)`，与 `deleteEventsByRawRefPrefix` 一致地用 `instr(raw_ref, ?) = 1` 做前缀匹配（按 code point 比较，非 BMP 路径不会被 UTF-16 长度截断）。
+- **轮转分支补积分回写**：原分支只在事务提交后 `upsertCreditEvents`，而 rebuild 分支是在事务内做的；现在轮转分支也在事务内 upsert，积分插入失败会连同清理一起回滚，不会留下“积分删了但新行没进来”的空账。
+- 验证：`npm test` 691/691；`npm run gate:fast` 全绿；新增 `test/ingest-rotation-credits.test.mjs` 四条回归（轮转后消失轮次的积分行被清、未轮转文件的积分行保留、插入失败时清理一并回滚、rebuild 分支的按文件范围清理行为不变）。
+
 ## 0.1.135 — 2026-11-29
 
 修复全库审查排期 R8 的第三组两卡：Qoder 校准把每条样本都存进 cursor 导致无界增长，以及三个上游 SQLite 源在编辑器持写锁时直接采集失败。
