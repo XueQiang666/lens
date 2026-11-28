@@ -23,6 +23,13 @@ export const DEFAULT_SETTINGS = {
   floatGlass: false,
   floatOpacity: 100,
   floatTheme: 'void',
+  // Cold start shows only the float; the dashboard window is created and
+  // preheats its realtime link but stays hidden until asked for.
+  openMainOnStart: false,
+  // Last dashboard geometry, restored only when it still overlaps a monitor.
+  mainBounds: null,
+  // One-time tray balloon after the first hide, so the float never seems lost.
+  floatHideHintSeen: false,
 };
 
 export function loadSettings() {

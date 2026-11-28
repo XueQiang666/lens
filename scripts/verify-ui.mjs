@@ -180,6 +180,10 @@ try {
   // yields a null #notices and a hero read that silently passes on `undefined`.
   const domReady = await waitForValue(async () => (await evaluate(`document.readyState`)) === 'complete', 20000);
   check('UI-2 the dashboard document finished loading', Boolean(domReady), { domReady: Boolean(domReady) });
+  // Sampled here, before a single click: later checks open the main window on
+  // purpose (settings, the alert landing), so the cold-start fact only exists
+  // in the first seconds after boot.
+  const coldVisibility = await evaluate(`document.visibilityState`);
   await waitForValue(async () => evaluate(`document.getElementById('ov-hero-value')?.textContent ?? '—'`).then((text) => text !== '—'), 15000);
 
   const liveHost = await evaluate(`(() => { const n = document.getElementById('notices'); return n ? n.getAttribute('role') + '|' + n.getAttribute('aria-live') : ''; })()`);
@@ -351,12 +355,29 @@ try {
   })()`);
   check('UI-26 pressing a strip button does not start a drag', buttonDrag === false, { buttonDrag });
 
+  // The mode menu is ~130px tall and the strip is 52px, so the button has to
+  // leave dock before it can offer anything. Clicking it must therefore be the
+  // way out, not a menu clipped by the window edge.
+  await fEval(`document.getElementById('btn-mode').click()`);
+  const offDockByMenu = await waitForValue(async () => {
+    const value = await fEval(`({ dock: document.body.classList.contains('dock'), menu: document.getElementById('mode-menu').hidden === false })`);
+    return value?.dock === false && value?.menu === true ? value : null;
+  }, 8000);
+  check('UI-26b the dock strip leaves for the mode menu it cannot fit', Boolean(offDockByMenu), offDockByMenu);
+  await fEval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  // Back into the strip: the checks below leave it through the settings row.
+  await evaluate(`document.querySelector('[data-floatmode="dock"]')?.click()`);
+  await waitForValue(async () => (await pointer())?.docked === true, 10000);
+
   await evaluate(`document.querySelector('[data-floatmode="detailed"]')?.click()`);
+  // Wait for both halves of "left the strip": the body class flips first, the
+  // ignore flag follows one main-process round trip later. Reading once on the
+  // class change reports ignore=true for a window that is already interactive.
   const leftState = await waitForValue(async () => {
     const state = await pointer();
-    return state?.docked === false ? state : null;
+    return state?.docked === false && state?.ignore === false ? state : null;
   }, 10000);
-  check('UI-27 leaving dock restores the stored pass-through preference', leftState?.ignore === false && leftState?.storedClickThrough === false, leftState);
+  check('UI-27 leaving dock restores the stored pass-through preference', leftState?.docked === false && leftState?.storedClickThrough === false, leftState);
 
   const rowBack = await waitForValue(async () => {
     const value = await evaluate(`(() => { const b = document.getElementById('clickthrough'); return { checked: b?.checked, disabled: b?.disabled }; })()`);
@@ -601,6 +622,343 @@ try {
       && atMin.hero.top >= atMin.header.bottom - 1 && atMin.hero.bottom <= atMin.body.bottom + 1
       && atMin.hero.bottom <= atMin.foot.top + 1 && atMin.foot.bottom <= atMin.height,
     atMin);
+
+  // ---- ticket 06: mode menu and alert landing ------------------------------
+  await fEval(`window.lens.setFloatSettings({ mode: 'detailed' })`);
+  await wait(300);
+  const modeUi = await fEval(`(() => {
+    document.getElementById('btn-mode').click();
+    const menu = document.getElementById('mode-menu');
+    return {
+      hidden: menu.hidden,
+      items: [...menu.querySelectorAll('[data-mode]')].map((b) => ({ mode: b.dataset.mode, checked: b.getAttribute('aria-checked') })),
+      collectorsInMenu: Boolean(menu.querySelector('#btn-collectors')),
+      buttons: document.querySelectorAll('.f-btn').length,
+    };
+  })()`);
+  check('UI-51 the float header has four buttons and a mode menu holding three modes plus collectors',
+    modeUi?.hidden === false && modeUi?.items?.length === 3
+      && modeUi.items.some((item) => item.mode === 'detailed' && item.checked === 'true')
+      && modeUi?.collectorsInMenu === true && modeUi?.buttons === 4,
+    modeUi);
+
+  await fEval(`document.querySelector('[data-mode="compact"]').click()`);
+  const compactByMenu = await waitForValue(async () => (await fEval(`document.body.classList.contains('compact')`)) === true, 5000);
+  const menuClosed = await fEval(`document.getElementById('mode-menu').hidden`);
+  check('UI-52 switching mode from the float itself takes two clicks and closes the menu',
+    Boolean(compactByMenu) && menuClosed === true, { compactByMenu: Boolean(compactByMenu), menuClosed });
+  await fEval(`window.lens.setFloatSettings({ mode: 'detailed' })`);
+  await wait(250);
+
+  // Electron reports visibilityState "visible" for a window created with
+  // show:false, so the page cannot prove it is unshown (the main-process log in
+  // UI-54 does that). What only a genuinely warmed background window can show is
+  // this: a live stream, established before anyone asked to see it.
+  const streamAtBoot = await waitForValue(async () => {
+    const state = await evaluate(`window.lens.getStreamState()`);
+    return state?.connected === true ? state : null;
+  }, 20000);
+  check('UI-53 cold start warms the dashboard stream before it is ever shown',
+    Boolean(streamAtBoot), streamAtBoot ?? { coldVisibility });
+  check('UI-54 the startup log agrees the main window was not shown',
+    (() => {
+      try {
+        const line = electronOut.split('\n').find((l) => l.includes('"desktop-ready"'));
+        const payload = JSON.parse(line);
+        return payload.mainWindow.visible === false && payload.openMainOnStart === false;
+      } catch { return false; }
+    })(), { readyLine: electronOut.split('\n').find((l) => l.includes('"desktop-ready"'))?.slice(0, 240) });
+
+  // The badge belongs to the float window (the dashboard's own counter is
+  // #alerts-nav-badge), so both the setup and the click go through fEval. The
+  // handler starts with setAlertBadge(0): text → '0', hidden → true. That is how
+  // the handoff is observed — the contextBridge object is frozen, so it cannot
+  // be spied on directly.
+  await fEval(`(() => {
+    const badge = document.getElementById('alert-badge');
+    badge.textContent = '7';
+    badge.hidden = false;
+  })()`);
+  await evaluate(`window.lens.onNavigate((view) => { window.__navSeen = (window.__navSeen || []).concat(view); })`);
+  const bridgeShape = await fEval(`({ open: typeof window.lens.openDashboard, ack: typeof window.lens.ackAlerts })`);
+  await fEval(`document.getElementById('alert-badge').click()`);
+  const afterClick = await waitForValue(async () => {
+    const value = await fEval(`({
+      hidden: document.getElementById('alert-badge').hidden,
+      text: document.getElementById('alert-badge').textContent,
+    })`);
+    return value?.hidden === true && value.text === '0' ? value : null;
+  }, 6000);
+  check('UI-55 the float alert badge runs its handler and hands off to the bridge',
+    bridgeShape?.open === 'function' && bridgeShape?.ack === 'function' && Boolean(afterClick),
+    { bridgeShape, afterClick });
+  // Keep the last sample so a timeout reports what the window actually showed
+  // instead of a bare null.
+  let alertSeen = null;
+  const alertLanding = await waitForValue(async () => {
+    alertSeen = await evaluate(`({
+      alertsView: document.getElementById('view-quality')?.classList.contains('hidden') === false,
+      alertsTab: document.getElementById('tab-quality-alerts')?.classList.contains('hidden') === false,
+      nav: document.querySelector('.nav-item[data-view="quality"]')?.classList.contains('active') === true,
+      badgeHidden: document.getElementById('alerts-nav-badge')?.hidden,
+      visible: document.visibilityState,
+      view: document.querySelector('.view:not(.hidden)')?.id ?? null,
+      navSeen: window.__navSeen ?? [],
+    })`);
+    return alertSeen?.alertsView && alertSeen.alertsTab && alertSeen.nav ? alertSeen : null;
+  }, 12000);
+  check('UI-55b the alert view arrives with its tab, nav item and cleared badge',
+    Boolean(alertLanding) && alertLanding.badgeHidden === true && alertLanding.visible === 'visible',
+    alertLanding ?? alertSeen);
+  const sharedUnread = await evaluate(`window.lens.getAlertUnread()`);
+  const floatBadgeHidden = await fEval(`document.getElementById('alert-badge').hidden`);
+  check('UI-56 acknowledging in one window clears the unread count for both',
+    sharedUnread === 0 && floatBadgeHidden === true, { sharedUnread, floatBadgeHidden });
+
+  // ---- ticket 08: nav, tabs, caliber scope --------------------------------
+  await evaluate(`document.querySelector('[data-view="dist"]')?.click()`);
+  await waitForValue(async () => (await evaluate(`document.querySelectorAll('#source-table tbody tr').length`)) > 0, 12000);
+  const tabSemantics = await evaluate(`(() => {
+    const dims = document.getElementById('dist-dims');
+    return {
+      cls: dims.className,
+      role: dims.getAttribute('role'),
+      firstRole: dims.querySelector('[data-distdim]')?.getAttribute('role'),
+      selected: dims.querySelector('[data-distdim="source"]')?.getAttribute('aria-selected'),
+      pressed: [...document.querySelectorAll('[data-metric]')].map((b) => b.getAttribute('aria-pressed')),
+    };
+  })()`);
+  check('UI-57 pane switches are tabs and metric switches carry aria-pressed',
+    tabSemantics.cls.includes('view-tabs') && tabSemantics.role === 'tablist'
+      && tabSemantics.firstRole === 'tab' && tabSemantics.selected === 'true'
+      && tabSemantics.pressed.every((value) => value === 'true' || value === 'false'),
+    tabSemantics);
+
+  // The caliber paints the overview, so it has to be flipped while the overview
+  // is mounted — otherwise a correct switch is judged by off-screen DOM that
+  // the next visit would repaint anyway.
+  await evaluate(`document.querySelector('[data-view="overview"]')?.click()`);
+  await waitForValue(async () => String(await evaluate(`document.getElementById('ov-trend-title')?.textContent ?? ''`)).includes('请求数'), 12000);
+  const caliberInBar = await evaluate(`document.getElementById('ov-chart-metric')?.closest('#filterbar') !== null`);
+  await evaluate(`document.querySelector('[data-ovmetric="total_tokens"]')?.click()`);
+  const caliberApplied = await waitForValue(async () => {
+    const value = await evaluate(`({
+      inBar: document.getElementById('ov-chart-metric')?.closest('#filterbar') !== null,
+      trend: document.getElementById('ov-trend-title')?.textContent,
+      source: document.getElementById('ov-source-sub')?.textContent,
+      model: document.getElementById('ov-model-sub')?.textContent,
+      heat: document.getElementById('ov-heatmap-grid')?.dataset.metric,
+    })`);
+    return [value.trend, value.source, value.model].every((text) => String(text).includes('总 token'))
+      && value.heat === 'total_tokens' ? value : null;
+  }, 12000);
+  check('UI-58 the chart caliber sits in the filter bar and drives all four panels',
+    caliberInBar === true && Boolean(caliberApplied) && caliberApplied.inBar === true,
+    caliberApplied);
+
+  // Back to the distribution face: the drill checks below need its table.
+  await evaluate(`document.querySelector('[data-view="dist"]')?.click()`);
+  await waitForValue(async () => (await evaluate(`document.querySelectorAll('#source-table tbody tr.clickable').length`)) > 0, 12000);
+
+  const drilled = await evaluate(`(() => {
+    const row = document.querySelector('#source-table tbody tr.clickable');
+    if (!row) return false;
+    row.click();
+    return true;
+  })()`);
+  const drillTrail = await waitForValue(async () => {
+    const value = await evaluate(`({
+      crumb: document.getElementById('drill-crumb')?.textContent,
+      nav: document.querySelector('.nav-item[data-view="dist"]')?.classList.contains('active'),
+      crumbs: [...document.querySelectorAll('#drill-crumb [aria-current="page"]')].map((n) => n.textContent),
+    })`);
+    return value?.crumb?.includes('请求明细') ? value : null;
+  }, 12000);
+  check('UI-59 the drill keeps its source nav lit and shows a breadcrumb',
+    Boolean(drilled) && Boolean(drillTrail) && drillTrail.nav === true
+      && drillTrail.crumb.includes('分布') && drillTrail.crumb.includes('编辑器')
+      && drillTrail.crumb.includes('请求明细') && drillTrail.crumbs[0] === '请求明细',
+    drillTrail);
+
+  // Keyboard down-drill: focus the same kind of row and press Enter.
+  await evaluate(`document.getElementById('drill-back')?.click()`);
+  await waitForValue(async () => (await evaluate(`document.querySelectorAll('#source-table tbody tr.clickable').length`)) > 0, 12000);
+  const rowReachable = await evaluate(`(() => {
+    const row = document.querySelector('#source-table tbody tr.clickable');
+    if (!row) return null;
+    row.focus();
+    return { tabindex: row.getAttribute('tabindex'), role: row.getAttribute('role'), focused: document.activeElement === row };
+  })()`);
+  const keyDrilled = await evaluate(`(() => {
+    const row = document.querySelector('#source-table tbody tr.clickable');
+    row?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    return Boolean(row);
+  })()`);
+  const keyLanded = await waitForValue(async () => (await evaluate(`document.getElementById('view-drill')?.classList.contains('hidden') === false`)) === true, 8000);
+  check('UI-60 a clickable row is tabbable and Enter opens the drill',
+    rowReachable?.tabindex === '0' && rowReachable?.role === 'link' && rowReachable?.focused === true
+      && keyDrilled === true && Boolean(keyLanded), { rowReachable, keyDrilled, keyLanded: Boolean(keyLanded) });
+
+  const semantics = await evaluate(`(() => {
+    const tables = [...document.querySelectorAll('#view-drill table')];
+    const ths = [...document.querySelectorAll('#view-drill th')];
+    const chart = document.querySelector('#ov-trend-chart');
+    const headings = [...document.querySelectorAll('#view-overview .panel-title')].filter((el) => el.getAttribute('role') === 'heading');
+    return {
+      ths: ths.length,
+      scoped: ths.filter((th) => th.getAttribute('scope') === 'col').length,
+      names: tables.map((t) => t.getAttribute('aria-label')).filter(Boolean),
+      chartRole: chart?.getAttribute('role'),
+      chartLabel: chart?.getAttribute('aria-label'),
+      headings: headings.length,
+    };
+  })()`);
+  check('UI-61 headers are scoped, the table is named, charts are described and titles are headings',
+    semantics.ths > 0 && semantics.scoped === semantics.ths && semantics.names.length >= 1
+      && semantics.chartRole === 'img' && String(semantics.chartLabel).length > 8
+      && semantics.headings >= 1, semantics);
+
+  await evaluate(`document.getElementById('drill-back')?.click()`);
+  await evaluate(`document.querySelector('[data-view="dist"]')?.click()`);
+  await waitForValue(async () => (await evaluate(`document.querySelectorAll('#source-table tbody tr').length`)) > 0, 10000);
+
+  // ---- ticket 10: progress, timestamp, first-run guide --------------------
+  const progressSeen = await evaluate(`(() => {
+    document.querySelector('[data-view="collectors"]')?.click();
+    const bar = document.getElementById('progress');
+    return { hidden: bar?.hidden, busy: document.getElementById('main')?.getAttribute('aria-busy') };
+  })()`);
+  await wait(400);
+  const progressGone = await evaluate(`document.getElementById('progress')?.hidden === true`);
+  check('UI-62 a view switch raises the progress bar and clears it after the fetch',
+    progressSeen?.hidden === false && progressSeen?.busy === 'true' && progressGone === true,
+    { progressSeen, progressGone });
+
+  await evaluate(`document.querySelector('[data-view="overview"]')?.click()`);
+  await waitForValue(async () => (await evaluate(`document.getElementById('view-overview')?.classList.contains('hidden')`)) === false, 8000);
+  await wait(400);
+  const throughText = await evaluate(`document.getElementById('data-through')?.textContent`);
+  check('UI-63 the footer says when the numbers were taken',
+    /数据截至 \d{2}:\d{2}:\d{2}/.test(String(throughText)), { throughText });
+
+  const guideHiddenWithData = await evaluate(`document.getElementById('ov-guide')?.hidden`);
+  check('UI-64 a populated library hides the onboarding card', guideHiddenWithData === true, { guideHiddenWithData });
+  await evaluate(`renderEmptyGuide()`);
+  await wait(300);
+  const guideCard = await evaluate(`(() => {
+    const host = document.getElementById('ov-guide');
+    const buttons = [...host.querySelectorAll('[data-guide]')].map((b) => b.dataset.guide);
+    return { hidden: host.hidden, text: host.innerText.replace(/\\s+/g, ' '), buttons };
+  })()`);
+  check('UI-65 the empty-library card offers both next actions and the last collection time',
+    guideCard.hidden === false && guideCard.text.includes('还没有任何用量数据')
+      && guideCard.text.includes('最近一次采集')
+      && guideCard.buttons.includes('collectors') && guideCard.buttons.includes('restart'),
+    { hidden: guideCard.hidden, buttons: guideCard.buttons, text: String(guideCard.text).slice(0, 160) });
+  await evaluate(`hideGuide()`);
+
+  const autoOff = await evaluate(`(() => {
+    const box = document.getElementById('f-autorefresh');
+    if (box.checked) box.click();
+    return true;
+  })()`);
+  await wait(600);
+  const autoOffUi = await evaluate(`(() => {
+    const note = document.getElementById('filter-note');
+    return { text: note.textContent, color: getComputedStyle(note).color, auto: note.dataset.auto };
+  })()`);
+  check('UI-66 disabling auto refresh warns that the numbers will not move',
+    autoOff === true && String(autoOffUi.text).includes('自动刷新已关闭 · 数据不会自己更新') && autoOffUi.auto === 'off',
+    autoOffUi);
+  await evaluate(`(() => { const box = document.getElementById('f-autorefresh'); if (box && !box.checked) box.click(); })()`);
+
+  // ---- ticket 09/11: contrast, animation, narrow decor, modal --------------
+  const contrast = async (theme) => {
+    await evaluate(`window.lensTheme.set('${theme}')`);
+    await wait(350);
+    return evaluate(`(() => {
+      const hex = (v) => { const n = parseInt(String(v).trim().slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+      const lum = (c) => { const v = c.map((x) => { const s = x / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+      const ratio = (a, b) => { const l1 = lum(a), l2 = lum(b); return Number(((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)).toFixed(2)); };
+      const cs = getComputedStyle(document.body);
+      return { faint: hex(cs.getPropertyValue('--faint')), panel: hex(cs.getPropertyValue('--panel')), ratio: ratio(hex(cs.getPropertyValue('--faint')), hex(cs.getPropertyValue('--panel'))) };
+    })()`);
+  };
+  const sugar = await contrast('sugar');
+  const forest = await contrast('forest');
+  check('UI-67 the light themes meet AA on their faint text',
+    sugar.ratio >= 4.5 && forest.ratio >= 4.5, { sugar, forest });
+
+  const themeSync = await waitForValue(async () => {
+    const theme = await fEval(`document.body.dataset.theme`);
+    return theme === 'forest' ? theme : null;
+  }, 5000);
+  check('UI-68 choosing a theme in the dashboard repaints the float too', themeSync === 'forest', { themeSync });
+  await evaluate(`window.lensTheme.set('void')`);
+  await wait(300);
+
+  const heatKeys = await evaluate(`(() => {
+    const grid = document.getElementById('ov-heatmap-grid');
+    if (!grid) return null;
+    const stops = [...grid.querySelectorAll('.hcell')].filter((c) => c.tabIndex === 0).length;
+    const first = grid.querySelector('.hcell');
+    first.focus();
+    first.click();
+    const before = { dow: first.dataset.dow, hour: first.dataset.hour };
+    first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    const sel = document.querySelector('#ov-heatmap-grid .hcell.sel');
+    return { stops, before, after: { dow: sel?.dataset.dow, hour: sel?.dataset.hour }, readout: document.getElementById('ov-heatmap-cell')?.textContent };
+  })()`);
+  check('UI-69 the heatmap is one tab stop and arrow keys move the selected cell',
+    heatKeys?.stops === 1 && heatKeys.before && heatKeys.after
+      && (heatKeys.before.hour !== heatKeys.after.hour || heatKeys.before.dow !== heatKeys.after.dow)
+      && String(heatKeys.readout).length > 0,
+    heatKeys);
+
+  const floatType = await fEval(`(() => {
+    let min = Infinity;
+    const small = [];
+    for (const el of document.querySelectorAll('body *')) {
+      if (el.offsetParent === null || !el.textContent.trim()) continue;
+      const size = parseFloat(getComputedStyle(el).fontSize) || 0;
+      if (size && size < min) min = size;
+      if (size && size < 10) small.push(el.className || el.tagName);
+    }
+    return { min, small: small.slice(0, 5) };
+  })()`);
+  check('UI-70 no visible text in the float is below 10px', floatType.min >= 10, floatType);
+
+  const ambient = await fEval(`(() => ({
+    sweep: getComputedStyle(document.querySelector('.th-sweep')).animationName,
+    iris: getComputedStyle(document.querySelector('.iris')).animationName,
+  }))()`);
+  const dashAmbient = await evaluate(`getComputedStyle(document.querySelector('#ov-hero'), '::after').animationName`);
+  check('UI-71 idle shimmer and aurora are parked until something changes',
+    ambient.sweep === 'none' && ambient.iris === 'none' && dashAmbient === 'none',
+    { ambient, dashAmbient });
+
+  await fEval(`window.lens.setFloatBounds({ width: 380 })`);
+  await wait(500);
+  const narrowDecor = await fEval(`getComputedStyle(document.querySelector('.r-en')).display`);
+  await fEval(`window.lens.setFloatBounds({ width: 520 })`);
+  await wait(500);
+  const wideDecor = await fEval(`getComputedStyle(document.querySelector('.r-en')).display`);
+  check('UI-72 decorative English labels yield below 400px', narrowDecor === 'none' && wideDecor !== 'none',
+    { narrowDecor, wideDecor });
+
+  await evaluate(`void askModal({ title: '测试弹层', body: '应用内确认', confirmText: '确定' })`);
+  await wait(250);
+  const modalOpen = await evaluate(`(() => {
+    const host = document.getElementById('modal');
+    return { hidden: host.hidden, role: host.querySelector('[role="dialog"]')?.getAttribute('aria-modal'), title: document.getElementById('modal-title')?.textContent, focused: document.activeElement?.id };
+  })()`);
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await wait(250);
+  const modalClosed = await evaluate(`document.getElementById('modal').hidden`);
+  check('UI-73 confirmations use the in-app modal and Escape closes it',
+    modalOpen.hidden === false && modalOpen.role === 'true' && modalOpen.title === '测试弹层'
+      && modalOpen.focused === 'modal-ok' && modalClosed === true,
+    { modalOpen, modalClosed });
 } catch (error) {
   check('UI-run completed without a harness failure', false, { error: String(error?.message ?? error) });
 } finally {

@@ -232,16 +232,22 @@ test('float height follows its content until the user resizes it', () => {
   assert.match(css, /@media \(max-height: 220px\)[\s\S]*?\.today-hero \.r-label \{ display: none; \}/);
 });
 
-test('float theme is persisted and selected independently from the dashboard theme', () => {
+test('one theme setting drives both windows', () => {
   const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
   const dashboardJs = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   const shellJs = readFileSync(join(desktopDir, 'renderer', 'shell.js'), 'utf8');
   assert.match(main, /if \('theme' in patch\)[\s\S]*?settings\.floatTheme = patch\.theme/);
   assert.match(main, /floatTheme: FLOAT_THEMES\.has\(settings\.floatTheme\) \? settings\.floatTheme : 'void'/);
-  assert.match(dashboardJs, /setFloatSettings\(\{ theme: btn\.dataset\.floatTheme \}\)/);
-  assert.match(dashboardJs, /selectedFloatTheme = applied\.floatTheme/);
-  assert.ok(!shellJs.includes('floatTheme'), 'dashboard theme switcher must not write the float theme');
-  assert.ok(!shellJs.includes('setFloatSettings'), 'dashboard theme switcher must not change float preferences');
+  // The shell is the single writer: choosing a theme stores it in the settings
+  // file and the float receives the same value over the broadcast.
+  assert.match(shellJs, /setFloatSettings\?\.\(\{ theme \}\)/);
+  assert.match(dashboardJs, /window\.lensTheme\?\.set\(btn\.dataset\.floatTheme\)/);
+  assert.match(dashboardJs, /lensTheme\.init\(bootSettings\.floatTheme\)/);
+  // 森语 error colour must be identical in both windows.
+  const shellCss = readFileSync(join(desktopDir, 'renderer', 'shell.css'), 'utf8');
+  const floatCss = readFileSync(join(desktopDir, 'renderer', 'style.css'), 'utf8');
+  const forestCoral = (css) => css.match(/body\[data-theme="forest"\][^{]*\{[^}]*--coral: (#[0-9a-f]{6})/)[1];
+  assert.equal(forestCoral(shellCss), forestCoral(floatCss), 'forest error colour must match across windows');
 });
 
 test('float exposes a collectors button and panel wired to the status API', () => {
@@ -295,7 +301,7 @@ test('float renderer escapes dynamic strings and keeps the loopback-only CSP', (
   assert.ok(js.includes('function esc('), 'float must define an esc() helper');
   // Same audit as the dashboard: field reads must go through esc()/formatters;
   // r.requests / s.requests / lr.output_tps are SQL numbers, safe to interpolate.
-  const numericHelpers = /^(esc|fmt\w+|pct)\(/;
+  const numericHelpers = /^(esc|fmt\w+|pct|p)\(/;
   const localVars = /^(r\.requests|s\.requests|lr\.output_tps\.toFixed|Math\.|Number\(|String\(|\()/;
   const literalTernary = /^[^?]*\?\s*'[^']*'\s*:\s*'[^']*'$/;
   const templates = js.match(/`[^`]*`/g) ?? [];

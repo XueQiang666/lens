@@ -17,6 +17,12 @@ contextBridge.exposeInMainWorld('lens', {
   setFloatSettings: (patch) => ipcRenderer.invoke('set-float-settings', patch),
   onFloatSettings: (cb) => ipcRenderer.on('float-settings-changed', (_e, value) => cb(value)),
   openDashboard: (which) => ipcRenderer.invoke('open-dashboard', which),
+  // Unread alerts are process-wide: the main process owns the counter and both
+  // windows render the same broadcast value, so the two badges never differ.
+  ackAlerts: () => ipcRenderer.invoke('alerts-ack'),
+  getAlertUnread: () => ipcRenderer.invoke('alerts-unread'),
+  onAlertsUnread: (cb) => ipcRenderer.on('alerts-unread', (_e, value) => cb(value)),
+  setOpenMainOnStart: (value) => ipcRenderer.invoke('set-open-main-on-start', value),
   getPort: () => ipcRenderer.invoke('get-port'),
   // One-shot collector restart performed by the main process. Resolves to
   // { ok, port, pid, previousPid, started, error }; never rejects.

@@ -175,7 +175,7 @@ body[data-theme="sugar"] {
   --text: #40344f;
   --text-dim: #6f5d73;
   --muted: #806a7d;
-  --faint: #968291;
+  --faint: #7d6a79;
   --cyan: #e94f86;
   --cyan-bright: #c93268;
   --cyan-rgb: 233, 79, 134;
@@ -205,7 +205,7 @@ body[data-theme="forest"] {
   --text: #e6efdf;
   --text-dim: #aec2a5;
   --muted: #7f9882;
-  --faint: #647d6b;
+  --faint: #748d7c;
   --cyan: #a8c878;
   --cyan-bright: #c9dda4;
   --cyan-rgb: 168, 200, 120;
@@ -289,7 +289,7 @@ body {
   width: 9px; height: 9px; border-radius: 50%; flex: none;
   background: var(--iris);
   box-shadow: 0 0 8px rgba(var(--cyan-rgb), 0.55);
-  animation: spin 14s linear infinite;
+  /* 常驻旋转是纯装饰：默认静止，避免一直在眼角动。 */
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .wordmark {
@@ -317,7 +317,7 @@ body[data-stream="offline"] .status::before { background: var(--coral); }
 
 /* 最后更新：只在读数可能过期时出现，live 时隐藏，避免常驻噪音。 */
 .last-update {
-  font-family: var(--font-data); font-size: 9.5px;
+  font-family: var(--font-data); font-size: 10px;
   color: var(--muted); white-space: nowrap;
 }
 .last-update[hidden] { display: none; }
@@ -337,7 +337,12 @@ body[data-stream="stale"] .last-update { color: var(--amber); }
   100% { box-shadow: 0 0 0 0 rgba(var(--green-rgb), 0); }
 }
 
-.f-controls { display: flex; align-items: center; gap: 4px; flex: none; }
+/* The control cluster is the anchor for the mode menu and, when docked, the
+   absolutely positioned element pinned to the strip's right edge. It must be
+   the positioned box itself: making .f-header relative instead would re-anchor
+   the docked cluster to the shrink-to-fit header (≈220px) and drag the buttons
+   to the middle of the strip. */
+.f-controls { position: relative; display: flex; align-items: center; gap: 4px; flex: none; }
 .f-btn {
   width: 22px; height: 22px; flex: none;
   display: grid; place-items: center;
@@ -357,12 +362,46 @@ body[data-stream="stale"] .last-update { color: var(--amber); }
 body.through .i-eye { display: none; }
 body.through .i-eyeoff { display: block; }
 
+/* 模式弹层：四枚按钮只留「模式」，三种模式与采集器入口都收进这里。
+   两级以内完成切换，不必打开主窗。 */
+.mode-menu {
+  position: absolute;
+  top: calc(100% - 2px); right: 0;
+  z-index: 20;
+  width: 208px;
+  padding: 5px;
+  display: flex; flex-direction: column; gap: 2px;
+  background: var(--float-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.48), inset 0 1px 0 var(--inset-line);
+  backdrop-filter: blur(18px) saturate(1.2);
+  cursor: default;
+}
+.mode-menu[hidden] { display: none; }
+.mode-item {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  padding: 6px 9px;
+  border: 1px solid transparent; border-radius: 7px;
+  background: none; color: var(--text-dim);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.mode-item:hover, .mode-item:focus-visible {
+  color: var(--text); background: var(--cyan-dim);
+  border-color: rgba(var(--cyan-rgb), 0.3); outline: none;
+}
+.mode-item[aria-checked="true"] { color: var(--cyan); border-color: rgba(var(--cyan-rgb), 0.4); background: rgba(var(--cyan-rgb), 0.1); }
+.mode-item[aria-checked="true"] .mode-name::after { content: ' · 当前'; color: var(--muted); font-size: 10px; }
+.mode-name { font-size: 11px; font-weight: 600; }
+.mode-desc { font-size: 10px; color: var(--muted); line-height: 1.35; }
+.mode-sep { height: 1px; margin: 3px 6px; background: var(--line); }
+
 /* 穿透状态徽标 */
 .through-badge {
   flex: none;
   display: flex; align-items: center; gap: 6px;
   padding: 4px 11px;
-  font-family: var(--font-data); font-size: 9.5px; letter-spacing: 0.02em;
+  font-family: var(--font-data); font-size: 10px; letter-spacing: 0.02em;
   color: var(--cyan);
   background: var(--cyan-dim);
   border-bottom: 1px solid var(--line);
@@ -421,15 +460,15 @@ body.dock .iris { width: 8px; height: 8px; }
 body.dock .wordmark { font-size: 13px; }
 /* 吸附带保留状态点与最后更新时间：带子常驻屏幕顶端，恰恰是最需要“这数还新吗”
    的地方，不能和详细模式一样把它藏起来。 */
-body.dock .status { padding: 0; border: 0; background: none; gap: 5px; font-size: 9.5px; }
+body.dock .status { padding: 0; border: 0; background: none; gap: 5px; font-size: 10px; }
 body.dock .status::before { width: 6px; height: 6px; }
-body.dock .last-update { font-size: 9.5px; }
+body.dock .last-update { font-size: 10px; }
 /* 吸附带常驻的穿透提示：详细模式的穿透徽标在 dock 下是隐藏的，这里补一枚
    不依赖徽标的可见信号，顺带说明「悬停即可操作」。 */
 .dock-hint { display: none; }
 body.dock .dock-hint {
   display: inline-flex; align-items: center; gap: 5px;
-  font-family: var(--font-data); font-size: 9.5px; letter-spacing: 0.02em;
+  font-family: var(--font-data); font-size: 10px; letter-spacing: 0.02em;
   color: var(--cyan); white-space: nowrap;
 }
 body.dock .dock-hint .tb-dot { animation: pulse-cyan 2.4s ease-out infinite; }
@@ -439,7 +478,6 @@ body.dock .f-controls {
   gap: 4px; z-index: 5;
 }
 body.dock .f-btn { padding: 4px 5px; }
-body.dock #btn-collectors { display: none; }
 /* 吸附态恒为穿透：带内不提供穿透开关，要改到设置页或退出吸附后的悬浮框。 */
 body.dock #btn-through { display: none; }
 body.dock .through-badge { display: none; }
@@ -473,7 +511,7 @@ body.dock [data-resize] { display: none; }
   -webkit-background-clip: text; background-clip: text;
   -webkit-text-fill-color: transparent; color: transparent;
   filter: drop-shadow(0 0 10px rgba(var(--cyan-rgb), 0.22));
-  animation: th-hue 7s linear infinite;
+  /* 流光只在数值变化时走一遍，常驻循环属于干扰。 */
 }
 @keyframes th-hue { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
 /* 刷新增量徽标：小字号 pill，正增量绿弹跳 / 零增量灰 / 负增量琥珀 */
@@ -513,11 +551,12 @@ body.dock [data-resize] { display: none; }
   position: absolute; inset: 0;
   background: linear-gradient(100deg, transparent 32%, rgba(255, 255, 255, 0.4) 50%, transparent 68%);
   transform: translateX(-100%);
-  animation: th-sweep 2.6s var(--ease) infinite;
+  animation: none;
 }
 @keyframes th-sweep { 0% { transform: translateX(-100%); } 60% { transform: translateX(100%); } 100% { transform: translateX(100%); } }
 .th-sub { font-family: var(--font-data); font-size: 10px; color: var(--muted); margin-top: 5px; }
-.today-hero.tick .th-value { animation: th-hue 7s linear infinite, th-flash 0.8s var(--ease); }
+.today-hero.tick .th-value { animation: th-hue 1.4s linear 1, th-flash 0.8s var(--ease); }
+.today-hero.tick .th-sweep { animation: th-sweep 1.4s var(--ease) 1; }
 @keyframes th-flash {
   0% { filter: drop-shadow(0 0 4px rgba(var(--cyan-bright-rgb), 0.1)); transform: scale(1); }
   30% { filter: drop-shadow(0 0 18px rgba(var(--cyan-bright-rgb), 0.6)); transform: scale(1.03); }
@@ -539,14 +578,14 @@ body[data-stream="stale"] .today-hero.tick .th-value,
 body[data-stream="offline"] .today-hero.tick .th-value { animation: none; }
 .r-label {
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
-  font-family: var(--font-data); font-size: 9px; letter-spacing: 0.14em;
+  font-family: var(--font-data); font-size: 10px; letter-spacing: 0.14em;
   color: var(--muted); text-transform: uppercase; margin-bottom: 3px;
 }
-.r-en { color: var(--faint); font-size: 8px; letter-spacing: 0.18em; }
+.r-en { color: var(--faint); font-size: 10px; letter-spacing: 0.18em; }
 /* 标题行右侧：英文副标 + 「+N」折叠计数。计数与副标同基线，不额外占一行。 */
 .r-tail { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .r-more {
-  font-family: var(--font-data); font-size: 9px; line-height: 1.4; letter-spacing: 0.02em;
+  font-family: var(--font-data); font-size: 10px; line-height: 1.4; letter-spacing: 0.02em;
   text-transform: none;
   padding: 0 5px; border-radius: 20px;
   border: 1px solid rgba(var(--cyan-rgb), 0.32);
@@ -578,7 +617,7 @@ body[data-stream="offline"] .today-hero.tick .th-value { animation: none; }
 .collectors { display: flex; flex-direction: column; gap: 7px; min-height: 0; }
 .collectors[hidden] { display: none; }
 .col-head { display: flex; flex-direction: column; gap: 4px; }
-.col-summary { display: flex; align-items: center; gap: 6px; font-family: var(--font-data); font-size: 9.5px; color: var(--text-dim); }
+.col-summary { display: flex; align-items: center; gap: 6px; font-family: var(--font-data); font-size: 10px; color: var(--text-dim); }
 .col-live { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
 .col-live.on { background: var(--green); animation: pulse 2.4s ease-out infinite; }
 .col-sum-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -605,20 +644,26 @@ body[data-stream="offline"] .today-hero.tick .th-value { animation: none; }
 .col-card.unavailable .col-dot { background: var(--amber); }
 .col-card.idle .col-dot { background: var(--cyan); }
 .col-name { font-family: var(--font-data); font-size: 10.5px; color: var(--text); flex: none; }
-.col-label { font-size: 9.5px; color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.col-state { font-family: var(--font-data); font-size: 8.5px; padding: 1px 6px; border-radius: 20px; border: 1px solid var(--line); color: var(--muted); flex: none; }
+.col-label { font-size: 10px; color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col-state { font-family: var(--font-data); font-size: 10px; padding: 1px 6px; border-radius: 20px; border: 1px solid var(--line); color: var(--muted); flex: none; }
 .col-card.ok .col-state { color: var(--green); border-color: rgba(var(--green-rgb), 0.3); }
 .col-card.error .col-state { color: var(--coral); border-color: rgba(var(--coral-rgb), 0.35); }
 .col-card.partial .col-state { color: var(--amber); border-color: rgba(var(--amber-rgb), 0.3); }
 .col-card.unavailable .col-state { color: var(--amber); border-color: rgba(var(--amber-rgb), 0.3); }
 .col-card.idle .col-state { color: var(--cyan); border-color: rgba(var(--cyan-rgb), 0.3); }
-.col-path { font-family: var(--font-data); font-size: 9px; color: var(--faint); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.col-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-family: var(--font-data); font-size: 9.5px; color: var(--muted); margin-top: 3px; }
+.col-path { font-family: var(--font-data); font-size: 10px; color: var(--faint); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-family: var(--font-data); font-size: 10px; color: var(--muted); margin-top: 3px; }
 .col-num { color: var(--cyan); margin-left: auto; }
-.col-err { font-family: var(--font-data); font-size: 9px; color: var(--coral); margin-top: 3px; line-height: 1.45; word-break: break-all; }
+.col-err { font-family: var(--font-data); font-size: 10px; color: var(--coral); margin-top: 3px; line-height: 1.45; word-break: break-all; }
 
-.f-foot { flex: none; padding: 4px 11px 6px; border-top: 1px solid var(--line); }
-.hint { font-family: var(--font-data); font-size: 8.5px; letter-spacing: 0.03em; color: var(--faint); }
+.f-foot { flex: none; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 4px 11px 6px; border-top: 1px solid var(--line); }
+.f-data { font-family: var(--font-data); font-size: 10px; color: var(--muted); white-space: nowrap; }
+.hint { font-family: var(--font-data); font-size: 10px; letter-spacing: 0.03em; color: var(--faint); }
+
+/* 窄浮窗（<400px）先让装饰性英文副标退场：它们不承载读数，只贡献噪音。 */
+@media (max-width: 400px) {
+  .r-en { display: none; }
+}
 
 /* 缩放手柄与边缘 */
 .grip-se {
@@ -722,9 +767,9 @@ body[data-theme="forest"] .f-btn:hover, body[data-theme="forest"] .f-btn.active 
   body:not(.dock) .today-hero .th-gauge { display: none; }
   body:not(.dock) .th-value { font-size: 22px; }
   body:not(.dock) .th-ecg { height: 26px; }
-  body:not(.dock) .th-sub { margin-top: 3px; font-size: 9px; }
+  body:not(.dock) .th-sub { margin-top: 3px; font-size: 10px; }
   body:not(.dock) .f-foot { padding: 3px 11px 4px; }
-  body:not(.dock) .hint { font-size: 8px; }
+  body:not(.dock) .hint { font-size: 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

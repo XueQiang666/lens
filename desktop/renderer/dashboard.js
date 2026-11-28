@@ -44,6 +44,7 @@ const state = {
   ovMetric: 'requests',
   rMetric: 'requests',
   filterTimer: null,
+  recentTimer: null,
   enterTimer: null,
   lastStreamTop: null,
   tickToken: null,
@@ -504,10 +505,24 @@ function spectrumColor(t) {
   return { css: `rgb(${mix[0]},${mix[1]},${mix[2]})`, glow: `rgba(${mix[0]},${mix[1]},${mix[2]},0.4)` };
 }
 
+// Charts are not the only source of their information (every one has a table
+// beside it), but a screen reader still needs a one-line summary instead of an
+// unlabelled canvas.
+function setChartLabel(el, name, rows, value, fmt = fmtInt, label = null) {
+  const values = rows.map((row) => Number(value(row)) || 0);
+  const total = values.reduce((a, b) => a + b, 0);
+  let peak = -1;
+  for (let i = 0; i < values.length; i++) if (peak < 0 || values[i] > values[peak]) peak = i;
+  const peakText = peak >= 0 && label ? `，最高 ${label(rows[peak])} ${fmt(values[peak])}` : '';
+  el.setAttribute('role', 'img');
+  el.setAttribute('aria-label', `${name}：${rows.length} 项，合计 ${fmt(total)}${peakText}`);
+}
+
 function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '', spectrum = false, onItem = null }) {
   if (!rows.length) return showEmpty(el);
   const chart = chartOf(el);
   if (!chart) return;
+  setChartLabel(el, seriesName ? `${seriesName}趋势` : '趋势图', rows, value, fmt, label);
   chart.__onItem = onItem ? (params) => onItem(rows[params.dataIndex], params) : null;
   // Merge updates: notMerge would replay entry animations and dismiss open
   // tooltips on every auto-refresh tick.
@@ -561,10 +576,11 @@ function renderBarChart(el, rows, { label, value, fmt = fmtInt, seriesName = '',
   });
 }
 
-function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
+function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens, seriesName = '输入 / 输出' }) {
   if (!rows.length) return showEmpty(el);
   const chart = chartOf(el);
   if (!chart) return;
+  setChartLabel(el, `${seriesName}堆叠图`, rows, (r) => (Number(a(r)) || 0) + (Number(b(r)) || 0), fmt, label);
   chart.setOption({
     animationDuration: 420,
     animationDurationUpdate: 320,
@@ -603,10 +619,11 @@ function renderStackedChart(el, rows, { label, a, b, fmt = fmtTokens }) {
   });
 }
 
-function renderHBarChart(el, rows, { label, value, fmt = fmtInt, onItem = null }) {
+function renderHBarChart(el, rows, { label, value, fmt = fmtInt, onItem = null, seriesName = '排名' }) {
   if (!rows.length) return showEmpty(el);
   const chart = chartOf(el);
   if (!chart) return;
+  setChartLabel(el, `${seriesName}条形图`, rows, value, fmt, label);
   const ordered = [...rows].slice().reverse();
   // HBar renders bottom-up: dataIndex indexes `ordered`, not `rows`.
   chart.__onItem = onItem ? (params) => onItem(ordered[params.dataIndex], params) : null;
@@ -635,7 +652,7 @@ function renderHBarChart(el, rows, { label, value, fmt = fmtInt, onItem = null }
 
 // ---------- tables ----------
 
-function table(el, columns, rows, { onRowClick = null, emptyText = '暂无数据' } = {}) {
+function table(el, columns, rows, { onRowClick = null, emptyText = '暂无数据', label = '' } = {}) {
   if (!rows.length) {
     const emptyHtml = `<div class="empty">${esc(emptyText)}</div>`;
     if (el._html === emptyHtml) return;
@@ -643,11 +660,20 @@ function table(el, columns, rows, { onRowClick = null, emptyText = '暂无数据
     el.innerHTML = emptyHtml;
     return;
   }
-  let html = '<table><thead><tr>';
-  for (const col of columns) html += `<th>${esc(col.title)}</th>`;
+  // Readable name without touching 30 call sites: the table sits under a panel
+  // title that already names it ("按编辑器（来源）", "告警历史", …). An explicit
+  // label still wins when a panel holds more than one table.
+  const panelTitle = el.closest('.panel')?.querySelector('.panel-title')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  const name = label || panelTitle || '数据表';
+  const aria = name ? ` aria-label="${esc(name)}"` : '';
+  let html = `<table${aria}><thead><tr>`;
+  for (const col of columns) html += `<th scope="col">${esc(col.title)}</th>`;
   html += '</tr></thead><tbody>';
   rows.forEach((row, i) => {
-    html += `<tr${onRowClick ? ' class="clickable"' : ''} data-idx="${i}">`;
+    // A clickable row is a control: it must be reachable by Tab and answer
+    // Enter/Space exactly like a click (the mouse path stays unchanged).
+    const attrs = onRowClick ? ' class="clickable" tabindex="0" role="link"' : '';
+    html += `<tr${attrs} data-idx="${i}">`;
     for (const col of columns) html += `<td>${col.render(row)}</td>`;
     html += '</tr>';
   });
@@ -663,7 +689,13 @@ function table(el, columns, rows, { onRowClick = null, emptyText = '暂无数据
   el.scrollTop = scrollTop;
   if (onRowClick) {
     el.querySelectorAll('tr.clickable').forEach((tr) => {
-      tr.addEventListener('click', () => onRowClick(rows[Number(tr.dataset.idx)]));
+      const open = () => onRowClick(rows[Number(tr.dataset.idx)]);
+      tr.addEventListener('click', open);
+      tr.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        open();
+      });
     });
   }
 }// ---------- metric cards (instrument tiles with count-up) ----------
@@ -838,6 +870,179 @@ async function loadDimensions() {
   }
 }
 
+// ---------- in-app modal ----------
+// Confirms and failures use an overlay inside the app. The native dialogs block
+// the renderer, look foreign on Windows and cannot be styled or read reliably
+// by the same theme; this one resolves a promise and keeps focus in the page.
+let modalResolve = null;
+
+function closeModal(result) {
+  const host = $('modal');
+  if (!host || host.hidden) return;
+  host.hidden = true;
+  const resolve = modalResolve;
+  modalResolve = null;
+  if (resolve) resolve(result);
+}
+
+function askModal({ title, body = '', confirmText = '确定', cancelText = '取消', danger = false, cancelable = true }) {
+  return new Promise((resolve) => {
+    if (modalResolve) closeModal(false);
+    $('modal-title').textContent = title;
+    $('modal-body').textContent = body;
+    const ok = $('modal-ok');
+    ok.textContent = confirmText;
+    ok.classList.toggle('danger', danger);
+    const cancel = $('modal-cancel');
+    cancel.textContent = cancelText;
+    cancel.hidden = !cancelable;
+    $('modal').hidden = false;
+    modalResolve = resolve;
+    ok.focus();
+  });
+}
+
+function wireModal() {
+  $('modal-ok').addEventListener('click', () => closeModal(true));
+  $('modal-cancel').addEventListener('click', () => closeModal(false));
+  $('modal').addEventListener('click', (event) => {
+    if (event.target === $('modal')) closeModal(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if ($('modal').hidden) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeModal(false);
+    }
+  });
+}
+
+// ---------- first-run guide ----------
+// An empty library is not a failure: it means serve has not collected yet. The
+// card only appears when the emptiness is real (no filters narrowing it down),
+// and it names the two next actions plus the last collection time.
+function hideGuide() {
+  const host = $('ov-guide');
+  if (!host) return;
+  host.hidden = true;
+  host.dataset.loaded = '';
+  host.replaceChildren();
+}
+
+async function renderEmptyGuide() {
+  const host = $('ov-guide');
+  if (!host) return;
+  host.hidden = false;
+  if (host.dataset.loaded === '1') return;
+  let lastTickAt = null;
+  let port = '';
+  try {
+    const [health, collectors] = await Promise.all([api('/health'), api('/api/collectors')]);
+    lastTickAt = collectors?.summary?.collector?.lastTickAt ?? null;
+    port = String(health?.service?.port ?? '');
+  } catch {
+    // Serve is reachable enough to answer reports but not these; the card still
+    // tells the user what to do, just without a timestamp.
+  }
+  const head = document.createElement('div');
+  head.className = 'guide-head';
+  const title = document.createElement('div');
+  title.className = 'guide-title';
+  title.textContent = '还没有任何用量数据';
+  const desc = document.createElement('div');
+  desc.className = 'guide-desc';
+  desc.textContent = 'lens 通过本机后台服务采集编辑器日志。先确认服务在运行，再看采集器是否已启用。';
+  head.append(title, desc);
+  const meta = document.createElement('div');
+  meta.className = 'guide-meta';
+  meta.textContent = `最近一次采集：${lastTickAt ? fmtAgo(lastTickAt) : '从未'}${port ? ` · 后台服务 127.0.0.1:${port}` : ''}`;
+  const actions = document.createElement('div');
+  actions.className = 'guide-actions';
+  const toCollectors = document.createElement('button');
+  toCollectors.type = 'button';
+  toCollectors.className = 'ghost-btn active';
+  toCollectors.dataset.guide = 'collectors';
+  toCollectors.textContent = '打开采集器';
+  const restart = document.createElement('button');
+  restart.type = 'button';
+  restart.className = 'ghost-btn';
+  restart.dataset.guide = 'restart';
+  restart.textContent = '重启后台服务';
+  const note = document.createElement('span');
+  note.id = 'guide-note';
+  note.className = 'panel-sub';
+  note.setAttribute('role', 'status');
+  actions.append(toCollectors, restart, note);
+  host.replaceChildren(head, meta, actions);
+  host.dataset.loaded = '1';
+}
+
+async function guideRestart(button) {
+  const note = $('guide-note');
+  button.disabled = true;
+  if (note) note.textContent = '正在重启…';
+  try {
+    const result = await window.lens.restartServe();
+    if (note) note.textContent = result?.ok ? `已重启（${result.port}）` : `重启失败：${result?.error ?? '未知错误'}`;
+  } catch (error) {
+    if (note) note.textContent = `重启失败：${String(error?.message ?? error)}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// ---------- loading progress ----------
+// A view switch or filter change is a real fetch; the bar covers it and stays
+// up for at least 120ms so a cached response does not flash a stripe.
+let progressDepth = 0;
+let progressShownAt = 0;
+let progressHideTimer = null;
+
+function beginProgress() {
+  progressDepth += 1;
+  if (progressDepth > 1) return;
+  const el = $('progress');
+  if (!el) return;
+  if (progressHideTimer) clearTimeout(progressHideTimer);
+  progressHideTimer = null;
+  el.hidden = false;
+  el.classList.add('on');
+  progressShownAt = performance.now();
+  $('main')?.setAttribute('aria-busy', 'true');
+}
+
+function endProgress() {
+  progressDepth = Math.max(0, progressDepth - 1);
+  if (progressDepth > 0) return;
+  const el = $('progress');
+  if (!el) return;
+  const wait = Math.max(0, 120 - (performance.now() - progressShownAt));
+  if (progressHideTimer) clearTimeout(progressHideTimer);
+  progressHideTimer = setTimeout(() => {
+    progressHideTimer = null;
+    el.classList.remove('on');
+    el.hidden = true;
+    $('main')?.removeAttribute('aria-busy');
+  }, wait);
+}
+
+// "数据截至 HH:MM:SS" comes from the snapshot's own generatedAt, not the wall
+// clock: a frozen poll must not look fresher than the numbers under it.
+function fmtThrough(iso) {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return '—';
+  const d = new Date(at);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function setDataThrough(iso) {
+  const el = $('data-through');
+  if (!el) return;
+  el.textContent = iso ? `数据截至 ${fmtThrough(iso)}` : '数据截至 —';
+  el.title = iso ? '快照生成时间（本机时区）' : '';
+}
+
 async function renderOverview() {
   const q = filterQuery();
   const trendByHour = state.filters.range === 'today';
@@ -849,8 +1054,9 @@ async function renderOverview() {
     trendByHour ? api(`/api/report?kind=hourly&${q}`) : null,
     api(`/api/report?kind=heatmap&${q}`),
     // Recent requests come from SQLite, not the in-process ring, so they
-    // survive a serve restart (the ring only holds events it has seen).
-    api('/api/query?rows=1&limit=12'),
+    // survive a serve restart (the ring only holds events it has seen). The
+    // query carries the active filters: this table is "now", not "ever".
+    api('/api/query?' + q + '&rows=1&limit=12'),
     api(`/api/report?kind=activity&${q}&limit=1`),
   ]);
   state.lastReport = { source, daily };
@@ -987,6 +1193,7 @@ async function renderOverview() {
     label: (r) => srcLabel(r.source),
     value: (r) => r[metric],
     fmt: metricFmt,
+    seriesName: '编辑器',
     onItem: (row) => openDrill({ source: row.source }, `${esc(srcLabel(row.source))} · 请求明细`),
   });
   renderHeatmapGrid(heatmap, {
@@ -1004,10 +1211,20 @@ async function renderOverview() {
     label: (r) => r.model_display || r.model_raw || '(未知)',
     value: (r) => r[metric],
     fmt: metricFmt,
+    seriesName: '模型',
     onItem: (row) => openDrill({ model: row.model_raw || row.model_display }, '模型 ' + (row.model_display || row.model_raw) + ' · 请求明细'),
   });
   state.recentFromDb = recent.rows ?? [];
   renderRecentRequests();
+  // Empty library vs. empty filter: only the former gets the onboarding card.
+  const narrowed = ['source', 'model', 'project', 'status', 'quality'].some((key) => state.filters[key]);
+  if (!narrowed && totalReq === 0 && totalTokens === 0) await renderEmptyGuide();
+  else hideGuide();
+  // The footer timestamp is the snapshot's own generatedAt; it may fail without
+  // costing the report above it its paint.
+  api('/snapshot')
+    .then((snapshot) => setDataThrough(snapshot?.generatedAt))
+    .catch(() => setDataThrough(null));
   const activitySessions = Number(source.summary?.activitySessions) || 0;
   if (activitySessions > 0) {
     const activityRecords = Number(source.summary?.activityRecords) || 0;
@@ -1889,16 +2106,19 @@ function syncAlertsMute() {
   btn.setAttribute('aria-checked', String(state.alertsMuted === true));
 }
 
-function bumpAlertsNav() {
-  state.alertsNav += 1;
+// Unread alerts are counted in the main process and broadcast to both windows;
+// this renderer never invents its own number, so the float badge and the sidebar
+// badge always agree.
+function syncAlertsBadge(unread) {
+  state.alertsNav = Math.max(0, Number(unread) || 0);
   const badge = $('alerts-nav-badge');
   badge.textContent = String(state.alertsNav);
-  badge.hidden = false;
+  badge.hidden = state.alertsNav === 0;
 }
 
 function resetAlertsNav() {
-  state.alertsNav = 0;
-  $('alerts-nav-badge').hidden = true;
+  syncAlertsBadge(0);
+  window.lens?.ackAlerts?.();
 }
 
 async function renderAlerts() {
@@ -1966,6 +2186,39 @@ function selectHeatCell(cell, el, readoutId = 'rhythm-cell') {
   document.querySelectorAll('.hcell.sel').forEach((n) => n.classList.remove('sel'));
   el.classList.add('sel');
   $(readoutId).textContent = rhythmReadout(dow, hour, cell);
+  // Roving tabindex: the grid is one tab stop, so only the selected cell may
+  // keep tabindex=0 after a move — otherwise Tab would wade through 168 cells.
+  const grid = el.closest('.heat-wrap');
+  if (grid) grid.querySelectorAll('.hcell').forEach((c) => { c.tabIndex = c === el ? 0 : -1; });
+}
+
+// Arrow keys walk the grid, Home/End jump to its corners. The readout element
+// is aria-live, so each move is announced without a second widget.
+function wireHeatKeys(grid) {
+  if (grid._keyed) return;
+  grid._keyed = true;
+  grid.addEventListener('keydown', (event) => {
+    const cell = event.target.closest('.hcell');
+    if (!cell) return;
+    const dow = Number(cell.dataset.dow);
+    const hour = Number(cell.dataset.hour);
+    let nextDow = dow;
+    let nextHour = hour;
+    switch (event.key) {
+      case 'ArrowLeft': nextHour = (hour + 23) % 24; break;
+      case 'ArrowRight': nextHour = (hour + 1) % 24; break;
+      case 'ArrowUp': nextDow = (dow + 6) % 7; break;
+      case 'ArrowDown': nextDow = (dow + 1) % 7; break;
+      case 'Home': nextDow = 0; nextHour = 0; break;
+      case 'End': nextDow = 6; nextHour = 23; break;
+      default: return;
+    }
+    event.preventDefault();
+    const next = grid.querySelector(`.hcell[data-dow="${nextDow}"][data-hour="${nextHour}"]`);
+    if (!next) return;
+    next.focus();
+    next.click();
+  });
 }
 
 function renderHeatmapGrid(data, { gridId, subId, peakId, cellId, metric }) {
@@ -1976,6 +2229,7 @@ function renderHeatmapGrid(data, { gridId, subId, peakId, cellId, metric }) {
   const sig = JSON.stringify([metric, rangeLabel(), cells.map((c) => [Number(c?.requests) || 0, Number(c?.total_tokens) || 0, Number(c?.estimated_requests) || 0])]);
   if (grid._sig === sig) return cells;
   grid._sig = sig;
+  grid.dataset.metric = metric;
   grid.replaceChildren();
   const head = document.createElement('div');
   head.className = 'heat-row heat-head';
@@ -2013,6 +2267,7 @@ function renderHeatmapGrid(data, { gridId, subId, peakId, cellId, metric }) {
       const dowLabel = DOW_LABELS[d];
       const hourLabel = String(h).padStart(2, '0');
       el.title = `${dowLabel} ${hourLabel}:00 · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)}`;
+      el.setAttribute('aria-label', el.title);
       el.dataset.dow = String(d);
       el.dataset.hour = String(h);
       if (state.rhythmSel && state.rhythmSel.dow === d && state.rhythmSel.hour === h) el.classList.add('sel');
@@ -2021,6 +2276,12 @@ function renderHeatmapGrid(data, { gridId, subId, peakId, cellId, metric }) {
     }
     grid.appendChild(row);
   }
+  // One tab stop for the whole grid, landing on the selected cell (or Monday
+  // 00:00 before any selection).
+  const cellsAll = [...grid.querySelectorAll('.hcell')];
+  const selected = state.rhythmSel ? state.rhythmSel.dow * 24 + state.rhythmSel.hour : 0;
+  cellsAll.forEach((cell, i) => { cell.tabIndex = i === selected ? 0 : -1; });
+  wireHeatKeys(grid);
   const summary = data.summary ?? {};
   const totalRequests = Number(summary.totalRequests) || 0;
   const activeCells = Number(summary.activeCells) || 0;
@@ -2832,14 +3093,12 @@ function wireSettings() {
   settingsWired = true;
   document.querySelectorAll('[data-float-theme]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const applied = await window.lens.setFloatSettings({ theme: btn.dataset.floatTheme });
-      if (!applied?.ok) return;
-      selectedFloatTheme = applied.floatTheme;
-      document.querySelectorAll('[data-float-theme]').forEach((candidate) => {
-        const active = candidate.dataset.floatTheme === applied.floatTheme;
-        candidate.classList.toggle('active', active);
-        candidate.setAttribute('aria-pressed', String(active));
-      });
+      // Theme is shared by both windows: drive it through the shell so the
+      // dashboard repaints too, then echo the authoritative value back.
+      window.lensTheme?.set(btn.dataset.floatTheme);
+      const settings = await window.lens.getSettings();
+      selectedFloatTheme = settings.floatTheme;
+      renderFloatPanel(settings);
     });
   });
   document.querySelectorAll('[data-floatmode]').forEach((btn) => {
@@ -2879,6 +3138,11 @@ function wireSettings() {
   $('autostart').addEventListener('change', async (event) => {
     const applied = await window.lens.setAutostart(event.target.checked);
     $('autostart').checked = applied;
+  });
+  $('open-main-on-start').addEventListener('change', async (event) => {
+    const applied = await window.lens.setOpenMainOnStart(event.target.checked);
+    event.target.checked = applied === true;
+    notify(applied ? '已保存：下次启动显示主界面' : '已保存：下次启动只开悬浮框');
   });
   // Pass-through lives in the main process (tray, float badge and this row all
   // share one path); the toggle returns the authoritative new state.
@@ -3103,7 +3367,14 @@ function wirePricing() {
     if (!remove) return;
     const index = Number(remove.dataset.mappingDelete);
     const row = pricingData.mappings[index];
-    if (!row || !window.confirm('删除这条模型映射？原始用量数据不会改动。')) return;
+    if (!row) return;
+    const confirmed = await askModal({
+      title: '删除模型映射',
+      body: '删除这条映射？原始用量数据不会改动。',
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await pricingWrite('/api/model-mappings', { mappings: pricingData.mappings.filter((_item, at) => at !== index) });
       closeMappingForm();
@@ -3122,7 +3393,14 @@ function wirePricing() {
     if (edit) return openPriceForm(Number(edit.dataset.priceEdit));
     if (!remove) return;
     const row = pricingData.prices[Number(remove.dataset.priceDelete)];
-    if (!row?.isManual || !window.confirm('删除这条手工价？删除后将恢复自动目录价或显示未定价。')) return;
+    if (!row?.isManual) return;
+    const confirmed = await askModal({
+      title: '删除手工价',
+      body: '删除后将恢复自动目录价或显示未定价。',
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await pricingWrite('/api/prices/delete', {
         modelKey: row.modelKey, source: row.source, provider: row.provider, version: row.version,
@@ -3151,6 +3429,7 @@ function renderClickThroughRow(settings) {
 async function renderSettings() {
   const settings = await window.lens.getSettings();
   $('autostart').checked = settings.autostart === true;
+  $('open-main-on-start').checked = settings.openMainOnStart === true;
   renderClickThroughRow(settings);
   $('port').textContent = String(await window.lens.getPort());
   renderFloatPanel(settings);
@@ -3288,10 +3567,10 @@ function drillCsv(rows) {
 
 function renderDrillTable() {
   const d = state.drill;
-  let html = '<table><thead><tr>';
+  let html = '<table aria-label="请求明细"><thead><tr>';
   for (const col of DRILL_COLUMNS) {
     const sorted = Boolean(col.sort) && d.sort === col.sort;
-    const attrs = col.sort ? ' class="sortable' + (sorted ? ' sorted' : '') + '" data-sort="' + String(col.sort) + '"' : '';
+    const attrs = ' scope="col"' + (col.sort ? ' class="sortable' + (sorted ? ' sorted' : '') + '" data-sort="' + String(col.sort) + '"' : '');
     const arrow = sorted ? (d.order === 'asc' ? ' ▲' : ' ▼') : '';
     html += `<th${attrs}>${esc(col.title)}${arrow}</th>`;
   }
@@ -3489,6 +3768,7 @@ function restoreUiState() {
   if (Object.keys(DIST_AXES).includes(saved.distDim)) state.distDim = saved.distDim;
   if (Object.keys(QUALITY_FACES).includes(saved.qualityTab)) state.qualityTab = saved.qualityTab;
   if (typeof saved.view === 'string' && saved.view !== 'drill') adoptView(saved.view);
+  syncPressed();
 }
 
 // ---------- plumbing ----------
@@ -3509,6 +3789,70 @@ async function retryConnection() {
   await loadDimensions();
   readFilters();
   await refreshView();
+}
+
+// Pane switches are tabs (underline, aria-selected); metric switches are
+// independent toggles (pills, aria-pressed). Keeping the two states in separate
+// helpers stops a chip class from implying the wrong control type.
+function syncPressed() {
+  // Compare through dataset instead of building `[data-x="value"]` selectors:
+  // a saved setting is untrusted input, and interpolating it into a selector
+  // both escapes the string and invites a thrown SyntaxError on odd values.
+  const mark = (selector, key, value) => {
+    document.querySelectorAll(selector).forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(value != null && btn.dataset[key] === value));
+    });
+  };
+  mark('[data-metric]', 'metric', state.metric);
+  mark('[data-rmetric]', 'rmetric', state.rMetric);
+  mark('[data-ovmetric]', 'ovmetric', state.ovMetric);
+  mark('[data-mmmetric]', 'mmmetric', state.mmMetric);
+  mark('.gran-btn', 'gran', state.gran);
+}
+
+const VIEW_LABELS = {
+  overview: '总览', time: '时间', dist: '分布', quality: '质量', cost: '成本',
+  billing: '账单', credits: '积分', recap: '复盘', projects: '项目档案',
+  collectors: '采集器', live: '实时',
+};
+const FACE_LABELS = {
+  source: '编辑器', model: '模型', agent: '角色', project: '项目', session: '会话',
+  matrix: '项目 × 编辑器', trend: '趋势', rhythm: '节奏', status: '状态',
+  latency: '时延', alerts: '告警', caliber: '口径',
+};
+
+// The trail is derived, never stored: leaving the drill returns to the same
+// face it was opened from, so the crumb and the nav highlight must both read
+// from `drill.from` plus that view's current face.
+function drillTrail() {
+  const from = state.drill?.from ?? 'dist';
+  const parts = [VIEW_LABELS[from] ?? from];
+  if (from === 'dist') parts.push(FACE_LABELS[state.distDim] ?? '分布');
+  else if (from === 'quality') parts.push(FACE_LABELS[state.qualityTab] ?? '状态');
+  else if (from === 'time') parts.push(FACE_LABELS[state.timeTab] ?? '趋势');
+  parts.push('请求明细');
+  return parts;
+}
+
+function renderDrillCrumb() {
+  const host = $('drill-crumb');
+  if (!host) return;
+  const parts = drillTrail();
+  host.replaceChildren();
+  parts.forEach((part, i) => {
+    if (i) {
+      const sep = document.createElement('span');
+      sep.className = 'crumb-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      sep.textContent = '›';
+      host.append(sep);
+    }
+    const span = document.createElement('span');
+    span.textContent = part;
+    if (i === parts.length - 1) span.setAttribute('aria-current', 'page');
+    host.append(span);
+  });
+  host.setAttribute('aria-label', parts.join(' › '));
 }
 
 function syncTabs() {
@@ -3538,12 +3882,16 @@ function syncTabs() {
 }
 
 function syncNav() {
+  // A drill-down is a sub-page of the view it came from: that sidebar entry
+  // stays lit instead of every entry going dark.
+  const navView = state.view === 'drill' ? (state.drill?.from ?? 'dist') : state.view;
   document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.view === state.view);
+    btn.classList.toggle('active', btn.dataset.view === navView);
   });
-  $('open-collectors').classList.toggle('active', state.view === 'collectors');
   $('open-settings').classList.toggle('active', state.view === 'settings');
   syncTabs();
+  syncPressed();
+  if (state.view === 'drill') renderDrillCrumb();
   let shown = null;
   document.querySelectorAll('.view').forEach((sec) => {
     const show = sec.id === `view-${state.view}`;
@@ -3619,11 +3967,37 @@ const RENDERERS = {
   settings: renderSettings,
 };
 
+// The filter note is the scope line under the filter bar. Auto-refresh being
+// off is a warning, not a neutral state: the numbers under it will not move on
+// their own, so the prefix is part of the note itself. Both refreshView() and
+// the toggle call this — flipping the switch has to warn immediately, and with
+// the timer off there is no later repaint to fall back on.
+function paintScopeNote(view) {
+  const stale = $('f-autorefresh').checked ? '' : '自动刷新已关闭 · 数据不会自己更新 · ';
+  if (stale) $('filter-note').dataset.auto = 'off';
+  else delete $('filter-note').dataset.auto;
+  if (view === 'live' || view === 'settings') {
+    $('filter-note').textContent = stale;
+  } else if (view === 'collectors' || view === 'billing' || view === 'projects') {
+    $('filter-note').textContent = stale + state.viewSummary;
+  } else {
+    const bits = [rangeLabel()];
+    if (state.filters.source) bits.push(srcLabel(state.filters.source));
+    if (state.filters.model) bits.push(state.filters.model);
+    if (state.filters.project) bits.push('项目 ' + state.filters.project);
+    if (state.filters.status) bits.push('状态 ' + statusLabel(state.filters.status));
+    const filterText = '当前筛选：' + bits.join(' · ');
+    // Renderers may contribute a one-line summary (counts for the active view).
+    $('filter-note').textContent = stale + (state.viewSummary ? `${filterText} · ${state.viewSummary}` : filterText);
+  }
+}
+
 async function refreshView() {
   const view = state.view;
   const fn = RENDERERS[view];
   if (!fn) return;
   state.viewSummary = '';
+  beginProgress();
   try {
     await fn();
     if (view === 'collectors') void loadRestoreSnapshots();
@@ -3635,26 +4009,15 @@ async function refreshView() {
       loadErrorNoticeId = null;
     }
     if (view !== 'live') setConn(true);
-    if (view === 'live' || view === 'settings') {
-      $('filter-note').textContent = '';
-    } else if (view === 'collectors' || view === 'billing' || view === 'projects') {
-      $('filter-note').textContent = state.viewSummary;
-    } else {
-      const bits = [rangeLabel()];
-      if (state.filters.source) bits.push(srcLabel(state.filters.source));
-      if (state.filters.model) bits.push(state.filters.model);
-      if (state.filters.project) bits.push('项目 ' + state.filters.project);
-      if (state.filters.status) bits.push('状态 ' + statusLabel(state.filters.status));
-      const filterText = '当前筛选：' + bits.join(' · ');
-      // Renderers may contribute a one-line summary (counts for the active view).
-      $('filter-note').textContent = state.viewSummary ? `${filterText} · ${state.viewSummary}` : filterText;
-    }
+    paintScopeNote(view);
   } catch (err) {
     if (state.view !== view) return;
     setConn(false);
     // The filter note is a scope summary now; load failures live in the notice
     // host so they stay visible on the views that hide the filter bar.
     loadErrorNoticeId = notify(`加载失败：${err.message}（请确认 serve 已启动）`, { level: 'error' });
+  } finally {
+    endProgress();
   }
 }
 
@@ -3682,9 +4045,20 @@ function connectStream() {
         pushStream(item);
         if (state.view === 'live') renderStream();
         if (state.view === 'overview') {
-          // Keep the newest 12 for the overview table.
-          state.recentFromDb = [item, ...(state.recentFromDb ?? [])].slice(0, 12);
-          renderRecentRequests();
+          // "最近 12 条" is scoped to the active filters, so a new frame cannot
+          // simply be pushed on top: re-query (debounced) instead of letting an
+          // out-of-scope row appear in a filtered table.
+          if (state.recentTimer !== null) clearTimeout(state.recentTimer);
+          state.recentTimer = setTimeout(() => {
+            state.recentTimer = null;
+            if (state.view !== 'overview') return;
+            api('/api/query?' + filterQuery() + '&rows=1&limit=12')
+              .then((data) => {
+                state.recentFromDb = data.rows ?? [];
+                renderRecentRequests();
+              })
+              .catch(() => { /* next refresh retries */ });
+          }, 300);
         }
       } catch {
         // ignore malformed frames
@@ -3692,7 +4066,9 @@ function connectStream() {
     } else if (event === 'alert') {
       try {
         const alert = JSON.parse(data);
-        if (!alert.muted) bumpAlertsNav();
+        // The count itself arrives over `alerts-unread`; only the local alerts
+        // table needs a repaint here.
+        if (alert.muted) return;
         if (state.view === 'quality' && state.qualityTab === 'alerts') renderAlerts();
       } catch {
         // ignore malformed frames
@@ -3707,8 +4083,14 @@ function connectStream() {
       }
     }
   });
+  window.lens.onAlertsUnread?.(({ unread }) => {
+    syncAlertsBadge(unread);
+    // A muted/unread-cleared frame should also clear the tab hint.
+    if (state.alertsNav > 0 && state.view === 'quality' && state.qualityTab === 'alerts') resetAlertsNav();
+  });
   window.lens.onStreamState(({ connected }) => setConn(connected));
   window.lens.getStreamState().then((s) => setConn(s?.connected === true));
+  window.lens.getAlertUnread?.().then((unread) => syncAlertsBadge(unread));
 }
 
 async function resolveBridgeLabel() {
@@ -3736,6 +4118,7 @@ function startClock() {
 async function main() {
   bridgeLabel = await resolveBridgeLabel();
   startClock();
+  wireModal();
   document.querySelectorAll('.nav-item').forEach((btn) => {
     // The label collapses to an icon under 900px; title/aria-label keep it
     // identifiable without widening the rail.
@@ -3788,6 +4171,7 @@ async function main() {
     btn.addEventListener('click', () => {
       state.gran = btn.dataset.gran;
       document.querySelectorAll('.gran-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      syncPressed();
       saveUiState();
       refreshView();
     });
@@ -3812,6 +4196,7 @@ async function main() {
         // report already carries tokens, requests and amounts for every cell.
         state.mmMetric = btn.dataset.mmmetric;
         document.querySelectorAll('[data-mmmetric]').forEach((b) => b.classList.toggle('active', b === btn));
+        syncPressed();
         if (state.matrixData) renderMatrixTable(state.matrixData);
         return;
       } else {
@@ -3907,10 +4292,16 @@ async function main() {
     refreshView();
   });
   $('open-float').addEventListener('click', () => window.lens?.openDashboard?.('float'));
-  $('open-collectors').addEventListener('click', () => {
-    state.view = 'collectors';
-    syncNav();
-    refreshView();
+  $('ov-guide').addEventListener('click', async (event) => {
+    const action = event.target.closest('[data-guide]');
+    if (!action) return;
+    if (action.dataset.guide === 'collectors') {
+      state.view = 'collectors';
+      syncNav();
+      refreshView();
+      return;
+    }
+    if (action.dataset.guide === 'restart') await guideRestart(action);
   });
   $('col-risks').addEventListener('click', (e) => {
     const action = e.target.closest('[data-action="backup"]');
@@ -3953,7 +4344,7 @@ async function main() {
     try {
       await transitionTodo(button.dataset.todoAction, button.dataset.todoKey, Number(button.dataset.todoVersion));
     } catch (error) {
-      alert(error.message);
+      await askModal({ title: '待办流转失败', body: String(error?.message ?? error), confirmText: '知道了', cancelable: false });
       button.disabled = false;
     }
   };
@@ -3977,11 +4368,24 @@ async function main() {
   });
   $('serve-restart').addEventListener('click', restartServe);
   restoreUiState();
+  // View titles are real headings, not styled divs: screen readers get a
+  // document outline (h2 per panel) without changing the visual language.
+  document.querySelectorAll('.view .panel-title').forEach((title) => {
+    title.setAttribute('role', 'heading');
+    title.setAttribute('aria-level', '2');
+  });
   refreshChartTheme();
   window.addEventListener('lens:theme', () => {
     refreshChartTheme();
     if (state.view !== 'settings' && state.view !== 'drill') refreshView();
   });
+  // The settings file is the one theme source: adopt it here so a theme picked
+  // in the float panel is already in force when the dashboard opens.
+  const bootSettings = await window.lens.getSettings();
+  if (FLOAT_THEMES.includes(bootSettings?.floatTheme) && window.lensTheme?.get() !== bootSettings.floatTheme) {
+    window.lensTheme.init(bootSettings.floatTheme);
+    refreshChartTheme();
+  }
   // A tray/float settings click may have landed before this window wired its
   // navigate listener; claim the parked intent so the first paint shows it.
   const pendingView = await window.lens.takeNavigate?.();
@@ -4051,11 +4455,10 @@ function applyAutoRefresh() {
     clearInterval(state.refreshTimer);
     state.refreshTimer = null;
   }
-  if (!enabled) {
-    $('filter-note').dataset.auto = 'off';
-    return;
-  }
-  delete $('filter-note').dataset.auto;
+  // Warn (or un-warn) on the spot: when the timer stops, nothing else will
+  // repaint this note, and a stale warning would be as wrong as none at all.
+  paintScopeNote(state.view);
+  if (!enabled) return;
   state.refreshTimer = setInterval(async () => {
     // A drill-down is a frozen slice of one filter at one moment; refreshing it
     // under the user's cursor would be disorienting. Settings has no data feed,

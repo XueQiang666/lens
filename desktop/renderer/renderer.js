@@ -135,9 +135,27 @@ function setCollectorsMode(on) {
   $('collectors').hidden = !collectorsMode;
   const btn = $('btn-collectors');
   btn.classList.toggle('active', collectorsMode);
-  btn.setAttribute('aria-pressed', String(collectorsMode));
+  btn.setAttribute('aria-checked', String(collectorsMode));
   btn.title = collectorsMode ? '采集器状态：开 · 点击返回读数' : '采集器状态';
   refresh();
+}
+
+// —— 模式弹层 ——
+// 标题栏只留四枚按钮：模式 / 穿透 / 主界面 / 收起。三种展示模式与采集器入口
+// 都在弹层里，两步内切换，不必打开主窗。
+const MODES = new Set(['detailed', 'compact', 'dock']);
+function setModeMenu(open) {
+  const menu = $('mode-menu');
+  const btn = $('btn-mode');
+  const next = Boolean(open);
+  menu.hidden = !next;
+  btn.classList.toggle('active', next);
+  btn.setAttribute('aria-expanded', String(next));
+}
+function paintModeMenu() {
+  document.querySelectorAll('[data-mode]').forEach((item) => {
+    item.setAttribute('aria-checked', String(item.dataset.mode === floatMode));
+  });
 }
 
 // 今日总 token 英雄读数：数值变化时计数补间 + 辉光脉冲，gauge 宽度过渡 + 常驻扫光。
@@ -298,7 +316,9 @@ function setHero(total, input, output, requests, day = null) {
     void hero.offsetWidth;
     hero.classList.add('tick');
     if (heroTickTimer) clearTimeout(heroTickTimer);
-    heroTickTimer = setTimeout(() => hero.classList.remove('tick'), 900);
+    // Long enough for the one-shot shimmer (1.4s) to finish before the class
+    // (and with it the animation) is removed.
+    heroTickTimer = setTimeout(() => hero.classList.remove('tick'), 1500);
   }
 }
 
@@ -411,6 +431,14 @@ function fmtClock(iso) {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+function fmtClockSec(iso) {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return '—';
+  const d = new Date(at);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 function paintStream() {
   const phase = streamPhase();
   if (document.body.dataset.stream !== phase) {
@@ -439,6 +467,11 @@ function paintStream() {
 function markRefreshOk(snap) {
   link.lastOkAt = Date.now();
   if (snap?.generatedAt) link.lastDataAt = snap.generatedAt;
+  // The footer always says when the numbers were taken — in live mode too, so
+  // a 3-second poll still shows the snapshot's own timestamp rather than a
+  // fresh-looking clock.
+  const through = $('float-data-through');
+  if (through && link.lastDataAt) through.textContent = `数据截至 ${fmtClockSec(link.lastDataAt)}`;
   paintStream();
 }
 
@@ -527,10 +560,11 @@ function applyFloatSettings(next, fit = true) {
   if (['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest'].includes(next.floatTheme)) {
     document.body.dataset.theme = next.floatTheme;
   }
-  if (next.floatMode === 'compact' || next.floatMode === 'detailed' || next.floatMode === 'dock') {
+  if (MODES.has(next.floatMode)) {
     const changed = floatMode !== next.floatMode;
     floatMode = next.floatMode;
     docked = floatMode === 'dock';
+    paintModeMenu();
     document.body.classList.toggle('compact', floatMode === 'compact');
     document.body.classList.toggle('dock', docked);
     // 吸附默认整条穿透；退出后回到用户保存的穿透偏好。
@@ -597,7 +631,40 @@ async function releaseDockPointer() {
 function setupButtons() {
   $('btn-dash').addEventListener('click', () => window.lens.openDashboard('main'));
   $('btn-hide').addEventListener('click', () => window.lens.hideFloat());
-  $('btn-collectors').addEventListener('click', () => setCollectorsMode(!collectorsMode));
+  $('btn-mode').addEventListener('click', async () => {
+    // 吸附带只有 52px 高，弹层（约 130px）在里面必然被窗口裁掉。点「模式」的
+    // 意图是换一种展示，所以先退出吸附、窗口恢复浮动尺寸，再把弹层打开——
+    // 一次点击就回到可选的浮动态，用户不必先自己找出口。
+    if (floatMode === 'dock') {
+      const applied = await window.lens.setFloatSettings({ mode: 'detailed' });
+      if (applied?.ok) {
+        paintModeMenu();
+        setModeMenu(true);
+      }
+      return;
+    }
+    setModeMenu($('mode-menu').hidden);
+  });
+  document.querySelectorAll('[data-mode]').forEach((item) => {
+    item.addEventListener('click', async () => {
+      setModeMenu(false);
+      const applied = await window.lens.setFloatSettings({ mode: item.dataset.mode });
+      if (applied?.ok) paintModeMenu();
+    });
+  });
+  $('btn-collectors').addEventListener('click', () => {
+    setModeMenu(false);
+    setCollectorsMode(!collectorsMode);
+  });
+  // 点弹层外或按 Esc 都收起：菜单不该挡住读数，也不该把指针困在穿透带里。
+  document.addEventListener('click', (e) => {
+    if ($('mode-menu').hidden) return;
+    if (e.target.closest('#mode-menu, #btn-mode')) return;
+    setModeMenu(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('mode-menu').hidden) setModeMenu(false);
+  });
   $('btn-through').addEventListener('click', async () => {
     setThrough(await window.lens.toggleClickThrough());
   });
@@ -707,6 +774,12 @@ function setStreamState(connected) {
 }
 
 async function main() {
+  // 页脚的“拖动标题移动 · 拖右下角缩放”只在第一段使用期内提示一次：
+  // 会用了就不该一直占着那行，把位置让给数据截至时间。
+  try {
+    if (localStorage.getItem('lens.floatHintSeen') === '1') $('float-hint').hidden = true;
+    else localStorage.setItem('lens.floatHintSeen', '1');
+  } catch { /* storage unavailable: keep the hint */ }
   const settings = await window.lens.getSettings();
   // Mode first: the through state depends on it (dock is always pass-through).
   applyFloatSettings(settings, false);
@@ -718,15 +791,16 @@ async function main() {
   paintStream();
   setInterval(paintStream, 1000);
   await refresh();
+  paintModeMenu();
   window.lens.onServerFrame(({ event, data }) => {
     if (event === 'usage') {
       lastEventTs = Date.now();
       refresh();
     } else if (event === 'alert') {
       try {
+        // 未读数由主进程统一计数并广播，两个窗口显示同一值；这里只补标题。
         const alert = JSON.parse(data);
-        if (alert.muted) return setAlertBadge(0);
-        setAlertBadge(alertCount + 1, alert.message);
+        if (!alert.muted) setAlertBadge(alertCount, alert.message);
       } catch { /* malformed frame: ignore */ }
     } else if (event === 'mute') {
       try {
@@ -734,10 +808,19 @@ async function main() {
       } catch { /* malformed frame: ignore */ }
     }
   });
+  // Process-wide unread count: the sidebar badge in the other window reads the
+  // same broadcast, so 3 here can never be 0 there.
+  window.lens.onAlertsUnread?.(({ unread }) => setAlertBadge(Number(unread) || 0));
+  const unread = await window.lens.getAlertUnread?.();
+  if (typeof unread === 'number') setAlertBadge(unread);
   window.lens.onStreamState(({ connected }) => setStreamState(connected));
   const stream = await window.lens.getStreamState();
   setStreamState(stream?.connected === true);
-  $('alert-badge').addEventListener('click', () => window.lens.openDashboard());
+  $('alert-badge').addEventListener('click', async () => {
+    setAlertBadge(0);
+    await window.lens.ackAlerts?.();
+    window.lens.openDashboard('alerts');
+  });
 }
 
 main();

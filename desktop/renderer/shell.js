@@ -148,6 +148,10 @@
     themeLauncher.querySelector('.theme-launcher-label').textContent = `主题 · ${label}`;
     if (!notify) return;
     saveChoice('lens-theme', theme);
+    // One source of truth: the main window's choice is stored by the main
+    // process (set-float-settings), and the float receives it over the same
+    // broadcast. Both windows therefore always paint the same palette.
+    window.lens?.setFloatSettings?.({ theme });
     window.dispatchEvent(new CustomEvent('lens:theme', { detail: { theme } }));
   }
 
@@ -195,6 +199,9 @@
   window.lensTheme = {
     get: () => document.body.getAttribute('data-theme') || 'void',
     set: (id) => applyTheme(id, true),
+    // Startup sync: paint a stored theme without writing it back or firing the
+    // theme event (the caller already holds the authoritative value).
+    init: (id) => applyTheme(id, false),
     getAnimation: () => brand.dataset.brandAnimation || 'prism',
     setAnimation: (id) => applyAnimation(id, true),
   };

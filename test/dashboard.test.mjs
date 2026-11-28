@@ -21,7 +21,7 @@ test('main window renderer escapes dynamic strings and never renders message bod
   // only local geometry vars, numeric literals and whitelisted render helpers
   // may interpolate raw.
   const numericHelpers = /^(esc|fmt\w+|pct|qualityTag|timingTag|rangeLabel|filterQuery|p)\(/;
-  const localVars = /^(i|idx|n|num|v|va|vb|h|w|x|y|g|max|width|height|barW|barH|rowH|gap|pad[LRBT]|plot[WH]|top|left|color|colors|kind|q|base|path|port|title|state\.view|res\.status|err\.message|f\.(since|until)|dailyRows\.length|rows\.length|onRowClick|col\.render|it\.v|Math\.|Number\(|String\(|\()/;
+  const localVars = /^(i|idx|n|num|v|va|vb|h|w|x|y|g|max|width|height|barW|barH|rowH|gap|pad[LRBT]|plot[WH]|top|left|color|colors|kind|q|base|path|port|result\.port|title|state\.view|res\.status|err\.message|f\.(since|until)|dailyRows\.length|rows\.length|onRowClick|col\.render|it\.v|Math\.|Number\(|String\(|\()/;
   // it.v is pre-escaped at construction time in renderLiveStrip (esc() on the
   // model name, numeric formatters elsewhere); single-escape by design.
   // Ternaries whose branches are string literals only emit static markup.
@@ -98,8 +98,10 @@ test('collectors management view exposes per-source switches wired to the toggle
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const css = readFileSync(join(desktopDir, 'renderer', 'dashboard.css'), 'utf8');
-  assert.ok(html.includes('id="open-collectors"'), 'sidebar footer must carry the collectors button');
+  // One nav entry is the only way in: the old sidebar-footer duplicate is gone.
+  assert.ok(!html.includes('id="open-collectors"'), 'no duplicate collectors entry in the sidebar footer');
   assert.ok(html.includes('data-view="collectors"'), 'nav entry for the management view');
+  assert.ok(!js.includes("$('open-collectors')"), 'no handler for the removed duplicate entry');
   assert.ok(html.includes('id="view-collectors"'));
   assert.ok(html.includes('id="col-grid"'));
   assert.ok(html.includes('id="col-cards"'));
@@ -339,12 +341,15 @@ test('overview merges daily/hourly trend and fills the lower row with heatmap an
   assert.ok(!html.includes('id="ov-daily-chart"') && !html.includes('id="ov-hourly-chart"'), 'old split trend charts must be removed');
   assert.ok(!html.includes('今日实时') && !js.includes('renderLiveStrip'), 'the live overview strip must be removed');
   const cardsAt = html.indexOf('id="ov-token-cards"');
-  const metricAt = html.indexOf('id="ov-trend-metric"');
-  const panelAt = html.indexOf('<div class="panel-row">', metricAt);
+  const panelAt = html.indexOf('<div class="panel-row">', cardsAt);
   const titleAt = html.indexOf('id="ov-trend-title"');
   const chartAt = html.indexOf('id="ov-trend-chart"');
-  assert.ok(cardsAt >= 0 && metricAt > cardsAt && panelAt > metricAt && titleAt > panelAt && chartAt > titleAt, 'overview metric switch must sit on its own row above both chart panels');
-  assert.ok(html.includes('class="overview-metric-row"'), 'overview metric row must be a standalone full-width row');
+  assert.ok(cardsAt >= 0 && panelAt > cardsAt && titleAt > panelAt && chartAt > titleAt, 'cards sit above both chart panels');
+  // Ticket 08 moved the caliber switch out of the overview into the filter bar.
+  const bar = html.slice(html.indexOf('id="filterbar"'), html.indexOf('</header>'));
+  const overview = html.slice(html.indexOf('id="view-overview"'), html.indexOf('id="view-time"'));
+  assert.match(bar, /id="ov-chart-metric"[\s\S]*?图表口径/, 'chart caliber belongs to the filter bar and names its scope');
+  assert.ok(!overview.includes('data-ovmetric'), 'overview no longer carries the caliber switch');
   assert.ok(js.includes("api(`/api/report?kind=heatmap&${q}`)"), 'overview must load the filtered heatmap');
   assert.ok(js.includes("renderHeatmapGrid(heatmap"), 'overview must render the shared heatmap grid');
   assert.ok(js.includes("renderHBarChart($('ov-model-chart')"), 'overview model calls use the shared horizontal bar renderer');
@@ -355,7 +360,7 @@ test('overview merges daily/hourly trend and fills the lower row with heatmap an
   assert.ok(js.includes('renderRecentRequests'), 'overview must render recent requests');
   assert.match(js, /padStart\(2, '0'\)/, 'hour labels are padded');
   assert.ok(js.includes("renderBarChart($('ov-trend-chart')"), 'merged trend uses the shared ECharts renderer');
-  assert.match(js, /api\('\/api\/query\?rows=1&limit=12'\)/, 'recent requests come from a SQL query');
+  assert.match(js, /api\('\/api\/query\?' \+ q \+ '&rows=1&limit=12'\)/, 'recent requests come from a SQL query scoped by the active filters');
   assert.ok(js.includes('state.recentFromDb'), 'overview keeps the SQL-backed recent list');
 });
 
@@ -412,6 +417,7 @@ test('overview keeps activity estimates out of request totals and lays out credi
     'state', 'filterQuery', 'api', 'fmtInt', 'fmtTokens', 'fmtMs', 'pct', 'cardDelta',
     'rangeLabel', 'renderCards', 'renderHero', 'renderBarChart', 'renderHBarChart',
     'renderHeatmapGrid', 'renderRecentRequests', '$', 'srcLabel', 'openDrill',
+    'hideGuide', 'renderEmptyGuide', 'setDataThrough',
     `${creditHelpers}\n${renderOverviewSource}\nreturn renderOverview;`,
   )(
     state, filterQuery, api, String, String, String, (n) => `${n}%`,
@@ -420,6 +426,7 @@ test('overview keeps activity estimates out of request totals and lays out credi
     (host, rows) => { if (host.id === 'ov-trend-chart') trendRows = rows; },
     (host, rows) => { if (host.id === 'ov-source-chart') sourceChartRows = rows; },
     () => {}, () => {}, $, (id) => id, () => {},
+    () => {}, async () => {}, () => {},
   );
   await runOverview();
   assert.equal(hero.totalTokens, 900, 'activity replay estimates must not inflate request tokens');

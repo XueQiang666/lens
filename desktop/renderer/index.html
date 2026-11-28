@@ -22,19 +22,37 @@
           <button id="alert-badge" class="alert-badge" data-nodrag type="button" title="告警" hidden>0</button>
         </div>
         <div class="f-controls" data-nodrag>
+          <button id="btn-mode" class="f-btn" data-nodrag type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="mode-menu" title="展示模式">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l6 3.1-6 3.1-6-3.1z"/><path d="M2 8.1l6 3.1 6-3.1"/><path d="M2 11.2l6 3.1 6-3.1"/></svg>
+          </button>
           <button id="btn-through" class="f-btn" data-nodrag type="button" aria-pressed="false" title="点击穿透：关 · 点击开启">
             <svg class="i-eye" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5z"/><circle cx="8" cy="8" r="2.2"/></svg>
             <svg class="i-eyeoff" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.3A7.6 7.6 0 0 1 8 3c4.5 0 7 5 7 5a12 12 0 0 1-2.2 2.9M9.8 12.7A7.6 7.6 0 0 1 8 13c-4.5 0-7-5-7-5a12 12 0 0 1 2.2-2.9"/><path d="M2 2l12 12"/></svg>
           </button>
-          <button id="btn-collectors" class="f-btn" data-nodrag type="button" aria-pressed="false" title="采集器状态">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="3.8" rx="5.2" ry="2"/><path d="M2.8 3.8v8.4c0 1.1 2.33 2 5.2 2s5.2-.9 5.2-2V3.8"/><path d="M2.8 8c0 1.1 2.33 2 5.2 2s5.2-.9 5.2-2"/></svg>
-          </button>
           <button id="btn-dash" class="f-btn" data-nodrag type="button" title="打开主界面">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg>
           </button>
-          <button id="btn-hide" class="f-btn" data-nodrag type="button" title="隐藏悬浮框（托盘可恢复）">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>
+          <button id="btn-hide" class="f-btn" data-nodrag type="button" title="收起悬浮框（托盘可恢复）">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.5h11M4.5 9h7M6.5 12.5h3"/></svg>
           </button>
+          <!-- 模式弹层挂在控件簇里：它的定位基准就是「模式」按钮所在的这一簇，
+               而不是整条标题栏。标题栏保持 static，吸附态下绝对定位的控件簇
+               才能继续钉在带子的右端。 -->
+          <div id="mode-menu" class="mode-menu" role="menu" aria-label="展示模式" data-nodrag hidden>
+            <button class="mode-item" data-mode="detailed" role="menuitemradio" aria-checked="true" type="button">
+              <span class="mode-name">详细</span><span class="mode-desc">今日 · 最近 · 分源 · 会话</span>
+            </button>
+            <button class="mode-item" data-mode="compact" role="menuitemradio" aria-checked="false" type="button">
+              <span class="mode-name">简洁</span><span class="mode-desc">只留英雄读数与心电图</span>
+            </button>
+            <button class="mode-item" data-mode="dock" role="menuitemradio" aria-checked="false" type="button">
+              <span class="mode-name">吸附</span><span class="mode-desc">顶部观测带 · 默认穿透</span>
+            </button>
+            <div class="mode-sep" role="separator"></div>
+            <button id="btn-collectors" class="mode-item mode-collector" role="menuitemcheckbox" aria-checked="false" type="button">
+              <span class="mode-name">采集器状态</span><span class="mode-desc">本次会话临时切换</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -87,7 +105,8 @@
       </main>
 
       <footer class="f-foot">
-        <span class="hint">拖动标题移动 · 拖右下角缩放</span>
+        <span id="float-data-through" class="f-data">数据截至 —</span>
+        <span id="float-hint" class="hint">拖动标题移动 · 拖右下角缩放</span>
       </footer>
 
       <div class="grip grip-se" data-resize="se" title="调整大小" aria-hidden="true"></div>

@@ -10,6 +10,7 @@ import { loadSettings, saveSettings } from './settings.mjs';
 import { getAppInfo } from './app-info.mjs';
 import { checkForUpdate, normalizeFeedUrl } from './update-check.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
+import { nearestWorkArea, onAnyDisplay, resolveMainBounds } from './window-bounds.mjs';
 import { isTrustedSenderUrl, parseSseFrame, requestLoopback } from './ipc-bridge.mjs';
 import { restartServe, resolveCliEntry, stopServe } from './serve-control.mjs';
 import { readServeAuth } from '../src/realtime/auth-token.mjs';
@@ -33,6 +34,11 @@ let mainWin = null;
 let pendingNav = null;
 let tray = null;
 let alertMuted = false;
+// Process-wide unread counter. Both windows render this one number, so the
+// float badge and the sidebar badge cannot disagree; entering the alerts face
+// from either one acknowledges it for both.
+let alertUnread = 0;
+let mainSaveTimer = null;
 let alertStream = null;
 let alertRetry = null;
 // D16: last usage seq seen on the SSE stream, for Last-Event-ID resume.
@@ -115,9 +121,17 @@ function setFloatIgnore(value, reason = '') {
 const DOCK_SNAP_PX = 48;
 
 function dockRect() {
-  const area = screen.getPrimaryDisplay().workArea;
-  const width = Math.min(DOCK_WIDTH, area.width);
+  // The strip belongs to whatever monitor it was left on, not always the
+  // primary: `floatDock` is a bare point and the nearest display owns it.
   const saved = settings.floatDock;
+  const probe = {
+    x: Number.isFinite(saved?.x) ? saved.x : screen.getPrimaryDisplay().workArea.x,
+    y: Number.isFinite(saved?.y) ? saved.y : screen.getPrimaryDisplay().workArea.y,
+    width: DOCK_WIDTH,
+    height: DOCK_HEIGHT,
+  };
+  const area = nearestWorkArea(probe, screen.getAllDisplays());
+  const width = Math.min(DOCK_WIDTH, area.width);
   const x = Number.isFinite(saved?.x)
     ? Math.min(Math.max(saved.x, area.x), area.x + area.width - width)
     : area.x + Math.round((area.width - width) / 2);
@@ -143,11 +157,12 @@ function enterDock() {
 
 function leaveDock() {
   if (!win || win.isDestroyed()) return;
-  const area = screen.getPrimaryDisplay().workArea;
+  const base = preDockRect ?? settings.floatBounds ?? { width: 320, height: 380, x: screen.getPrimaryDisplay().workArea.width - 340, y: 40 };
+  // Clamp back onto the monitor the float came from, not the primary one.
+  const area = nearestWorkArea(base, screen.getAllDisplays());
   win.setMaximumSize(FLOAT_MAX.width, FLOAT_MAX.height);
   win.setMinimumSize(FLOAT_MIN.width, FLOAT_MIN.height);
   win.setResizable(true);
-  const base = preDockRect ?? settings.floatBounds ?? { width: 320, height: 380, x: area.width - 340, y: 40 };
   floatRect = applyFloatPatch({ x: base.x, y: base.y, width: base.width, height: base.height }, {}, area);
   preDockRect = null;
   win.setBounds(floatRect);
@@ -156,11 +171,21 @@ function leaveDock() {
 }
 
 function createWindow() {
-  const area = screen.getPrimaryDisplay().workAreaSize;
+  const saved = settings.floatBounds;
+  // A float left on the second monitor must come back there: resolve its work
+  // area from the saved point before clamping.
+  const workArea = nearestWorkArea(
+    saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)
+      ? { x: saved.x, y: saved.y, width: saved.width ?? 320, height: saved.height ?? 380 }
+      : { x: screen.getPrimaryDisplay().workArea.x, y: screen.getPrimaryDisplay().workArea.y, width: 320, height: 380 },
+    screen.getAllDisplays(),
+  );
   const bounds = applyFloatPatch(
-    { width: 320, height: 380, x: area.width - 340, y: 40 },
-    settings.floatBounds ?? {},
-    screen.getPrimaryDisplay().workArea,
+    { width: 320, height: 380, x: workArea.x + workArea.width - 340, y: workArea.y + 40 },
+    saved ?? {},
+    // A rect that still touches any monitor keeps its exact spot (straddling two
+    // screens is legitimate); only an off-screen one is clamped back.
+    saved && onAnyDisplay(saved, screen.getAllDisplays()) ? null : workArea,
   );
   floatRect = { ...bounds };
   // Persist a position that was clamped back on-screen (e.g. saved on a second
@@ -219,14 +244,20 @@ function applyClickThrough(value) {
   return settings.clickThrough;
 }
 
+function persistMainBounds(w) {
+  if (!w || w.isDestroyed() || w.isMinimized() || w.isMaximized() || w.isFullScreen()) return;
+  settings.mainBounds = w.getBounds();
+  saveSettings(settings);
+}
+
 function createMainWindow() {
-  if (mainWin) {
-    mainWin.focus();
-    return mainWin;
-  }
+  if (mainWin && !mainWin.isDestroyed()) return mainWin;
+  const bounds = resolveMainBounds(settings.mainBounds, screen.getAllDisplays(), { width: 1200, height: 800 });
   mainWin = new BrowserWindow({
-    width: 1200,
-    height: 800,
+    width: bounds.width,
+    height: bounds.height,
+    x: bounds.x,
+    y: bounds.y,
     minWidth: 860,
     minHeight: 560,
     frame: true,
@@ -249,18 +280,41 @@ function createMainWindow() {
     },
   });
   mainWin.loadFile(path.join(__dirname, 'renderer', 'dashboard.html'));
-  mainWin.once('ready-to-show', () => mainWin.show());
+  const saveSoon = () => {
+    if (mainSaveTimer) clearTimeout(mainSaveTimer);
+    mainSaveTimer = setTimeout(() => {
+      mainSaveTimer = null;
+      persistMainBounds(mainWin);
+    }, 400);
+  };
+  mainWin.on('resize', saveSoon);
+  mainWin.on('move', saveSoon);
+  mainWin.on('close', () => persistMainBounds(mainWin));
   mainWin.on('closed', () => {
     mainWin = null;
   });
   return mainWin;
 }
 
+// The dashboard is created at startup but stays hidden; every entry point (tray,
+// float button, alert badge, navigate intent) lands here so showing it is one
+// code path and the first paint always has data.
+function showMainWindow() {
+  const w = createMainWindow();
+  if (w.isMinimized()) w.restore();
+  if (!w.isVisible()) {
+    if (w.webContents.isLoading()) w.once('ready-to-show', () => w.show());
+    else w.show();
+  }
+  w.focus();
+  return w;
+}
+
 // Settings is a view of the main window now. Tray and float only carry the
 // intent; the dashboard owns the page, so a single renderer keeps one visual
 // language and later settings rows need no second window.
 function navigateMainWindow(view) {
-  const w = createMainWindow();
+  const w = showMainWindow();
   pendingNav = view;
   const send = () => {
     if (!w.isDestroyed()) w.webContents.send('navigate', view);
@@ -272,7 +326,7 @@ function navigateMainWindow(view) {
 
 function buildTrayMenu() {
   return Menu.buildFromTemplate([
-    { label: '打开主界面', click: createMainWindow },
+    { label: '打开主界面', click: showMainWindow },
     {
       label: '显示/隐藏悬浮框',
       click: () => {
@@ -300,12 +354,21 @@ function createTray() {
 
 // Alerts reach the tray over the same loopback SSE stream the windows use.
 // Notification is a balloon only — never a dialog — and mute is one click.
+function setAlertUnread(value) {
+  alertUnread = Math.max(0, Number(value) || 0);
+  broadcastToWindows('alerts-unread', { unread: alertUnread });
+  if (tray) tray.setToolTip(alertUnread ? `lens 用量悬浮框 · ${alertUnread} 条未读告警` : 'lens 用量悬浮框');
+  return alertUnread;
+}
+
 function handleAlertFrame({ event, data }) {
   if (event === 'alert') {
     try {
       const alert = JSON.parse(data);
       alertMuted = alert.muted === true;
       tray?.setContextMenu(buildTrayMenu());
+      if (alertMuted) setAlertUnread(0);
+      else setAlertUnread(alertUnread + 1);
       if (!alertMuted && tray) tray.displayBalloon({ title: 'lens 告警', content: alert.message, icon: TRAY_ICON });
     } catch { /* malformed frame: ignore */ }
   } else if (event === 'mute') {
@@ -435,6 +498,9 @@ app.whenReady().then(() => {
   app.setLoginItemSettings({ openAtLogin: settings.autostart === true });
   createWindow();
   createMainWindow();
+  // Cold start shows only the float by default. The dashboard still exists and
+  // opens its realtime link from the first frame, so revealing it is instant.
+  if (settings.openMainOnStart === true) showMainWindow();
   createTray();
   syncAlertMute();
   startAlertStream();
@@ -446,8 +512,9 @@ app.whenReady().then(() => {
     updateCheckUrl: settings.updateCheckUrl ? 'configured' : '',
     autostart: settings.autostart === true,
     clickThrough: settings.clickThrough,
+    openMainOnStart: settings.openMainOnStart === true,
     window: { alwaysOnTop: true, transparent: true, focusable: true, resizable: true, frame: false, skipTaskbar: true },
-    mainWindow: { created: true, focusable: true, frame: true, resizable: true },
+    mainWindow: { created: true, visible: mainWin?.isVisible() === true, focusable: true, frame: true, resizable: true },
   }));
 });
 
@@ -678,8 +745,8 @@ ipcMain.on('float-set-bounds', (_event, b) => {
 ipcMain.handle('float-persist', () => {
   if (!win || !floatRect) return null;
   if (settings.floatMode === 'dock') {
-    // 松手时贴近顶边就吸回去；否则保留落点。吸附态尺寸锁定，只记位置。
-    const area = screen.getPrimaryDisplay().workArea;
+    // 松手时贴近所在屏的顶边就吸回去；否则保留落点。吸附态尺寸锁定，只记位置。
+    const area = nearestWorkArea(floatRect, screen.getAllDisplays());
     if (Math.abs(floatRect.y - area.y) <= DOCK_SNAP_PX) {
       floatRect = { ...floatRect, y: area.y };
       win.setBounds(floatRect, false);
@@ -688,12 +755,31 @@ ipcMain.handle('float-persist', () => {
     saveSettings(settings);
     return { ...floatRect };
   }
+  // A window dragged past every monitor is clamped back and the corrected rect
+  // is written back, so the next launch is on-screen.
+  if (!onAnyDisplay(floatRect, screen.getAllDisplays())) {
+    const area = nearestWorkArea(floatRect, screen.getAllDisplays());
+    floatRect = applyFloatPatch(floatRect, {}, area);
+    win.setBounds(floatRect, false);
+  }
   settings.floatBounds = { ...floatRect };
   saveSettings(settings);
   return settings.floatBounds;
 });
 ipcMain.handle('float-hide', () => {
   win?.hide();
+  // First hide only: the float looks like the app vanished, so point at the
+  // tray once. The flag is persisted so it never nags again.
+  if (!settings.floatHideHintSeen) {
+    settings.floatHideHintSeen = true;
+    saveSettings(settings);
+    tray?.displayBalloon({
+      title: 'lens 悬浮框已收起',
+      content: '它还在托盘里运行：右键托盘图标选「显示/隐藏悬浮框」即可恢复。',
+      icon: TRAY_ICON,
+    });
+    console.log(JSON.stringify({ event: 'tray-hint', kind: 'float-hidden' }));
+  }
   return true;
 });
 // Transient hover-aware pass-through: while click-through is on, the renderer
@@ -715,8 +801,24 @@ ipcMain.handle('open-dashboard', (_event, which) => {
     else win.show();
     return 'float';
   }
-  createMainWindow();
+  // The float's alert badge lands on the alerts face directly; its main button
+  // only reveals the window on whatever view it was left at.
+  if (which === 'alerts') {
+    navigateMainWindow('alerts');
+    return 'main';
+  }
+  showMainWindow();
   return 'main';
+});
+
+// One unread number for both windows: whichever one reaches the alerts face
+// acknowledges it, and the main process broadcasts the new value everywhere.
+ipcMain.handle('alerts-ack', () => setAlertUnread(0));
+ipcMain.handle('alerts-unread', () => alertUnread);
+ipcMain.handle('set-open-main-on-start', (_event, value) => {
+  settings.openMainOnStart = value === true;
+  saveSettings(settings);
+  return settings.openMainOnStart;
 });
 
 // The tray keeps the app resident; closing the floating window does not quit.
