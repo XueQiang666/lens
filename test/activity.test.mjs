@@ -58,6 +58,37 @@ test('activity sessions normalize as estimated replay totals and upsert idempote
   }
 });
 
+// D55: activity_session has two unique indexes — PRIMARY KEY(source, session_id,
+// agent_id) and UNIQUE(source, raw_ref). INSERT OR IGNORE collapses both into
+// changes === 0, so a source file that reports a new (session_id, agent_id) used
+// to have its row silently dropped: gone from the table and from every counter.
+test('D55 a raw_ref collision re-keys the row instead of dropping it', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const first = upsertActivitySessions(db, [rawActivity]);
+    assert.equal(first.inserted, 1);
+
+    // Same source file (raw_ref), different agent: the row must move, not vanish.
+    const moved = upsertActivitySessions(db, [{ ...rawActivity, session_id: 'session-9', agent_id: 'agent-9' }]);
+    assert.equal(moved.updated, 1, 'a raw_ref collision must re-key the existing row');
+    assert.equal(moved.inserted, 0);
+    assert.equal(moved.bad.length, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM activity_session').get().c, 1);
+    const after = db.prepare('SELECT session_id, agent_id FROM activity_session').get();
+    assert.equal(after.session_id, 'session-9');
+    assert.equal(after.agent_id, 'agent-9');
+
+    // Replaying the same move changes nothing and counts as a duplicate.
+    const again = upsertActivitySessions(db, [{ ...rawActivity, session_id: 'session-9', agent_id: 'agent-9' }]);
+    assert.equal(again.duplicates, 1);
+    assert.equal(again.updated, 0);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('activity ingest writes only the independent session table and invalidates on change', async () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);

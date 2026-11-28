@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.134 — 2026-11-28
+
+修复全库审查排期 R8 的第二组两卡：并发下先读后写的批量 upsert 会被 `SQLITE_BUSY_SNAPSHOT` 整批打回，以及 activity 第二个唯一索引让行静默消失。
+
+- **先读后写的批量操作改用 `BEGIN IMMEDIATE`**：`src/store/credits.mjs` 与 `src/store/activity.mjs` 的批量 upsert 都是"先按主键查旧行、再决定插入还是更新"，此前用 deferred `BEGIN`。WAL 下读快照一旦建立，其他进程提交后本次写立即返回 `SQLITE_BUSY_SNAPSHOT`——这个返回码不会询问 busy handler，`busy_timeout=5000` 完全失效，整批 ROLLBACK，采集轮次直接失败。改为提前取写锁后，同样的争用会在 `busy_timeout` 内等待，然后读到最新数据继续。
+- **`activity_session` 的第二个唯一索引不再吞行**：该表除 `PRIMARY KEY(source, session_id, agent_id)` 外还有 `UNIQUE(source, raw_ref)`，`INSERT OR IGNORE` 对两种冲突都返回 `changes === 0`，旧代码一律 `continue`，行既没进表也没进任何计数器。现在插入被忽略时按 `raw_ref` 回查：同一源文件换了 `(session_id, agent_id)`（会话重命名、切换 agent）就把行搬到新主键并计 `updated`；查不到冲突来源则记入 `bad`，不再无声丢弃。
+- 验证：`npm test` 679/679；`npm run gate:fast` 全绿；新增 3 条回归（`test/db-busy.test.mjs` 两条"有读再写"的并发用例，`test/activity.test.mjs` 一条 `raw_ref` 冲突搬行用例）。两条并发用例做过反向验证——把 `BEGIN IMMEDIATE` 改回 `BEGIN` 后都在约 170ms 内抛 `database is locked`，而非等满 `busy_timeout`。
+
 ## 0.1.133 — 2026-11-28
 
 修复全库审查排期 R8 的首组三卡：Qoder 采集的畸形行静默丢弃、兜底事件 ID 随行偏移错位、校准因子每变必全量重建；新增 schema v18 承载原始 token 估算值。

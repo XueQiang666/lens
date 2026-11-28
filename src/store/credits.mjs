@@ -90,7 +90,12 @@ export function upsertCreditEvents(db, events, { timezone = 'Asia/Shanghai', tra
        WHERE source = ? AND event_id = ?`,
   );
   const result = { inserted: 0, updated: 0, duplicates: 0, bad: [], changedEvents: [] };
-  if (transaction) db.exec('BEGIN');
+  // D54: this batch reads (existing.get) before it writes. A deferred BEGIN
+  // takes the read snapshot first, so any concurrent commit by another process
+  // turns the later write into SQLITE_BUSY_SNAPSHOT, which the busy handler is
+  // never consulted for — busy_timeout cannot save it. BEGIN IMMEDIATE takes
+  // the write lock up front, so contention waits inside busy_timeout instead.
+  if (transaction) db.exec('BEGIN IMMEDIATE');
   try {
     for (const event of events ?? []) {
       const normalized = normalizeCreditEvent(event, { timezone, ingestedAt });

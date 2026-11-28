@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { closeDatabase, openDatabase, CURRENT_SCHEMA_VERSION } from '../src/db/index.mjs';
+import { upsertActivitySessions } from '../src/store/activity.mjs';
+import { upsertCreditEvents } from '../src/store/credits.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { makeTempHome } from './helpers.mjs';
 
@@ -57,6 +59,143 @@ test('D11 write connections carry a busy_timeout pragma', () => {
     assert.ok(timeout >= 5000, `write connection busy_timeout should be >= 5000ms, got ${timeout}`);
   } finally {
     closeDatabase(db);
+    cleanup();
+  }
+});
+
+// D54: read-then-write batches used to start with a deferred BEGIN. The read
+// pinned a snapshot; once a competing process committed, the pending write was
+// rejected with SQLITE_BUSY_SNAPSHOT — a code the busy handler is never asked
+// about, so busy_timeout could not rescue the batch and the whole run rolled
+// back. BEGIN IMMEDIATE takes the write lock up front, so the same contention
+// waits inside busy_timeout and then reads fresh data.
+const activityRow = (overrides = {}) => ({
+  source: 'doubaowork',
+  session_id: 'session-1',
+  agent_id: 'agent-1',
+  agent_role: 'main',
+  started_at: '2026-11-24T01:02:03.000Z',
+  records_total: 3,
+  user_records: 1,
+  assistant_records: 1,
+  tool_records: 1,
+  visible_user_tokens: 10,
+  visible_assistant_output_tokens: 20,
+  visible_tool_result_tokens: 30,
+  visible_input_replay_tokens: 40,
+  estimate_method: 'doubao-visible-replay-v1',
+  raw_ref: 'session-1/agents/agent-1/system/trajectory.jsonl:activity',
+  file_size: 123,
+  file_mtime_ms: 456,
+  ...overrides,
+});
+
+const creditRow = (overrides = {}) => ({
+  source: 'qoder',
+  event_id: 'turn-1',
+  ts_utc: '2026-11-21T00:00:00.000Z',
+  credits: 4,
+  credit_unit: 'qoder-credit',
+  session_id: 'session-1',
+  turn_id: 'turn-1',
+  ...overrides,
+});
+
+function holdWriteTransaction(dbPath, statements) {
+  const holder = spawn(process.execPath, ['-e', `
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec('BEGIN IMMEDIATE');
+    ${statements}
+    console.log('held');
+    setTimeout(() => { db.exec('COMMIT'); db.close(); }, 600);
+  `, dbPath], { stdio: ['ignore', 'pipe', 'inherit'] });
+  return holder;
+}
+
+async function waitForHold(holder) {
+  await new Promise((resolve, reject) => {
+    holder.stdout.on('data', (chunk) => { if (String(chunk).includes('held')) resolve(); });
+    holder.on('exit', (code) => reject(new Error(`holder exited early: ${code}`)));
+    setTimeout(() => reject(new Error('holder never signalled')), 5000);
+  });
+}
+
+test('D54 an activity upsert that reads before writing waits out a competing writer', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const setup = openDatabase(dbPath);
+  try {
+    upsertActivitySessions(setup, [activityRow()]);
+  } finally {
+    closeDatabase(setup);
+  }
+  const holder = holdWriteTransaction(dbPath, `
+    db.prepare("INSERT INTO usage_event(source,event_id,ts_utc,ingested_at) VALUES('hold','h1','2026-11-21T00:00:00.000Z','2026-11-21T00:00:00.000Z')").run();
+  `);
+  try {
+    await waitForHold(holder);
+    const started = Date.now();
+    const db = openDatabase(dbPath);
+    try {
+      // The batch needs both a read (the first row already exists) and a write
+      // (it changed, and the second row is new) — the exact shape that used to
+      // die with BUSY_SNAPSHOT.
+      const result = upsertActivitySessions(db, [
+        activityRow({ visible_assistant_output_tokens: 25 }),
+        activityRow({ session_id: 'session-2', agent_id: 'agent-2', raw_ref: 'session-2/agents/agent-2/system/trajectory.jsonl:activity' }),
+      ]);
+      const waited = Date.now() - started;
+      assert.equal(result.updated, 1, 'the changed row must update instead of rolling the batch back');
+      assert.equal(result.inserted, 1, 'the new row must insert');
+      assert.equal(result.bad.length, 0, `no row may be silently dropped, got ${JSON.stringify(result.bad)}`);
+      assert.ok(waited >= 300, `expected to block on the write lock for the holder, waited ${waited}ms`);
+      assert.ok(waited < 5000, 'must finish inside the busy_timeout window');
+      assert.equal(db.prepare('SELECT COUNT(*) AS c FROM activity_session').get().c, 2);
+      assert.equal(db.prepare('SELECT visible_assistant_output_tokens AS v FROM activity_session WHERE session_id = ?').get('session-1').v, 25);
+    } finally {
+      closeDatabase(db);
+    }
+    await new Promise((resolve) => holder.on('exit', resolve));
+  } finally {
+    holder.kill();
+    cleanup();
+  }
+});
+
+test('D54 a credit upsert that reads before writing waits out a competing writer', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const setup = openDatabase(dbPath);
+  try {
+    upsertCreditEvents(setup, [creditRow()]);
+  } finally {
+    closeDatabase(setup);
+  }
+  const holder = holdWriteTransaction(dbPath, `
+    db.prepare("INSERT INTO usage_event(source,event_id,ts_utc,ingested_at) VALUES('hold','h2','2026-11-21T00:00:00.000Z','2026-11-21T00:00:00.000Z')").run();
+  `);
+  try {
+    await waitForHold(holder);
+    const started = Date.now();
+    const db = openDatabase(dbPath);
+    try {
+      const result = upsertCreditEvents(db, [
+        creditRow({ credits: 9 }),
+        creditRow({ event_id: 'turn-2', turn_id: 'turn-2' }),
+      ]);
+      const waited = Date.now() - started;
+      assert.equal(result.updated, 1, 'the changed credit row must update, not roll back');
+      assert.equal(result.inserted, 1);
+      assert.equal(result.bad.length, 0);
+      assert.ok(waited >= 300, `expected to block on the write lock for the holder, waited ${waited}ms`);
+      assert.ok(waited < 5000, 'must finish inside the busy_timeout window');
+      assert.equal(db.prepare('SELECT COUNT(*) AS c FROM credit_event').get().c, 2);
+      assert.equal(db.prepare("SELECT credits AS c FROM credit_event WHERE event_id = 'turn-1'").get().c, 9);
+    } finally {
+      closeDatabase(db);
+    }
+    await new Promise((resolve) => holder.on('exit', resolve));
+  } finally {
+    holder.kill();
     cleanup();
   }
 });

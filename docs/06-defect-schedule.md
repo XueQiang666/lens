@@ -1009,14 +1009,16 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D54：延迟事务先读后写，`busy_timeout` 救不了 `BUSY_SNAPSHOT`
 
-- 状态：待修。泳道：数据可信；严重度：High；依赖：无。
+- 状态：已修（0.1.134，待发布）。实测结论：`src/store/credits.mjs:98` 与 `src/store/activity.mjs:87` 的 `db.exec('BEGIN')` 改为 `BEGIN IMMEDIATE`，各带注释说明“deferred BEGIN 先拿读快照，并发提交后写变 `SQLITE_BUSY_SNAPSHOT`，busy handler 不被调用，`src/db/index.mjs:33` 的 `busy_timeout=5000` 完全无效”。全库 21 处 `BEGIN` 逐处核过：其余读后写的位置（`src/db/index.mjs:51`、`src/store/state.mjs:52`、`src/store/restore.mjs:127`、`src/config.mjs:125`、`src/accounts/store.mjs:68`、`src/recap/expanded-store.mjs:135`/`:188`、`src/recap/store.mjs:32`/`:296`/`:383`、`src/recap/todo-state.mjs:88`）本就是 `BEGIN IMMEDIATE`；`src/store/ingest.mjs:114`/`:134`、`src/store/events.mjs:160`/`:224`、`src/store/calibration.mjs:8`、`src/recap/store.mjs:251` 是纯写无读；`src/adapters/zcode.mjs:108`、`src/adapters/qoder-credits.mjs:109` 开的是只读源库，不需要写锁（busy_timeout 归 D58）。**反向验证**：临时改回 `BEGIN` 后两条新用例都在约 170ms 内直接抛 `Error: database is locked`（`test/db-busy.test.mjs:143:22` 与 `:181:22`），证明用例真能拦住回归；改回 `BEGIN IMMEDIATE` 后各 725.9ms / 720.4ms 通过。
+- 泳道：数据可信；严重度：High；依赖：无。
 - 现状：`src/store/credits.mjs:93,102,104` 与 `src/store/activity.mjs:73,82,84` 均为 `BEGIN`（deferred）→ 读 → 写。WAL 下读快照建立后若其他进程提交了写，升级为写立即返回 `SQLITE_BUSY_SNAPSHOT`，且 busy handler 不被调用，`src/db/index.mjs:33` 的 `busy_timeout=5000` 完全无效。
 - 范围：需要读后写的批量操作改用 `BEGIN IMMEDIATE`（`src/config.mjs:125` 已是此写法），或把“先读判重”改成纯写 + `ON CONFLICT`。
 - 验收标准：1. 两个连接并发执行同一批 upsert，无整批 ROLLBACK；2. `test/db-busy.test.mjs` 补上“有读再写”的场景（现有测试只覆盖无读直接写，掩盖了这条路径）；3. 单进程路径性能不回退；4. 冲突时表现为逐行去重而非整体失败。
 
 #### D55：`activity` 第二个唯一索引导致静默丢行
 
-- 状态：待修。泳道：数据可信；严重度：High；依赖：D54。
+- 状态：已修（0.1.134，待发布）。实测结论：`src/store/activity.mjs:75` 新增 `byRawRef` 查询（`SELECT source, session_id, agent_id, raw_ref FROM activity_session WHERE source = ? AND raw_ref = ?`）与 `:81` 的 `rekey` 语句；insert 分支在 `changes === 0` 时查 `byRawRef`——查不到记 `bad.push({ reason: 'insert ignored by an unknown constraint' })`，查到则按 `raw_ref` 把行搬到新的 `(session_id, agent_id)`（`moved.changes > 0` 记 `updated`，否则记 `duplicates`）。语义是“同一源文件换了 (session_id, agent_id) 时搬行，而不是丢弃”。**反向验证**：把 `byRawRef.get(...)` 短路成 `null` 后新用例立即报 `AssertionError: a raw_ref collision must re-key the existing row`；恢复后通过。回归 `test/activity.test.mjs` 4/4、`test/db-busy.test.mjs` 5/5。
+- 泳道：数据可信；严重度：High；依赖：D54。
 - 现状：`src/store/activity.mjs:68,84-89` 用 `INSERT OR IGNORE`，`changes === 0` 时直接 `continue`，既不 `inserted++` 也不进 `bad`/`duplicates`。而 `activity_session` 除主键外还有 `UNIQUE(source, raw_ref)`（`src/db/migrations.mjs:500`）。
 - 范围：`changes === 0` 时定位冲突索引，按结果记 `duplicates` 或 `bad`；或把 `raw_ref` 的唯一性显式建模成 UPSERT。
 - 验收标准：1. `raw_ref` 相同但 `session_id`/`agent_id` 变化的行不再静默消失；2. `run.activityBad` 与实际丢弃数一致；3. 主键冲突仍按 duplicates 计；4. 会话重命名、切换 agent 两个场景各一条回归。

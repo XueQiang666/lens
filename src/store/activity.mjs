@@ -67,10 +67,24 @@ export function upsertActivitySessions(db, rows, { timezone = 'Asia/Shanghai', t
   const placeholders = ACTIVITY_COLUMNS.map(() => '?').join(', ');
   const insert = db.prepare(`INSERT OR IGNORE INTO activity_session (${ACTIVITY_COLUMNS.join(', ')}) VALUES (${placeholders})`);
   const existing = db.prepare(`SELECT * FROM activity_session WHERE source = ? AND session_id = ? AND agent_id = ?`);
-  const update = db.prepare(`UPDATE activity_session SET ${ACTIVITY_COLUMNS.filter((column) => !['source', 'session_id', 'agent_id', 'ingested_at'].includes(column)).map((column) => `${column} = ?`).join(', ')}
+  // D55: activity_session carries two unique indexes — PRIMARY KEY(source,
+  // session_id, agent_id) and UNIQUE(source, raw_ref). INSERT OR IGNORE reports
+  // changes === 0 for either of them, which the insert branch used to swallow:
+  // the row vanished from the table and from every counter. This lookup tells
+  // the two apart so a raw_ref collision can be resolved instead of dropped.
+  const byRawRef = db.prepare(`SELECT source, session_id, agent_id, raw_ref FROM activity_session WHERE source = ? AND raw_ref = ?`);
+  const updateColumns = ACTIVITY_COLUMNS.filter((column) => !['source', 'session_id', 'agent_id', 'ingested_at'].includes(column));
+  const update = db.prepare(`UPDATE activity_session SET ${updateColumns.map((column) => `${column} = ?`).join(', ')}
     WHERE source = ? AND session_id = ? AND agent_id = ?`);
+  // Re-keying moves a row onto a new (session_id, agent_id) while keeping the
+  // same source file, so the caller keeps its raw_ref identity.
+  const rekey = db.prepare(`UPDATE activity_session SET ${['session_id', 'agent_id', ...updateColumns].map((column) => `${column} = ?`).join(', ')}
+    WHERE source = ? AND raw_ref = ?`);
   const result = { inserted: 0, updated: 0, duplicates: 0, bad: [], changedRows: [] };
-  if (transaction) db.exec('BEGIN');
+  // D54: same shape as upsertCreditEvents — read (existing.get) then write. A
+  // deferred BEGIN would pin a read snapshot and fail the write with
+  // SQLITE_BUSY_SNAPSHOT under concurrency, bypassing busy_timeout.
+  if (transaction) db.exec('BEGIN IMMEDIATE');
   try {
     for (const raw of rows ?? []) {
       const normalized = normalizeActivitySession(raw, { timezone, ingestedAt: now });
@@ -85,6 +99,23 @@ export function upsertActivitySessions(db, rows, { timezone = 'Asia/Shanghai', t
         if (inserted.changes > 0) {
           result.inserted += 1;
           result.changedRows.push(row);
+          continue;
+        }
+        // D55: the insert was ignored. Either the same source file is now
+        // reporting a different (session_id, agent_id) — a renamed session or a
+        // switched agent, which must move the row rather than drop it — or the
+        // conflict is one we do not model, which must at least be reported.
+        const clash = byRawRef.get(row.source, row.raw_ref);
+        if (!clash) {
+          result.bad.push({ session_id: row.session_id, agent_id: row.agent_id, reason: 'insert ignored by an unknown constraint' });
+          continue;
+        }
+        const moved = rekey.run(row.session_id, row.agent_id, ...updateColumns.map((column) => row[column]), row.source, row.raw_ref);
+        if (moved.changes > 0) {
+          result.updated += 1;
+          result.changedRows.push(row);
+        } else {
+          result.duplicates += 1;
         }
         continue;
       }
@@ -93,7 +124,6 @@ export function upsertActivitySessions(db, rows, { timezone = 'Asia/Shanghai', t
         result.duplicates += 1;
         continue;
       }
-      const updateColumns = ACTIVITY_COLUMNS.filter((column) => !['source', 'session_id', 'agent_id', 'ingested_at'].includes(column));
       const changed = update.run(...updateColumns.map((column) => row[column]), row.source, row.session_id, row.agent_id);
       if (changed.changes > 0) {
         result.updated += 1;
