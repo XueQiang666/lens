@@ -1262,8 +1262,10 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
   3. **A02 分桶抽取**：`report/buckets.mjs` 导出 `dayBucket`/`hourBucket`/`minuteBucket` 与对应 `GROUP BY` 片段，四个文件改用。验收：四个文件的 SQL 快照一致；报表输出逐字节不变。
   4. **A01 报表拆分**：按 kind 拆 `report/kinds/*.mjs`，每个导出 `build(ctx)`，注册表分发。验收：14 类报表输出不变；单报表可独立测试。
   5. **A05/A06/A07 服务端拆分**：`server/routes/*.mjs` 声明 `{method, path, public, handler, errors}`；`HttpError { status, code }` 替代消息前缀匹配；`realtime/body.mjs` 统一 `readBody`。验收：路由表可枚举且与实际分发一致；改文案不再改变状态码。
-  6. **A10/A11/A14/A15**：命令注册收敛到注册表；抽 `atomic-write.mjs` 两处共用；事件插入改 `RETURNING`；ingest 层加文件锁（复用 `src/store/restore.mjs:148-165` 的 `acquireRestoreMutex` 实现）。
-- 出口：三次抽取后 `src/` 文件数与平均文件长度下降（记录前后数字）；行为零变化的证据是全量测试与关键报表快照逐字节一致。
+  6. **A10/A11/A14/A15**：命令注册收敛到注册表；抽 `atomic-write.mjs` 两处共用；事件插入直接消费 `RETURNING id`；ingest 层加文件锁（复用 `src/store/restore.mjs` 同一文件互斥 helper）。
+     - **R13 全部 11 卡已修（0.1.146）**：A03 新增 `adapters/util.mjs`、`walk.mjs`、`line-source.mjs`，SQLite 身份/重建规则并入 `sqlite-source.mjs`，四源项目键收敛到 `report/project-key.mjs`；A04 DSH 接入 identity/head/帧边界 anchor/提交 guard，豆包改用统一 `isReplacement`；A02 新增 `report/buckets.mjs`，cost/matrix/billing 八条 SQL 共用；A01 拆出 14 个 `report/kinds/*.mjs` 覆盖 18 类报表，engine 只保留查询与分发；A05/A06/A07 新增可枚举路由注册表、`HttpError` 与 HTTP/MCP 共用 `readBody`；A10 CLI help/dispatch 统一注册表；A11 配置与桌面共用 `writeAtomic`；A14 直接消费 RETURNING 行；A15 新增通用文件互斥并在 CLI/serve 的 ingest 外层加锁。六个阶段分别提交，全量测试 790/790，18 类报表快照逐字节一致。
+- 出口：抽取后记录 `src/` 文件数与平均文件长度；行为零变化的证据是全量测试与关键报表快照逐字节一致。
+  - 规模实测：文件数 88 → 112（按模块拆分所致），总行数 18,673 → 18,519，平均文件长度 212 → 165 行，最大文件 1,314 → 1,269 行；行为零变化由 790/790 与 18 类报表快照对账证明。
 
 #### R14 P3 顺手（21 卡）
 

@@ -2,6 +2,19 @@
 
 # Changelog
 
+## 0.1.146 — 2026-11-29
+
+完成全库审查排期 R13 的 11 张架构卡，按六次抽取分别提交；本版只做结构与边界收敛，不改报表、采集与 API 的可观察行为。
+
+- **适配器公共层**（A03）：新增 `adapters/util.mjs`、`walk.mjs`、`line-source.mjs`，统一数值转换、通用递归发现、完整行切块/offset/anchor；SQLite identity 与 rebuild 判定并入 `sqlite-source.mjs`，四源 `projectKeyFromPath` 收敛到 `report/project-key.mjs`，DSH 不再跨 import raccoon。
+- **文件状态统一**（A04）：DSH 接入 `inspectFile/readFileSnapshot/assertFileSnapshot`，游标新增 identity/head/anchor/anchorOffset；anchor 落在最后一个好帧边界，torn frame 原位补全不会误判轮转。豆包工作改用统一 `isReplacement` 并补提交前快照校验。
+- **报表分桶去重**（A02）：新增 `report/buckets.mjs`，cost/matrix/billing 的 8 条 UTC day/hour/minute SQL 共用表达式，别名、CAST、MIN 与 GROUP BY 序号保持不变。
+- **报表引擎拆分**（A01）：14 个 `report/kinds/*.mjs` 覆盖 18 类报表，`engine.mjs` 只保留过滤上下文、查询、维度、导出与注册表分发；单报表可独立构建，未知 kind 继续返回 400 `unknown_report_kind`。
+- **服务端路由与错误**（A05/A06/A07）：新增可枚举 `server/routes` 注册表与通用 `HttpError`；HTTP 与 MCP 共用按字节计长的 `readBody`，JSON 语法错统一 400，超大请求统一 413，错误分类不再依赖消息前缀。
+- **CLI 与原子写**（A10/A11）：命令帮助与分发统一由注册表生成；配置与桌面设置共用 `writeAtomic`（唯一 tmp、mode 0600、fsync、rename、EPERM 重试），配置的 SQLite 跨进程锁保留在外层。
+- **事件插入与跨进程互斥**（A14/A15）：直接消费 `INSERT ... RETURNING id` 的返回行，仍按 500 条批量回读以取得 AFTER TRIGGER 改写后的真实值；通用文件互斥 helper 同时服务 restore 与 ingest，CLI/serve 的采集外层增加 `${dbPath}.ingest.lock`，忙锁通过 `run.error` 重试。
+- 验证：`npm test` 790/790；18 类报表固定夹具 JSON 与改造前逐字节一致；`npm run gate:fast` 全绿。`src/` 总行数 18,673 → 18,519，平均文件长度 212 → 165 行，最大文件 1,314 → 1,269 行；文件数 88 → 112，是按模块拆分的结果。
+
 ## 0.1.145 — 2026-11-29
 
 修复全库审查排期 R12 的 15 张安全与桌面卡：统一错误出口、收紧请求入口、补齐凭据崩溃恢复、限制 LLM 外发，并把桌面 IPC、导航与设置写入变成默认安全路径。
