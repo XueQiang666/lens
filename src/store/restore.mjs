@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, fsyncSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, fsyncSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -8,6 +8,7 @@ import { CURRENT_SCHEMA_VERSION } from '../db/migrations.mjs';
 import { readServeAuth } from '../realtime/auth-token.mjs';
 import { runBackup } from './backup.mjs';
 import { allowedRestoreSnapshot } from './restore-policy.mjs';
+import { acquireFileMutex } from './file-mutex.mjs';
 
 const COUNT_TABLES = [
   'usage_event', 'credit_event', 'activity_session', 'source_state', 'ingest_run',
@@ -154,22 +155,10 @@ function acquireWriteLock(dbPath) {
 }
 
 function acquireRestoreMutex(dbPath) {
-  const path = `${dbPath}.restore.lock`;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const fd = openSync(path, 'wx', 0o600);
-      try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
-      return () => rmSync(path, { force: true });
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
-      const pid = Number(readFileSync(path, 'utf8'));
-      if (Number.isSafeInteger(pid) && pid > 0) {
-        try { process.kill(pid, 0); } catch { rmSync(path, { force: true }); continue; }
-      }
-      throw restoreError('restore_in_progress', 'another restore is already running for this database');
-    }
-  }
-  throw restoreError('restore_in_progress', 'another restore is already running for this database');
+  return acquireFileMutex(`${dbPath}.restore.lock`, {
+    code: 'restore_in_progress',
+    message: 'another restore is already running for this database',
+  });
 }
 
 function syncFile(path) {

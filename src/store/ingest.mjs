@@ -8,6 +8,7 @@ import { loadSourceState, recordIngestRun, saveSourceState } from './state.mjs';
 import { upsertCalibration } from './calibration.mjs';
 import { upsertCreditEvents, purgeRebuildCredits, deleteCreditsByRawRefPrefix } from './credits.mjs';
 import { deleteActivityByRawRefPrefix, purgeRebuildActivity, upsertActivitySessions } from './activity.mjs';
+import { acquireFileMutex } from './file-mutex.mjs';
 
 // Session/project dimension upserts from normalized events. Single copy shared
 // by the CLI and the collector (D09). Both callers pass the INSERTED rows only:
@@ -51,9 +52,9 @@ export function deriveDimensions(db, events) {
 //   onEvent({ seq, event })     — per inserted row, after ring.push by caller
 //   ring                        — RingBuffer; when present, inserted rows are
 //                                 pushed and onEvent fires with the seq
-export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia/Shanghai', hooks = {}, forceRebuild = false } = {}) {
-  const run = {
-    source: adapter.id,
+function emptyIngestRun(source) {
+  return {
+    source,
     startedAt: new Date().toISOString(),
     finishedAt: null,
     filesScanned: 0,
@@ -75,6 +76,31 @@ export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia
     error: null,
     errors: [],
   };
+}
+
+export async function ingestSource(db, adapter, sourceConfig, { timezone = 'Asia/Shanghai', hooks = {}, forceRebuild = false, dbPath = null } = {}) {
+  if (!dbPath) return ingestSourceUnlocked(db, adapter, sourceConfig, { timezone, hooks, forceRebuild });
+  let release;
+  try {
+    release = acquireFileMutex(`${dbPath}.ingest.lock`, {
+      code: 'ingest_in_progress',
+      message: 'another ingest is already running for this database',
+    });
+  } catch (error) {
+    const run = emptyIngestRun(adapter.id);
+    run.error = error?.message ?? String(error);
+    run.finishedAt = new Date().toISOString();
+    return { run, insertedEvents: [] };
+  }
+  try {
+    return await ingestSourceUnlocked(db, adapter, sourceConfig, { timezone, hooks, forceRebuild });
+  } finally {
+    release();
+  }
+}
+
+async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asia/Shanghai', hooks = {}, forceRebuild = false } = {}) {
+  const run = emptyIngestRun(adapter.id);
   const previous = loadSourceState(db, adapter.id);
   run.previousError = previous?.last_error ?? null;
   const sourceCfg = { ...sourceConfig, timezone, forceRebuild };
