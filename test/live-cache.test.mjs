@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
-import { buildSnapshot } from '../src/realtime/aggregate.mjs';
+import { activeSessions, buildSnapshot } from '../src/realtime/aggregate.mjs';
 import { canonicalQueryKey, createDataVersion, createResultCache } from '../src/realtime/cache.mjs';
-import { createSnapshotState } from '../src/realtime/snapshot-state.mjs';
+import { ACTIVE_WINDOW_MS, WINDOW_PRUNE_EVERY, createSnapshotState } from '../src/realtime/snapshot-state.mjs';
 import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
@@ -159,6 +159,148 @@ test('D08 snapshot rolls the local day at midnight without any new event', () =>
     const fresh = state.snapshot(null);
     assert.equal(fresh.today.day, '2026-11-21');
     assert.equal(fresh.today.total.requests, 1);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D67 a serve polled only for reports keeps the active window bounded', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const base = Date.parse('2026-11-20T12:00:00.000Z');
+    let nowMs = base;
+    const state = createSnapshotState({ db, timezone: TZ, now: () => nowMs });
+
+    // 400 events, all older than the active window, arriving one by one with
+    // no /snapshot read in between — the shape of a headless serve that is
+    // only polled for /api/report.
+    for (let i = 0; i < 400; i += 1) {
+      nowMs = base + i * 100;
+      const inserted = insertEvents(db, [event({
+        event_id: `old-${i}`,
+        session_id: `s${i % 7}`,
+        ts_utc: new Date(base - 10 * 60 * 1000 + i * 100).toISOString(),
+      })]);
+      state.apply(inserted.insertedEvents[0]);
+    }
+    const stale = state.windowSize();
+    assert.ok(stale <= WINDOW_PRUNE_EVERY, `stale rows must be pruned on write, kept ${stale}`);
+
+    // Fresh events still land in the window and survive the next prune: at most
+    // one prune interval of stale rows may linger, the live ones never go.
+    for (let i = 0; i < 5; i += 1) {
+      nowMs = base + 400 * 100 + i;
+      const inserted = insertEvents(db, [event({ event_id: `fresh-${i}`, session_id: 'live', ts_utc: new Date(nowMs - 1000).toISOString() })]);
+      state.apply(inserted.insertedEvents[0]);
+    }
+    assert.ok(
+      state.windowSize() - 5 <= WINDOW_PRUNE_EVERY,
+      'a write-time prune may only leave the amortisation tail behind',
+    );
+    // And a read collapses the tail: the snapshot sees exactly the live rows.
+    const live = state.snapshot(null);
+    assert.equal(state.windowSize(), 5, 'in-window rows are never dropped by a prune');
+    assert.equal(live.activeSessions.length, 1);
+    assert.equal(live.activeSessions[0].requests, 5);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D67 a 24-hour run retains a bounded window instead of the whole history', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    // A fake 24h clock with one event per second: 86_400 rows pass through the
+    // window. The rows are fed straight to apply() (no SQLite write) because
+    // this test is about what the process retains, not about ingestion. The
+    // run starts at 00:00 Shanghai so the whole span stays inside one local day
+    // — a midnight crossing would reload from the (empty) temp database.
+    const startMs = Date.parse('2026-11-20T16:00:00.000Z'); // 2026-11-21 00:00 Shanghai
+    const day = '2026-11-21';
+    let nowMs = startMs;
+    const state = createSnapshotState({ db, timezone: TZ, now: () => nowMs });
+    const ring = new RingBuffer(50);
+    let peakWindow = 0;
+
+    for (let i = 0; i < 86_400; i += 1) {
+      nowMs = startMs + i * 1000;
+      state.apply({
+        source: 'workbuddy',
+        session_id: `s${i % 12}`,
+        project_key: 'p1',
+        ts_utc: new Date(nowMs).toISOString(),
+        ts_local_day: day,
+        total_tokens: 100,
+        input_tokens: 90,
+        output_tokens: 10,
+        credits: 0,
+      });
+      // Half the reads a dashboard would make: enough to keep totals honest,
+      // not enough to hide a write-path leak behind the read-path prune.
+      if (i % 120 === 0) {
+        state.snapshot(ring);
+        peakWindow = Math.max(peakWindow, state.windowSize());
+      }
+    }
+
+    // A 5-minute window at 1 event/s holds 300 rows; the amortisation tail adds
+    // at most one prune interval. Anything near 86_400 is the unbounded leak.
+    const ceiling = Math.ceil(ACTIVE_WINDOW_MS / 1000) + WINDOW_PRUNE_EVERY;
+    assert.ok(peakWindow <= ceiling, `window peaked at ${peakWindow} rows, ceiling ${ceiling}`);
+
+    const live = state.snapshot(ring);
+    assert.equal(live.today.total.requests, 86_400, 'totals still count every event');
+    assert.equal(live.activeSessions.length, 12);
+    assert.ok(
+      live.activeSessions.every((row) => row.requests <= Math.ceil(ACTIVE_WINDOW_MS / 1000 / 12) + 2),
+      'each active session only aggregates its own in-window requests',
+    );
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D67 the write-time prune drops exactly what the read-time prune would', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const base = Date.parse('2026-11-20T12:00:00.000Z');
+    let nowMs = base;
+    const state = createSnapshotState({ db, timezone: TZ, now: () => nowMs });
+    const ring = new RingBuffer(10);
+
+    // Interleave inside and outside the window so a prune that used the wrong
+    // clock (or pruned by arrival order) would keep the wrong half.
+    for (let i = 0; i < 200; i += 1) {
+      nowMs = base + i * 1000;
+      const inside = i % 3 !== 0;
+      const inserted = insertEvents(db, [event({
+        event_id: `e-${i}`,
+        session_id: `s${i % 4}`,
+        ts_utc: new Date(nowMs - (inside ? 60_000 : 7 * 60 * 1000)).toISOString(),
+      })]);
+      state.apply(inserted.insertedEvents[0]);
+      if (i % 17 === 0) state.snapshot(ring); // some reads, some not
+    }
+
+    const live = state.snapshot(ring);
+    // Same clock on both sides: the in-memory window must agree with the SQL
+    // recompute for this instant, or the prune kept rows it should have dropped.
+    const recomputed = activeSessions(db, { now: nowMs });
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(live.activeSessions)),
+      JSON.parse(JSON.stringify(recomputed)),
+      'the pruned window aggregates to the same sessions as a fresh SQL read',
+    );
+    assert.ok(
+      live.activeSessions.every((row) => Date.parse(row.last_ts) >= nowMs - ACTIVE_WINDOW_MS),
+      'no session outside the active window may survive a prune',
+    );
   } finally {
     closeDatabase(db);
     cleanup();

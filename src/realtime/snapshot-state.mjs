@@ -6,7 +6,11 @@
 import { localDayKey } from '../time.mjs';
 import { addCreditUnit, creditView } from '../report/credits.mjs';
 
-const ACTIVE_WINDOW_MS = 5 * 60 * 1000;
+export const ACTIVE_WINDOW_MS = 5 * 60 * 1000;
+// D67: the window is pruned on write, not only on read. A serve that is polled
+// for /api/report but never for /snapshot would otherwise keep every event of
+// the process lifetime in memory.
+export const WINDOW_PRUNE_EVERY = 64;
 
 function zeroTotals() {
   return { requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: 0, credits_by_unit: Object.create(null) };
@@ -19,6 +23,7 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
   let last = null;
   let dataThrough = null;
   let schema = null;
+  let pushesSincePrune = 0;
 
   function reload() {
     day = localDayKey(new Date(now()).toISOString(), timezone);
@@ -68,6 +73,16 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
       db.prepare('SELECT MAX(ts_utc) AS ts FROM credit_event').get()?.ts,
     ].filter(Boolean).sort().at(-1) ?? null;
     schema = db.prepare('SELECT MAX(version) AS version FROM schema_version').get()?.version ?? null;
+    pushesSincePrune = 0;
+  }
+
+  // D67: the same cut the read path applies, available to the write path. Both
+  // call it, so a session that only polls /api/report cannot grow the window.
+  function pruneWindow() {
+    const since = new Date(now() - ACTIVE_WINDOW_MS).toISOString();
+    if (window.some((row) => row.ts_utc < since)) {
+      window = window.filter((row) => row.ts_utc >= since);
+    }
   }
 
   function apply(row) {
@@ -95,6 +110,15 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
         total_tokens: row.total_tokens ?? 0,
         ts_utc: row.ts_utc,
       });
+      // Amortise the filter: a full scan per event would turn a cheap ingest
+      // tick into O(window) work, but never pruning turns the window into the
+      // process lifetime. Between prunes the window is at most
+      // WINDOW_PRUNE_EVERY rows over the cut, which is bounded and small.
+      pushesSincePrune += 1;
+      if (pushesSincePrune >= WINDOW_PRUNE_EVERY) {
+        pushesSincePrune = 0;
+        pruneWindow();
+      }
     }
     if (!last || row.ts_utc >= last.ts_utc) last = row;
     if (!dataThrough || row.ts_utc > dataThrough) dataThrough = row.ts_utc;
@@ -105,8 +129,8 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
     // nothing else would notice the date change, so check it on every read.
     const today = localDayKey(new Date(now()).toISOString(), timezone);
     if (today !== day) reload();
-    const since = new Date(now() - ACTIVE_WINDOW_MS).toISOString();
-    window = window.filter((row) => row.ts_utc >= since);
+    pruneWindow();
+    pushesSincePrune = 0;
     const bySession = new Map();
     for (const row of window) {
       const key = `${row.source}:${row.session_id ?? ''}`;
@@ -156,5 +180,5 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
   }
 
   reload();
-  return { reload, apply, snapshot };
+  return { reload, apply, snapshot, windowSize: () => window.length };
 }

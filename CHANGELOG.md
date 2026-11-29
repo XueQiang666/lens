@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.140 — 2026-11-29
+
+修复全库审查排期 R8 的第十卡：快照的活跃会话窗口只在有人拉 `/snapshot` 时才裁剪，只轮询 `/api/report` 的会话会把进程生命周期内每一条事件都留在内存里。
+
+- **窗口在写入路径也裁剪**：`src/realtime/snapshot-state.mjs` 抽出 `pruneWindow()`，读路径与写路径共用同一条 `ts_utc >= now - ACTIVE_WINDOW_MS` 判定；`apply()` 在 push 后每 `WINDOW_PRUNE_EVERY`（64）次触发一次裁剪，`snapshot()` 仍每次裁剪并把计数器归零。选摊还而不是环形结构，因为窗口的边界是时间不是条数：环形只能丢最旧，回答不了“这条还在活跃窗口内吗”，而 `activeSessions` 必须严格按 5 分钟切。
+- **实测 24 小时**：每秒 10 条、共 864000 条事件、每小时一次快照读取，`global.gc()` 后取样。窗口峰值 3041 行（理论上界 3000 + 64 = 3064），RSS 从 48.0MB 升到 114.8MB 后逐小时持平，heapUsed 全程稳定在 4.6MB；关掉写路径裁剪的对照组 heapUsed 从 4.2MB 线性涨到 112.1MB、RSS 从 115.8MB 涨到 241.2MB，即修复前每天约 +108MB 的无界增长。
+- **可观测面**：`ACTIVE_WINDOW_MS` 与 `WINDOW_PRUNE_EVERY` 改为具名导出，状态对象多一个 `windowSize()`（只供回归观测，生产路径不读）。
+- 验证：`npm test` 727/727（新增 `test/live-cache.test.mjs` 3 条：只 apply 不 snapshot 时窗口有上界且读一次即收拢到活跃行、86400 条 24 小时长跑窗口有上界且 totals 仍全量计数、写路径裁剪与 SQL 重算的 `activeSessions` 逐字段一致）。
+
 ## 0.1.139 — 2026-11-29
 
 修复全库审查排期 R8 的第九卡：CLI 解析器只看 `--` 前缀判断 flag 是否带值，于是布尔 flag 会把后面的位置参数当成自己的值，`--json=false` 也仍是真值；同时任何拼错的参数都被静默忽略。这一版把“每个命令有哪些 flag、哪些是布尔”变成显式声明，解析器按声明消费。

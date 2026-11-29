@@ -1115,8 +1115,8 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D67：快照窗口只在读取时裁剪
 
-- 状态：待修。泳道：工程硬化；严重度：High；依赖：无。
-- 现状：`src/realtime/snapshot-state.mjs:91` 每条事件都 `window.push`，`:109` 的 `window = window.filter((row) => row.ts_utc >= since)` 只在 `snapshot()` 内执行，而 `snapshot()` 只在客户端拉 `/snapshot` 时调用。
+- 状态：已修（0.1.140，待发布）。泳道：工程硬化；严重度：High；依赖：无。实测结论：`src/realtime/snapshot-state.mjs` 抽出 `pruneWindow()`（读路径与写路径共用同一条 `ts_utc >= now - ACTIVE_WINDOW_MS` 判定，带 `some()` 预检，无需裁剪时不做 `filter` 分配），`apply()` 在 push 后按 `WINDOW_PRUNE_EVERY = 64` 摊还触发裁剪，`snapshot()` 仍每次裁剪并把计数器归零；`ACTIVE_WINDOW_MS` 与 `WINDOW_PRUNE_EVERY` 改为具名导出，状态对象多一个 `windowSize()` 供回归观测（生产路径不读）。选摊还而非环形结构：窗口的裁剪条件是时间而不是条数，环形只能丢最旧、不能回答“这条还在活跃窗口内吗”，而 `activeSessions` 必须严格按 5 分钟切。**实测 24 小时**（每秒 10 条、共 864000 条事件、每小时一次快照读取、`global.gc()` 后取样）：窗口峰值 3041 行（理论上界 `3000 + 64 = 3064`），RSS 从 48.0MB 到 114.8MB 后逐小时持平、heapUsed 全程稳定在 4.6MB；同条件关掉写路径裁剪的对照组 heapUsed 从 4.2MB 线性涨到 112.1MB、RSS 从 115.8MB 涨到 241.2MB，即修复前是每天约 +108MB 的无界增长。回归 `test/live-cache.test.mjs` 新增 3 条（只 apply 不 snapshot 时窗口有上界且读一次即收拢到活跃行、86400 条 24 小时长跑窗口有上界且 totals 仍全量计数、写路径裁剪与 SQL 重算的 `activeSessions` 逐字段一致），全量 727/727。
+- 现状（历史）：`src/realtime/snapshot-state.mjs:91` 每条事件都 `window.push`，`:109` 的 `window = window.filter((row) => row.ts_utc >= since)` 只在 `snapshot()` 内执行，而 `snapshot()` 只在客户端拉 `/snapshot` 时调用。
 - 范围：`push` 时按 `ACTIVE_WINDOW_MS` 做惰性裁剪（每 N 次 push 触发一次），或改成环形结构。
 - 验收标准：1. 只调 `/api/report` 不调 `/snapshot` 的会话，`window` 长度有上界；2. 正常拉取快照的结果不变；3. 长跑 24 小时内存平稳（记录实测 RSS 曲线）；4. 裁剪不丢仍在活跃窗口内的事件。
 
