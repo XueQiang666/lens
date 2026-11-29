@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import zlib from 'node:zlib';
@@ -258,6 +258,9 @@ test('dsh adapter discovers .zstd sessions and decodes them incrementally', asyn
     assert.equal(first.coverage.steps, 1);
     assert.equal(first.coverage.stepsWithUsage, 0);
     assert.equal(first.cursor.files[`${proj}/${sess}/session.v4.jsonl.zstd`].frames, 1);
+    assert.ok(first.cursor.files[`${proj}/${sess}/session.v4.jsonl.zstd`].identity);
+    assert.ok(first.cursor.files[`${proj}/${sess}/session.v4.jsonl.zstd`].head);
+    assert.equal(typeof first.guard?.validate, 'function');
 
     // Append one frame containing the completed request.
     const rest = sampleSession().slice(3);
@@ -274,6 +277,47 @@ test('dsh adapter discovers .zstd sessions and decodes them incrementally', asyn
     // Re-running with the same cursor changes nothing.
     const third = await dshAdapter.readIncremental(second.cursor, config);
     assert.equal(third.events.length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('A04 dsh detects a same-size replacement through the shared file identity guard', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
+    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-abc');
+    mkdirSync(fileDir, { recursive: true });
+    const file = join(fileDir, 'session.v4.jsonl.zstd');
+    const original = sampleSession();
+    original[0].padding = 'x'.repeat(20);
+    writeFileSync(file, zstdFrames([jsonl(original)]));
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const first = await dshAdapter.readIncremental({}, config, await dshAdapter.discover(config));
+    const beforeSize = statSync(file).size;
+    const changed = structuredClone(original);
+    let replacement;
+    let replacementInput;
+    for (let input = 1001; input <= 1200 && !replacement; input += 1) {
+      changed[4].data.usage.inputTokens = input;
+      for (let padding = 0; padding <= 64; padding += 1) {
+        changed[0].padding = 'x'.repeat(padding);
+        const candidate = zstdFrames([jsonl(changed)]);
+        if (candidate.length === beforeSize) {
+          replacement = candidate;
+          replacementInput = input;
+          break;
+        }
+      }
+    }
+    assert.ok(replacement, 'fixture must preserve the compressed file size');
+    writeFileSync(file, replacement);
+    assert.equal(statSync(file).size, beforeSize);
+    const second = await dshAdapter.readIncremental(first.cursor, config, await dshAdapter.discover(config));
+    assert.deepEqual(second.rotatedFiles, [relPath]);
+    assert.equal(second.events.length, 2);
+    assert.equal(dshAdapter.normalize(second.events[0], config).input_tokens, replacementInput + 1500);
   } finally {
     cleanup();
   }

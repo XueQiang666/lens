@@ -21,7 +21,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 import { defineAdapter } from './base.mjs';
-import { MAX_SNAPSHOT_BYTES } from './file-state.mjs';
+import { MAX_SNAPSHOT_BYTES, assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { toInt } from './util.mjs';
 import { projectKeyFromPath } from '../report/project-key.mjs';
 import { toIsoFromMs } from '../time.mjs';
@@ -467,21 +467,13 @@ async function walkSessions(rootDir) {
     for (const sess of sessions) {
       if (!sess.isDirectory()) continue;
       const file = path.join(projDir, sess.name, 'session.v4.jsonl.zstd');
-      let stat;
       try {
-        stat = await fs.stat(file);
+        // Keep zero-byte files: a truncated session still has to be reported as
+        // rotated so its stale events are removed.
+        files.push(await inspectFile(file, `${proj.name}/${sess.name}/session.v4.jsonl.zstd`));
       } catch {
         continue;
       }
-      if (!stat.isFile()) continue;
-      // Keep zero-byte files: a truncated session still has to be reported as
-      // rotated so its stale events are removed.
-      files.push({
-        path: file,
-        relPath: `${proj.name}/${sess.name}/session.v4.jsonl.zstd`,
-        size: stat.size,
-        mtimeMs: stat.mtimeMs,
-      });
     }
   }
   files.sort((a, b) => a.relPath.localeCompare(b.relPath));
@@ -515,6 +507,7 @@ export const dshAdapter = defineAdapter({
     // entry the next run re-reads them whole and the unique key dedupes.
     const unreadable = new Set();
     const errors = [];
+    const snapshots = [];
     let bytesRead = 0;
     let badFrames = 0;
     let badLines = 0;
@@ -524,10 +517,22 @@ export const dshAdapter = defineAdapter({
 
     for (const file of files) {
       const prev = prevFiles[file.relPath];
-      const rotated = prev !== undefined && (file.size < prev.size || file.size === 0);
+      let rotated = prev !== undefined && (file.size === 0 || file.size < prev.size
+        || (prev.identity && file.identity && prev.identity !== file.identity)
+        || (prev.size === file.size && prev.head && file.head && prev.head !== file.head));
+      if (!rotated && prev?.anchor && (prev.anchorOffset ?? prev.size) > 0) {
+        try {
+          rotated = await readBoundaryAnchor(file.path, prev.anchorOffset ?? prev.size) !== prev.anchor;
+        } catch {
+          unreadable.add(file.relPath);
+          if (prev && !staleParser) nextFiles[file.relPath] = { ...prev };
+          continue;
+        }
+      }
       // Multi-frame files are decoded whole: the frame boundary is the only safe
       // resume unit, and per-file decode measured ~55 ms on a 9 MB session.
-      if (prev && !rotated && !staleParser && prev.size === file.size && prev.mtimeMs === file.mtimeMs) {
+      if (prev && !rotated && !staleParser && hasFileTracking(prev) && prev.size === file.size && prev.mtimeMs === file.mtimeMs
+        && prev.identity === file.identity && prev.head === file.head) {
         nextFiles[file.relPath] = { ...prev };
         continue;
       }
@@ -543,16 +548,16 @@ export const dshAdapter = defineAdapter({
         continue;
       }
 
-      let buffer;
+      let snapshot;
       try {
-        buffer = await fs.readFile(file.path);
-        if (buffer.length > MAX_SNAPSHOT_BYTES) {
-          errors.push(`${file.relPath}: file_too_large: ${buffer.length} bytes exceeds the ${MAX_SNAPSHOT_BYTES} byte read limit`);
+        snapshot = await readFileSnapshot(file, 0);
+        if (snapshot.bytesRead > MAX_SNAPSHOT_BYTES) {
+          errors.push(`${file.relPath}: file_too_large: ${snapshot.bytesRead} bytes exceeds the ${MAX_SNAPSHOT_BYTES} byte read limit`);
           unreadable.add(file.relPath);
           if (prev && !rotated && !staleParser) nextFiles[file.relPath] = { ...prev };
           continue;
         }
-        bytesRead += buffer.length;
+        bytesRead += snapshot.bytesRead;
       } catch {
         unreadable.add(file.relPath);
         // Incremental runs keep the old cursor so the tail is retried next
@@ -560,6 +565,7 @@ export const dshAdapter = defineAdapter({
         if (prev && !rotated && !staleParser) nextFiles[file.relPath] = { ...prev };
         continue;
       }
+      const buffer = snapshot.buffer;
 
       const offsets = splitFrames(buffer);
       let text = '';
@@ -599,6 +605,19 @@ export const dshAdapter = defineAdapter({
       stepsWithUsage += parsed.steps.withUsage;
       for (const key of parsed.steps.skippedNoUsage) skippedNoUsage.push(`${file.relPath}:${key}`);
 
+      let anchor;
+      const anchorOffset = offsets[resumeIndex] ?? snapshot.stat.size;
+      try {
+        anchor = await readBoundaryAnchor(file.path, anchorOffset);
+        assertFileSnapshot(file, snapshot);
+        snapshots.push({ file, snapshot });
+      } catch (error) {
+        errors.push(`${file.relPath}: ${error?.message ?? error}`);
+        unreadable.add(file.relPath);
+        if (prev && !rotated && !staleParser) nextFiles[file.relPath] = { ...prev };
+        continue;
+      }
+
       if (parsed.session || (rotated ? true : text.length > 0)) {
         // A whole-file decode carries the session header, but a session file
         // without one must fall back to the cached identity rather than drop
@@ -613,8 +632,12 @@ export const dshAdapter = defineAdapter({
           events.push({ request, session: identity, relPath: file.relPath });
         }
         nextFiles[file.relPath] = {
-          size: file.size,
-          mtimeMs: file.mtimeMs,
+          size: snapshot.stat.size,
+          mtimeMs: snapshot.stat.mtimeMs,
+          identity: snapshot.identity,
+          head: snapshot.head,
+          anchor,
+          anchorOffset,
           frames: resumeIndex,
           sessionId: identity.id ?? null,
           cwd: identity.cwd ?? null,
@@ -626,8 +649,12 @@ export const dshAdapter = defineAdapter({
         // this read never touched, and resetting the index to 0 would re-decode
         // consumed frames on the next tick.
         nextFiles[file.relPath] = {
-          size: file.size,
-          mtimeMs: file.mtimeMs,
+          size: snapshot.stat.size,
+          mtimeMs: snapshot.stat.mtimeMs,
+          identity: snapshot.identity,
+          head: snapshot.head,
+          anchor,
+          anchorOffset,
           frames: prev?.frames ?? resumeIndex,
           sessionId: prev?.sessionId ?? null,
           cwd: prev?.cwd ?? null,
@@ -648,6 +675,7 @@ export const dshAdapter = defineAdapter({
       bytesRead,
       badLines,
       errors,
+      guard: createSnapshotGuard(snapshots),
       rotatedFiles,
       rebuild,
       scannedFiles: files.map((file) => file.relPath).filter((relPath) => !unreadable.has(relPath)),

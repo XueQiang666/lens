@@ -13,7 +13,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
-import { createSnapshotGuard, inspectFile, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
+import { assertFileSnapshot, createSnapshotGuard, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
 import { estimateTokens, extractText } from '../qoder/estimate.mjs';
 
@@ -234,16 +234,6 @@ async function readAssignment(file, prev, errors) {
   }
 }
 
-function isObviousReplacement(prev, file) {
-  if (!prev) return false;
-  if (file.size < prev.size || file.size < prev.offset) return true;
-  if (prev.identity && file.identity && prev.identity !== file.identity) return true;
-  if (prev.head && file.head && prev.head !== file.head) return true;
-  if (file.size === prev.size && file.mtimeMs !== prev.mtimeMs) return true;
-  if ((!prev.identity || !prev.head) && (file.size !== prev.size || file.mtimeMs !== prev.mtimeMs)) return true;
-  return false;
-}
-
 function activityRow(file, state, stat) {
   return {
     source: SOURCE,
@@ -364,7 +354,7 @@ export const doubaoWorkAdapter = defineAdapter({
 
     for (const file of files) {
       const prev = restoreFileCursor(prevFiles[file.relPath]);
-      let replaced = Boolean(prev && !rebuild && isObviousReplacement(prev, file));
+      let replaced = Boolean(prev && !rebuild && isReplacement(prev, file));
       let reset = rebuild || !prev || replaced;
       if (!reset && prev?.anchor && prev.offset > 0) {
         try {
@@ -415,6 +405,7 @@ export const doubaoWorkAdapter = defineAdapter({
       let anchor;
       try {
         anchor = await readLineAnchor(file.path, nextOffset, { allowZero: true });
+        assertFileSnapshot(file, snapshot);
         snapshots.push({ file, snapshot });
       } catch (error) {
         errors.push(`${file.relPath}: ${error?.message ?? error}`);
