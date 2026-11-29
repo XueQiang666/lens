@@ -22,7 +22,8 @@ import zlib from 'node:zlib';
 
 import { defineAdapter } from './base.mjs';
 import { MAX_SNAPSHOT_BYTES } from './file-state.mjs';
-import { projectKeyFromPath } from './raccoon.mjs';
+import { toInt } from './util.mjs';
+import { projectKeyFromPath } from '../report/project-key.mjs';
 import { toIsoFromMs } from '../time.mjs';
 
 const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
@@ -55,12 +56,6 @@ const STEP_SCOPED_TYPES = new Set([
   'tool/call',
   'tool/result',
 ]);
-
-function toInt(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const num = Number(value);
-  return Number.isFinite(num) ? Math.trunc(num) : null;
-}
 
 // Byte offsets of every zstd frame start in a buffer.
 export function splitFrames(buffer, from = 0) {

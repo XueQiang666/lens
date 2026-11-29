@@ -17,6 +17,9 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
+import { toInt } from './util.mjs';
+import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
+import { projectKeyFromPath } from '../report/project-key.mjs';
 import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { toIsoFromMs } from '../time.mjs';
 
@@ -41,21 +44,7 @@ const STEP_SCOPED_TYPES = new Set([
   'tool/result',
 ]);
 
-function toInt(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const num = Number(value);
-  return Number.isFinite(num) ? Math.trunc(num) : null;
-}
-
-// Windows paths become the same D--workspace-lens style key WorkBuddy/fixture
-// use for their projects, so all sources line up in the project dimension:
-// every separator (backslash, forward slash, drive colon) becomes one dash.
-export function projectKeyFromPath(value) {
-  if (!value || typeof value !== 'string') return null;
-  const trimmed = value.replace(/[\\/]+$/, '');
-  if (trimmed === '') return null;
-  return trimmed.replace(/\\/g, '-').replace(/\//g, '-').replace(/:/g, '-');
-}
+export { projectKeyFromPath };
 
 function usageOf(message) {
   const usage = message?.usage;
@@ -498,14 +487,12 @@ export const raccoonAdapter = defineAdapter({
 
       // Only consume complete lines; a partially written trailing line stays
       // for the next tick (the app appends while we read).
-      const lastNewline = text.lastIndexOf('\n');
-      const consumable = lastNewline >= 0 ? text.slice(0, lastNewline + 1) : '';
-      const consumedBytes = Buffer.byteLength(consumable, 'utf8');
-
-      const nextOffset = offset + consumedBytes;
+      const prefix = linePrefix(text);
+      const consumable = prefix.text;
+      const nextOffset = nextLineOffset(offset, prefix);
       let anchor;
       try {
-        anchor = consumable ? await readBoundaryAnchor(file.path, nextOffset) : (prev?.anchor ?? null);
+        anchor = await readLineAnchor(file.path, nextOffset, { fallback: prev?.anchor ?? null });
         assertFileSnapshot(file, snapshot);
       } catch (error) {
         errors.push(`${file.relPath}: ${error?.message ?? error}`);

@@ -14,6 +14,7 @@ import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
 import { createSnapshotGuard, inspectFile, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
+import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
 import { estimateTokens, extractText } from '../qoder/estimate.mjs';
 
 const SOURCE = 'doubaowork';
@@ -404,15 +405,16 @@ export const doubaoWorkAdapter = defineAdapter({
 
       // A newline byte cannot occur inside a UTF-8 multibyte sequence, so the
       // last complete line is also a safe byte boundary for the next read.
-      const lastNewline = snapshot.buffer.lastIndexOf(0x0a);
-      const completeBytes = lastNewline >= 0 ? lastNewline + 1 : 0;
-      const completeText = snapshot.buffer.subarray(0, completeBytes).toString('utf8');
+      const prefix = linePrefix(snapshot.buffer);
+      const completeBytes = prefix.bytes;
+      const completeText = prefix.text;
+      const nextOffset = nextLineOffset(offset, prefix);
       const aggregate = reset ? emptyAggregate() : restoreAggregate(prev.aggregate);
       badLines += parseCompleteLines(completeText, aggregate);
 
       let anchor;
       try {
-        anchor = await readBoundaryAnchor(file.path, offset + completeBytes);
+        anchor = await readLineAnchor(file.path, nextOffset, { allowZero: true });
         snapshots.push({ file, snapshot });
       } catch (error) {
         errors.push(`${file.relPath}: ${error?.message ?? error}`);
@@ -422,7 +424,7 @@ export const doubaoWorkAdapter = defineAdapter({
       }
 
       const state = {
-        offset: offset + completeBytes,
+        offset: nextOffset,
         size: snapshot.stat.size,
         mtimeMs: snapshot.stat.mtimeMs,
         // Numeric byte count only. The partial body remains in the read-only

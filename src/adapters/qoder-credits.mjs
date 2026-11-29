@@ -2,8 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { defineAdapter } from './base.mjs';
-import { readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-state.mjs';
-import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS } from './sqlite-source.mjs';
+import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS, readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-source.mjs';
 import { normalizeEpochMs, toIsoFromMs } from '../time.mjs';
 
 const APP_ID = 'com.qodercn.app.stable';

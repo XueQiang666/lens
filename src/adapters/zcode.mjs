@@ -1,20 +1,14 @@
 import { existsSync } from 'node:fs';
 
 import { defineAdapter } from './base.mjs';
-import { readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-state.mjs';
-import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS } from './sqlite-source.mjs';
+import { toInt } from './util.mjs';
+import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS, readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-source.mjs';
 import { toIsoFromMs } from '../time.mjs';
 
 const SOURCE_LABEL = 'zcode';
 
 function openReadOnly(dbPath) {
   return openReadOnlySource(dbPath, { label: SOURCE_LABEL });
-}
-
-function toInt(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const num = Number(value);
-  return Number.isFinite(num) ? Math.trunc(num) : null;
 }
 
 export function normalizeZCode(row, { timezone = 'Asia/Shanghai' } = {}) {

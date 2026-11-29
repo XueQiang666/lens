@@ -5,6 +5,13 @@
 // Kept in its own module because the report engine, the project x source
 // matrix AND the drill-down resolver all need the same rule (and the matrix
 // must not import the engine back).
+export function projectKeyFromPath(value) {
+  if (!value || typeof value !== 'string') return null;
+  const trimmed = value.replace(/[\\/]+$/, '');
+  if (!trimmed) return null;
+  return trimmed.replace(/\\/g, '-').replace(/\//g, '-').replace(/:/g, '-');
+}
+
 export function normalizeProjectKey(key, projectPath = null) {
   // Always normalize the key itself: sources that carry a path may have a key
   // in a different style, and sources without a path (qoder) only have a key.

@@ -31,11 +31,13 @@
 // Privacy: the same log carries prompt text (`onAgentStart: userInput=…`). Only
 // ids, model, usage and timings are read; no text leaves this module.
 
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
-import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
+import { toInt } from './util.mjs';
+import { walkFiles } from './walk.mjs';
+import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
+import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { wallTimeToUtc } from '../time.mjs';
 
 const PREFIX_RE = /^\[(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})\]/;
@@ -56,12 +58,6 @@ const FINISH_RE = /streamText onStepFinish, finishReason: ([\w-]+), msgId: ([\w-
 // One day file can hold several hundred steps; the maps only need to outlive a
 // tick boundary (a line may be split between two reads), so they are capped.
 const MAP_LIMIT = 400;
-
-function toInt(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const num = Number(value);
-  return Number.isFinite(num) ? Math.trunc(num) : null;
-}
 
 function parsePrefix(line) {
   const match = PREFIX_RE.exec(line);
@@ -114,37 +110,7 @@ function cloneMap(value) {
 }
 
 async function walkLogs(rootDir) {
-  const files = [];
-
-  async function walk(dir) {
-    let entries;
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await walk(full);
-        continue;
-      }
-      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.log')) continue;
-      const relPath = path.relative(rootDir, full).split(path.sep).join('/');
-      // `inspectFile` carries dev:ino:birthtime plus a head digest, which is what
-      // lets the rotation check notice a same-name replacement that is the same
-      // size or larger than the cursor offset (D48).
-      try {
-        files.push(await inspectFile(full, relPath));
-      } catch {
-        // A log can disappear between readdir and inspect; retry next tick.
-      }
-    }
-  }
-
-  await walk(rootDir);
-  files.sort((a, b) => a.relPath.localeCompare(b.relPath));
-  return files;
+  return walkFiles(rootDir, { match: (name) => name.toLowerCase().endsWith('.log') });
 }
 
 function pickConversation(openRequests) {
@@ -442,13 +408,12 @@ export const codebuddyAdapter = defineAdapter({
 
       // Only complete lines are consumed; a trailing partial line stays at the
       // cursor offset and is retried next tick (the app appends while we read).
-      const lastNewline = chunkText.lastIndexOf('\n');
-      const consumable = lastNewline >= 0 ? chunkText.slice(0, lastNewline + 1) : '';
-      const consumedBytes = Buffer.byteLength(consumable, 'utf8');
-      const nextOffset = offset + consumedBytes;
+      const prefix = linePrefix(chunkText);
+      const consumable = prefix.text;
+      const nextOffset = nextLineOffset(offset, prefix);
       let anchor;
       try {
-        anchor = consumable ? await readBoundaryAnchor(file.path, nextOffset) : (rotated ? null : (prev?.anchor ?? null));
+        anchor = await readLineAnchor(file.path, nextOffset, { fallback: rotated ? null : (prev?.anchor ?? null) });
         assertFileSnapshot(file, snapshot);
         snapshots.push({ file, snapshot });
       } catch {

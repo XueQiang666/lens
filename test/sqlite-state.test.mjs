@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
-import { readSqliteIdentity, sqliteSourceRebuilt } from '../src/adapters/sqlite-state.mjs';
+import { readSqliteIdentity, sqliteSourceRebuilt } from '../src/adapters/sqlite-source.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 function makeSourceDb(dbPath) {

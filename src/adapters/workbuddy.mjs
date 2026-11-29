@@ -1,8 +1,10 @@
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
-import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
+import { toInt } from './util.mjs';
+import { walkFiles } from './walk.mjs';
+import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
+import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { wallTimeToUtc } from '../time.mjs';
 
 const END_MARKER = 'qua.end:';
@@ -18,34 +20,7 @@ const PID_RE = /\[pid=(\d+)\]/;
 const AUDIT_VERSION = 2;
 
 async function walkLogs(rootDir) {
-  const files = [];
-
-  async function walk(dir) {
-    let entries;
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await walk(full);
-        continue;
-      }
-      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.log')) continue;
-      const relPath = path.relative(rootDir, full).split(path.sep).join('/');
-      try {
-        files.push(await inspectFile(full, relPath));
-      } catch {
-        continue;
-      }
-    }
-  }
-
-  await walk(rootDir);
-  files.sort((a, b) => a.relPath.localeCompare(b.relPath));
-  return files;
+  return walkFiles(rootDir, { match: (name) => name.toLowerCase().endsWith('.log') });
 }
 
 function parsePrefix(line) {
@@ -82,12 +57,6 @@ function collectChunkStats(payload) {
     if (key.startsWith('interval_')) stats[key] = value;
   }
   return Object.keys(stats).length > 0 ? stats : null;
-}
-
-function toInt(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const num = Number(value);
-  return Number.isFinite(num) ? Math.trunc(num) : null;
 }
 
 export function normalizeWorkBuddy(raw, { timezone = 'Asia/Shanghai', source = 'workbuddy' } = {}) {
@@ -339,13 +308,12 @@ export const workbuddyAdapter = defineAdapter({
       }
       bytesRead += snapshot.bytesRead;
       const chunkText = snapshot.buffer.toString('utf8');
-      const lastNewline = chunkText.lastIndexOf('\n');
-      const consumable = lastNewline >= 0 ? chunkText.slice(0, lastNewline + 1) : '';
-      const consumedBytes = Buffer.byteLength(consumable, 'utf8');
-      const nextOffset = offset + consumedBytes;
+      const prefix = linePrefix(chunkText);
+      const consumable = prefix.text;
+      const nextOffset = nextLineOffset(offset, prefix);
       let anchor;
       try {
-        anchor = consumable ? await readBoundaryAnchor(file.path, nextOffset) : (rotated ? null : (prev?.anchor ?? null));
+        anchor = await readLineAnchor(file.path, nextOffset, { fallback: rotated ? null : (prev?.anchor ?? null) });
         assertFileSnapshot(file, snapshot);
         snapshots.push({ file, snapshot });
       } catch (error) {

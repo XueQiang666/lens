@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 
 // D58: every upstream SQLite source is a live editor database that the editor
 // itself writes to (checkpoint, migration, autosave). A read-only connection
@@ -11,8 +12,38 @@ import { DatabaseSync } from 'node:sqlite';
 // constructor does not take a lock, the first real statement does. Hence this
 // helper exists — one place to open, one timeout constant, one error shape.
 //
-// The full identity/rebuild protocol extraction is A03 in R13; this card only
-// unifies the open path.
+// The full identity/rebuild protocol lives beside the open path so every
+// upstream SQLite source uses the same schema cookie and watermark rules.
+export function readSqliteIdentity(dbPath) {
+  let fd;
+  try {
+    fd = openSync(dbPath, 'r');
+    const stat = fstatSync(fd);
+    const header = Buffer.alloc(100);
+    const read = readSync(fd, header, 0, header.length, 0);
+    if (read < 100) throw new Error('sqlite header is incomplete');
+    const current = statSync(dbPath);
+    if (current.dev !== stat.dev || current.ino !== stat.ino) throw new Error('sqlite file changed while reading identity');
+    return {
+      file: `${stat.dev}:${stat.ino}`,
+      size: stat.size,
+      changeCounter: header.readUInt32BE(24),
+      schemaCookie: header.readUInt32BE(40),
+    };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+export function sqliteSourceRebuilt(previous, current, { watermark = 0, rowCount = 0, maxUpdatedAt = 0 } = {}) {
+  if (!previous || !current) return false;
+  if (previous.file !== current.file) return true;
+  if (previous.changeCounter !== null && current.changeCounter !== null && current.changeCounter < previous.changeCounter) return true;
+  if (previous.schemaCookie !== null && current.schemaCookie !== null && previous.schemaCookie !== current.schemaCookie) return true;
+  if (Number(previous.rowCount) > 0 && Number(rowCount) < Number(previous.rowCount)) return true;
+  return Number(watermark) > 0 && Number(maxUpdatedAt) < Number(watermark);
+}
+
 export const SOURCE_BUSY_TIMEOUT_MS = 5000;
 
 // One source label per adapter so a lock timeout in source_state.last_error

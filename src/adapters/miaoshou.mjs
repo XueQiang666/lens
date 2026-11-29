@@ -1,10 +1,11 @@
 import { promises as fs } from 'node:fs';
-import { openSync, readSync, closeSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
-import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS } from './sqlite-source.mjs';
+import { toToken } from './util.mjs';
+import { projectKeyFromPath } from '../report/project-key.mjs';
+import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS, readSqliteIdentity } from './sqlite-source.mjs';
 
 const SOURCE = 'miaoshou';
 const PARSER_VERSION = 1;
@@ -18,44 +19,13 @@ export function defaultMiaoshouDbDir() {
   return null;
 }
 
-function toToken(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const num = Number(value);
-  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : null;
-}
-
 function toIso(value) {
   const num = Number(value);
   return Number.isFinite(num) && num > 0 ? new Date(num).toISOString() : null;
 }
 
-function projectKeyFromPath(value) {
-  if (!value || typeof value !== 'string') return null;
-  const trimmed = value.replace(/[\\/]+$/, '');
-  if (!trimmed) return null;
-  return trimmed.replace(/\\/g, '-').replace(/\//g, '-').replace(/:/g, '-');
-}
-
 function sourceIdentity(dbPath) {
-  let fd;
-  try {
-    fd = openSync(dbPath, 'r');
-    const header = Buffer.alloc(100);
-    const read = readSync(fd, header, 0, header.length, 0);
-    if (read < 100) return null;
-    return {
-      // Offset 24 is the file change counter, offset 40 the schema cookie and
-      // offset 96 the SQLITE_VERSION_NUMBER of whoever wrote the file; reading
-      // 96 here made every writer upgrade look like a schema change (D47).
-      changeCounter: header.readUInt32BE(24),
-      schemaCookie: header.readUInt32BE(40),
-      head: header.toString('base64'),
-    };
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
+  try { return readSqliteIdentity(dbPath); } catch { return null; }
 }
 
 function openSource(dbPath) {

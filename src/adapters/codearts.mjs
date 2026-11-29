@@ -2,14 +2,12 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
+import { toToken } from './util.mjs';
+import { walkFiles } from './walk.mjs';
+import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
+import { projectKeyFromPath } from '../report/project-key.mjs';
 import { wallTimeToUtc } from '../time.mjs';
-import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
-
-function toToken(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const num = Number(value);
-  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : null;
-}
+import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 
 function toIso(value, timezone) {
   if (typeof value !== 'string' || !value) return null;
@@ -27,40 +25,8 @@ function toIso(value, timezone) {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
-function projectKeyFromPath(value) {
-  if (!value || typeof value !== 'string') return null;
-  const trimmed = value.replace(/[\\/]+$/, '');
-  if (!trimmed) return null;
-  return trimmed.replace(/\\/g, '-').replace(/\//g, '-').replace(/:/g, '-');
-}
-
 async function walkHistory(rootDir) {
-  const files = [];
-  async function walk(dir) {
-    let entries;
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await walk(full);
-        continue;
-      }
-      if (!entry.isFile() || entry.name !== 'history.jsonl') continue;
-      const relPath = path.relative(rootDir, full).split(path.sep).join('/');
-      try {
-        files.push(await inspectFile(full, relPath));
-      } catch {
-        // A session can disappear between readdir and inspect; retry next tick.
-      }
-    }
-  }
-  await walk(rootDir);
-  files.sort((a, b) => a.relPath.localeCompare(b.relPath));
-  return files;
+  return walkFiles(rootDir, { match: (name) => name === 'history.jsonl' });
 }
 
 async function readSessionMeta(file) {
@@ -235,12 +201,12 @@ export const codeartsAdapter = defineAdapter({
       }
       bytesRead += snapshot.bytesRead;
       const chunkText = snapshot.buffer.toString('utf8');
-      const lastNewline = chunkText.lastIndexOf('\n');
-      const consumable = lastNewline >= 0 ? chunkText.slice(0, lastNewline + 1) : '';
-      const nextOffset = offset + Buffer.byteLength(consumable, 'utf8');
+      const prefix = linePrefix(chunkText);
+      const consumable = prefix.text;
+      const nextOffset = nextLineOffset(offset, prefix);
       let anchor;
       try {
-        anchor = consumable ? await readBoundaryAnchor(file.path, nextOffset) : (rotated ? null : (prev?.anchor ?? null));
+        anchor = await readLineAnchor(file.path, nextOffset, { fallback: rotated ? null : (prev?.anchor ?? null) });
         assertFileSnapshot(file, snapshot);
         snapshots.push({ file, snapshot });
       } catch (error) {
