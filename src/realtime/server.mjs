@@ -26,6 +26,9 @@ import { queryCreditLedger, CreditLedgerInputError } from '../credits/ledger.mjs
 import { aggregateProjects, attachUsage, rankFiles, summarize, summarizeSources } from '../recap/aggregate.mjs';
 import { RangeInputError, localDayKey } from '../time.mjs';
 import { createBootToken, requestAuthenticated, trustedLoopbackSource } from './http-auth.mjs';
+import { readBody as readRequestBody } from './body.mjs';
+import { createRoutes } from './server/routes/index.mjs';
+import { HttpError } from '../http-error.mjs';
 
 function isoOrNull(ts) {
   return Number.isFinite(ts) ? new Date(ts).toISOString() : null;
@@ -267,12 +270,10 @@ export function createRealtimeServer({
   }
 
   function errorCode(error, fallback) {
+    if (error instanceof HttpError) return error.code;
     if (error instanceof SyntaxError) return 'invalid_json';
     if (error instanceof RangeInputError) return 'invalid_range';
     if (typeof error?.code === 'string' && /^[a-z0-9_.:-]{1,120}$/.test(error.code)) return error.code;
-    const message = String(error?.message ?? error);
-    if (message.startsWith('unknown report kind')) return 'unknown_report_kind';
-    if (message.startsWith('invalid days')) return 'invalid_days';
     return fallback;
   }
 
@@ -406,8 +407,8 @@ export function createRealtimeServer({
         });
       }
     } catch (error) {
-      const badInput = error instanceof RangeInputError || error instanceof CreditLedgerInputError || error.code === 'invalid_todo_action' || error.code === 'invalid_todo_transition' || String(error?.message ?? '').startsWith('unknown report kind') || String(error?.message ?? '').startsWith('invalid days');
-      return sendError(res, badInput ? 400 : 500, errorCode(error, badInput ? 'invalid_request' : 'internal_error'), error);
+      const badInput = error instanceof HttpError ? error.status < 500 : error instanceof RangeInputError || error instanceof CreditLedgerInputError || error.code === 'invalid_todo_action' || error.code === 'invalid_todo_transition';
+      return sendError(res, error instanceof HttpError ? error.status : badInput ? 400 : 500, errorCode(error, badInput ? 'invalid_request' : 'internal_error'), error);
     }
     return sendJson(res, { error: 'not found' }, 404);
   }
@@ -415,31 +416,16 @@ export function createRealtimeServer({
   // D17-5: cap the body while streaming, not after 'end' — a malicious or
   // broken client must not make the server buffer an unbounded payload first.
   function readBody(req, res, onParsed, maxBytes = 4096) {
-    let body = '';
-    let aborted = false;
-    req.on('data', (chunk) => {
-      if (aborted) return;
-      body += chunk;
-      if (body.length > maxBytes) {
-        aborted = true;
-        // Respond first, then stop reading; destroying the socket immediately
-        // can reset the connection before the 413 reaches the client.
-        sendError(res, 413, 'body_too_large');
-        req.removeAllListeners('data');
-        req.resume(); // drain the rest so the response can flush
-      }
-    });
-    req.on('end', () => {
-      if (aborted) return;
+    readRequestBody(req, { maxBytes }).then((payload) => {
       try {
-        const result = onParsed(JSON.parse(body || '{}'));
+        const result = onParsed(payload);
         if (result && typeof result.catch === 'function') {
-          result.catch((error) => sendError(res, 500, 'internal_error', error));
+          result.catch((error) => sendError(res, error instanceof HttpError ? error.status : 500, errorCode(error, 'internal_error'), error));
         }
       } catch (error) {
-        sendError(res, error instanceof SyntaxError ? 400 : 500, errorCode(error, error instanceof SyntaxError ? 'invalid_json' : 'internal_error'), error);
+        sendError(res, error instanceof HttpError ? error.status : 500, errorCode(error, 'internal_error'), error);
       }
-    });
+    }).catch((error) => sendError(res, error instanceof HttpError ? error.status : 500, errorCode(error, 'internal_error'), error));
   }
 
   function requireJson(req, res) {
@@ -633,9 +619,7 @@ export function createRealtimeServer({
         results.clear();
         return sendJson(res, { ok: true, todo });
       } catch (error) {
-        const conflict = error.code === 'todo_version_conflict';
-        const missing = error.code === 'todo_not_found';
-        return sendError(res, conflict ? 409 : missing ? 404 : 400, errorCode(error, conflict ? 'todo_version_conflict' : missing ? 'todo_not_found' : 'invalid_todo_request'), error);
+        return sendError(res, error instanceof HttpError ? error.status : 400, errorCode(error, 'invalid_todo_request'), error);
       }
     });
   }
@@ -652,14 +636,67 @@ export function createRealtimeServer({
         results.clear();
         return sendJson(res, { ok: true, account });
       } catch (error) {
-        const code = typeof error?.code === 'string' && /^[a-z0-9_.:-]{1,120}$/.test(error.code)
-          ? error.code
-          : 'account_revoke_failed';
-        const status = error?.message === 'account not found' ? 404 : 500;
-        return sendJson(res, { error: code }, status);
+        const code = error instanceof HttpError ? error.code : 'account_revoke_failed';
+        const status = error instanceof HttpError ? error.status : 500;
+        return sendError(res, status, code, error);
       }
     });
   }
+
+  function handleReport(req, res) {
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:",
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Set-Cookie': `lens_auth=${bootToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600`,
+    });
+    res.end(renderReportPage());
+  }
+
+  function handleSnapshot(req, res) {
+    currentVersion();
+    return sendJson(res, live.snapshot(ring));
+  }
+
+  function handleHealth(req, res) {
+    const now = Date.now();
+    return sendJson(res, {
+      ok: true,
+      bootId,
+      lastSeq: ring.lastSeq,
+      ringTruncated: ring.truncated,
+      firstSeq: ring.firstSeq,
+      clients: clients.size,
+      dataVersion: version.version,
+      cache: results.stats,
+      mcp: mcpStatus ? mcpStatus() : null,
+      service: serviceInfo ? serviceInfo() : null,
+      backup: backupStatus ? backupStatus() : null,
+      recapCollector: recapCollector?.status ?? null,
+      sourceStale: buildSourceStale(db, { config, now }),
+      dataRisk: currentDataRisk(now),
+    });
+  }
+
+  const routes = createRoutes({
+    report: handleReport,
+    events: handleEvents,
+    snapshot: handleSnapshot,
+    health: handleHealth,
+    mcp: usageMcp,
+    api: (req, res, url) => handleApi(url, res),
+    modelMappings: handleModelMappings,
+    priceSave: handlePriceSave,
+    priceDelete: handlePriceDelete,
+    collectorToggle: handleCollectorToggle,
+    collectorInterval: handleCollectorInterval,
+    backupToggle: handleBackupToggle,
+    alertMute: handleAlertMute,
+    todoTransition: handleTodoTransition,
+    accountRevoke: handleAccountRevoke,
+  });
 
   const server = http.createServer((req, res) => {
     const actualPort = server.address()?.port ?? port;
@@ -667,60 +704,18 @@ export function createRealtimeServer({
     const publicRoute = req.url === '/health' || req.url === '/report';
     if (!publicRoute && !requestAuthenticated(req, bootToken)) return sendJson(res, { error: 'unauthorized' }, 401);
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (url.pathname === '/report') {
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-cache',
-        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:",
-        'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer',
-        'Set-Cookie': `lens_auth=${bootToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600`,
-      });
-      res.end(renderReportPage());
-      return;
-    }
-    if (url.pathname === '/events') return handleEvents(req, res);
-    if (url.pathname === '/mcp' && usageMcp) return usageMcp(req, res);
-    if (url.pathname === '/snapshot') {
-      currentVersion();
-      return sendJson(res, live.snapshot(ring));
-    }
-    if (url.pathname === '/health') {
-      const now = Date.now();
-      return sendJson(res, {
-        ok: true,
-        bootId,
-        lastSeq: ring.lastSeq,
-        ringTruncated: ring.truncated,
-        firstSeq: ring.firstSeq,
-        clients: clients.size,
-        dataVersion: version.version,
-        cache: results.stats,
-        mcp: mcpStatus ? mcpStatus() : null,
-        service: serviceInfo ? serviceInfo() : null,
-        backup: backupStatus ? backupStatus() : null,
-        recapCollector: recapCollector?.status ?? null,
-        sourceStale: buildSourceStale(db, { config, now }),
-        dataRisk: currentDataRisk(now),
-      });
-    }
+    const route = routes.find((entry) => entry.path === url.pathname && (entry.method === '*' || entry.method === req.method));
     if (url.pathname.startsWith('/api/')) {
       if (req.method === 'POST') {
         if (!requireJson(req, res)) return;
-        if (url.pathname === '/api/model-mappings') return handleModelMappings(req, res);
-        if (url.pathname === '/api/prices') return handlePriceSave(req, res);
-        if (url.pathname === '/api/prices/delete') return handlePriceDelete(req, res);
-        if (url.pathname === '/api/collectors') return handleCollectorToggle(req, res);
-        if (url.pathname === '/api/collectors/interval') return handleCollectorInterval(req, res);
-        if (url.pathname === '/api/backup') return handleBackupToggle(req, res);
-        if (url.pathname === '/api/alerts/mute') return handleAlertMute(req, res);
-        if (url.pathname === '/api/recap/todos') return handleTodoTransition(req, res);
-        if (url.pathname === '/api/accounts/revoke') return handleAccountRevoke(req, res);
-        return sendJson(res, { error: 'method_not_allowed' }, 405);
+        if (!route) return sendJson(res, { error: 'method_not_allowed' }, 405);
+      } else if (req.method !== 'GET') {
+        return sendJson(res, { error: 'method not allowed' }, 405);
       }
-      if (req.method !== 'GET') return sendJson(res, { error: 'method not allowed' }, 405);
-      return handleApi(url, res);
+      if (!route) return sendJson(res, { error: 'not found' }, 404);
+      return route.handler(req, res, url);
     }
+    if (route && (!route.optional || route.handler)) return route.handler(req, res, url);
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'not found' }));
   });
@@ -757,6 +752,7 @@ export function createRealtimeServer({
     get bootId() {
       return bootId;
     },
+    routes,
     get clientCount() {
       return clients.size;
     },

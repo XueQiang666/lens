@@ -1,6 +1,7 @@
 import { localDayKey, wallTimeToUtc } from '../time.mjs';
 import { normalizeProjectKey } from '../report/project-key.mjs';
 import { decorateRecapTodos } from './todo-state.mjs';
+import { HttpError } from '../http-error.mjs';
 
 // The window is a plain IN-list of day keys, so the count must stay a positive
 // integer within SQLite's variable limit (server clamps to the same range).
@@ -8,7 +9,7 @@ export const RECAP_MAX_DAYS = 3650;
 
 export function assertRecapDays(days) {
   if (!Number.isInteger(days) || days < 1 || days > RECAP_MAX_DAYS) {
-    throw new Error(`invalid days: ${days} (expected an integer 1..${RECAP_MAX_DAYS})`);
+    throw new HttpError(400, 'invalid_days', `invalid days: ${days} (expected an integer 1..${RECAP_MAX_DAYS})`);
   }
   return days;
 }

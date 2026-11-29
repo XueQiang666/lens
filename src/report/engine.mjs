@@ -12,6 +12,7 @@ import { addCreditUnit, creditView, safeCreditUnitLabel } from './credits.mjs';
 import { normalizeProjectKey } from './project-key.mjs';
 import { addCreditTotals, buildCreditFilter, buildFilters, flagString } from './context.mjs';
 import { getReportKind } from './kinds/index.mjs';
+import { HttpError } from '../http-error.mjs';
 
 export { buildFilters };
 export { normalizeProjectKey };
@@ -86,7 +87,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
   const filters = buildFilters(flags, config, db, filterOptions);
   const creditFilter = buildCreditFilter(flags, config, db, filterOptions);
   const handler = getReportKind(kind);
-  if (!handler) throw new Error(`unknown report kind: ${kind}`);
+  if (!handler) throw new HttpError(400, 'unknown_report_kind', `unknown report kind: ${kind}`);
   return handler.build({ db, kind, flags, config, ...filters, creditFilter });
 }
 

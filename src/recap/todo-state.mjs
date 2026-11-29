@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { HttpError } from '../http-error.mjs';
 
 export const TODO_STATUSES = ['candidate', 'confirmed', 'done', 'ignored'];
 const TRANSITIONS = {
@@ -17,10 +18,8 @@ export function recapTodoKey(todo) {
   ])).digest('hex');
 }
 
-function inputError(message, code = 'invalid_todo_action') {
-  const error = new Error(message);
-  error.code = code;
-  return error;
+function inputError(message, code = 'invalid_todo_action', status = 400) {
+  return new HttpError(status, code, message);
 }
 
 function cleanText(value, fallback, max) {
@@ -38,7 +37,7 @@ export function findTodoByKey(db, todoKey) {
   for (const row of db.prepare('SELECT * FROM recap_todo').all()) {
     if (recapTodoKey(row) === todoKey) return row;
   }
-  throw inputError('todo candidate not found', 'todo_not_found');
+  throw inputError('todo candidate not found', 'todo_not_found', 404);
 }
 
 export function todoStateView(row) {
@@ -90,7 +89,7 @@ export function transitionRecapTodo(db, { todoKey, action, expectedVersion, oper
     const existing = db.prepare('SELECT * FROM recap_todo_state WHERE todo_key = ?').get(todoKey);
     const current = todoStateView(existing);
     if (current.version !== expectedVersion) {
-      throw inputError('todo changed in another window; refresh and retry', 'todo_version_conflict');
+      throw inputError('todo changed in another window; refresh and retry', 'todo_version_conflict', 409);
     }
     if (!rule.from.includes(current.status)) {
       throw inputError(`cannot ${action} todo from ${current.status}`, 'invalid_todo_transition');

@@ -1,6 +1,7 @@
 import { nextAccountStatus } from './authorization.mjs';
 import { redactAccountText } from './redact.mjs';
 import { getAccount, listAccounts, recordAccountAudit, updateAccountStatus } from './store.mjs';
+import { HttpError } from '../http-error.mjs';
 
 function safeFailure(error, fallback = 'account_operation_failed') {
   const wrapped = new Error(fallback);
@@ -14,7 +15,7 @@ export function createAccountService({ db, credentialStore }) {
   const queues = new Map();
   const requireAccount = (accountId) => {
     const account = getAccount(db, accountId);
-    if (!account) throw new Error('account not found');
+    if (!account) throw new HttpError(404, 'account_not_found', 'account not found');
     return account;
   };
   const serialize = (accountId, operation) => {

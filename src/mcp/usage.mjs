@@ -13,6 +13,8 @@ import { z } from 'zod';
 
 import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
 import { requestAuthenticated, trustedLoopbackSource } from '../realtime/http-auth.mjs';
+import { readBody } from '../realtime/body.mjs';
+import { HttpError } from '../http-error.mjs';
 
 const INSTRUCTIONS = [
   'lens usage: read-only token / cost / latency reports over this machine\'s local usage library.',
@@ -27,31 +29,6 @@ function jsonResult(payload) {
 
 export function validateMcpOrigin(req, port = req.socket?.localPort) {
   return trustedLoopbackSource(req, port);
-}
-
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    let size = 0;
-    req.on('data', (chunk) => {
-      size += chunk.length;
-      if (size > 1024 * 1024) {
-        reject(new Error('request body too large'));
-        req.destroy();
-        return;
-      }
-      data += chunk;
-    });
-    req.on('end', () => {
-      if (!data) return resolve(null);
-      try {
-        resolve(JSON.parse(data));
-      } catch {
-        resolve(null);
-      }
-    });
-    req.on('error', reject);
-  });
 }
 
 export const REPORT_KINDS = ['hourly', 'daily', 'weekly', 'monthly', 'source', 'model', 'project', 'session', 'agent', 'reconcile', 'latency', 'heatmap', 'composition', 'status', 'cost', 'billing', 'matrix'];
@@ -255,7 +232,16 @@ export function createUsageMcpHandler({ usageDb, usageConfig, authToken = null, 
         return;
       }
 
-      const body = await readBody(req);
+      let body;
+      try {
+        body = await readBody(req, { maxBytes: 1024 * 1024, empty: null });
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        const code = error.code === 'invalid_json' ? -32700 : -32600;
+        res.writeHead(error.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code, message: error.code }, id: null }));
+        return;
+      }
       if (!body) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'parse error' }, id: null }));

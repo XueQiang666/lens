@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { nextAccountStatus } from './authorization.mjs';
+import { HttpError } from '../http-error.mjs';
 
 function text(value, label, max = 200) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`invalid ${label}`);
@@ -68,8 +69,8 @@ export function updateAccountStatus(db, accountId, action, { now = null, errorCo
   db.exec('BEGIN IMMEDIATE');
   try {
     const current = db.prepare('SELECT status FROM credit_account WHERE account_id = ?').get(accountId);
-    if (!current) throw new Error('account not found');
-    if (expectedStatus !== null && current.status !== expectedStatus) throw new Error('account authorization transition conflict');
+    if (!current) throw new HttpError(404, 'account_not_found', 'account not found');
+    if (expectedStatus !== null && current.status !== expectedStatus) throw new HttpError(409, 'account_authorization_conflict', 'account authorization transition conflict');
     const status = nextAccountStatus(current.status, action);
     const at = nowIso(now);
     db.prepare('UPDATE credit_account SET status = ?, updated_at = ? WHERE account_id = ?').run(status, at, accountId);
