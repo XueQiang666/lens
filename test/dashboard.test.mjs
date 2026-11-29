@@ -479,9 +479,10 @@ test('overview hero trend switches to filtered hourly buckets only for today', (
 test('hourly report kind is documented and reachable from the CLI', () => {
   const cli = readFileSync(join(desktopDir, '..', 'src', 'cli.mjs'), 'utf8');
   assert.ok(/hourly/i.test(cli), 'CLI help must list the hourly report kind');
-  const engine = readFileSync(join(desktopDir, '..', 'src', 'report', 'engine.mjs'), 'utf8');
-  assert.ok(engine.includes("kind === 'hourly'"), 'engine implements hourly');
-  assert.match(engine, /hourCount: 24/, 'hourly always returns 24 buckets');
+  const registry = readFileSync(join(desktopDir, '..', 'src', 'report', 'kinds', 'index.mjs'), 'utf8');
+  assert.match(registry, /hourly,/, 'report registry includes hourly');
+  const hourly = readFileSync(join(desktopDir, '..', 'src', 'report', 'kinds', 'hourly.mjs'), 'utf8');
+  assert.match(hourly, /hourCount: 24/, 'hourly always returns 24 buckets');
 });
 
 test('project and session faces live inside the distribution page', () => {
