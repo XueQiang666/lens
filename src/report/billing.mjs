@@ -20,6 +20,7 @@ import {
   scaleAmounts,
   singleCurrencyAmount,
 } from '../pricing/amounts.mjs';
+import { UTC_BUCKET_SELECT } from './buckets.mjs';
 
 // GROUP BY month x model x source x UTC day/hour/minute keeps peak/off-peak
 // pricing exact for each rule timezone, including fractional offsets.
@@ -30,10 +31,7 @@ const BILLING_GROUP_SELECT = `SELECT substr(ts_local_day, 1, 7) AS month,
               source,
               provider,
               COALESCE(credit_unit, '') AS credit_unit,
-              substr(ts_utc, 1, 10) AS utc_day,
-              CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
-              CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
-              MIN(ts_utc) AS ts_utc,
+              ${UTC_BUCKET_SELECT},
               COUNT(*) AS requests,
               COALESCE(SUM(input_tokens), 0) AS input_tokens,
               COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
@@ -175,10 +173,7 @@ export function buildBillingReport(db, { clause, params, creditClause = clause, 
                 COALESCE(model_display, model_raw, '(未知)') AS model_name,
                 model_raw, model_display, source, provider,
                 COALESCE(credit_unit, '') AS credit_unit,
-                substr(ts_utc, 1, 10) AS utc_day,
-                CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
-                CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
-                MIN(ts_utc) AS ts_utc,
+                ${UTC_BUCKET_SELECT},
                 0 AS requests, 0 AS input_tokens, 0 AS cache_read_tokens,
                 0 AS cache_write_tokens, 0 AS output_tokens, 0 AS reasoning_tokens,
                 0 AS total_tokens, COALESCE(SUM(credits), 0) AS credits
@@ -213,10 +208,7 @@ export function buildBillingReport(db, { clause, params, creditClause = clause, 
                   COALESCE(model_display, model_raw, '(未知)') AS model_name,
                   model_raw, model_display, source, provider,
                   COALESCE(credit_unit, '') AS credit_unit,
-                  substr(ts_utc, 1, 10) AS utc_day,
-                  CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
-                  CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
-                  MIN(ts_utc) AS ts_utc,
+                  ${UTC_BUCKET_SELECT},
                   0 AS requests, 0 AS input_tokens, 0 AS cache_read_tokens,
                   0 AS cache_write_tokens, 0 AS output_tokens, 0 AS reasoning_tokens,
                   0 AS total_tokens, COALESCE(SUM(credits), 0) AS credits

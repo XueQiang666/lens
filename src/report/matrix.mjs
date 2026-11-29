@@ -19,6 +19,7 @@ import {
 } from '../pricing/amounts.mjs';
 
 import { normalizeLimit } from './stats.mjs';
+import { UTC_BUCKET_SELECT } from './buckets.mjs';
 
 const TOKEN_FIELDS = ['input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens', 'total_tokens'];
 // D64: peak_rule_groups / calendar_uncovered_groups are counters, not flags, so
@@ -118,10 +119,7 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
                 COALESCE(credit_unit, '') AS credit_unit,
                 COALESCE(model_display, model_raw, '(未知)') AS model_name,
                 model_raw, model_display,
-                substr(ts_utc, 1, 10) AS utc_day,
-                CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
-                CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
-                MIN(ts_utc) AS ts_utc,
+                ${UTC_BUCKET_SELECT},
                 COUNT(*) AS requests,
                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
                 COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
@@ -144,10 +142,7 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
                 COALESCE(credit_unit, '') AS credit_unit,
                 COALESCE(model_display, model_raw, '(未知)') AS model_name,
                 model_raw, model_display,
-                substr(ts_utc, 1, 10) AS utc_day,
-                CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
-                CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
-                MIN(ts_utc) AS ts_utc,
+                ${UTC_BUCKET_SELECT},
                 0 AS requests,
                 0 AS input_tokens,
                 0 AS cache_read_tokens,

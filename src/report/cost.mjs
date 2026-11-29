@@ -9,6 +9,7 @@ import { normalizeModelKey, resolveModelIdentity, modelIdentityRules } from '../
 import { addAmount, amountsObject, compareAmountRows, currencySet as currenciesOf, mergeAmounts, round4, singleCurrencyAmount } from '../pricing/amounts.mjs';
 import { normalizeLimit } from './stats.mjs';
 import { addCreditUnit, creditView } from './credits.mjs';
+import { UTC_BUCKET_SELECT } from './buckets.mjs';
 
 const TOKEN_FIELDS = [
   'input_tokens',
@@ -34,10 +35,7 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
                 source,
                 provider,
                 COALESCE(credit_unit, '') AS credit_unit,
-                substr(ts_utc, 1, 10) AS utc_day,
-                CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
-                CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
-                MIN(ts_utc) AS ts_utc,
+                ${UTC_BUCKET_SELECT},
                 COUNT(*) AS requests,
                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
                 COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
@@ -58,10 +56,7 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
                 source,
                 provider,
                 COALESCE(credit_unit, '') AS credit_unit,
-                substr(ts_utc, 1, 10) AS utc_day,
-                CAST(strftime('%H', ts_utc) AS INTEGER) AS utc_hour,
-                CAST(strftime('%M', ts_utc) AS INTEGER) AS utc_minute,
-                MIN(ts_utc) AS ts_utc,
+                ${UTC_BUCKET_SELECT},
                 0 AS requests,
                 0 AS input_tokens,
                 0 AS cache_read_tokens,
