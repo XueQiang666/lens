@@ -53,10 +53,8 @@ import { createAccountService } from './accounts/service.mjs';
 import { createCredentialStore } from './accounts/credential-store.mjs';
 import { CliUsageError, parseArgs } from './cli-args.mjs';
 
-// Flag parsing and the per-command flag surface live in cli-args.mjs: one
-// declaration per command, one truthiness rule for booleans, and an unknown flag is
-// an error instead of a silent no-op (D53, D66, D102). What stays here is dispatch —
-// the switch below and the help text are still hand-maintained, which is A10 (R13).
+// Flag parsing and the per-command flag surface live in cli-args.mjs; command
+// execution and help are generated from the registry below.
 
 function flagString(flags, key) {
   return typeof flags[key] === 'string' ? flags[key] : null;
@@ -1200,25 +1198,30 @@ async function commandAccounts(flags, positional) {
   }
 }
 
+const commandRegistry = new Map([
+  ['init', { help: 'create or migrate the local database', run: commandInit }],
+  ['ingest', { help: 'run enabled adapters and write events; --source id selects one; --rebuild requires --source and forces a full recovery rescan', run: commandIngest }],
+  ['query', { help: 'aggregate usage events with filters', run: commandQuery }],
+  ['report', { help: 'grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost|billing|matrix|activity|credits); credits is Qoder CN turn-level actual charges from credit_event, not requests/tokens; activity is DoubaoWork session-level visible-transcript replay estimation, not requests/credits/billing; --out exports csv/md with caliber + snapshot watermark; --project accepts the normalized key shown in reports', run: commandReport }],
+  ['digest', { help: 'weekly digest (requests/tokens/credits/top projects); --week YYYY-MM-DD picks the ISO week; --out writes md', run: commandDigest }],
+  ['recap', { help: 'capture Qoder transcripts into recap_* (incremental; --rescan rebuilds, --no-collect reads only) then render a work skeleton; --out writes md; --llm adds opt-in Ollama narration', run: commandRecap }],
+  ['alerts', { help: 'alert history + thresholds; mute on|off; set <key> <value> (requestTokens/ttftMs/errorRate/errorRateWindow/errorRateMinSample/cooldownMinutes/dailyTokenBudget.<source>)', run: commandAlerts }],
+  ['price', { help: 'price table: list effective rows; seed the bundled catalog; set <model_key> --input N --output N --version V with optional cache/reasoning/currency/confidence/source-url/aliases/note', run: commandPrice }],
+  ['accounts', { help: 'list sanitized local accounts; revoke <account-id> --confirm deletes its OS credential', run: commandAccounts }],
+  ['project', { help: 'audit reconciles exact project keys across usage and recap; memory source is reported unavailable', run: commandProject }],
+  ['status', { help: 'schema, adapters, event counts, ingest history', run: commandStatus }],
+  ['serve', { help: 'resident collector + local HTTP/SSE realtime layer (--port N)', run: commandServe }],
+  ['mcp', { help: 'stdio MCP proxy; reads the local serve credential and injects Authorization (--port N)', run: commandMcp }],
+  ['backup', { help: 'consistent snapshot (VACUUM INTO) + retention; restore --from FILE inspects a snapshot, add --apply to replace the configured database after stopping serve', run: commandBackup }],
+  ['help', { help: 'show this help', run: commandHelp }],
+]);
+
 function commandHelp() {
+  const rows = [...commandRegistry.entries()].map(([name, entry]) => `  ${name.padEnd(28)}${entry.help}`);
   console.log(`lens — cross-agent usage collector
 
 Commands:
-  init                         create or migrate the local database
-  ingest [--source id] [--rebuild] run enabled adapters and write events; --rebuild requires --source <id> and forces a full recovery rescan
-  query [filters]              aggregate usage events
-  report <kind>                grouped report (hourly|daily|weekly|monthly|source|model|project|session|agent|heatmap|composition|reconcile|latency|status|cost|billing|matrix|activity|credits); credits is Qoder CN turn-level actual charges from credit_event, not requests/tokens; activity is DoubaoWork session-level visible-transcript replay estimation, not requests/credits/billing; --out <path> exports csv/md with caliber + snapshot watermark; --project accepts the normalized key shown in reports (drill-down matches raw adapter keys)
-  digest                       weekly digest (requests/tokens/credits/top projects); --week YYYY-MM-DD picks the ISO week (default: current); --out <path> writes md
-  recap [--days N]             capture Qoder transcripts into recap_* (incremental; --rescan rebuilds, --no-collect reads only) then render a work skeleton; --out <path> writes md; --llm adds a local Ollama narration (bodies read on the fly, never stored)
-  alerts [list|mute|set]       alert history + thresholds; mute on|off; set <key> <value> (requestTokens/ttftMs/errorRate/errorRateWindow/errorRateMinSample/cooldownMinutes/dailyTokenBudget.<source>)
-  price [list|seed|set]        price table: list effective rows; seed the bundled catalog (pricing/catalog.json); set <model_key> --input N --output N --version V [--cache-read N --cache-write N --reasoning N --currency CNY --confidence official|assumed --source-url URL --aliases a,b --note text]
-  accounts [list|revoke]       list sanitized local accounts; revoke <account-id> --confirm deletes its OS credential
-  project audit               reconcile exact project keys across usage and recap; memory source is reported unavailable
-  status                       schema, adapters, event counts, ingest history
-  serve [--port N]             resident collector + local HTTP/SSE realtime layer
-  mcp [--port N]               stdio MCP proxy; reads the local serve credential and injects Authorization
-  backup [--keep N] [--list]    consistent snapshot (VACUUM INTO) + retention
-  backup restore --from FILE    inspect a snapshot; add --apply to replace the configured database after stopping serve
+${rows.join('\n')}
 
 Common flags:
   --json                       machine-readable output
@@ -1235,67 +1238,19 @@ Common flags:
 
 async function main() {
   const { command, flags, positional } = parseArgs(process.argv.slice(2));
-
-  // `lens report --help` asks about the command, not for a report of the default kind.
-  if (flags.help) {
+  if (flags.help || ['help', '--help', '-h'].includes(command)) {
     commandHelp();
     return;
   }
   flags.config = resolveConfigPath(flagString(flags, 'config'));
-
-  switch (command) {
-    case 'init':
-      commandInit(flags);
-      break;
-    case 'ingest':
-      await commandIngest(flags);
-      break;
-    case 'query':
-      commandQuery(flags);
-      break;
-    case 'report':
-      commandReport(flags, positional);
-      break;
-    case 'digest':
-      commandDigest(flags);
-      break;
-    case 'recap':
-      await commandRecap(flags, positional);
-      break;
-    case 'alerts':
-      commandAlerts(flags, positional);
-      break;
-    case 'price':
-      commandPrice(flags, positional);
-      break;
-    case 'accounts':
-      await commandAccounts(flags, positional);
-      break;
-    case 'project':
-      commandProject(flags, positional);
-      break;
-    case 'status':
-      commandStatus(flags);
-      break;
-    case 'serve':
-      await commandServe(flags);
-      break;
-    case 'mcp':
-      await commandMcp(flags);
-      break;
-    case 'backup':
-      await commandBackup(flags, positional);
-      break;
-    case 'help':
-    case '--help':
-    case '-h':
-      commandHelp();
-      break;
-    default:
-      console.error(`unknown command: ${command}`);
-      commandHelp();
-      process.exitCode = 1;
+  const entry = commandRegistry.get(command);
+  if (!entry) {
+    console.error(`unknown command: ${command}`);
+    commandHelp();
+    process.exitCode = 1;
+    return;
   }
+  await entry.run(flags, positional);
 }
 
 main().catch((error) => {

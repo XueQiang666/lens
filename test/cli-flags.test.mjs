@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { BOOLEAN_FLAGS, COMMAND_FLAGS, CliUsageError, parseArgs } from '../src/cli-args.mjs';
@@ -194,6 +195,14 @@ test('D102 a missing flag value exits non-zero instead of running with a wrong v
   } finally {
     cleanup();
   }
+});
+
+test('A10 CLI help and dispatch are generated from one command registry', () => {
+  const source = readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
+  assert.match(source, /const commandRegistry = new Map/);
+  assert.match(source, /await entry\.run\(flags, positional\)/);
+  assert.doesNotMatch(source, /switch \(command\)/);
+  assert.doesNotMatch(source, /const COMMANDS\b/);
 });
 
 test('D102 --help after a command prints help and runs nothing', () => {
