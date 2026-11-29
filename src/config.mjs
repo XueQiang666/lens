@@ -1,11 +1,11 @@
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { defaultMiaoshouDbDir } from './adapters/miaoshou.mjs';
 import { defaultDoubaoWorkSessionsDir } from './adapters/doubaowork.mjs';
+import { writeAtomic } from './atomic-write.mjs';
 
 const PATH_KEYS = new Set([
   'dataDir',
@@ -114,7 +114,6 @@ function mutateConfig(explicitPath, mutate) {
   mkdirSync(dirname(path), { recursive: true });
   const lockDb = new DatabaseSync(`${path}.lock.sqlite`);
   let began = false;
-  let tmp;
   try {
     lockDb.exec('PRAGMA busy_timeout = 5000');
     lockDb.exec('CREATE TABLE IF NOT EXISTS config_lock (id INTEGER PRIMARY KEY CHECK(id = 1))');
@@ -122,17 +121,7 @@ function mutateConfig(explicitPath, mutate) {
     began = true;
     const user = readConfigObject(path);
     mutate(user);
-    tmp = join(dirname(path), `.lens.config.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
-    writeFileSync(tmp, `${JSON.stringify(user, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        renameSync(tmp, path);
-        break;
-      } catch (error) {
-        if (error?.code !== 'EPERM' || attempt >= 5) throw error;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-      }
-    }
+    writeAtomic(path, `${JSON.stringify(user, null, 2)}\n`);
     lockDb.exec('COMMIT');
     began = false;
     return path;
@@ -140,7 +129,6 @@ function mutateConfig(explicitPath, mutate) {
     if (began) lockDb.exec('ROLLBACK');
     throw error;
   } finally {
-    if (tmp && existsSync(tmp)) unlinkSync(tmp);
     lockDb.close();
   }
 }
