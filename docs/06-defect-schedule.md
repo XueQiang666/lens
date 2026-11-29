@@ -1120,6 +1120,46 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 - 范围：`push` 时按 `ACTIVE_WINDOW_MS` 做惰性裁剪（每 N 次 push 触发一次），或改成环形结构。
 - 验收标准：1. 只调 `/api/report` 不调 `/snapshot` 的会话，`window` 长度有上界；2. 正常拉取快照的结果不变；3. 长跑 24 小时内存平稳（记录实测 RSS 曲线）；4. 裁剪不丢仍在活跃窗口内的事件。
 
+#### D68：SSE 广播无 error 监听、无背压
+
+- 状态：已修（0.1.141，待发布）。实测结论：`src/realtime/server.mjs` 把裸 `Set` 换成 `createClientSet()`（`add()` 内注册 `error`/`close` 两个 forget 监听，`send()` 先跳过 `destroyed`/`writableEnded`，再判 `writableLength > maxBufferBytes` 则剔除并 `destroy()`，否则写入并返回送达数），`MAX_CLIENT_BUFFER_BYTES = 1024 * 1024` 具名导出供回归断言。三条广播与 15 秒心跳共用同一出口，心跳顺带清理死连接；`close()` 走 `endAll()`。`handleEvents` 末尾不再手写 `req.on('close', ...)`，改由 `add()` 统一注册，避免两条路径各管一半。回归 `test/live-cache.test.mjs` 新增 1 条（`error` 事件把连接移出集合、超限连接被销毁且不计入送达数、`writableEnded` 连接不再写、`endAll()` 收尾）。
+- 泳道：工程硬化；严重度：Medium；依赖：无。
+- 现状（历史）：`src/realtime/server.mjs:170-183` 三个广播函数与 `:628-630` 的心跳全是 `for (const res of clients) res.write(frame);`，既没有 `res.on('error')`，也没有 `writableLength` 判断。
+- 范围：注册 `error`/`close` 监听并移出集合；写入前判背压，超限即断开慢客户端。
+- 验收标准：1. 已断连接不再留在广播集合里；2. 慢客户端写缓冲有上限且不拖累其他连接；3. 心跳同样受保护；4. `close()` 能清空全部连接。
+
+#### D69：`/api/report?range=today` 跨日不失效
+
+- 状态：已修（0.1.141，待发布）。实测结论：`src/realtime/server.mjs` 新增 `clock = Date.now` 注入项与 `dayScopedUrl()`/`relativeWindow()`/`cachedWindowJson()`；`relativeWindow()` 只对「无显式 `since`/`until` 且 `range` 为 `today`/`Nd`」返回真，这类窗口把 `_day`（`localDayKey(clock())`）并入缓存键，显式时间窗维持原行为、仍按数据版本失效。已接四个出口：`/api/report`、`/api/recap`（原手写 `cacheUrl` 删除，统一走 `dayScopedUrl`）、`/api/query`、`/api/credits`。回归 `test/live-cache.test.mjs` 新增 1 条（同日第二次请求不重扫、跨本地午夜换键后重算、显式 `since` 窗口不被 day-scope）。踩坑：`src/report/engine.mjs:113-120` 的 `parseRange` 内部用真实 `new Date()`，不吃注入的 clock，所以回归里的种子事件必须落在真实今日。
+- 泳道：数据可信；严重度：Medium；依赖：无。
+- 现状（历史）：`cachedJson` 的 key 由 `canonicalQueryKey(pathname, searchParams)` 生成（`src/realtime/cache.mjs:7-12`），不含日期；`createDataVersion` 只在别处提交或 `bump()` 时递增。`src/time.mjs:54` 的 `range === 'today'` 取的是计算时刻的本地零点，故跨午夜且期间无写入时，缓存一直返回前一天的窗口。
+- 范围：把相对窗口所属的本地日并入缓存键。
+- 验收标准：1. 跨本地午夜后 `range=today` 返回新窗口；2. 同日重复请求仍命中缓存；3. 显式 `since`/`until` 不受影响；4. `/api/recap` 等同类端点口径一致。
+
+#### D70：全表聚合被每秒版本 bump 打穿
+
+- 状态：已修（0.1.141，待发布）。实测结论：`src/realtime/collectors.mjs` 新增 `SOURCE_STATS_TTL_MS = 5000` 与 `createCollectorStatsCache({ db, ttlMs, clock })`（返回 `get(now)`/`invalidate()`/`stats`，`stats` 暴露 `scans`/`hits` 供回归断言），把三处每请求全表聚合（`buildSourceStats`、`source_state` 全表、`activity_session` 分组）一并收进 TTL；`buildCollectors` 增加 `states`/`activityStats` 入参，未传时仍自算，故 `handleCollectorToggle` 的调用点无需改。`/api/collectors` 不再调 `currentVersion()`、也不再按 dataVersion 判失效。回归 `test/live-cache.test.mjs` 新增 1 条（TTL 内 5 次版本 bump 零重扫且面板数字滞后符合预期、TTL 到期一次扫描追平）。口径说明：活跃采集期每次提交都会 `bump()`，按版本缓存的命中率实际为零，故版本故意不进 key，短 TTL 才是新鲜度上界。
+- 泳道：工程硬化；严重度：Medium；依赖：无。
+- 现状（历史）：`/api/collectors` 用 `sourceStats.version !== current` 判断失效，而 `src/store/ingest.mjs:203-207` 只要有插入就触发 `onCommit` → `dataVersion.bump()`，活跃采集期每秒全表重扫；`buildCollectors` 另有 `SELECT * FROM source_state` 与 `activity_session GROUP BY source` 两处每请求全表聚合。
+- 范围：全表聚合改用独立短 TTL 缓存，不跟随每次提交的 dataVersion。
+- 验收标准：1. 同一 TTL 窗口内多次提交不触发重扫；2. TTL 到期后数字追平；3. 三处聚合共用同一份缓存；4. 面板语义（状态视图而非账本）在文档中写明。
+
+#### D71：复盘重建路径不清旧行，计数翻倍
+
+- 状态：已修（0.1.141，待发布）。实测结论：`src/recap/store.mjs` 新增 `resetRecapRows(db, cursor)`，把 `recap_day`/`recap_session`/`recap_todo` 三表删除与游标重写放进同一个 `BEGIN IMMEDIATE` 事务，`rescan` 与 `needsReset` 两条路径共用；`collectRecap` 的 else 分支改为先 `migrateLegacyCursor` 再 `loadCursor`，`loaded.needsReset` 为真时调 `resetRecapRows`。`migrateLegacyCursor` 首行的版本匹配短路（`:29`）解释了为何 `files: null` 这类游标不会被迁移而是走 needsReset。回归 `test/recap-store.test.mjs` 新增 1 条（把 `cursor_json` 改成 `{version:2, files:null}` 后重跑，`recap_day` 计数与首次一致而非翻倍，第二次为纯 `filesSkipped`）。踩坑：夹具里的 `userRow` 文本不匹配 `TODO_RE`，`recap_todo` 本就是空表，断言须先取 `todosBefore` 而不是硬编码 1。
+- 泳道：数据可信；严重度：Medium；依赖：无。
+- 现状（历史）：`src/recap/store.mjs:310` 只取 `loadCursor(db).cursor`，丢弃 `needsReset`；`applyRows` 逐日纯累加（`:219-224`），`clearSession` 只在 `:393-396` 的 `rebuild` 分支执行。needsReset 时 `prev` 为空、`reset` 为真却不清旧行，每轮把计数翻一倍。
+- 范围：needsReset 与 rebuild 一样先清行再重建，删除与游标重写同事务。
+- 验收标准：1. 游标不可用时重跑不产生翻倍；2. `rescan` 与 `needsReset` 共用同一段重置逻辑；3. 重置后第二次收集为纯跳过；4. 三张表的清理与游标写入原子。
+
+#### D72：空解码文本不推进游标，每 30 秒重读整文件
+
+- 状态：已修（0.1.141，待发布）。实测结论：`src/recap/expanded-store.mjs` 的 `if (!text) continue;` 换成一条只落游标、不动事实的 idle 路径（`BEGIN IMMEDIATE` → `loadCursor` → `sameEntry` 校验 → 写 `latest.files[relPath]` 并保留既有 `sessionId`/`parseState` → `saveSourceState` → COMMIT），新增 `filesIdle` 计数；`unchanged` 判定从 `file.size === prev.offset` 改为 `file.size === (prev.size ?? prev.offset)`，因为 idle 路径记录的是快照 size 而非消费偏移。回归 `test/recap-expanded.test.mjs` 新增 1 条（半行文件第一轮 `filesIdle === 1` 且 `filesRead === 0`、第二轮 `filesSkipped === 1`、补上换行后 `filesRead === 1` 且计数正确）。既有「第二次 collect `filesSkipped === 1`」断言仍绿。
+- 泳道：工程硬化；严重度：Medium；依赖：无。
+- 现状（历史）：`src/recap/expanded-store.mjs:185` 的 `continue` 在事务之前，跳过 `latest.files[...]` 与 `saveSourceState`，游标停在原处；dsh 每次 `readFileSnapshot(file, 0)` 读整份再解压解码，raccoon 无换行则 `consumed = 0`。上层默认 30 秒一轮（`src/cli.mjs:1012-1018`），故无文本帧的文件每轮被完整重读。
+- 范围：无完整记录时仍推进游标与快照指纹，但不应用任何事实。
+- 验收标准：1. 无完整记录的文件第二轮不再重读；2. 补全记录后从原位移继续读，不丢行；3. `unchanged` 判定与新游标字段自洽；4. 状态里能看到 idle 计数。
+
 #### D83：DST 时区日切错一天
 
 - 状态：待修。泳道：数据可信；严重度：High；依赖：无。
@@ -1174,6 +1214,7 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
   2. **存储一致性**（D77、D106、D105）：触发器改写后回读不为 NULL；事件插入改用 `INSERT ... RETURNING *`（SQLite 3.35+，Node 22 内置版本支持）；ring buffer 增加 truncated 标记，重启后不全量重放。
   3. **配置与恢复**（D103、D104、D78、D80）：配置读写指向同一文件；损坏配置的报错含路径；恢复路径的 `needsMigration` 真正被使用；迁移跳过判定与必检表清单补全。
   4. **游标与重建**（D69、D71、D72）：跨日缓存失效；复盘重建清旧行；空解码文本也推进游标。
+     - **D69 / D71 / D72 已修（0.1.141，待发布）**：D69 把相对窗口所属的本地日并入实时缓存键（`clock` 注入 + `dayScopedUrl()`，四个出口统一）；D71 新增 `resetRecapRows()`，三表删除与游标重写同事务，`rescan` 与 `needsReset` 共用；D72 无完整记录时走只落游标的 idle 路径并新增 `filesIdle` 计数，`unchanged` 改按快照 `size` 比较。三条各有回归（`test/live-cache.test.mjs`、`test/recap-store.test.mjs`、`test/recap-expanded.test.mjs` 各 1 条）。
 - 出口：上述四组的回归全部先红后绿；`npm test` 全绿；契约测试对每个适配器都有断言。
 
 #### R10 报表口径与 CLI（12 卡）
@@ -1192,6 +1233,7 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
 - 分组验收：
   1. SSE 广播注册 `error` 监听并加背压上限，慢客户端不导致写缓冲无界增长（D68）。
   2. 全表聚合缓存不再被每秒 version bump 打穿（D70）——实测同一秒内多次 `/api/report` 的耗时。
+     - **D68 / D70 已修（0.1.141，待发布）**：D68 的 `createClientSet()` 统一广播、心跳与 `close()` 的出口，`MAX_CLIENT_BUFFER_BYTES`（1MB）超限即剔除并销毁，`error`/`close` 自动移出集合；D70 的 `createCollectorStatsCache()` 把三处全表聚合收进 `SOURCE_STATS_TTL_MS`（5 秒）TTL，版本号不再进 key。回归：`test/live-cache.test.mjs` 各 1 条（死连接与积压连接；TTL 内 5 次版本 bump 零重扫、到期追平）。**口径说明**：`/api/collectors` 数字最多滞后 5 秒，面板是状态视图不是账本。
   3. 错误率规则不再把 `'unknown'` 当失败，zcode/qoder 不再恒 100% 错误率（D74）。
   4. 告警日界用配置时区；先 COUNT 再插的 TOCTOU 改成单语句（D81）。
 - 出口：24 小时长跑内存与告警数量平稳；三类状态（成功/失败/无状态）各有断言。

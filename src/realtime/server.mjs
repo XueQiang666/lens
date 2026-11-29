@@ -15,7 +15,7 @@ import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
 import { buildProjectArchive, buildProjectAudit } from '../report/project-archive.mjs';
 import { ALERT_DEFAULTS, alertThresholds } from '../alerts/rules.mjs';
 import { listAlerts } from '../store/alerts.mjs';
-import { buildCollectors, buildSourceStats } from './collectors.mjs';
+import { buildCollectors, createCollectorStatsCache } from './collectors.mjs';
 import { buildDataRisk, buildSourceStale } from './data-risk.mjs';
 import { canonicalQueryKey, createDataVersion, createResultCache } from './cache.mjs';
 import { createSnapshotState } from './snapshot-state.mjs';
@@ -98,6 +98,68 @@ function sseFrame(item) {
   return `id: ${item.seq}\nevent: usage\ndata: ${JSON.stringify(item.event)}\n\n`;
 }
 
+// D68: an SSE client that stops reading would otherwise let the kernel-visible
+// write buffer grow without bound, and a socket that dies mid-stream would
+// throw EPIPE straight out of the broadcast loop. One cap and one error
+// listener per client keeps both failures local to the client that caused them.
+export const MAX_CLIENT_BUFFER_BYTES = 1024 * 1024;
+
+export function createClientSet({ maxBufferBytes = MAX_CLIENT_BUFFER_BYTES } = {}) {
+  const clients = new Set();
+  function forget(res) {
+    clients.delete(res);
+    return false;
+  }
+  return {
+    get size() {
+      return clients.size;
+    },
+    has(res) {
+      return clients.has(res);
+    },
+    delete(res) {
+      return clients.delete(res);
+    },
+    add(res) {
+      clients.add(res);
+      res.on('error', () => forget(res));
+      res.on('close', () => forget(res));
+      return res;
+    },
+    // Returns the number of clients that actually received the frame.
+    send(frame) {
+      let sent = 0;
+      for (const res of clients) {
+        if (res.destroyed || res.writableEnded) {
+          forget(res);
+          continue;
+        }
+        if (res.writableLength > maxBufferBytes) {
+          // The client is not draining. Drop it rather than buffer the whole
+          // stream for a reader that may never come back; it reconnects with
+          // Last-Event-ID and replays from the ring.
+          forget(res);
+          res.destroy();
+          continue;
+        }
+        res.write(frame);
+        sent += 1;
+      }
+      return sent;
+    },
+    endAll() {
+      for (const res of clients) {
+        try {
+          res.end();
+        } catch {
+          // A half-closed socket is already gone; nothing to flush.
+        }
+      }
+      clients.clear();
+    },
+  };
+}
+
 export function createRealtimeServer({
   dbPath,
   db: dbOverride = null,
@@ -123,13 +185,16 @@ export function createRealtimeServer({
   backupRunNow = null,
   authToken = null,
   accountService = null,
+  // D69: relative windows ("today", "7d") resolve against the wall clock, so
+  // the day they belong to has to be part of the cache key. Tests pin it.
+  clock = Date.now,
 }) {
   const db = dbOverride ?? openDatabase(dbPath);
   const ownsDb = !dbOverride;
   const live = snapshotState ?? createSnapshotState({ db, timezone: config.timezone });
   const version = dataVersion ?? createDataVersion({ db });
   const results = cache ?? createResultCache();
-  const sourceStats = { version: -1, value: null };
+  const collectorStats = createCollectorStatsCache({ db, clock });
   const riskCache = { at: 0, value: null };
   const currentDataRisk = (now = Date.now()) => {
     if (riskCache.value && now - riskCache.at < 5000) return riskCache.value;
@@ -152,7 +217,7 @@ export function createRealtimeServer({
     }
     return riskCache.value;
   };
-  const clients = new Set();
+  const clients = createClientSet();
   let heartbeat = null;
   // D17-2: a boot identity so clients can tell a serve restart (lastSeq resets
   // to 0) from a quiet stream, instead of mis-skipping refreshes for ~30s.
@@ -168,18 +233,15 @@ export function createRealtimeServer({
   }
 
   function broadcast(item) {
-    const frame = sseFrame(item);
-    for (const res of clients) res.write(frame);
+    clients.send(sseFrame(item));
   }
 
   function broadcastAlert(alert) {
-    const frame = `event: alert\ndata: ${JSON.stringify(alert)}\n\n`;
-    for (const res of clients) res.write(frame);
+    clients.send(`event: alert\ndata: ${JSON.stringify(alert)}\n\n`);
   }
 
   function broadcastMute(muted) {
-    const frame = `event: mute\ndata: ${JSON.stringify({ muted })}\n\n`;
-    for (const res of clients) res.write(frame);
+    clients.send(`event: mute\ndata: ${JSON.stringify({ muted })}\n\n`);
   }
 
   function handleEvents(req, res) {
@@ -194,8 +256,9 @@ export function createRealtimeServer({
     if (lastId !== undefined) {
       for (const item of ring.since(lastId).slice(-replayLimit)) res.write(sseFrame(item));
     }
+    // createClientSet registers the close/error listeners that drop this
+    // client, so a dead socket cannot linger in the broadcast set (D68).
     clients.add(res);
-    req.on('close', () => clients.delete(res));
   }
 
   function sendJson(res, data, status = 200) {
@@ -225,20 +288,43 @@ export function createRealtimeServer({
     return sendJson(res, value);
   }
 
+  // D69: "today" and "Nd" are resolved against the wall clock when the query
+  // runs, but neither the cache key nor the data version carries a date — a
+  // serve that is idle across local midnight would keep answering with
+  // yesterday's window until some write bumps the version. Folding the local
+  // day into the key retires yesterday's entry at the day boundary.
+  function dayScopedUrl(url) {
+    const scoped = new URL(url);
+    scoped.searchParams.set('_day', localDayKey(new Date(clock()).toISOString(), config.timezone ?? 'Asia/Shanghai'));
+    return scoped;
+  }
+
+  function relativeWindow(url) {
+    const params = url.searchParams;
+    if (params.has('since') || params.has('until')) return false;
+    const range = params.get('range');
+    return range !== null && /^(today|\d+d)$/.test(range);
+  }
+
+  function cachedWindowJson(url, res, compute) {
+    return cachedJson(relativeWindow(url) ? dayScopedUrl(url) : url, res, compute);
+  }
+
   function handleApi(url, res) {
     const flags = apiFlags(url);
     try {
       if (url.pathname === '/api/collectors') {
-        // Cursors and ingest runs stay live; the usage aggregate is cached.
-        const current = currentVersion();
-        if (sourceStats.version !== current) {
-          sourceStats.version = current;
-          sourceStats.value = buildSourceStats(db);
-        }
-        const now = Date.now();
+        // Cursors, ingest runs and risks stay live; the three full-table
+        // aggregates share one TTL so an active collector's per-tick version
+        // bump cannot force a rescan on every refresh (D70).
+        const now = clock();
+        const bundle = collectorStats.get(now);
         const stale = buildSourceStale(db, { config, now });
         const risks = currentDataRisk(now);
-        return sendJson(res, buildCollectors(db, { config, collector, stats: sourceStats.value, now, stale, risks }));
+        return sendJson(res, buildCollectors(db, {
+          config, collector, stats: bundle.sourceStats, states: bundle.states,
+          activityStats: bundle.activityStats, now, stale, risks,
+        }));
       }
       if (url.pathname === '/api/projects') {
         if (flags.audit === '1' || flags.audit === 'true') return sendJson(res, buildProjectAudit(db));
@@ -253,7 +339,7 @@ export function createRealtimeServer({
       }
       if (url.pathname === '/api/report') {
         const kind = typeof flags.kind === 'string' ? flags.kind : 'source';
-        return cachedJson(url, res, () => buildReport(db, { kind, flags, config }));
+        return cachedWindowJson(url, res, () => buildReport(db, { kind, flags, config }));
       }
       if (url.pathname === '/api/recap/todos/audit') {
         try {
@@ -264,15 +350,13 @@ export function createRealtimeServer({
       }
       if (url.pathname === '/api/recap') {
         const days = assertRecapDays(Number(flags.days ?? 7));
-        const cacheUrl = new URL(url);
-        cacheUrl.searchParams.set('_day', localDayKey(new Date().toISOString(), config.timezone ?? 'Asia/Shanghai'));
-        return cachedJson(cacheUrl, res, () => buildRecapReport(db, {
+        return cachedJson(dayScopedUrl(url), res, () => buildRecapReport(db, {
           days, config,
           todoFilters: { status: flags.status ?? '', source: flags.source ?? '', project: flags.project ?? '' },
         }));
       }
-      if (url.pathname === '/api/query') return cachedJson(url, res, () => buildQuery(db, { flags, config }));
-      if (url.pathname === '/api/credits') return cachedJson(url, res, () => queryCreditLedger(db, { flags, config }));
+      if (url.pathname === '/api/query') return cachedWindowJson(url, res, () => buildQuery(db, { flags, config }));
+      if (url.pathname === '/api/credits') return cachedWindowJson(url, res, () => queryCreditLedger(db, { flags, config }));
       if (url.pathname === '/api/accounts') return sendJson(res, { accounts: accountService?.list() ?? [] });
       if (url.pathname === '/api/dimensions') return cachedJson(url, res, () => listDimensions(db, config));
       if (url.pathname === '/api/pricing') {
@@ -626,7 +710,9 @@ export function createRealtimeServer({
       return new Promise((resolve) => {
         server.listen(port, '127.0.0.1', () => {
           heartbeat = setInterval(() => {
-            for (const res of clients) res.write(': ping\n\n');
+            // The same guarded send drops sockets that died since the last
+            // frame instead of writing a ping into a closed stream (D68).
+            clients.send(': ping\n\n');
           }, 15000);
           resolve(server.address().port);
         });
@@ -635,8 +721,7 @@ export function createRealtimeServer({
     close() {
       return new Promise((resolve) => {
         if (heartbeat) clearInterval(heartbeat);
-        for (const res of clients) res.end();
-        clients.clear();
+        clients.endAll();
         server.close(() => {
           if (ownsDb) closeDatabase(db);
           resolve();

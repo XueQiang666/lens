@@ -5,7 +5,8 @@ import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { activeSessions, buildSnapshot } from '../src/realtime/aggregate.mjs';
 import { canonicalQueryKey, createDataVersion, createResultCache } from '../src/realtime/cache.mjs';
 import { ACTIVE_WINDOW_MS, WINDOW_PRUNE_EVERY, createSnapshotState } from '../src/realtime/snapshot-state.mjs';
-import { createRealtimeServer } from '../src/realtime/server.mjs';
+import { MAX_CLIENT_BUFFER_BYTES, createClientSet, createRealtimeServer } from '../src/realtime/server.mjs';
+import { SOURCE_STATS_TTL_MS } from '../src/realtime/collectors.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { TEST_AUTH_TOKEN, authHeaders, makeTempHome } from './helpers.mjs';
@@ -366,6 +367,214 @@ test('server caches reports between writes and invalidates on external commits',
   } finally {
     await server.close();
     if (other) closeDatabase(other);
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+// A stand-in for an http.ServerResponse: just the surface createClientSet
+// touches, so the buffer and error rules can be driven without sockets.
+function fakeRes({ writableLength = 0 } = {}) {
+  const listeners = new Map();
+  const written = [];
+  const res = {
+    writableLength,
+    destroyed: false,
+    writableEnded: false,
+    written,
+    ended: false,
+    on(event, handler) {
+      listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+      return res;
+    },
+    emit(event) {
+      for (const handler of listeners.get(event) ?? []) handler();
+    },
+    write(chunk) {
+      written.push(chunk);
+      return true;
+    },
+    end() {
+      res.ended = true;
+    },
+    destroy() {
+      res.destroyed = true;
+    },
+  };
+  return res;
+}
+
+test('D68 a dead SSE client leaves the broadcast set and a stalled one is dropped', () => {
+  const clients = createClientSet({ maxBufferBytes: 64 });
+  const healthy = fakeRes();
+  const dead = fakeRes();
+  clients.add(healthy);
+  clients.add(dead);
+  assert.equal(clients.size, 2);
+
+  // A socket that errors is forgotten, so the broadcast loop never writes to it
+  // again (the old code had no error listener at all: an EPIPE would escape as
+  // an unhandled error event).
+  dead.emit('error');
+  assert.equal(clients.size, 1);
+  assert.equal(clients.has(dead), false);
+  assert.equal(clients.send('frame'), 1);
+  assert.deepEqual(healthy.written, ['frame']);
+
+  // A client that stops draining is dropped once its write buffer passes the
+  // cap, instead of letting the buffer grow for the whole session.
+  const stalled = fakeRes({ writableLength: 65 });
+  clients.add(stalled);
+  assert.equal(clients.send('frame'), 1, 'the stalled client is not counted as reached');
+  assert.equal(stalled.destroyed, true);
+  assert.equal(clients.has(stalled), false);
+
+  // A half-closed socket is skipped without being written to.
+  const closed = fakeRes();
+  closed.writableEnded = true;
+  clients.add(closed);
+  assert.equal(clients.send('frame'), 1);
+  assert.deepEqual(closed.written, []);
+  assert.equal(clients.size, 1);
+  assert.equal(MAX_CLIENT_BUFFER_BYTES, 1024 * 1024, 'the production cap stays at 1 MiB');
+  clients.endAll();
+  assert.equal(healthy.ended, true);
+  assert.equal(clients.size, 0);
+});
+
+test('D69 a relative window is retired at local midnight without any write', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  // parseRange resolves "today" against the real clock, so the seeded row has to
+  // sit in the real local day; only the cache key follows the injected clock.
+  const todayEvent = new Date();
+  insertEvents(db, [
+    event({ event_id: 'd1', source: 'workbuddy', ts_utc: todayEvent.toISOString(), total_tokens: 10 }),
+    event({
+      source: 'qoder',
+      event_id: 'd2',
+      ts_utc: new Date(todayEvent.getTime() - 10 * 24 * 60 * 60 * 1000).toISOString(),
+      total_tokens: 20,
+    }),
+  ]);
+  let nowMs = Date.parse('2026-11-20T04:00:00.000Z'); // 2026-11-20 12:00 Shanghai
+  let prepares = 0;
+  const counted = {
+    prepare(sql) {
+      prepares += 1;
+      return db.prepare(sql);
+    },
+    exec(sql) {
+      return db.exec(sql);
+    },
+    close() {
+      return db.close();
+    },
+  };
+  const server = createRealtimeServer({
+    authToken: TEST_AUTH_TOKEN,
+    dbPath,
+    db: counted,
+    config: { timezone: TZ, sources: {}, alerts: {} },
+    ring: new RingBuffer(10),
+    port: 0,
+    clock: () => nowMs,
+  });
+  try {
+    const port = await server.listen();
+    const url = `http://127.0.0.1:${port}/api/report?kind=source&range=today`;
+    const first = await (await fetch(url, { headers: authHeaders() })).json();
+    assert.deepEqual(first.rows.map((row) => row.source), ['workbuddy'], 'only the today row is in window');
+    const afterFirst = prepares;
+
+    // Same local day, no writes: served from cache.
+    const cached = await (await fetch(url, { headers: authHeaders() })).json();
+    assert.deepEqual(cached, first);
+    assert.equal(prepares, afterFirst, 'within one local day the answer is cached');
+
+    // Cross local midnight with no commit anywhere. The data version does not
+    // move, so only the day folded into the cache key can retire the entry —
+    // without it the serve would keep answering with yesterday's window until
+    // some unrelated write bumped the version.
+    nowMs += 24 * 60 * 60 * 1000;
+    const next = await (await fetch(url, { headers: authHeaders() })).json();
+    assert.ok(prepares > afterFirst, 'the day change retires the cached window');
+
+    // An explicit window is not clock-relative, so it keeps its own key and is
+    // still served from cache across the same boundary.
+    const since = new Date(todayEvent.getTime() - 10 * 24 * 60 * 60 * 1000).toISOString();
+    const sinceUrl = `http://127.0.0.1:${port}/api/report?kind=source&since=${encodeURIComponent(since)}`;
+    const explicit = await (await fetch(sinceUrl, { headers: authHeaders() })).json();
+    assert.equal(explicit.rows.length, 2, 'an explicit since keeps both days');
+    const beforeExplicit = prepares;
+    const explicitAgain = await (await fetch(sinceUrl, { headers: authHeaders() })).json();
+    assert.deepEqual(explicitAgain, explicit);
+    assert.equal(prepares, beforeExplicit, 'an explicit window is not day-scoped');
+    assert.deepEqual(next.rows, first.rows, 'the recompute still resolves the same real window');
+  } finally {
+    await server.close();
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D70 collector stats survive a version bump inside the TTL window', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  insertEvents(db, [event({ event_id: 'e1', ts_utc: new Date().toISOString() })]);
+  let nowMs = Date.parse('2026-11-29T04:00:00.000Z');
+  let scans = 0;
+  const counted = {
+    prepare(sql) {
+      if (sql.includes('FROM usage_event GROUP BY source')) scans += 1;
+      return db.prepare(sql);
+    },
+    exec(sql) {
+      return db.exec(sql);
+    },
+    close() {
+      return db.close();
+    },
+  };
+  const config = { timezone: TZ, sources: {}, alerts: {} };
+  const server = createRealtimeServer({
+    authToken: TEST_AUTH_TOKEN,
+    dbPath,
+    db: counted,
+    config,
+    ring: new RingBuffer(10),
+    port: 0,
+    clock: () => nowMs,
+  });
+  const other = openDatabase(dbPath);
+  try {
+    const port = await server.listen();
+    const url = `http://127.0.0.1:${port}/api/collectors`;
+    await (await fetch(url, { headers: authHeaders() })).json();
+    const afterFirst = scans;
+    assert.equal(afterFirst, 1, 'the first refresh runs the aggregate once');
+
+    // The shape of a busy ingest: every tick commits, and every commit bumps the
+    // data version. A version-keyed cache would rescan on each of these.
+    for (let i = 0; i < 5; i += 1) {
+      nowMs += 500;
+      insertEvents(other, [event({ event_id: `live-${i}`, ts_utc: new Date(nowMs).toISOString() })]);
+      const view = await (await fetch(url, { headers: authHeaders() })).json();
+      // The panel lags inside the TTL window on purpose — that is the price of
+      // not rescanning. What must not happen is a rescan per commit.
+      assert.equal(view.summary.requests, 1, 'inside the TTL the panel serves the last scan');
+    }
+    assert.equal(scans, afterFirst, 'five version bumps inside one TTL window cost zero rescans');
+
+    // Past the TTL the numbers are refreshed and catch up in one scan, so the
+    // staleness is bounded by the TTL rather than by the write rate.
+    nowMs += SOURCE_STATS_TTL_MS + 1;
+    const refreshed = await (await fetch(url, { headers: authHeaders() })).json();
+    assert.equal(refreshed.summary.requests, 6, 'the TTL expiry catches up on every committed request');
+    assert.equal(scans, afterFirst + 1, 'the TTL expiry refreshes the bundle exactly once');
+  } finally {
+    await server.close();
+    closeDatabase(other);
     closeDatabase(db);
     cleanup();
   }

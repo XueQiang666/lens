@@ -113,6 +113,26 @@ function clearSession(db, sessionId) {
   db.prepare('DELETE FROM recap_todo WHERE source = ? AND session_id = ?').run(RECAP_SOURCE, sessionId);
 }
 
+// Every stored row for this source plus the cursor that describes them, in one
+// transaction: they have to be reset together or the rebuild doubles the counts
+// (D71). Shared by `rescan` and by the unusable-cursor path.
+function resetRecapRows(db, cursor) {
+  let began = false;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    began = true;
+    for (const table of ['recap_day', 'recap_session', 'recap_todo']) {
+      db.prepare(`DELETE FROM ${table} WHERE source = ?`).run(RECAP_SOURCE);
+    }
+    saveSourceState(db, RECAP_STATE_SOURCE, { cursor });
+    db.exec('COMMIT');
+    return cursor;
+  } catch (error) {
+    if (began) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 function isoOf(ts) {
   return new Date(ts).toISOString();
 }
@@ -291,23 +311,19 @@ export async function collectRecap({
   let migration = null;
   let cursor;
   if (rescan) {
-    let began = false;
-    try {
-      db.exec('BEGIN IMMEDIATE');
-      began = true;
-      for (const table of ['recap_day', 'recap_session', 'recap_todo']) {
-        db.prepare(`DELETE FROM ${table} WHERE source = ?`).run(RECAP_SOURCE);
-      }
-      cursor = emptyCursor();
-      saveSourceState(db, RECAP_STATE_SOURCE, { cursor });
-      db.exec('COMMIT');
-    } catch (error) {
-      if (began) db.exec('ROLLBACK');
-      throw error;
-    }
+    cursor = resetRecapRows(db, emptyCursor());
   } else {
     migration = migrateLegacyCursor(db, files);
-    cursor = loadCursor(db).cursor;
+    const loaded = loadCursor(db);
+    cursor = loaded.cursor;
+    // D71: a cursor whose version no longer matches yields an empty file map, so
+    // every session looked new and `reset` was true — but nothing cleared the
+    // stored recap rows, and applyRows still added to whatever was there, which
+    // doubled the counters. The rows belong to a caliber we can no longer
+    // resume, so drop them exactly like a rescan does and rebuild from 0.
+    // migrateLegacyCursor already upgraded v1 cursors in place; a needsReset that
+    // survives it means the stored cursor is unusable, not migratable.
+    if (loaded.needsReset) cursor = resetRecapRows(db, emptyCursor());
   }
   const stats = {
     filesSeen: files.length, filesRead: 0, filesSkipped: 0, filesRebuilt: 0,

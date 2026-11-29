@@ -190,6 +190,37 @@ test('collectRecap rebuilds a shrunk file and ignores a half-written tail', asyn
   }
 });
 
+test('D71 an unusable stored cursor clears the rows instead of doubling them', async () => {
+  const ctx = setup();
+  try {
+    await ctx.collect();
+    const before = ctx.db.prepare('SELECT messages, tools FROM recap_day').get();
+    assert.equal(before.messages, 1);
+    const todosBefore = ctx.db.prepare('SELECT COUNT(*) AS n FROM recap_todo').get().n;
+
+    // A cursor whose version matches but whose file map is unusable cannot be
+    // migrated: migrateLegacyCursor sees the current version and bails, so
+    // loadCursor reports needsReset. Before the fix every file looked new
+    // (reset: true) while the stored rows stayed, and applyRows added on top of
+    // them — the counters doubled on each collect.
+    ctx.db.prepare("UPDATE source_state SET cursor_json = ? WHERE source = 'recap'")
+      .run(JSON.stringify({ version: 2, files: null }));
+    const stats = await ctx.collect();
+    assert.equal(stats.filesRead, 1);
+    const after = ctx.db.prepare('SELECT messages, tools FROM recap_day').get();
+    assert.deepEqual(after, before, 'a reset cursor rebuilds the same counts, it does not add to them');
+    assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM recap_session').get().n, 1);
+    assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM recap_todo').get().n, todosBefore);
+
+    // And the reset is stable: the next collect is a plain skip.
+    const again = await ctx.collect();
+    assert.equal(again.filesSkipped, 1);
+    assert.deepEqual(ctx.db.prepare('SELECT messages, tools FROM recap_day').get(), before);
+  } finally {
+    ctx.close();
+  }
+});
+
 test('D32 same-name transcripts in different directories keep separate sessions', async () => {
   const ctx = setup();
   try {

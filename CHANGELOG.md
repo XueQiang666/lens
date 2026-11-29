@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.141 — 2026-11-29
+
+修复全库审查排期 R8 的最后五卡：SSE 广播对慢客户端与已断连接没有任何保护，实时缓存不认日期，采集面板的全表聚合被每秒版本号打穿，复盘游标版本失配时计数翻倍，无完整记录的文件每 30 秒被整份重读重解。
+
+- **慢客户端不再撑爆写缓冲**（D68）：`src/realtime/server.mjs` 把裸 `Set` 换成 `createClientSet()`，注册 `error`/`close` 监听，写入前跳过 `destroyed`/`writableEnded`，`writableLength` 超过 `MAX_CLIENT_BUFFER_BYTES`（1MB）即剔除并销毁该连接。三条广播与 15 秒心跳共用同一出口，心跳顺带清理死连接。此前一个半死的 socket 会永远留在集合里，`res.write` 也没有任何 error 监听。
+- **相对窗口按本地日换键**（D69）：实时结果缓存的 key 只有 pathname 与查询串，`range=today` 的 since 却是取值时刻的本地零点，跨午夜且无写入时会一直返回前一天的窗口。新增 `clock` 注入项与 `dayScopedUrl()`/`relativeWindow()`，`/api/report`、`/api/recap`、`/api/query`、`/api/credits` 四处在无显式 `since`/`until` 且 `range` 为 `today`/`Nd` 时把 `_day` 并入 key。显式时间窗不受影响，仍按数据版本失效。
+- **面板数字按 TTL 而不是按版本刷新**（D70）：`src/realtime/collectors.mjs` 新增 `SOURCE_STATS_TTL_MS`（5000）与 `createCollectorStatsCache()`，把 `buildSourceStats` 与另外两处每请求全表聚合（`source_state` 全表、`activity_session` 分组）收进 5 秒 TTL。活跃采集期每次提交都会 bump dataVersion，按版本缓存的命中率实际为零，等于每个 `/api/collectors` 请求扫三遍全表。
+- **不可用游标清行而不累加**（D71）：`src/recap/store.mjs` 的 `collectRecap` 此前丢掉了 `loadCursor` 返回的 `needsReset`。版本匹配但文件表不可用的游标无法迁移，于是 `prev` 为空、`reset` 为真，而 `clearSession` 只在 `rebuild` 时执行，`applyRows` 就在旧行上继续累加，每轮翻一倍。新增 `resetRecapRows()` 把三张表的删除与游标重写放进同一事务，`rescan` 与 `needsReset` 两条路径共用。
+- **无完整记录的文件也推进游标**（D72）：`src/recap/expanded-store.mjs` 的 `if (!text) continue;` 让没有完整记录的文件既不写游标也不记快照指纹，`unchanged` 判定于是永不匹配，dsh 的会话文件（每次读都要整份解压解码）每 30 秒被重读一遍。现在空文本走一条只落游标、不动事实的路径（`filesIdle` 计数），`unchanged` 改按快照 `size` 而不是读取偏移比较。
+- 验证：`npm test` 732/732；新增 `test/live-cache.test.mjs` 3 条（D68 死连接与积压连接、D69 跨午夜换键且显式窗口不受影响、D70 TTL 内零重扫与到期追平）、`test/recap-store.test.mjs` 1 条（D71 重置后计数不翻倍且第二次为纯跳过）、`test/recap-expanded.test.mjs` 1 条（D72 半行文件第一轮 idle、第二轮跳过、补全后从原位移继续读）。
+- 行为变更：`/api/collectors` 的数字最多滞后 `SOURCE_STATS_TTL_MS`（5 秒）。这是把「每请求三次全表聚合」换成「每 5 秒一次」的代价，面板本来就是状态视图而非账本。
+
 ## 0.1.140 — 2026-11-29
 
 修复全库审查排期 R8 的第十卡：快照的活跃会话窗口只在有人拉 `/snapshot` 时才裁剪，只轮询 `/api/report` 的会话会把进程生命周期内每一条事件都留在内存里。

@@ -75,6 +75,38 @@ test('expanded recap captures raccoon and dsh facts separately without persistin
   }
 });
 
+test('D72 a file with no complete record advances its cursor instead of being re-read', async () => {
+  const ctx = fixture();
+  const db = openDatabase(':memory:');
+  try {
+    // A raccoon transcript whose last line is still being written: the tail
+    // holds no newline, so there is no complete record to parse yet.
+    writeFileSync(ctx.raccoonPath, record('user/message', T + 30, { source: 'user', content: '半行还没写完' }));
+    const first = await collectExpandedRecap(db, { sources: ctx.sources, timezone: 'Asia/Shanghai' });
+    assert.equal(first.sources.raccoon.filesIdle, 1, first.sources.raccoon.lastError);
+    assert.equal(first.sources.raccoon.filesRead, 0);
+
+    // Before the fix the cursor entry was left untouched (offset 0 against a
+    // non-empty file), so the unchanged check never matched and the file was
+    // re-read and re-decoded on every tick. The idle path records the snapshot
+    // instead, which makes the next tick a plain skip.
+    const second = await collectExpandedRecap(db, { sources: ctx.sources, timezone: 'Asia/Shanghai' });
+    assert.equal(second.sources.raccoon.filesSkipped, 1);
+    assert.equal(second.sources.raccoon.filesIdle, 0);
+
+    // Completing the line makes the record available, and the cursor still
+    // starts where it left off.
+    appendFileSync(ctx.raccoonPath, '\n');
+    const third = await collectExpandedRecap(db, { sources: ctx.sources, timezone: 'Asia/Shanghai' });
+    assert.equal(third.sources.raccoon.filesRead, 1, third.sources.raccoon.lastError);
+    const row = db.prepare("SELECT * FROM recap_day WHERE source = 'raccoon'").get();
+    assert.equal(row.messages, 1);
+  } finally {
+    db.close();
+    rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
 test('expanded recap is incremental and rebuilds a rotated raccoon file', async () => {
   const ctx = fixture();
   const db = openDatabase(':memory:');

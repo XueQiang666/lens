@@ -144,7 +144,7 @@ async function collectSource(db, { source, sourceConfig, timezone, rescan, stats
       throw error;
     }
   }
-  const sourceStats = { status: files.length ? 'available' : 'empty', filesSeen: files.length, filesRead: 0, filesSkipped: 0, filesRebuilt: 0, sessions: 0, badLines: 0, badFrames: 0 };
+  const sourceStats = { status: files.length ? 'available' : 'empty', filesSeen: files.length, filesRead: 0, filesSkipped: 0, filesRebuilt: 0, filesIdle: 0, sessions: 0, badLines: 0, badFrames: 0 };
   for (const file of files) {
     let prev = cursor.files[file.relPath];
     let rebuild = rescan || prev?.rebuild === true || isReplacement(prev, file);
@@ -156,7 +156,11 @@ async function collectSource(db, { source, sourceConfig, timezone, rescan, stats
     if (!rebuild && source === 'raccoon' && prev?.prefixHash && prev.offset > 0 && file.size !== prev.size) {
       rebuild = await readPrefixDigest(file.path, prev.offset) !== prev.prefixHash;
     }
-    const unchanged = hasFileTracking(prev) && file.size === prev.offset && file.identity === prev.identity
+    // Compare against the recorded snapshot size, not the read offset: a file
+    // whose tail holds no complete record leaves the offset behind the size (the
+    // idle path below records the snapshot without consuming anything), and an
+    // offset-based check would re-read that file on every tick (D72).
+    const unchanged = hasFileTracking(prev) && file.size === (prev.size ?? prev.offset) && file.identity === prev.identity
       && file.head === prev.head && file.mtimeMs === prev.mtimeMs && file.ctimeMs === prev.ctimeMs;
     if (!rebuild && unchanged) {
       sourceStats.filesSkipped += 1;
@@ -182,7 +186,38 @@ async function collectSource(db, { source, sourceConfig, timezone, rescan, stats
         assertFileSnapshot(file, snapshot);
         next = { offset: nextOffset, size: snapshot.stat.size, mtimeMs: snapshot.stat.mtimeMs, ctimeMs: snapshot.stat.ctimeMs, identity: snapshot.identity, head: snapshot.head, anchor, prefixHash };
       }
-      if (!text) continue;
+      // D72: a file whose new bytes hold no complete record still has to move
+      // the cursor. Without this the entry kept its old offset/size, the
+      // `unchanged` check above never matched, and every 30-second tick re-read
+      // and re-decoded the whole file (a dsh session is decoded whole on every
+      // read). Nothing is applied here — there are no facts to apply — but the
+      // read position and the snapshot fingerprint are recorded so the next tick
+      // can skip the file.
+      if (!text) {
+        let began = false;
+        try {
+          db.exec('BEGIN IMMEDIATE');
+          began = true;
+          const latest = loadCursor(db, source);
+          const latestPrev = latest.files[file.relPath];
+          if (!sameEntry(prev, latestPrev)) {
+            db.exec('ROLLBACK');
+            continue;
+          }
+          latest.files[file.relPath] = {
+            ...next,
+            sessionId: latestPrev?.sessionId ?? null,
+            ...(latestPrev?.parseState ? { parseState: latestPrev.parseState } : {}),
+          };
+          saveSourceState(db, `recap:${source}`, { cursor: latest });
+          db.exec('COMMIT');
+          sourceStats.filesIdle += 1;
+        } catch (error) {
+          if (began) db.exec('ROLLBACK');
+          throw error;
+        }
+        continue;
+      }
       let began = false;
       try {
         db.exec('BEGIN IMMEDIATE');
