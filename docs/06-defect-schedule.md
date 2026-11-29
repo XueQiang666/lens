@@ -1250,7 +1250,8 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
   3. **凭据与进程**（S08、S10、S11）：`powershell.exe` 改绝对路径；tombstone 重置路径消除崩溃孤儿窗口；`redactAccountText` 接线并把 `SENSITIVE_KEY` 改成前缀/包含匹配。
   4. **外发与转义**（S14、S15）：非回环 `baseUrl` 在 CLI 与渲染产物里显式警告，文档改成准确描述；recap Markdown 全部走 `mdEscape`。
   5. **桌面端**（S16、S17、S18、S19、D76、D79）：IPC 统一 `guard(handler)` 默认要求 `trustedSender`，例外显式标注；加 `requestSingleInstanceLock`；两个窗口加 `setWindowOpenHandler` 与 `will-navigate` 白名单；`saveSettings` 改原子写并加防抖；`pruneBackups` 的 unlink 加 try/catch；CLI 恢复路径加目录白名单。
-- 出口：错误响应不含内部细节（逐个端点断言）；IPC 全部有守卫（静态检查 + 运行时断言）；设置文件断电后不留半截 JSON。
+     - **R12 剩余 15 卡已修（0.1.145）**：S04 JSON 语法错改 400 `invalid_json`；S05 500 统一 `internal_error` 且细节只进服务端日志；S06 MCP 复用 `trustedLoopbackSource` 校验完整 host:port/协议并拒绝 `Origin:null`；S07 九个 POST 统一 `requireJson`；S08 PowerShell 使用 SystemRoot 绝对路径；S10 新增独立 pending 标记，chunk 先登记后写、active 后清理，delete 可回收崩溃残留；S11 脱敏接入 account service cause 并覆盖 secret_key/private_key/x-api-token/session_token；S14 LLM 默认仅回环，远程须 `allowRemote`/`--allow-remote-llm`，外发前脱敏且禁重定向；S15 recap 用户字段统一 `mdEscape`；S16 31 个 IPC 通道统一 guard；S17 单实例锁；S18 双窗导航/开窗白名单；S19 设置 tmp+fsync+rename、150ms 防抖与退出前 flush；D76 删除失败聚合 `backup_prune_failed`；D79 恢复快照按 realpath 限定 backupsDir。回归覆盖错误码、Content-Type、MCP origin、pending 恢复、脱敏、LLM 目的地、Markdown 转义、IPC 通道集合、原子设置与恢复目录逃逸。
+- 出口：错误响应不含内部细节（逐个端点断言）；IPC 全部有守卫（静态检查 + 运行时断言）；设置文件断电后不留半截 JSON；`npm test` 774/774；`npm run gate:fast` 全绿。
 
 #### R13 架构重构（11 卡）
 

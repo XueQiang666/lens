@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -7,6 +7,7 @@ import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { runBackup } from '../src/store/backup.mjs';
 import { inspectBackup, previewRestore, restoreBackup } from '../src/store/restore.mjs';
+import { allowedRestoreSnapshot } from '../src/store/restore-policy.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 function event(id) {
@@ -21,6 +22,43 @@ function seed(dbPath, ids) {
   insertEvents(db, ids.map(event), { timezone: 'Asia/Shanghai' });
   closeDatabase(db);
 }
+
+test('D79 restore snapshots must resolve inside the configured backup directory', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const backupsDir = join(dir, 'backups');
+    const source = openDatabase(dbPath);
+    insertEvents(source, [event('a')]);
+    closeDatabase(source);
+    const backup = runBackup({ dbPath, backupsDir });
+    assert.equal(allowedRestoreSnapshot(backup.path, backupsDir), true);
+    const nested = join(backupsDir, 'nested');
+    mkdirSync(nested, { recursive: true });
+    const nestedSnapshot = join(nested, 'lens-2026-11-20-000000.db');
+    writeFileSync(nestedSnapshot, readFileSync(backup.path));
+    assert.equal(allowedRestoreSnapshot(nestedSnapshot, backupsDir), true);
+
+    const outside = join(dir, 'lens-2026-11-20-000000.db');
+    writeFileSync(outside, readFileSync(backup.path));
+    assert.equal(allowedRestoreSnapshot(outside, backupsDir), false);
+    assert.equal(allowedRestoreSnapshot(join(backupsDir, '..', 'lens-2026-11-20-000000.db'), backupsDir), false);
+    const sibling = join(dir, 'backups-evil');
+    mkdirSync(sibling, { recursive: true });
+    const siblingSnapshot = join(sibling, 'lens-2026-11-20-000000.db');
+    writeFileSync(siblingSnapshot, readFileSync(backup.path));
+    assert.equal(allowedRestoreSnapshot(siblingSnapshot, backupsDir), false);
+    const externalDir = join(dir, 'external');
+    mkdirSync(externalDir, { recursive: true });
+    const externalSnapshot = join(externalDir, 'lens-2026-11-20-000000.db');
+    writeFileSync(externalSnapshot, readFileSync(backup.path));
+    const junction = join(dir, 'backup-link');
+    symlinkSync(externalDir, junction, 'junction');
+    assert.equal(allowedRestoreSnapshot(join(junction, 'lens-2026-11-20-000000.db'), backupsDir), false);
+    await assert.rejects(() => inspectBackup({ backupPath: outside, backupsDir }), (error) => error.code === 'backup_not_allowed');
+  } finally {
+    cleanup();
+  }
+});
 
 test('restore dry-run inspects a snapshot without touching the target', async () => {
   const { dir, dbPath, cleanup } = makeTempHome();

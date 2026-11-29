@@ -30,6 +30,18 @@ function post(port, path, payload) {
   });
 }
 
+function postText(port, path, body) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'Content-Type': 'text/plain', 'Content-Length': Buffer.byteLength(body), ...authHeaders() } }, (res) => {
+      let data = '';
+      res.on('data', (chunk) => { data += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, body: data }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 async function withServer(fn, overrides = {}) {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);
@@ -64,20 +76,42 @@ test('D17-5 an oversized POST body is rejected with 413 while streaming', async 
     const huge = JSON.stringify({ source: 'x', enabled: true, pad: 'a'.repeat(8192) });
     const res = await post(port, '/api/collectors', huge);
     assert.equal(res.status, 413, 'oversized body rejected');
-    assert.match(JSON.parse(res.body).error, /too large/i);
+    assert.equal(JSON.parse(res.body).error, 'body_too_large');
     // A normal small body still works after the rejection.
     const ok = await post(port, '/api/alerts/mute', { muted: true });
     assert.equal(ok.status, 200);
   });
 });
 
-test('D17-5 a malformed JSON body is a 500, not a crash', async () => {
+test('S04 a malformed JSON body is a 400 with a stable code, not a crash', async () => {
   await withServer(async (port) => {
     const res = await post(port, '/api/alerts/mute', '{not json');
-    assert.equal(res.status, 500);
-    // server still alive
+    assert.equal(res.status, 400);
+    assert.deepEqual(JSON.parse(res.body), { error: 'invalid_json' });
+    assert.doesNotMatch(res.body, /Unexpected token|position/i);
     const health = JSON.parse((await get(port, '/health')).body);
     assert.equal(health.ok, true);
+  });
+});
+
+test('S05 internal errors return only a stable code', async () => {
+  await withServer(async (port) => {
+    const res = await post(port, '/api/accounts/revoke', { accountId: 'a', confirm: true });
+    assert.equal(res.status, 500);
+    assert.deepEqual(JSON.parse(res.body), { error: 'account_revoke_failed' });
+    assert.doesNotMatch(res.body, /SQL|CANARY|secret/i);
+  }, {
+    accountService: { async revoke() { throw new Error('SQL CANARY secret at C:\\private'); } },
+  });
+});
+
+test('S07 every mutation endpoint rejects non-JSON content before side effects', async () => {
+  await withServer(async (port) => {
+    for (const path of ['/api/model-mappings', '/api/prices', '/api/prices/delete', '/api/collectors', '/api/collectors/interval', '/api/backup', '/api/alerts/mute', '/api/recap/todos', '/api/accounts/revoke']) {
+      const res = await postText(port, path, '{}');
+      assert.equal(res.status, 415, path);
+      assert.deepEqual(JSON.parse(res.body), { error: 'invalid_content_type' });
+    }
   });
 });
 test('M34.5 /health exposes the service block and MCP session status', async () => {

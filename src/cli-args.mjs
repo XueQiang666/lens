@@ -24,6 +24,7 @@ export class CliUsageError extends Error {
 // the space form, so there is never a second truthiness rule for the same flag.
 export const BOOLEAN_FLAGS = new Set([
   'apply',
+  'allow-remote-llm',
   'audit',
   'confirm',
   'dry-run',
@@ -56,7 +57,7 @@ export const COMMAND_FLAGS = new Map([
   ['query', new Set([...GLOBAL_FLAGS, ...FILTER_FLAGS, ...PAGE_FLAGS])],
   ['report', new Set([...GLOBAL_FLAGS, ...FILTER_FLAGS, ...PAGE_FLAGS, ...LEDGER_FLAGS, 'kind', 'out', 'format'])],
   ['digest', new Set([...GLOBAL_FLAGS, 'week', 'out', 'limit'])],
-  ['recap', new Set([...GLOBAL_FLAGS, 'days', 'no-collect', 'rescan', 'llm', 'model', 'ollama', 'out', 'actor', 'note'])],
+  ['recap', new Set([...GLOBAL_FLAGS, 'days', 'no-collect', 'rescan', 'llm', 'allow-remote-llm', 'model', 'ollama', 'out', 'actor', 'note'])],
   ['alerts', new Set([...GLOBAL_FLAGS, 'kind', 'limit', 'since'])],
   ['price', new Set([...GLOBAL_FLAGS, 'file', 'input', 'output', 'version', 'confidence', 'aliases', 'source', 'provider', 'currency', 'unit', 'cache-read', 'cache-write', 'reasoning', 'source-url', 'fetched-at', 'note'])],
   ['accounts', new Set([...GLOBAL_FLAGS, 'out', 'confirm'])],

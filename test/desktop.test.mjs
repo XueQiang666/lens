@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -56,17 +56,65 @@ test('desktop settings default autostart off and persist across reload', () => {
   }
 });
 
+test('S16 every renderer IPC channel is registered through the shared guard', () => {
+  const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
+  const preload = readFileSync(join(desktopDir, 'preload.cjs'), 'utf8');
+  const registered = [...main.matchAll(/^\s*(?:handle|on)\('([^']+)'/gm)].map((match) => match[1]).sort();
+  const exposed = [...preload.matchAll(/ipcRenderer\.(?:invoke|send)\('([^']+)'/g)].map((match) => match[1]).sort();
+  assert.deepEqual(registered, exposed);
+  assert.match(main, /function guard\(handler\)\s*\{\s*return \(event, \.\.\.args\) => trustedSender\(event\) \? handler\(event, \.\.\.args\)/);
+  assert.match(main, /ipcMain\.handle\(channel, guard\(handler\)\)/);
+  assert.match(main, /ipcMain\.on\(channel, guard\(handler\)\)/);
+  assert.doesNotMatch(main, /ipcMain\.handle\('/);
+  assert.doesNotMatch(main, /ipcMain\.on\('/);
+});
+
+test('S17 S18 desktop lock and navigation guards are installed before windows load', () => {
+  const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
+  assert.match(main, /app\.requestSingleInstanceLock\(\)/);
+  assert.match(main, /app\.on\('second-instance'[\s\S]*?showMainWindow\(\)/);
+  assert.ok(main.indexOf('app.requestSingleInstanceLock()') < main.indexOf('app.whenReady()'));
+  assert.equal((main.match(/guardWindowNavigation\(/g) ?? []).length, 3);
+  assert.match(main, /setWindowOpenHandler\(\(\) => \(\{ action: 'deny' \}\)\)/);
+  assert.match(main, /will-navigate/);
+  assert.ok(main.indexOf("guardWindowNavigation(win") < main.indexOf("win.loadFile"));
+  assert.ok(main.indexOf("guardWindowNavigation(mainWin") < main.indexOf("mainWin.loadFile"));
+});
+
+test('S19 desktop settings writes are atomic and keep the old file on rename failure', () => {
+  const { dir, cleanup } = makeTempHome();
+  const prev = process.env.LENS_HOME;
+  process.env.LENS_HOME = dir;
+  try {
+    const file = join(dir, 'desktop-settings.json');
+    writeFileSync(file, '{"port":8787}\n');
+    assert.throws(() => saveSettings({ port: 9999 }, {
+      renameImpl() { throw Object.assign(new Error('locked'), { code: 'EPERM' }); },
+    }), /locked/);
+    assert.equal(readFileSync(file, 'utf8'), '{"port":8787}\n');
+    assert.deepEqual(readdirSync(dir).filter((name) => name.includes('.tmp-')), []);
+  } finally {
+    if (prev === undefined) delete process.env.LENS_HOME;
+    else process.env.LENS_HOME = prev;
+    cleanup();
+  }
+  const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
+  assert.match(main, /function scheduleSettingsSave\(\)/);
+  assert.match(main, /setTimeout\(flushSettings, 150\)/);
+  assert.match(main, /before-quit[\s\S]*?flushSettings\(\)/);
+});
+
 test('restore preview wizard is wired through trusted main-process IPC', () => {
   const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
   const preload = readFileSync(join(desktopDir, 'preload.cjs'), 'utf8');
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
-  assert.match(main, /ipcMain\.handle\('restore-list'[\s\S]*?trustedSender\(event\)/);
-  assert.match(main, /ipcMain\.handle\('restore-preview'[\s\S]*?trustedSender\(event\)/);
-  assert.match(main, /ipcMain\.handle\('restore-apply'[\s\S]*?trustedSender\(event\)/);
+  assert.match(main, /handle\('restore-list'[\s\S]*?trustedSender\(event\)/);
+  assert.match(main, /handle\('restore-preview'[\s\S]*?trustedSender\(event\)/);
+  assert.match(main, /handle\('restore-apply'[\s\S]*?trustedSender\(event\)/);
   assert.match(main, /consumeRestorePreview\(/);
   assert.match(main, /previewToken: issueRestorePreview\(/);
-  assert.match(main, /ipcMain\.handle\('stop-serve'[\s\S]*?trustedSender\(event\)/);
+  assert.match(main, /handle\('stop-serve'[\s\S]*?trustedSender\(event\)/);
   assert.match(preload, /listRestoreSnapshots/);
   assert.match(preload, /previewRestore/);
   assert.match(preload, /stopServe/);

@@ -39,7 +39,7 @@ import { latestPriceSummary, seedCatalog, upsertPriceRow } from './pricing/store
 import { RECAP_DEFAULT_DAYS, extractSessions } from './recap/extract.mjs';
 import { aggregateProjects, attachUsage, rankFiles, summarize, summarizeSources } from './recap/aggregate.mjs';
 import { renderRecapMd } from './recap/render.mjs';
-import { DEFAULT_OLLAMA_URL, DEFAULT_RECAP_MODEL, buildPolishMessages, buildPolishPrompt, polish } from './recap/llm.mjs';
+import { DEFAULT_OLLAMA_URL, DEFAULT_RECAP_MODEL, buildPolishMessages, buildPolishPrompt, polish, resolveLlmDestination } from './recap/llm.mjs';
 import { collectRecap } from './recap/store.mjs';
 import { queryRecap, assertRecapDays } from './recap/query.mjs';
 import { listTodoAudit, transitionRecapTodo } from './recap/todo-state.mjs';
@@ -812,10 +812,14 @@ async function commandRecap(flags, positional = []) {
     const built = buildPolishMessages(extracted.sessions);
     const prompt = buildPolishPrompt({ skeletonMd: renderRecapMd(base), messages: built.messages });
     try {
-      const result = await polish({ model, baseUrl, system: prompt.system, prompt: prompt.user });
+      const destination = resolveLlmDestination(baseUrl, {
+        allowRemote: flags['allow-remote-llm'] === true || recapConfig.allowRemote === true,
+      });
+      if (!destination.loopback) console.error(`warning: recap --llm will send session text to ${destination.origin}`);
+      const result = await polish({ model, baseUrl, destination, system: prompt.system, prompt: prompt.user });
       polished = result.text;
       llmInfo = {
-        requested: true, ok: true, model, promptChars: prompt.promptChars,
+        requested: true, ok: true, model, destination: result.destination, promptChars: prompt.promptChars,
         elapsedMs: result.elapsedMs, stats: result.stats,
         messages: built.count, truncated: built.truncated,
       };

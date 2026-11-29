@@ -7,6 +7,7 @@ import { closeDatabase, openDatabase, validateDatabase } from '../db/index.mjs';
 import { CURRENT_SCHEMA_VERSION } from '../db/migrations.mjs';
 import { readServeAuth } from '../realtime/auth-token.mjs';
 import { runBackup } from './backup.mjs';
+import { allowedRestoreSnapshot } from './restore-policy.mjs';
 
 const COUNT_TABLES = [
   'usage_event', 'credit_event', 'activity_session', 'source_state', 'ingest_run',
@@ -80,8 +81,9 @@ function inspectDatabase(path, { backup = false } = {}) {
   }
 }
 
-export async function inspectBackup({ backupPath }) {
+export async function inspectBackup({ backupPath, backupsDir = null }) {
   if (!backupPath || !existsSync(backupPath)) throw restoreError('backup_not_found', `backup not found: ${backupPath ?? '(unset)'}`);
+  if (backupsDir && !allowedRestoreSnapshot(backupPath, backupsDir)) throw restoreError('backup_not_allowed', 'backup path is outside the allowed backup directory');
   const inspected = inspectDatabase(backupPath, { backup: true });
   return {
     backupPath,
@@ -175,10 +177,10 @@ function syncFile(path) {
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
-export async function previewRestore({ backupPath, dbPath, dataDir = null, probeServe = detectServe } = {}) {
+export async function previewRestore({ backupPath, dbPath, dataDir = null, backupsDir = null, probeServe = detectServe } = {}) {
   if (!dbPath) throw restoreError('database_path_required', 'restore preview requires a database path');
   const home = dataDir ?? dirname(dbPath);
-  const backup = await inspectBackup({ backupPath });
+  const backup = await inspectBackup({ backupPath, backupsDir: backupsDir ?? join(home, 'backups') });
   const current = existsSync(dbPath) ? inspectDatabase(dbPath) : null;
   const serve = await probeServe({ dataDir: home, dbPath });
   return {
@@ -201,7 +203,8 @@ export async function restoreBackup({
 } = {}) {
   if (!dbPath) throw restoreError('database_path_required', 'restore requires --db or a configured database path');
   const home = dataDir ?? dirname(dbPath);
-  const backup = await inspectBackup({ backupPath });
+  const safetyDir = backupsDir ?? join(home, 'backups');
+  const backup = await inspectBackup({ backupPath, backupsDir: safetyDir });
   const current = existsSync(dbPath) ? inspectDatabase(dbPath) : null;
   const result = { applied: false, target: dbPath, backup, current };
   if (!apply) return result;
@@ -213,7 +216,6 @@ export async function restoreBackup({
 
   const destinationDir = dirname(dbPath);
   mkdirSync(destinationDir, { recursive: true });
-  const safetyDir = backupsDir ?? join(home, 'backups');
   mkdirSync(safetyDir, { recursive: true });
   const releaseMutex = acquireRestoreMutex(dbPath);
   let safetyBackup = null;

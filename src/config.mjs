@@ -44,10 +44,11 @@ export function defaultConfig() {
     modelMappings: [],
     realtime: { port: 8787, activeIntervalMs: 1000, idleIntervalMs: 5000, recapInitialDelayMs: 15000, recapIntervalMs: 30000 },
     backup: { enabled: false, intervalHours: 24, keep: 7 },
-    // recap only talks to a loopback Ollama; the model name is machine-local.
+    // recap sends text only to loopback unless the operator explicitly opts in.
     recap: {
       model: 'qwen3.5-9b-writer-tolerant:latest',
       baseUrl: 'http://127.0.0.1:11434',
+      allowRemote: false,
       skillUsagePath: expand('~/.qoder-cn/skill-usage.json'),
     },
     sources: {

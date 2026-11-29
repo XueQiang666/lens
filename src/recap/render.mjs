@@ -72,19 +72,19 @@ export function renderRecapMd({
 
   lines.push(`# 工作骨架 · ${window}（${days} 天）`, '');
   const coveredSources = sources ?? (bySource.length ? bySource.map((row) => row.source) : ['qoder']);
-  lines.push(`> 机器生成 · **工具面覆盖 ${coveredSources.map((source) => ({ qoder: 'Qoder CN', dsh: 'DSH', raccoon: '小浣熊' })[source] ?? source).join(' / ')} 会话**，按源分列；`);
+  lines.push(`> 机器生成 · **工具面覆盖 ${coveredSources.map((source) => mdEscape(({ qoder: 'Qoder CN', dsh: 'DSH', raccoon: '小浣熊' })[source] ?? source)).join(' / ')} 会话**，按源分列；`);
   lines.push('> 库里只存结构化计数（消息数 / 工具调用 / 改动文件）与规则命中的待办引文（≤60 字），不存消息正文。', '');
   lines.push(`> 生成时刻 ${shortTime(generatedAt, timezone)} · 模式 ${mode === 'store' ? '读库' : '现扫'}${collected ? ` · 本轮读取 ${collected.filesRead} 个文件 / 跳过 ${collected.filesSkipped} / 重建 ${collected.filesRebuilt}` : ''} · 坏行 ${badLines}`, '');
 
   lines.push(head('总览'), '');
   lines.push(`- 会话 ${totals.sessions} 个（主 ${totals.sessions - totals.subagentSessions} / 子代理 ${totals.subagentSessions}）；真人消息 ${totals.human} 条；工具调用 ${fmtInt(totals.tools)} 次；活跃天 ${totals.days} 天`);
-  lines.push(`- 项目 ${projects.length} 个：${projects.slice(0, 8).map((p) => p.project).join('、')}${projects.length > 8 ? ' 等' : ''}`);
+  lines.push(`- 项目 ${projects.length} 个：${projects.slice(0, 8).map((p) => mdEscape(p.project)).join('、')}${projects.length > 8 ? ' 等' : ''}`);
   if (cost?.summary) {
     const s = cost.summary;
     const amount = moneyText(s.estimatedAmount, s.currency, s.estimatedAmountsByCurrency);
     const official = moneyText(s.officialAmount, s.currency, s.officialAmountsByCurrency);
     const assumed = moneyText(s.assumedAmount, s.currency, s.assumedAmountsByCurrency);
-    lines.push(`- 全源成本（lens report cost ${days}d）：估算 ${amount}（official ${official} / assumed ${assumed}）；真实积分 ${creditsText(s.realCredits, s.creditsByUnit)}；请求 ${s.totalRequests}；已定价 token 覆盖 ${(s.pricedTokenRatio * 100).toFixed(1)}%`);
+    lines.push(`- 全源成本（lens report cost ${days}d）：估算 ${mdEscape(amount)}（official ${mdEscape(official)} / assumed ${mdEscape(assumed)}）；真实积分 ${creditsText(s.realCredits, s.creditsByUnit)}；请求 ${s.totalRequests}；已定价 token 覆盖 ${(s.pricedTokenRatio * 100).toFixed(1)}%`);
   }
   lines.push(`- Qoder 会话面 token ${fmtInt(totals.tokens)}（仅库内 qoder 系可关联部分）`, '');
 
@@ -93,7 +93,7 @@ export function renderRecapMd({
     lines.push('| 来源 | 会话 | 真人消息 | 工具调用 | 改动 | tokens | 口径 |');
     lines.push('|---|---:|---:|---:|---:|---:|---|');
     for (const row of bySource) {
-      lines.push(`| ${row.source} | ${row.sessions} | ${row.human} | ${row.tools} | ${row.edits ?? 0} | ${row.source === 'qoder' ? fmtInt(row.tokens) : '—'} | ${row.source === 'qoder' ? '可关联用量' : '仅结构计数'} |`);
+      lines.push(`| ${mdEscape(row.source)} | ${row.sessions} | ${row.human} | ${row.tools} | ${row.edits ?? 0} | ${row.source === 'qoder' ? fmtInt(row.tokens) : '—'} | ${row.source === 'qoder' ? '可关联用量' : '仅结构计数'} |`);
     }
     lines.push('');
   }
@@ -102,7 +102,7 @@ export function renderRecapMd({
   lines.push('| 项目 | 会话 | 子代理 | 真人消息 | 工具调用 | Bash | 改动次数 | 改动文件数 | tokens | 活跃天 |');
   lines.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
   for (const p of projects) {
-    lines.push(`| ${p.project} | ${p.sessions} | ${p.subagentSessions} | ${p.human} | ${p.tools} | ${p.bash} | ${p.edits} | ${p.files} | ${fmtInt(p.tokens)} | ${p.days} |`);
+    lines.push(`| ${mdEscape(p.project)} | ${p.sessions} | ${p.subagentSessions} | ${p.human} | ${p.tools} | ${p.bash} | ${p.edits} | ${p.files} | ${fmtInt(p.tokens)} | ${p.days} |`);
   }
   lines.push('');
 
@@ -112,20 +112,20 @@ export function renderRecapMd({
   for (const session of sessions) {
     const top3 = Object.entries(session.edits).sort((a, b) => b[1] - a[1]).slice(0, 3)
       .map(([file, count]) => `${tail2(file)}×${count}`).join(', ') || '—';
-    lines.push(`| ${shortTime(session.lastTs, timezone)} | ${session.source ?? 'qoder'} | ${session.subagent ? '子代理' : '主'} | ${session.project} | ${session.model ?? '—'} | ${session.human.length} | ${session.tools} | ${headline(session)} | ${top3} |`);
+    lines.push(`| ${shortTime(session.lastTs, timezone)} | ${mdEscape(session.source ?? 'qoder')} | ${session.subagent ? '子代理' : '主'} | ${mdEscape(session.project)} | ${mdEscape(session.model ?? '—')} | ${session.human.length} | ${session.tools} | ${mdEscape(headline(session))} | ${mdEscape(top3)} |`);
   }
   lines.push('');
 
   lines.push(head(`改动文件 Top ${files.length}（Edit+Write）`), '');
   if (!files.length) lines.push('（窗口内无写文件调用）');
-  for (const file of files) lines.push(`- ${file.file} — ${file.edits} 次 / ${file.sessions} 会话`);
+  for (const file of files) lines.push(`- ${mdEscape(file.file)} — ${file.edits} 次 / ${file.sessions} 会话`);
   lines.push('');
 
   lines.push(head('待办候选（规则命中，未确认）'), '');
   if (!todos.length) lines.push('（无命中）');
   for (const todo of todos) {
     const status = ({ candidate: '候选', confirmed: '已确认', done: '已完成', ignored: '已忽略' })[todo.status] ?? todo.status;
-    lines.push(`- [${todo.status === 'done' ? 'x' : ' '}] ${todo.quote} · ${status} · ${shortTime(todo.ts, timezone)} · ${todo.project} · \`${(todo.displaySessionId ?? todo.sessionId).slice(0, 8)}\``);
+    lines.push(`- [${todo.status === 'done' ? 'x' : ' '}] ${mdEscape(todo.quote)} · ${mdEscape(status)} · ${shortTime(todo.ts, timezone)} · ${mdEscape(todo.project)} · \`${mdEscape((todo.displaySessionId ?? todo.sessionId).slice(0, 8))}\``);
   }
   lines.push('');
 
@@ -133,18 +133,22 @@ export function renderRecapMd({
     lines.push(head('技能使用（Qoder 计数器）'), '');
     lines.push('| 技能 | 次数 | 最近使用 |');
     lines.push('|---|---:|---|');
-    for (const skill of skills) lines.push(`| ${skill.skill} | ${skill.usageCount} | ${shortTime(skill.lastUsedAt, timezone)} |`);
+    for (const skill of skills) lines.push(`| ${mdEscape(skill.skill)} | ${skill.usageCount} | ${shortTime(skill.lastUsedAt, timezone)} |`);
     lines.push('');
   }
 
   if (polished) {
-    lines.push(head('模型叙述（本机草稿，未确认）'), '');
-    lines.push(`> 模型 \`${llm.model}\` · ${llm.promptChars.toLocaleString('en-US')} 字符输入 · ${(llm.elapsedMs / 1000).toFixed(1)}s · 数据仅发往本机回环`, '');
+    lines.push(head('模型叙述（未确认）'), '');
+    const destination = llm.destination;
+    const destinationText = destination
+      ? `${destination.loopback ? '本机回环' : '远程端点（已显式允许）'} ${mdEscape(destination.origin)}`
+      : '目的地未记录';
+    lines.push(`> 模型 \`${mdEscape(llm.model)}\` · ${llm.promptChars.toLocaleString('en-US')} 字符输入 · ${(llm.elapsedMs / 1000).toFixed(1)}s · 数据发往：${destinationText}`, '');
     lines.push(polished, '');
   }
   if (llmError) {
     lines.push('## 附：模型叙述未生成', '');
-    lines.push(`> ${llmError}`, '');
+    lines.push(`> ${mdEscape(llmError)}`, '');
     lines.push('已降级为骨架；修复 Ollama 后可重跑 `--llm`。', '');
   }
 

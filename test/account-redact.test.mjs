@@ -13,6 +13,14 @@ test('account redaction removes bearer values, key-value secrets and URL credent
   assert.equal(output.includes('xyz'), false);
 });
 
+test('account redaction covers secret key variants and prefixed object keys', () => {
+  const input = 'secret_key=TEST_SECRET_CANARY_A private_key=TEST_SECRET_CANARY_B x-api-token=TEST_SECRET_CANARY_C session_token=TEST_SECRET_CANARY_D';
+  const output = redactAccountText(input);
+  for (const canary of ['TEST_SECRET_CANARY_A', 'TEST_SECRET_CANARY_B', 'TEST_SECRET_CANARY_C', 'TEST_SECRET_CANARY_D']) {
+    assert.equal(output.includes(canary), false);
+  }
+  assert.equal(redactAccountText({ x_api_token: 'TEST_SECRET_CANARY' }).x_api_token, '[redacted]');
+});
 test('account redaction recursively sanitizes objects without mutating the input', () => {
   const input = { nested: { authorization: 'Bearer TEST_SECRET_CANARY' }, count: 2 };
   const output = redactAccountText(input);

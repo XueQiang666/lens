@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSettings, saveSettings } from './settings.mjs';
 import { getAppInfo } from './app-info.mjs';
@@ -14,7 +14,8 @@ import { nearestWorkArea, onAnyDisplay, resolveMainBounds } from './window-bound
 import { isTrustedSenderUrl, parseSseFrame, requestLoopback } from './ipc-bridge.mjs';
 import { restartServe, resolveCliEntry, stopServe } from './serve-control.mjs';
 import { readServeAuth } from '../src/realtime/auth-token.mjs';
-import { BACKUP_PATTERN, listBackups } from '../src/store/backup.mjs';
+import { listBackups } from '../src/store/backup.mjs';
+import { allowedRestoreSnapshot } from '../src/store/restore-policy.mjs';
 import { previewRestore, restoreBackup } from '../src/store/restore.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -43,6 +44,18 @@ let alertStream = null;
 let alertRetry = null;
 // D16: last usage seq seen on the SSE stream, for Last-Event-ID resume.
 let lastEventSeq = 0;
+let settingsSaveTimer = null;
+
+function scheduleSettingsSave() {
+  if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = setTimeout(flushSettings, 150);
+}
+
+function flushSettings() {
+  if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = null;
+  saveSettings(settings);
+}
 
 function currentAuthToken() {
   return readServeAuth(process.env.LENS_HOME || path.join(homedir(), '.lens'), { port: settings.port })?.token ?? null;
@@ -67,16 +80,6 @@ function restoreContext() {
     dbPath: path.join(dataDir, 'lens.db'),
     backupsDir: path.join(dataDir, 'backups'),
   };
-}
-
-function allowedRestoreSnapshot(snapshotPath, backupsDir) {
-  if (typeof snapshotPath !== 'string') return false;
-  const base = path.resolve(backupsDir);
-  const target = path.resolve(snapshotPath);
-  const relative = path.relative(base, target);
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return false;
-  const name = path.basename(target);
-  return BACKUP_PATTERN.test(name) || /^lens-pre-restore-\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?\.db$/.test(name);
 }
 
 let restoreApplyInFlight = false;
@@ -170,6 +173,14 @@ function leaveDock() {
   setFloatIgnore(settings.clickThrough === true, 'leave-dock');
 }
 
+function guardWindowNavigation(window, entry) {
+  const allowed = pathToFileURL(entry).href;
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event, url) => {
+    if (url !== allowed) event.preventDefault();
+  });
+}
+
 function createWindow() {
   const saved = settings.floatBounds;
   // A float left on the second monitor must come back there: resolve its work
@@ -194,7 +205,7 @@ function createWindow() {
   const savedBounds = settings.floatBounds;
   if (savedBounds && (savedBounds.x !== bounds.x || savedBounds.y !== bounds.y || savedBounds.width !== bounds.width || savedBounds.height !== bounds.height)) {
     settings.floatBounds = { ...bounds };
-    saveSettings(settings);
+    scheduleSettingsSave();
   }
   win = new BrowserWindow({
     width: bounds.width,
@@ -222,6 +233,7 @@ function createWindow() {
       webSecurity: true,
     },
   });
+  guardWindowNavigation(win, path.join(__dirname, 'renderer', 'index.html'));
   win.setAlwaysOnTop(true, 'screen-saver');
   setFloatIgnore(settings.clickThrough);
   if (settings.floatMode === 'dock') enterDock();
@@ -237,7 +249,7 @@ function createWindow() {
 // the float's own button all stay in sync (the float shows a live badge).
 function applyClickThrough(value) {
   settings.clickThrough = Boolean(value);
-  saveSettings(settings);
+  scheduleSettingsSave();
   // 吸附带始终穿透；这里只记住偏好，退出吸附时 leaveDock() 才让它生效。
   if (settings.floatMode !== 'dock') setFloatIgnore(settings.clickThrough);
   win?.webContents.send('click-through-changed', settings.clickThrough);
@@ -247,7 +259,7 @@ function applyClickThrough(value) {
 function persistMainBounds(w) {
   if (!w || w.isDestroyed() || w.isMinimized() || w.isMaximized() || w.isFullScreen()) return;
   settings.mainBounds = w.getBounds();
-  saveSettings(settings);
+  scheduleSettingsSave();
 }
 
 function createMainWindow() {
@@ -279,6 +291,7 @@ function createMainWindow() {
       webSecurity: true,
     },
   });
+  guardWindowNavigation(mainWin, path.join(__dirname, 'renderer', 'dashboard.html'));
   mainWin.loadFile(path.join(__dirname, 'renderer', 'dashboard.html'));
   const saveSoon = () => {
     if (mainSaveTimer) clearTimeout(mainSaveTimer);
@@ -493,7 +506,18 @@ function syncAlertMute() {
   });
 }
 
+const singleInstanceLock = app.requestSingleInstanceLock();
+if (!singleInstanceLock) app.quit();
+else app.on('second-instance', () => {
+  showMainWindow();
+  if (win && !win.isDestroyed()) {
+    win.show();
+    win.focus();
+  }
+});
+
 app.whenReady().then(() => {
+  if (!singleInstanceLock) return;
   // Autostart defaults to off; only the persisted user choice is applied.
   app.setLoginItemSettings({ openAtLogin: settings.autostart === true });
   createWindow();
@@ -518,8 +542,8 @@ app.whenReady().then(() => {
   }));
 });
 
-ipcMain.handle('get-settings', () => settings);
-ipcMain.handle('get-port', () => settings.port);
+handle('get-settings', () => settings);
+handle('get-port', () => settings.port);
 
 // D17-4: anchor trust to this app's own renderer directory.
 const RENDERER_ROOT = path.join(__dirname, 'renderer');
@@ -529,17 +553,29 @@ function trustedSender(event) {
   return isTrustedSenderUrl(senderUrl, RENDERER_ROOT);
 }
 
-// About page: version/commit/builtAt plus runtime versions. Read-only and local.
-ipcMain.handle('app-info', () => ({ ...BUILD_INFO }));
+function guard(handler) {
+  return (event, ...args) => trustedSender(event) ? handler(event, ...args) : { ok: false, error: 'untrusted sender' };
+}
 
-ipcMain.handle('update-settings', () => ({
+function handle(channel, handler) {
+  ipcMain.handle(channel, guard(handler));
+}
+
+function on(channel, handler) {
+  ipcMain.on(channel, guard(handler));
+}
+
+// About page: version/commit/builtAt plus runtime versions. Read-only and local.
+handle('app-info', () => ({ ...BUILD_INFO }));
+
+handle('update-settings', () => ({
   updateCheck: settings.updateCheck === true,
   updateCheckUrl: settings.updateCheckUrl ?? '',
 }));
 
 // Turning the switch on is the user's explicit consent; the feed URL is still
 // validated as http(s) so a typo cannot smuggle in file:// or a javascript: URL.
-ipcMain.handle('set-update-settings', (event, patch) => {
+handle('set-update-settings', (event, patch) => {
   if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
   if (!patch || typeof patch !== 'object') return { ok: false, error: 'invalid payload' };
   if ('updateCheckUrl' in patch) {
@@ -548,13 +584,13 @@ ipcMain.handle('set-update-settings', (event, patch) => {
     settings.updateCheckUrl = normalized;
   }
   if ('updateCheck' in patch) settings.updateCheck = patch.updateCheck === true;
-  saveSettings(settings);
+  scheduleSettingsSave();
   return { ok: true, updateCheck: settings.updateCheck === true, updateCheckUrl: settings.updateCheckUrl ?? '' };
 });
 
 // Manual check only: refuses while disabled, never called on startup, never
 // downloads. One GET, 8s timeout, version comparison.
-ipcMain.handle('check-update', async (event) => {
+handle('check-update', async (event) => {
   if (!trustedSender(event)) return { ok: false, status: 'error', error: 'untrusted sender' };
   if (settings.updateCheck !== true) return { ok: false, status: 'disabled', error: '更新检查未开启' };
   const result = await checkForUpdate({ feedUrl: settings.updateCheckUrl, currentVersion: BUILD_INFO.version });
@@ -564,7 +600,7 @@ ipcMain.handle('check-update', async (event) => {
 // Collector restart is a one-shot process swap performed here, never in the
 // renderer: the listener on our port is verified to be `cli.mjs serve` before it
 // is stopped, and the replacement is spawned detached so it outlives this app.
-ipcMain.handle('restart-serve', async (event) => {
+handle('restart-serve', async (event) => {
   if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
   const result = await restartServe({
     port: settings.port,
@@ -588,26 +624,26 @@ ipcMain.handle('restart-serve', async (event) => {
   return result;
 });
 
-ipcMain.handle('restore-list', (event) => {
+handle('restore-list', (event) => {
   if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
   const { backupsDir } = restoreContext();
   return { ok: true, snapshots: listBackups({ backupsDir }) };
 });
 
-ipcMain.handle('restore-preview', async (event, payload) => {
+handle('restore-preview', async (event, payload) => {
   if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
   const { dataDir, dbPath, backupsDir } = restoreContext();
   const snapshotPath = typeof payload?.snapshotPath === 'string' ? payload.snapshotPath : null;
   if (!allowedRestoreSnapshot(snapshotPath, backupsDir)) return { ok: false, error: 'snapshot not found' };
   try {
-    const preview = await previewRestore({ backupPath: snapshotPath, dbPath, dataDir });
+    const preview = await previewRestore({ backupPath: snapshotPath, dbPath, dataDir, backupsDir });
     return { ok: true, preview, previewToken: issueRestorePreview(snapshotPath, dbPath) };
   } catch (error) {
     return { ok: false, error: String(error?.message ?? error), code: error?.code ?? null };
   }
 });
 
-ipcMain.handle('stop-serve', async (event) => {
+handle('stop-serve', async (event) => {
   if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
   const result = await stopServe({
     port: settings.port,
@@ -617,7 +653,7 @@ ipcMain.handle('stop-serve', async (event) => {
   return result;
 });
 
-ipcMain.handle('restore-apply', async (event, payload) => {
+handle('restore-apply', async (event, payload) => {
   if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
   if (payload?.confirm !== true) return { ok: false, error: 'explicit confirmation required' };
   if (restoreApplyInFlight) return { ok: false, error: 'restore already in progress' };
@@ -639,7 +675,7 @@ ipcMain.handle('restore-apply', async (event, payload) => {
 
 // Renderer → main-process loopback bridge. Only our own file:// pages may call
 // it, and only whitelisted read models plus the two mutating endpoints proceed.
-ipcMain.handle('api-request', (event, payload) => {
+handle('api-request', (event, payload) => {
   const senderUrl = event.senderFrame?.url ?? event.sender?.getURL?.() ?? '';
   if (!isTrustedSenderUrl(senderUrl, RENDERER_ROOT)) return { ok: false, status: 0, error: 'untrusted sender' };
   return requestLoopback({ port: settings.port, token: currentAuthToken(), payload });
@@ -648,7 +684,7 @@ ipcMain.handle('api-request', (event, payload) => {
 // sends the text; the main process lands it under ~/.lens/exports. A fixed
 // folder instead of a save dialog keeps the flow one-click; the UI echoes the
 // resulting path. BOM so Excel opens UTF-8 Chinese without mojibake.
-ipcMain.handle('export-csv', (event, payload) => {
+handle('export-csv', (event, payload) => {
   if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
   const name = typeof payload?.name === 'string' && /^[a-z0-9_-]{1,40}$/i.test(payload.name) ? payload.name : 'export';
   const csv = payload?.csv;
@@ -667,22 +703,22 @@ ipcMain.handle('export-csv', (event, payload) => {
   }
 });
 
-ipcMain.handle('stream-state', () => ({ connected: streamConnected }));
-ipcMain.handle('set-autostart', (_event, value) => {
+handle('stream-state', () => ({ connected: streamConnected }));
+handle('set-autostart', (_event, value) => {
   settings.autostart = Boolean(value);
-  saveSettings(settings);
+  scheduleSettingsSave();
   app.setLoginItemSettings({ openAtLogin: settings.autostart });
   return settings.autostart;
 });
-ipcMain.handle('toggle-click-through', () => applyClickThrough(!settings.clickThrough));
-ipcMain.handle('set-click-through', (_event, value) => applyClickThrough(value));
+handle('toggle-click-through', () => applyClickThrough(!settings.clickThrough));
+handle('set-click-through', (_event, value) => applyClickThrough(value));
 // Float preferences (theme + display mode + poll cadence): validated here so the
 // float only ever applies a closed set, and broadcast so an open float reacts
 // without a relaunch. The dashboard's settings view is the only writer.
 const FLOAT_THEMES = new Set(['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest']);
 const FLOAT_MODES = new Set(['detailed', 'compact', 'dock']);
 const FLOAT_REFRESH_CHOICES = new Set([1000, 3000, 5000, 10000]);
-ipcMain.handle('set-float-settings', (event, patch) => {
+handle('set-float-settings', (event, patch) => {
   if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
   if (!patch || typeof patch !== 'object') return { ok: false, error: 'invalid payload' };
   if ('theme' in patch) {
@@ -704,7 +740,7 @@ ipcMain.handle('set-float-settings', (event, patch) => {
     if (!Number.isFinite(value) || value < 40 || value > 100) return { ok: false, error: '可见度须在 40–100 之间' };
     settings.floatOpacity = value;
   }
-  saveSettings(settings);
+  scheduleSettingsSave();
   if (settings.floatMode === 'dock' && !preDockRect) enterDock();
   else if (settings.floatMode !== 'dock' && preDockRect) leaveDock();
   const applied = {
@@ -717,12 +753,12 @@ ipcMain.handle('set-float-settings', (event, patch) => {
   if (win && !win.isDestroyed()) win.webContents.send('float-settings-changed', applied);
   return { ok: true, ...applied };
 });
-ipcMain.handle('take-navigate', () => {
+handle('take-navigate', () => {
   const view = pendingNav;
   pendingNav = null;
   return view;
 });
-ipcMain.handle('open-settings', () => {
+handle('open-settings', () => {
   navigateMainWindow('settings');
   return true;
 });
@@ -731,18 +767,18 @@ ipcMain.handle('open-settings', () => {
 // streams patches here (fire-and-forget for low latency). floatRect is the
 // authoritative rect: reads and merges use it, never live win.getBounds(), whose
 // Windows transparent-window roundtrip inflation would grow the float per frame.
-ipcMain.handle('float-get-bounds', () => (floatRect ? { ...floatRect } : null));
+handle('float-get-bounds', () => (floatRect ? { ...floatRect } : null));
 // Raw cursor point shares the coordinate space of win.getBounds() (both DIP, or
 // both physical under Windows DPI virtualization). Using the main-process cursor
 // instead of renderer MouseEvent.screenX keeps the drag delta in the same unit as
 // the bounds, so high-DPI displays never desync the move.
-ipcMain.handle('float-get-cursor', () => screen.getCursorScreenPoint());
-ipcMain.on('float-set-bounds', (_event, b) => {
+handle('float-get-cursor', () => screen.getCursorScreenPoint());
+on('float-set-bounds', (_event, b) => {
   if (!win || !b || !floatRect) return;
   floatRect = applyFloatPatch(floatRect, b);
   win.setBounds(floatRect, false);
 });
-ipcMain.handle('float-persist', () => {
+handle('float-persist', () => {
   if (!win || !floatRect) return null;
   if (settings.floatMode === 'dock') {
     // 松手时贴近所在屏的顶边就吸回去；否则保留落点。吸附态尺寸锁定，只记位置。
@@ -752,7 +788,7 @@ ipcMain.handle('float-persist', () => {
       win.setBounds(floatRect, false);
     }
     settings.floatDock = { x: floatRect.x, y: floatRect.y };
-    saveSettings(settings);
+    scheduleSettingsSave();
     return { ...floatRect };
   }
   // A window dragged past every monitor is clamped back and the corrected rect
@@ -763,16 +799,16 @@ ipcMain.handle('float-persist', () => {
     win.setBounds(floatRect, false);
   }
   settings.floatBounds = { ...floatRect };
-  saveSettings(settings);
+  scheduleSettingsSave();
   return settings.floatBounds;
 });
-ipcMain.handle('float-hide', () => {
+handle('float-hide', () => {
   win?.hide();
   // First hide only: the float looks like the app vanished, so point at the
   // tray once. The flag is persisted so it never nags again.
   if (!settings.floatHideHintSeen) {
     settings.floatHideHintSeen = true;
-    saveSettings(settings);
+    scheduleSettingsSave();
     tray?.displayBalloon({
       title: 'lens 悬浮框已收起',
       content: '它还在托盘里运行：右键托盘图标选「显示/隐藏悬浮框」即可恢复。',
@@ -785,17 +821,17 @@ ipcMain.handle('float-hide', () => {
 // Transient hover-aware pass-through: while click-through is on, the renderer
 // makes the header/grips (and, in dock mode, the whole strip) clickable on
 // hover without changing the saved setting.
-ipcMain.on('float-set-ignore', (_event, value) => {
+on('float-set-ignore', (_event, value) => {
   setFloatIgnore(value);
 });
 // Observable pointer state: the stored preference and the effective ignore flag
 // legitimately differ while docked, and tests need to see the main-process side.
-ipcMain.handle('float-pointer-state', () => ({
+handle('float-pointer-state', () => ({
   docked: settings.floatMode === 'dock',
   ignore: effectiveIgnore === true,
   storedClickThrough: settings.clickThrough === true,
 }));
-ipcMain.handle('open-dashboard', (_event, which) => {
+handle('open-dashboard', (_event, which) => {
   if (which === 'float') {
     if (!win) createWindow();
     else win.show();
@@ -813,11 +849,11 @@ ipcMain.handle('open-dashboard', (_event, which) => {
 
 // One unread number for both windows: whichever one reaches the alerts face
 // acknowledges it, and the main process broadcasts the new value everywhere.
-ipcMain.handle('alerts-ack', () => setAlertUnread(0));
-ipcMain.handle('alerts-unread', () => alertUnread);
-ipcMain.handle('set-open-main-on-start', (_event, value) => {
+handle('alerts-ack', () => setAlertUnread(0));
+handle('alerts-unread', () => alertUnread);
+handle('set-open-main-on-start', (_event, value) => {
   settings.openMainOnStart = value === true;
-  saveSettings(settings);
+  scheduleSettingsSave();
   return settings.openMainOnStart;
 });
 
@@ -825,6 +861,9 @@ ipcMain.handle('set-open-main-on-start', (_event, value) => {
 app.on('window-all-closed', () => {});
 
 app.on('before-quit', () => {
+  if (mainSaveTimer) clearTimeout(mainSaveTimer);
+  persistMainBounds(mainWin);
+  flushSettings();
   if (alertRetry) clearTimeout(alertRetry);
   alertStream?.destroy();
 });

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { clipText, extractSessions, isInjectedText } from '../src/recap/extract.mjs';
 import { aggregateProjects, collectTodos, rankFiles, summarize } from '../src/recap/aggregate.mjs';
 import { renderRecapMd } from '../src/recap/render.mjs';
-import { buildPolishMessages, buildPolishPrompt, polish } from '../src/recap/llm.mjs';
+import { buildPolishMessages, buildPolishPrompt, polish, resolveLlmDestination } from '../src/recap/llm.mjs';
 
 const NOW = Date.parse('2026-11-20T12:00:00.000Z');
 const HOUR = 3600000;
@@ -154,6 +154,51 @@ test('renderRecapMd keeps caliber notes and no-message state', async () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('S14 LLM destinations default to loopback and remote use is explicit', () => {
+  assert.equal(resolveLlmDestination('http://127.0.0.1:11434').loopback, true);
+  assert.equal(resolveLlmDestination('http://localhost:11434').loopback, true);
+  assert.throws(() => resolveLlmDestination('https://llm.example.test'), /allowRemote/);
+  assert.equal(resolveLlmDestination('https://llm.example.test', { allowRemote: true }).loopback, false);
+  assert.throws(() => resolveLlmDestination('file:///tmp/model'), /http/);
+  assert.throws(() => resolveLlmDestination('https://user:pass@llm.example.test'), /credentials/);
+});
+
+test('S14 polish redacts secrets and refuses redirects', async () => {
+  let captured;
+  const result = await polish({
+    system: 'Authorization: Bearer TEST_SECRET_CANARY_A',
+    prompt: 'secret_key=TEST_SECRET_CANARY_B',
+    fetchImpl: async (_url, init) => {
+      captured = { url: _url, init, body: JSON.parse(init.body) };
+      return { ok: true, json: async () => ({ response: 'ok' }) };
+    },
+  });
+  assert.equal(result.destination.loopback, true);
+  assert.equal(captured.init.redirect, 'error');
+  assert.equal(JSON.stringify(captured.body).includes('TEST_SECRET_CANARY'), false);
+});
+
+test('S15 recap Markdown escapes every user-controlled table and list field', () => {
+  const malicious = 'project|<img src=x>';
+  const session = {
+    project: malicious, source: 'dsh|source', model: 'model`name', subagent: false,
+    human: [{ clean: true, text: 'headline <img> | value', ts: NOW }], tools: 0,
+    edits: { 'src|file`.mjs': 1 }, lastTs: NOW,
+  };
+  const md = renderRecapMd({
+    days: 1, since: NOW - HOUR, until: NOW, generatedAt: NOW,
+    sessions: [session],
+    projects: [{ project: malicious, sessions: 1, subagentSessions: 0, human: 1, tools: 0, bash: 0, edits: 1, files: 1, tokens: 0, days: 1 }],
+    files: [{ file: 'src|file`.mjs', edits: 1, sessions: 1 }],
+    todos: [{ quote: 'todo | <img>', project: malicious, status: 'candidate', ts: NOW, sessionId: 'session`id' }],
+    totals: { sessions: 1, subagentSessions: 0, human: 1, tools: 0, days: 1, tokens: 0 },
+    cost: null,
+  });
+  assert.doesNotMatch(md, /(^|[^\\])<img/);
+  assert.match(md, /project\\\|\\<img/);
+  assert.match(md, /todo \\\| \\<img\\>/);
 });
 
 test('buildPolishMessages drops injected rows and counts truncation', async () => {

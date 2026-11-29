@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -41,8 +42,29 @@ export function loadSettings() {
   }
 }
 
-export function saveSettings(settings) {
+export function saveSettings(settings, {
+  renameImpl = renameSync,
+  unlinkImpl = unlinkSync,
+  writeFileImpl = writeFileSync,
+} = {}) {
   const file = settingsFile();
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+  const tmp = join(dirname(file), `.desktop-settings.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
+  try {
+    writeFileImpl(tmp, `${JSON.stringify(settings, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    const fd = openSync(tmp, 'r+');
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameImpl(tmp, file);
+        break;
+      } catch (error) {
+        if (error?.code !== 'EPERM' || attempt >= 5) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
+  } catch (error) {
+    try { if (existsSync(tmp)) unlinkImpl(tmp); } catch { /* preserve the original write failure */ }
+    throw error;
+  }
 }

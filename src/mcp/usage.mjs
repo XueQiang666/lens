@@ -12,7 +12,7 @@ import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
 import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
-import { requestAuthenticated } from '../realtime/http-auth.mjs';
+import { requestAuthenticated, trustedLoopbackSource } from '../realtime/http-auth.mjs';
 
 const INSTRUCTIONS = [
   'lens usage: read-only token / cost / latency reports over this machine\'s local usage library.',
@@ -25,20 +25,8 @@ function jsonResult(payload) {
   return { content: [{ type: 'text', text: JSON.stringify(payload) }] };
 }
 
-export function validateMcpOrigin(req) {
-  const origin = req.headers.origin;
-  if (origin && origin !== 'null') {
-    try {
-      const parsed = new URL(origin);
-      if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return false;
-    } catch {
-      return false;
-    }
-  }
-  const host = req.headers.host;
-  if (!host) return false;
-  const hostname = host.split(':')[0];
-  return hostname === '127.0.0.1' || hostname === 'localhost';
+export function validateMcpOrigin(req, port = req.socket?.localPort) {
+  return trustedLoopbackSource(req, port);
 }
 
 function readBody(req) {
@@ -309,10 +297,11 @@ export function createUsageMcpHandler({ usageDb, usageConfig, authToken = null, 
       }
       await session.transport.handleRequest(req, res, body);
     } catch (error) {
+      console.error(`[lens mcp] request failed: ${String(error?.message ?? error)}`);
       if (!res.headersSent) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
       }
-      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: String(error?.message ?? error) }, id: null }));
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'internal_error' }, id: null }));
     }
   };
   // D19：以下两个读数函数是 GET /health 的数据源，只读——只标记 stale，

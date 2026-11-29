@@ -1,9 +1,11 @@
 import { nextAccountStatus } from './authorization.mjs';
+import { redactAccountText } from './redact.mjs';
 import { getAccount, listAccounts, recordAccountAudit, updateAccountStatus } from './store.mjs';
 
 function safeFailure(error, fallback = 'account_operation_failed') {
   const wrapped = new Error(fallback);
   wrapped.code = typeof error?.code === 'string' && /^[a-z0-9_.:-]{1,120}$/.test(error.code) ? error.code : fallback;
+  Object.defineProperty(wrapped, 'cause', { value: redactAccountText(String(error?.message ?? fallback)), configurable: true });
   return wrapped;
 }
 

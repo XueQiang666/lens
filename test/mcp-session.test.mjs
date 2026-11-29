@@ -14,7 +14,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import { openDatabase } from '../src/db/index.mjs';
-import { closeAllMcpSessions, createUsageMcpHandler } from '../src/mcp/usage.mjs';
+import { closeAllMcpSessions, createUsageMcpHandler, validateMcpOrigin } from '../src/mcp/usage.mjs';
 import { TEST_AUTH_TOKEN, authHeaders } from './helpers.mjs';
 
 function makeHome() {
@@ -83,6 +83,16 @@ function post(url, body, sessionId, { authorized = true } = {}) {
 }
 
 const REPORT_CALL = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'usage_report', arguments: { kind: 'source' } } };
+
+test('S06 MCP origin validation matches the strict loopback host and port policy', () => {
+  const valid = { headers: { host: '127.0.0.1:8787', origin: 'http://127.0.0.1:8787' }, socket: { localPort: 8787 } };
+  assert.equal(validateMcpOrigin(valid), true);
+  assert.equal(validateMcpOrigin({ ...valid, headers: { ...valid.headers, origin: 'null' } }), false);
+  assert.equal(validateMcpOrigin({ ...valid, headers: { ...valid.headers, origin: 'http://127.0.0.1:9999' } }), false);
+  assert.equal(validateMcpOrigin({ ...valid, headers: { ...valid.headers, origin: 'ftp://127.0.0.1:8787' } }), false);
+  assert.equal(validateMcpOrigin({ ...valid, headers: { ...valid.headers, host: '127.0.0.1:9999' } }), false);
+  assert.equal(validateMcpOrigin({ ...valid, headers: { ...valid.headers, 'sec-fetch-site': 'cross-site' } }), false);
+});
 
 test('D35 MCP rejects tokenless requests and accepts the boot token', async () => {
   const ctx = await start();

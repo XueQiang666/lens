@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -142,6 +142,34 @@ test('pruneBackups keeps the newest N and never touches foreign files', () => {
     const removedAll = pruneBackups({ backupsDir, keep: 0 });
     assert.equal(removedAll.length, 2);
     assert.deepEqual(readdirSync(backupsDir).sort(), ['keep-me.txt', 'other-2026-11-01-000000.db']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D76 pruneBackups continues after deletion failures and reports the failed files', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const backupsDir = join(dir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    const names = ['lens-2026-11-16-090000.db', 'lens-2026-11-17-090000.db', 'lens-2026-11-18-090000.db', 'lens-2026-11-19-090000.db'];
+    for (const name of names) writeFileSync(join(backupsDir, name), 'x', 'utf8');
+    assert.throws(() => pruneBackups({
+      backupsDir,
+      keep: 1,
+      unlinkImpl: (path) => {
+        if (path.endsWith(names[1])) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+        unlinkSync(path);
+      },
+    }), (error) => {
+      assert.equal(error.code, 'backup_prune_failed');
+      assert.deepEqual(error.failed, [names[1]]);
+      return true;
+    });
+    assert.equal(existsSync(join(backupsDir, names[0])), false);
+    assert.equal(existsSync(join(backupsDir, names[1])), true);
+    assert.equal(existsSync(join(backupsDir, names[2])), false);
+    assert.equal(existsSync(join(backupsDir, names[3])), true);
   } finally {
     cleanup();
   }

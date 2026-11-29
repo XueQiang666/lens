@@ -100,13 +100,13 @@ try {
   check('M44-4 apply restores exact counts and keeps a safety snapshot', applied.applied === true
     && applied.verified === true && rows === 10 && extra === 0 && existsSync(applied.safetyBackup), { rows, safetyBackup: applied.safetyBackup });
 
-  const corrupt = join(home, 'corrupt.db');
+  const corrupt = join(home, 'backups', 'lens-2026-11-29-214830.db');
   writeFileSync(corrupt, 'not sqlite');
   const bad = cli(['backup', 'restore', '--from', corrupt, '--db', dbPath, '--apply', '--json']);
   check('M44-5 corrupt snapshots are rejected before any write', bad.status !== 0
     && /backup_integrity_failed|integrity check failed/.test(`${bad.stderr}${bad.stderr}${bad.stdout}`));
 
-  const future = join(home, 'future.db');
+  const future = join(home, 'backups', 'lens-2026-11-29-214831.db');
   const fdb = openDatabase(future);
   fdb.prepare('INSERT INTO schema_version(version, name, applied_at) VALUES (999, ?, ?)').run('future', '2026-11-27T00:00:00.000Z');
   closeDatabase(fdb);

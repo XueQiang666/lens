@@ -226,8 +226,8 @@ test('desktop wires the restart button through preload to a guarded main handler
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
   assert.match(preload, /restartServe: \(\) => ipcRenderer\.invoke\('restart-serve'\)/);
   assert.match(preload, /stopServe: \(\) => ipcRenderer\.invoke\('stop-serve'\)/);
-  assert.match(main, /ipcMain\.handle\('restart-serve'/);
-  assert.match(main, /ipcMain\.handle\('stop-serve'/);
+  assert.match(main, /\bhandle\('restart-serve'/);
+  assert.match(main, /\bhandle\('stop-serve'/);
   assert.match(main, /if \(!trustedSender\(event\)\)/, 'handler must reject untrusted senders');
 
   assert.ok(html.includes('id="serve-restart"'), 'collectors panel must carry the button');

@@ -83,13 +83,14 @@ test('account service failed authorization leaves no credential and records a sa
   try {
     const account = createAccount(db, { source: 'qoder', alias: 'Qoder A', now: '2026-11-27T10:00:00.000Z' });
     const service = createAccountService({ db, credentialStore: {
-      async set() { throw Object.assign(new Error('TEST_SECRET_CANARY failure'), { code: 'credential_store_error' }); },
+      async set() { throw Object.assign(new Error('secret_key=TEST_SECRET_CANARY failure'), { code: 'credential_store_error' }); },
       async get() { return null; },
       async delete() {},
     } });
     await assert.rejects(() => service.authorize(account.account_id, 'TEST_SECRET_CANARY'), (error) => {
       assert.equal(error.code, 'credential_store_error');
       assert.equal(error.message.includes('TEST_SECRET_CANARY'), false);
+      assert.equal(error.cause.includes('TEST_SECRET_CANARY'), false);
       return true;
     });
     const stored = service.get(account.account_id);

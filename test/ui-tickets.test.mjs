@@ -35,7 +35,7 @@ test('06 the float switches modes from its own header and the alert badge jumps 
   assert.match(floatJs, /setModeMenu\(/);
   assert.match(floatJs, /openDashboard\('alerts'\)/);
   assert.match(floatJs, /ackAlerts/);
-  assert.match(main, /ipcMain\.handle\('alerts-ack'/);
+  assert.match(main, /\bhandle\('alerts-ack'/);
   assert.match(main, /if \(which === 'alerts'\)[\s\S]*?navigateMainWindow\('alerts'\)/);
   assert.match(main, /floatHideHintSeen/);
   assert.match(preload, /ackAlerts:/);

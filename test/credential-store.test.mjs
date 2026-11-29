@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createCredentialStore } from '../src/accounts/credential-store.mjs';
+import { createCredentialStore, powerShellPath } from '../src/accounts/credential-store.mjs';
 
 const REF = 'lens:account:11111111-1111-4111-8111-111111111111';
 
@@ -42,6 +42,45 @@ test('credential store chunks long secrets and removes every chunk on delete', a
   assert.equal(values.size, 0);
 });
 
+test('S08 PowerShell resolves only to an absolute system path', () => {
+  assert.equal(powerShellPath('win32', { SystemRoot: 'C:\\Windows' }), 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  assert.equal(powerShellPath('win32', {}), null);
+  assert.equal(powerShellPath('linux', { SystemRoot: 'C:\\Windows' }), null);
+});
+
+test('S10 credential writes publish pending meta before chunks and recover pending deletes', async () => {
+  const values = new Map();
+  const states = [];
+  const store = createCredentialStore({
+    platform: 'win32',
+    runner: async ({ operation, items, targets }) => {
+      if (operation === 'set_many') {
+        for (const item of items) {
+          values.set(item.target, item.secret);
+          if (item.target.endsWith(':meta') || item.target.endsWith(':pending')) states.push(JSON.parse(item.secret).state);
+        }
+      }
+      if (operation === 'get_many') return { ok: true, values: Object.fromEntries(targets.map((target) => [target, values.get(target) ?? null])) };
+      if (operation === 'delete_many') for (const target of targets) values.delete(target);
+      return { ok: true };
+    },
+  });
+  await store.set(REF, 'TEST_SECRET_CANARY');
+  assert.deepEqual(states, ['pending', 'active']);
+  const meta = JSON.parse(values.get(`${REF}:meta`));
+  const orphanGeneration = '22222222-2222-4222-8222-222222222222';
+  values.set(`${REF}:chunk:${orphanGeneration}:0`, Buffer.from('orphan').toString('base64'));
+  values.delete(`${REF}:meta`);
+  values.set(`${REF}:pending`, JSON.stringify({
+    ...meta,
+    state: 'pending',
+    generations: [{ generation: meta.generation, chunks: meta.chunks }, { generation: orphanGeneration, chunks: 1 }],
+  }));
+  assert.equal(await store.get(REF), null);
+  await store.delete(REF);
+  assert.equal(values.size, 0);
+});
+
 test('credential store rejects invalid references and fails closed on unsupported platforms', async () => {
   const store = createCredentialStore({ platform: 'linux', runner: async () => ({ ok: true }) });
   await assert.rejects(() => store.set('bad-ref', 'secret'), /invalid credential reference/);
@@ -68,7 +107,8 @@ test('failed credential refresh preserves the previous active generation', async
       platform: 'win32',
       runner: async ({ operation, items, targets }) => {
         if (operation === 'set_many') {
-          if (fail && (failure === 'chunks' || items.some((item) => item.target.endsWith(':meta')))) {
+          if (fail && ((failure === 'chunks' && items.some((item) => item.target.includes(':chunk:')))
+            || (failure === 'meta' && items.some((item) => item.target.endsWith(':meta'))))) {
             throw new Error('injected write failure');
           }
           for (const item of items) values.set(item.target, item.secret);

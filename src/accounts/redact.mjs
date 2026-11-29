@@ -1,13 +1,15 @@
 const REDACTED = '[redacted]';
-const SENSITIVE_KEY = /^(?:authorization|proxy-authorization|cookie|set-cookie|token|access[_-]?token|refresh[_-]?token|password|passwd|secret|client[_-]?secret|api[_-]?key|credential)$/i;
+const SENSITIVE_KEY = /(?:authorization|proxy-authorization|cookie|token|password|passwd|secret|credential|api[_-]?key|private[_-]?key)/i;
+const SENSITIVE_TEXT_KEY = String.raw`[A-Za-z0-9_-]*(?:authorization|proxy-authorization|cookie|token|password|passwd|secret|credential|api[_-]?key|private[_-]?key)[A-Za-z0-9_-]*`;
+const SENSITIVE_QUERY_KEY = String.raw`[A-Za-z0-9_-]*(?:authorization|token|password|secret|credential|api[_-]?key|private[_-]?key)[A-Za-z0-9_-]*`;
 
 export function redactAccountText(value) {
   if (typeof value === 'string') {
     return value
       .replace(/\bBearer\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;]+)/gi, `Bearer ${REDACTED}`)
-      .replace(/(["']?(?:authorization|proxy-authorization|cookie|set-cookie|token|access[_-]?token|refresh[_-]?token|password|passwd|secret|client[_-]?secret|api[_-]?key|credential)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi, `$1${REDACTED}`)
+      .replace(new RegExp(`(["']?${SENSITIVE_TEXT_KEY}["']?\\s*[:=]\\s*)("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;]+)`, 'gi'), `$1${REDACTED}`)
       .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, `$1${REDACTED}@`)
-      .replace(/([?&](?:authorization|token|access_token|refresh_token|password|secret|api_key)=)([^&#\s]+)/gi, `$1${REDACTED}`);
+      .replace(new RegExp(`([?&]${SENSITIVE_QUERY_KEY}=)([^&#\\s]+)`, 'gi'), `$1${REDACTED}`);
   }
   if (Array.isArray(value)) return value.map(redactAccountText);
   if (value && typeof value === 'object') {

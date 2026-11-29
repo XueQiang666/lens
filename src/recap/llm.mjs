@@ -1,3 +1,5 @@
+import { redactAccountText } from '../accounts/redact.mjs';
+
 export const DEFAULT_RECAP_MODEL = 'qwen3.5-9b-writer-tolerant:latest';
 export const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
 
@@ -7,7 +9,19 @@ function shortTime(ms) {
 }
 
 // Flattens clean human messages in time order. Bodies stay in memory and are
-// only sent to the loopback Ollama endpoint when --llm is explicit.
+// sent only after an explicit destination policy check and redaction.
+export function resolveLlmDestination(baseUrl = DEFAULT_OLLAMA_URL, { allowRemote = false } = {}) {
+  let parsed;
+  try { parsed = new URL(baseUrl); } catch { throw new Error('invalid Ollama base URL'); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.hash) {
+    throw new Error('Ollama base URL must be an http(s) URL without credentials or a fragment');
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const loopback = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
+  if (!loopback && !allowRemote) throw new Error('remote Ollama endpoints require recap.allowRemote=true or --allow-remote-llm');
+  return { endpoint: `${parsed.toString().replace(/\/+$/, '')}/api/generate`, origin: parsed.origin, loopback };
+}
+
 export function buildPolishMessages(sessions, { maxChars = 24000 } = {}) {
   const rows = [];
   for (const session of sessions) {
@@ -61,18 +75,20 @@ export async function polish({
   prompt,
   fetchImpl = fetch,
   timeoutMs = 600000,
+  destination = resolveLlmDestination(baseUrl),
 }) {
   const startedAt = Date.now();
   let response;
   try {
-    response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/api/generate`, {
+    response = await fetchImpl(destination.endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
     body: JSON.stringify({
       model,
-      system,
-      prompt,
+      system: redactAccountText(system),
+      prompt: redactAccountText(prompt),
       stream: false,
       think: false,
       keep_alive: '0',
@@ -81,7 +97,7 @@ export async function polish({
     });
   } catch (error) {
     const cause = error?.cause?.code ?? error?.name ?? error?.message ?? 'unknown';
-    throw new Error(`ollama request failed (${cause}) at ${baseUrl}`);
+    throw new Error(`ollama request failed (${cause}) at ${destination.origin}`);
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
@@ -93,6 +109,7 @@ export async function polish({
   return {
     text,
     model,
+    destination,
     elapsedMs: Date.now() - startedAt,
     stats: {
       promptEvalCount: data.prompt_eval_count ?? null,

@@ -149,14 +149,14 @@ test('api report rejects unknown kind with 400 and keeps existing endpoints inta
   await withServer(SEED, async (port) => {
     const bad = await get(port, '/api/report?kind=bogus');
     assert.equal(bad.status, 400);
-    assert.ok(JSON.parse(bad.body).error);
+    assert.equal(JSON.parse(bad.body).error, 'unknown_report_kind');
     const badRange = await get(port, '/api/report?kind=source&since=not-a-date');
     assert.equal(badRange.status, 400);
-    assert.match(JSON.parse(badRange.body).error, /invalid range/i);
+    assert.equal(JSON.parse(badRange.body).error, 'invalid_range');
     for (const range of ['999999999999999999999d', '3651d', '01d']) {
       const response = await get(port, `/api/report?kind=source&range=${range}`);
       assert.equal(response.status, 400);
-      assert.match(JSON.parse(response.body).error, /invalid range/i);
+      assert.equal(JSON.parse(response.body).error, 'invalid_range');
     }
     const health = JSON.parse((await get(port, '/health')).body);
     assert.equal(health.ok, true);

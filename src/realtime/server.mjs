@@ -266,6 +266,21 @@ export function createRealtimeServer({
     res.end(JSON.stringify(data));
   }
 
+  function errorCode(error, fallback) {
+    if (error instanceof SyntaxError) return 'invalid_json';
+    if (error instanceof RangeInputError) return 'invalid_range';
+    if (typeof error?.code === 'string' && /^[a-z0-9_.:-]{1,120}$/.test(error.code)) return error.code;
+    const message = String(error?.message ?? error);
+    if (message.startsWith('unknown report kind')) return 'unknown_report_kind';
+    if (message.startsWith('invalid days')) return 'invalid_days';
+    return fallback;
+  }
+
+  function sendError(res, status, code, error = null) {
+    if (error && status >= 500) console.error(`[lens serve] request failed: ${String(error?.message ?? error)}`);
+    return sendJson(res, { error: code }, status);
+  }
+
   // Read-only analysis API shared with the CLI engine. Query params use the
   // same flag names as the CLI (source/model/range/since/until/quality/...).
   function apiFlags(url) {
@@ -345,7 +360,7 @@ export function createRealtimeServer({
         try {
           return sendJson(res, { audit: listTodoAudit(db, flags.key, Number(flags.limit ?? 100)) });
         } catch (error) {
-          return sendJson(res, { error: String(error?.message ?? error) }, error.code === 'todo_not_found' ? 404 : 400);
+          return sendError(res, error.code === 'todo_not_found' ? 404 : 400, errorCode(error, 'invalid_todo_request'), error);
         }
       }
       if (url.pathname === '/api/recap') {
@@ -391,9 +406,8 @@ export function createRealtimeServer({
         });
       }
     } catch (error) {
-      const message = String(error?.message ?? error);
-      const badInput = error instanceof RangeInputError || error instanceof CreditLedgerInputError || error.code === 'invalid_todo_action' || error.code === 'invalid_todo_transition' || message.startsWith('unknown report kind') || message.startsWith('invalid days');
-      return sendJson(res, { error: message }, badInput ? 400 : 500);
+      const badInput = error instanceof RangeInputError || error instanceof CreditLedgerInputError || error.code === 'invalid_todo_action' || error.code === 'invalid_todo_transition' || String(error?.message ?? '').startsWith('unknown report kind') || String(error?.message ?? '').startsWith('invalid days');
+      return sendError(res, badInput ? 400 : 500, errorCode(error, badInput ? 'invalid_request' : 'internal_error'), error);
     }
     return sendJson(res, { error: 'not found' }, 404);
   }
@@ -410,7 +424,7 @@ export function createRealtimeServer({
         aborted = true;
         // Respond first, then stop reading; destroying the socket immediately
         // can reset the connection before the 413 reaches the client.
-        sendJson(res, { error: 'body too large' }, 413);
+        sendError(res, 413, 'body_too_large');
         req.removeAllListeners('data');
         req.resume(); // drain the rest so the response can flush
       }
@@ -420,18 +434,21 @@ export function createRealtimeServer({
       try {
         const result = onParsed(JSON.parse(body || '{}'));
         if (result && typeof result.catch === 'function') {
-          result.catch((error) => sendJson(res, { error: String(error?.message ?? error) }, 500));
+          result.catch((error) => sendError(res, 500, 'internal_error', error));
         }
       } catch (error) {
-        sendJson(res, { error: String(error?.message ?? error) }, 500);
+        sendError(res, error instanceof SyntaxError ? 400 : 500, errorCode(error, error instanceof SyntaxError ? 'invalid_json' : 'internal_error'), error);
       }
     });
   }
 
-  function handlePricingMutation(req, res, handler) {
+  function requireJson(req, res) {
     const contentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-    if (contentType !== 'application/json') return sendJson(res, { error: 'application/json required' }, 415);
-    return handler(req, res);
+    if (contentType !== 'application/json') {
+      sendError(res, 415, 'invalid_content_type');
+      return false;
+    }
+    return true;
   }
 
   function mappingText(value, label, required = false) {
@@ -468,7 +485,7 @@ export function createRealtimeServer({
         results.clear();
         return sendJson(res, { ok: true, mappings, configPath: path });
       } catch (error) {
-        return sendJson(res, { error: String(error?.message ?? error) }, 400);
+        return sendError(res, 400, 'invalid_model_mapping', error);
       }
     }, 64 * 1024);
   }
@@ -513,7 +530,7 @@ export function createRealtimeServer({
           isManual: true,
         };
       } catch (error) {
-        return sendJson(res, { error: String(error?.message ?? error) }, 400);
+        return sendError(res, 400, 'invalid_price_request', error);
       }
       try {
         const action = upsertPriceRow(db, row);
@@ -525,7 +542,7 @@ export function createRealtimeServer({
           && item.provider === (row.provider ?? '').toLowerCase()
           && item.version === row.version) });
       } catch (error) {
-        return sendJson(res, { error: String(error?.message ?? error) }, 500);
+        return sendError(res, 500, 'internal_error', error);
       }
     });
   }
@@ -546,7 +563,7 @@ export function createRealtimeServer({
         results.clear();
         return sendJson(res, { ok: true, deleted });
       } catch (error) {
-        return sendJson(res, { error: String(error?.message ?? error) }, 400);
+        return sendError(res, 400, 'invalid_price_request', error);
       }
     });
   }
@@ -618,7 +635,7 @@ export function createRealtimeServer({
       } catch (error) {
         const conflict = error.code === 'todo_version_conflict';
         const missing = error.code === 'todo_not_found';
-        return sendJson(res, { error: String(error?.message ?? error) }, conflict ? 409 : missing ? 404 : 400);
+        return sendError(res, conflict ? 409 : missing ? 404 : 400, errorCode(error, conflict ? 'todo_version_conflict' : missing ? 'todo_not_found' : 'invalid_todo_request'), error);
       }
     });
   }
@@ -688,15 +705,19 @@ export function createRealtimeServer({
       });
     }
     if (url.pathname.startsWith('/api/')) {
-      if (req.method === 'POST' && url.pathname === '/api/model-mappings') return handlePricingMutation(req, res, handleModelMappings);
-      if (req.method === 'POST' && url.pathname === '/api/prices') return handlePricingMutation(req, res, handlePriceSave);
-      if (req.method === 'POST' && url.pathname === '/api/prices/delete') return handlePricingMutation(req, res, handlePriceDelete);
-      if (req.method === 'POST' && url.pathname === '/api/collectors') return handleCollectorToggle(req, res);
-      if (req.method === 'POST' && url.pathname === '/api/collectors/interval') return handleCollectorInterval(req, res);
-      if (req.method === 'POST' && url.pathname === '/api/backup') return handleBackupToggle(req, res);
-      if (req.method === 'POST' && url.pathname === '/api/alerts/mute') return handleAlertMute(req, res);
-      if (req.method === 'POST' && url.pathname === '/api/recap/todos') return handleTodoTransition(req, res);
-      if (req.method === 'POST' && url.pathname === '/api/accounts/revoke') return handleAccountRevoke(req, res);
+      if (req.method === 'POST') {
+        if (!requireJson(req, res)) return;
+        if (url.pathname === '/api/model-mappings') return handleModelMappings(req, res);
+        if (url.pathname === '/api/prices') return handlePriceSave(req, res);
+        if (url.pathname === '/api/prices/delete') return handlePriceDelete(req, res);
+        if (url.pathname === '/api/collectors') return handleCollectorToggle(req, res);
+        if (url.pathname === '/api/collectors/interval') return handleCollectorInterval(req, res);
+        if (url.pathname === '/api/backup') return handleBackupToggle(req, res);
+        if (url.pathname === '/api/alerts/mute') return handleAlertMute(req, res);
+        if (url.pathname === '/api/recap/todos') return handleTodoTransition(req, res);
+        if (url.pathname === '/api/accounts/revoke') return handleAccountRevoke(req, res);
+        return sendJson(res, { error: 'method_not_allowed' }, 405);
+      }
       if (req.method !== 'GET') return sendJson(res, { error: 'method not allowed' }, 405);
       return handleApi(url, res);
     }

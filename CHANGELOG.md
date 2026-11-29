@@ -2,6 +2,21 @@
 
 # Changelog
 
+## 0.1.145 — 2026-11-29
+
+修复全库审查排期 R12 的 15 张安全与桌面卡：统一错误出口、收紧请求入口、补齐凭据崩溃恢复、限制 LLM 外发，并把桌面 IPC、导航与设置写入变成默认安全路径。
+
+- **错误响应只给稳定码**（S04/S05）：JSON 语法错从 500 改为 400 `invalid_json`；服务端 500 统一 `internal_error`，MCP 统一 `internal_error`，内部 message 只进服务端日志。报表非法范围、未知 kind、TODO 冲突等保留 400/404/409，但不再回传内部描述。
+- **MCP 与 HTTP 同尺**（S06/S07）：MCP 直接复用 `trustedLoopbackSource`，拒绝 `Origin:null`、错协议、错端口、恶意 Host 与 cross-site；九个 API POST 统一经过 `requireJson`，非 `application/json` 返回 415 `invalid_content_type`。
+- **凭据进程与崩溃恢复**（S08/S10）：PowerShell 只从 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` 启动；写入前先落独立 `:pending` 标记，chunk 完成后才写 active meta，失败清理新代与 pending，删除会回收崩溃遗留的新代，旧 active 凭据在刷新失败时仍可读。
+- **脱敏成为纵深防御**（S11）：`redactAccountText` 改为敏感词包含匹配，覆盖 `secret_key`、`private_key`、`x-api-token`、`session_token`；account service 的错误 cause 在创建时脱敏，对外仍只给白名单 code。
+- **LLM 外发边界与真实文档**（S14）：默认只允许 `127.0.0.1`/`localhost`/`::1`；远程端点必须 `recap.allowRemote=true` 或 `--allow-remote-llm`，CLI 与 Markdown 标注真实目的地。请求禁止重定向，system/prompt 外发前统一脱敏。
+- **recap Markdown 全量转义**（S15）：项目、来源、模型、标题、文件、待办、技能、LLM 目的地与错误文本统一过 `mdEscape`；模型正文仍保留 Markdown。
+- **桌面默认安全**（S16/S17/S18）：31 个 renderer IPC 通道统一经 `guard(handler)` 与 `trustedSender`；增加单实例锁与第二实例聚焦；双窗在加载前安装 `setWindowOpenHandler(deny)` 和仅允许自家入口的 `will-navigate`。
+- **设置原子写与退出 flush**（S19）：同目录唯一 tmp、`mode 0o600`、fsync 后 rename，失败保留旧文件并清理 tmp；主进程 150ms 尾部防抖，退出前强制 flush。
+- **备份与恢复边界**（D76/D79）：备份删除逐项尝试，成功项继续，失败聚合 `backup_prune_failed`；恢复快照按 realpath 限定在 backupsDir 内，拒绝 `..`、外部绝对路径、同前缀兄弟目录与目录联接逃逸。
+- 验证：`npm test` 774/774；新增 server/MCP/recap/restore/credential/redact/backup/desktop 安全回归；`npm run gate:fast` 全绿。
+
 ## 0.1.144 — 2026-11-29
 
 修复全库审查排期 R11 的最后两张卡：错误率把未知状态当失败，以及日预算告警的时区与并发去重不一致。

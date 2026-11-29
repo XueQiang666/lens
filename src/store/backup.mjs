@@ -80,16 +80,31 @@ export function listBackups({ backupsDir, pattern = BACKUP_PATTERN }) {
 // Delete snapshots beyond the newest `keep`; returns the removed names.
 // Retention only ever touches files matching its own prefix pattern — unrelated
 // files in the backups directory are never touched.
-export function pruneBackups({ backupsDir, keep = DEFAULT_KEEP, pattern = BACKUP_PATTERN }) {
+function removeBackups(items, unlinkImpl) {
+  const removed = [];
+  const failed = [];
+  for (const item of items) {
+    try {
+      unlinkImpl(item.path);
+      removed.push(item.name);
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue;
+      failed.push(item.name);
+    }
+  }
+  if (failed.length) {
+    const error = new Error(`backup prune failed: ${failed.join(', ')}`);
+    error.code = 'backup_prune_failed';
+    error.failed = failed;
+    throw error;
+  }
+  return removed;
+}
+
+export function pruneBackups({ backupsDir, keep = DEFAULT_KEEP, pattern = BACKUP_PATTERN, unlinkImpl = unlinkSync }) {
   keep = requireRetention(keep);
   const items = listBackups({ backupsDir, pattern });
-  if (keep <= 0) {
-    for (const item of items) unlinkSync(item.path);
-    return items.map((i) => i.name);
-  }
-  const doomed = items.slice(keep);
-  for (const item of doomed) unlinkSync(item.path);
-  return doomed.map((i) => i.name);
+  return removeBackups(keep <= 0 ? items : items.slice(keep), unlinkImpl);
 }
 
 export function runBackup({ dbPath, backupsDir, keep = null, now = new Date(), prefix = 'lens', countQuery = 'usage_event' }) {

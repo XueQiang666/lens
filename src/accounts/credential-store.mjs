@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { isAbsolute, join } from 'node:path';
 
 const CREDENTIAL_REF = /^lens:account:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_SECRET_BYTES = 16 * 1024;
 const CHUNK_BYTES = 360;
 const MAX_CHUNKS = Math.ceil(MAX_SECRET_BYTES / CHUNK_BYTES);
 const META_SUFFIX = ':meta';
+const PENDING_SUFFIX = ':pending';
 const GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
@@ -104,9 +106,17 @@ function credentialError() {
   return error;
 }
 
+export function powerShellPath(platform = process.platform, env = process.env) {
+  if (platform !== 'win32' || !env.SystemRoot) return null;
+  const executable = join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return isAbsolute(executable) ? executable : null;
+}
+
 async function windowsRunner(payload) {
   return new Promise((resolve, reject) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', POWERSHELL_SCRIPT], {
+    const executable = powerShellPath();
+    if (!executable) return reject(credentialError());
+    const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-Command', POWERSHELL_SCRIPT], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
     });
@@ -175,7 +185,7 @@ function parseMeta(raw) {
     }
     return meta;
   }
-  if (meta.state !== 'active' || typeof meta.generation !== 'string' || !GENERATION.test(meta.generation)
+  if (meta.state !== 'active' && meta.state !== 'pending' || typeof meta.generation !== 'string' || !GENERATION.test(meta.generation)
     || !Number.isSafeInteger(meta.chunks) || meta.chunks < 1 || meta.chunks > MAX_CHUNKS
     || !Number.isSafeInteger(meta.bytes) || meta.bytes < 1 || meta.bytes > MAX_SECRET_BYTES
     || meta.chunks !== Math.ceil(meta.bytes / CHUNK_BYTES)
@@ -183,6 +193,11 @@ function parseMeta(raw) {
     || !Array.isArray(meta.stale) || meta.stale.length > MAX_CHUNKS * 2
     || meta.stale.some((entry) => !entry || typeof entry.generation !== 'string' || !GENERATION.test(entry.generation)
       || !Number.isSafeInteger(entry.chunks) || entry.chunks < 1 || entry.chunks > MAX_CHUNKS)) {
+    throw credentialError();
+  }
+  if (meta.state === 'pending' && (!Array.isArray(meta.generations) || meta.generations.length < 1 || meta.generations.length > MAX_CHUNKS * 2
+    || meta.generations.some((entry) => !entry || typeof entry.generation !== 'string' || !GENERATION.test(entry.generation)
+      || !Number.isSafeInteger(entry.chunks) || entry.chunks < 1 || entry.chunks > MAX_CHUNKS))) {
     throw credentialError();
   }
   return meta;
@@ -217,6 +232,10 @@ export function createCredentialStore({ platform = process.platform, runner = wi
     const result = await invoke({ operation: 'get_many', targets: [ref + META_SUFFIX] });
     return parseMeta(result.values?.[ref + META_SUFFIX]);
   };
+  const readPending = async (ref) => {
+    const result = await invoke({ operation: 'get_many', targets: [ref + PENDING_SUFFIX] });
+    return parseMeta(result.values?.[ref + PENDING_SUFFIX]);
+  };
   const tryDelete = async (targets) => {
     if (!targets.length) return true;
     try {
@@ -234,9 +253,7 @@ export function createCredentialStore({ platform = process.platform, runner = wi
         throw new Error('invalid credential secret');
       }
       const previous = await readMeta(ref);
-      if (previous?.state === 'deleted') {
-        if (!await tryDelete(entriesTargets(ref, previous.generations))) throw credentialError();
-      }
+      const previousPending = await readPending(ref);
       const bytes = Buffer.from(secret, 'utf8');
       const chunks = [];
       for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
@@ -244,38 +261,50 @@ export function createCredentialStore({ platform = process.platform, runner = wi
       }
       const generation = randomUUID();
       const targets = generationTargets(ref, generation, chunks.length);
-      const stale = previous?.state === 'active'
+      const stale = previousPending?.generations ?? (previous?.state === 'active'
         ? [...previous.stale, { generation: previous.generation, chunks: previous.chunks }]
-        : [];
-      const meta = {
+        : previous?.generations ?? []);
+      const uniqueStale = [...new Map(stale.map((entry) => [`${entry.generation}:${entry.chunks}`, entry])).values()];
+      const active = {
         version: 2,
         state: 'active',
         generation,
         chunks: chunks.length,
         bytes: bytes.length,
         sha256: createHash('sha256').update(bytes).digest('hex'),
-        stale,
+        stale: uniqueStale,
       };
+      const pending = {
+        ...active,
+        state: 'pending',
+        generations: [...uniqueStale, { generation, chunks: chunks.length }],
+      };
+      const cleanupPending = async () => {
+        await tryDelete(targets);
+        await tryDelete([ref + PENDING_SUFFIX]);
+      };
+      await invoke({ operation: 'set_many', items: [{ target: ref + PENDING_SUFFIX, secret: JSON.stringify(pending) }] });
       try {
         await invoke({
           operation: 'set_many',
           items: chunks.map((value, index) => ({ target: targets[index], secret: value })),
         });
       } catch (error) {
-        await tryDelete(targets);
+        await cleanupPending();
         throw error;
       }
       try {
-        await invoke({ operation: 'set_many', items: [{ target: ref + META_SUFFIX, secret: JSON.stringify(meta) }] });
+        await invoke({ operation: 'set_many', items: [{ target: ref + META_SUFFIX, secret: JSON.stringify(active) }] });
       } catch (error) {
-        await tryDelete(targets);
+        await cleanupPending();
         throw error;
       }
-      if (stale.length && await tryDelete(entriesTargets(ref, stale))) {
+      await tryDelete([ref + PENDING_SUFFIX]);
+      if (uniqueStale.length && await tryDelete(entriesTargets(ref, uniqueStale))) {
         try {
           await invoke({
             operation: 'set_many',
-            items: [{ target: ref + META_SUFFIX, secret: JSON.stringify({ ...meta, stale: [] }) }],
+            items: [{ target: ref + META_SUFFIX, secret: JSON.stringify({ ...active, stale: [] }) }],
           });
         } catch { /* the active credential is valid; stale generations remain tracked for retry */ }
       }
@@ -283,7 +312,7 @@ export function createCredentialStore({ platform = process.platform, runner = wi
     async get(ref) {
       if (!CREDENTIAL_REF.test(ref)) throw new Error('invalid credential reference');
       const meta = await readMeta(ref);
-      if (!meta || meta.state === 'deleted') return null;
+      if (!meta || meta.state === 'deleted' || meta.state === 'pending') return null;
       const targets = generationTargets(ref, meta.generation, meta.chunks);
       const result = await invoke({ operation: 'get_many', targets });
       return decodeChunks(targets.map((target) => result.values?.[target]), meta);
@@ -291,20 +320,24 @@ export function createCredentialStore({ platform = process.platform, runner = wi
     async delete(ref) {
       if (!CREDENTIAL_REF.test(ref)) throw new Error('invalid credential reference');
       const meta = await readMeta(ref);
-      if (!meta) {
+      const pending = await readPending(ref);
+      if (!meta && !pending) {
         if (!await tryDelete(legacyTargets(ref))) throw credentialError();
         return;
       }
-      let generations;
-      if (meta.state === 'active') {
-        generations = [{ generation: meta.generation, chunks: meta.chunks }, ...meta.stale];
+      let generations = [
+        ...(meta?.state === 'active'
+          ? [{ generation: meta.generation, chunks: meta.chunks }, ...meta.stale]
+          : meta?.generations ?? []),
+        ...(pending?.generations ?? []),
+      ];
+      generations = [...new Map(generations.map((entry) => [`${entry.generation}:${entry.chunks}`, entry])).values()];
+      if (meta && (meta.state === 'active' || pending)) {
         const tombstone = JSON.stringify({ version: 2, state: 'deleted', generations });
         await invoke({ operation: 'set_many', items: [{ target: ref + META_SUFFIX, secret: tombstone }] });
-      } else {
-        generations = meta.generations;
       }
       if (!await tryDelete(entriesTargets(ref, generations))) throw credentialError();
-      await tryDelete([ref + META_SUFFIX]);
+      await tryDelete([ref + PENDING_SUFFIX, ref + META_SUFFIX]);
     },
   };
 }
