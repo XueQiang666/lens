@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.139 — 2026-11-29
+
+修复全库审查排期 R8 的第九卡：CLI 解析器只看 `--` 前缀判断 flag 是否带值，于是布尔 flag 会把后面的位置参数当成自己的值，`--json=false` 也仍是真值；同时任何拼错的参数都被静默忽略。这一版把“每个命令有哪些 flag、哪些是布尔”变成显式声明，解析器按声明消费。
+
+- **布尔 flag 不再吞位置参数**：`report --json cost` 原先把 `cost` 当成 `--json` 的值，位置参数为空，报表类型退回默认的 `source`。现在布尔 flag 只从 `=` 形式取值（`--json=false` 才是关闭），后面的 token 一律进 positional，`cost` 回到报表类型的位置。
+- **解析规则搬到 `src/cli-args.mjs`**：`COMMAND_FLAGS` 是一张 Map，15 个命令各自声明接受的 flag 集合；`BOOLEAN_FLAGS`（12 个）同时服务 `=` 与空格两种形式，全仓只有这一份真值判断，不再出现“解析器一套、命令自己再判一套”。`cli.mjs` 里原有的 `BOOLEAN_FLAGS`、`coerceFlagValue`、`parseArgs` 三份定义与手写的 `COMMANDS` 字面量一并删除——命令列表现在只有 `COMMAND_FLAGS` 一处来源。
+- **未知参数报错而不是静默无效**：`--dryrun` 这类拼错过去直接退出 0、什么都没做；现在抛 `CliUsageError`，只打印一行消息（不打印 stack）、退出码 1，近名拼错还会提示 `did you mean --dry-run?`。未知命令仍走原来的 `unknown command: x` 文案，不会被误报成 flag 错误。
+- **取值 flag 缺值也报错**：`--limit --json` 原先让 `limit` 变成字符串 `"--json"` 并吞掉后面的 flag，现在直接报 `--limit expects a value`。
+- **删掉一处手工兜底**：`backup restore` 原来自己检查 `apply`/`dry-run` 是不是布尔，现在解析阶段就保证只可能是真布尔，那段可以删。`--apply=yes` 的报错文案变成 `--apply expects true or false, got "yes"`，仍命中既有断言。
+- 验证：`npm test` 724/724（新增 `test/cli-flags.test.mjs` 17 条，含逐命令表格化断言与全 flag 往返）；`npm run gate:fast` 全绿；另用一次性脚本扫过 test/scripts/desktop/src 里 35 处字面量 CLI 调用，只有测试自己构造的两个负例被拦，没有真实调用点被误杀。
+- 行为变更：布尔 flag 的空格形式（`--apply true`）现在把 `true` 留在位置参数里——吞掉下一个 token 正是本版要消灭的行为。全仓无此写法，需要时写 `--apply=true`。
+
 ## 0.1.138 — 2026-11-29
 
 修复全库审查排期 R8 的第六至八卡：ZCode 的查询依赖 `session` 表却只校验 `model_usage`，假日日历只覆盖 2026 年却对任何年份都照常判峰谷，以及日历里没有调休补班日导致长假前的周六被按低谷计价。

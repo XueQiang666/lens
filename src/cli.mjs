@@ -51,73 +51,12 @@ import { createBootToken } from './realtime/http-auth.mjs';
 import { clearServeAuth, writeServeAuth } from './realtime/auth-token.mjs';
 import { createAccountService } from './accounts/service.mjs';
 import { createCredentialStore } from './accounts/credential-store.mjs';
+import { CliUsageError, parseArgs } from './cli-args.mjs';
 
-const COMMANDS = ['init', 'ingest', 'query', 'report', 'digest', 'recap', 'alerts', 'price', 'accounts', 'project', 'status', 'serve', 'mcp', 'backup', 'help'];
-
-// Boolean flags carry no value. They live in one whitelist so both the
-// `--key=value` form and the space form normalize the same way: `--apply=true`
-// used to arrive as the string "true", and `flags.apply === true` then failed,
-// so `backup restore --apply=true` silently ran a dry-run and exited 0 (D53).
-// The same whitelist is what stops a boolean flag from eating the next token
-// (D66) — parsing rules stay here, not in each command.
-const BOOLEAN_FLAGS = new Set([
-  'apply',
-  'audit',
-  'confirm',
-  'dry-run',
-  'json',
-  'list',
-  'llm',
-  'no-collect',
-  'no-price-seed',
-  'rebuild',
-  'rescan',
-  'rows',
-]);
-
-// Only an explicit true/false is coerced. Anything else stays a string so an
-// unknown value keeps its old truthiness instead of silently flipping a flag to
-// false; D66 turns that case into a hard error.
-function coerceFlagValue(key, value) {
-  if (!BOOLEAN_FLAGS.has(key) || typeof value !== 'string') return value;
-  const lowered = value.trim().toLowerCase();
-  if (lowered === 'true') return true;
-  if (lowered === 'false') return false;
-  return value;
-}
-
-function parseArgs(argv) {
-  const [command = 'help', ...rest] = argv;
-  const flags = {};
-  const positional = [];
-
-  for (let index = 0; index < rest.length; index += 1) {
-    const token = rest[index];
-    if (token.startsWith('--')) {
-      // `--key=value` is accepted alongside `--key value`; generated hook
-      // commands (dsh) use the equals form and the parser must read the same
-      // shape the generators write.
-      const eq = token.indexOf('=');
-      if (eq !== -1) {
-        const key = token.slice(2, eq);
-        flags[key] = coerceFlagValue(key, token.slice(eq + 1));
-        continue;
-      }
-      const key = token.slice(2);
-      const next = rest[index + 1];
-      if (next === undefined || next.startsWith('--')) {
-        flags[key] = true;
-      } else {
-        flags[key] = coerceFlagValue(key, next);
-        index += 1;
-      }
-    } else {
-      positional.push(token);
-    }
-  }
-
-  return { command, flags, positional };
-}
+// Flag parsing and the per-command flag surface live in cli-args.mjs: one
+// declaration per command, one truthiness rule for booleans, and an unknown flag is
+// an error instead of a silent no-op (D53, D66, D102). What stays here is dispatch —
+// the switch below and the help text are still hand-maintained, which is A10 (R13).
 
 function flagString(flags, key) {
   return typeof flags[key] === 'string' ? flags[key] : null;
@@ -1151,12 +1090,9 @@ async function commandBackup(flags, positional) {
     if (!from) throw new Error('backup restore requires --from <snapshot>');
     // Anything that is neither `--apply` nor `--apply=true|false` would fall
     // through the `=== true` test and restore nothing while exiting 0 — the one
-    // failure direction that must never be silent (D53).
-    for (const key of ['apply', 'dry-run']) {
-      if (flags[key] !== undefined && typeof flags[key] !== 'boolean') {
-        throw new Error(`backup restore requires --${key} or --${key}=true|false, got --${key}=${flags[key]}`);
-      }
-    }
+    // failure direction that must never be silent (D53). That case is now a parse
+    // error in cli-args.mjs, so `flags.apply` is only ever a real boolean here and
+    // there is no second truthiness rule to keep in sync.
     if (flags.apply === true && flags['dry-run'] === true) throw new Error('backup restore accepts either --dry-run or --apply');
     // `--apply=false` is an explicit request for a dry-run, so say so instead of
     // looking identical to a real restore that did nothing (D53).
@@ -1286,6 +1222,12 @@ Common flags:
 async function main() {
   const { command, flags, positional } = parseArgs(process.argv.slice(2));
 
+  // `lens report --help` asks about the command, not for a report of the default kind.
+  if (flags.help) {
+    commandHelp();
+    return;
+  }
+
   switch (command) {
     case 'init':
       commandInit(flags);
@@ -1342,6 +1284,13 @@ async function main() {
 }
 
 main().catch((error) => {
+  // A usage error is the operator's typo, not a crash: one line, no stack, and a
+  // non-zero exit so scripts and the desktop shell see the failure (D102).
+  if (error instanceof CliUsageError) {
+    console.error(error.message);
+    process.exitCode = 1;
+    return;
+  }
   console.error(error?.stack ?? String(error));
   process.exitCode = 1;
 });

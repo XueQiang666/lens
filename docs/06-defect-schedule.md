@@ -1106,10 +1106,12 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D66：布尔 flag 吞掉位置参数
 
-- 状态：待修。泳道：产品化；严重度：High；依赖：无。
+- 状态：已修（0.1.139，待发布）。实测结论：解析器搬到 `src/cli-args.mjs`，每个命令在 `COMMAND_FLAGS`（Map，15 条）里声明自己的 flag 集合，`BOOLEAN_FLAGS`（12 个）同时服务 `=` 与空格两种形式，`cli.mjs` 里原有的 `BOOLEAN_FLAGS`/`coerceFlagValue`/`parseArgs` 三份定义与手写的 `COMMANDS` 字面量全部删除，`parseArgs` 按声明消费：布尔 flag 只从 `=` 形式取值，不再吃下一个 token；取值 flag 缺值直接报错而不是把下一个 flag 当值。`report --json cost` 现在 `positional = ['cost']`、`kind` 正确；`--json=false` 是真布尔，走文本渲染。回归 `test/cli-flags.test.mjs` 17 条（含逐命令表格、全 flag 往返、两个端到端），全量 724/724。
+- 泳道：产品化；严重度：High；依赖：无。
 - 现状：`src/cli.mjs:75-80` 只以 `--` 前缀判断是否带值，不区分布尔型与取值型。实测 `parseArgs(['report','--json','cost'])` 得 `flags.json = "cost"`、`positional = []`；`--json=false` 得字符串 `"false"`，真值判断仍输出 JSON。
 - 范围：每个命令声明 flag 规格（布尔 / 取值 / 可选取值），解析器按规格消费。此卡同时解掉 D102（未知参数静默忽略）。
 - 验收标准：1. `report --json cost` 的 `cost` 进 positional，报表类型正确；2. `--json=false` 不输出 JSON；3. 所有现有命令的 flag 解析行为有回归（逐命令表格化断言）；4. 未知参数报错非零退出；5. 与 D53 的布尔归一层共用同一份白名单，不出现两套真值判断。
+- 备注：布尔 flag 的空格形式（`--apply true`）现在把 `true` 留在 positional——吞下一个 token 正是本卡要消灭的行为。全仓扫描确认无任何调用点用这种写法，故不破坏兼容；若要支持，应显式写成 `--apply=true`。A10 的“命令注册三处维护”只解了一半：命令列表现在只有 `COMMAND_FLAGS` 一处，`main()` 的 switch 与 help 文案仍是手写，彻底收敛留给 R13 的 A10。
 
 #### D67：快照窗口只在读取时裁剪
 
@@ -1180,6 +1182,7 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
 - 分组验收：
   1. **口径正确性**（D89、D90、D92、D93、D94、D95）：零金额币种不进币种集合；top-N 是真 top-N（SQL 层一次截断）；多币种排序不混量纲；`project_key` 归一化收敛到一处算法；session 元信息键用 `JSON.stringify` 而非 `:` 拼接；`usage_event.credits` 与 `credit_event.credits` 不双计。
   2. **CLI 边界**（D91、D99、D102、D66 已完成部分）：所有 `limit` 走 `numberFlag` 并钳制（`activity.mjs:51-52` 已有正确写法）；未知参数报错；退出码语义正确（D100、D101）。
+     - **D102 已修（0.1.139，待发布）**：随 D66 一起落地。`src/cli-args.mjs` 的 `COMMAND_FLAGS` 是每个命令的 flag 白名单，`parseArgs` 对白名单外的 key 抛 `CliUsageError`（`unknown flag --dryrun for lens query`，近名拼错追加 `did you mean --dry-run?`），`cli.mjs` 的 `main().catch` 只打印一行消息、不打印 stack、退出码 1。未知命令仍走原来的 `unknown command: x` 文案，不会被误报成 flag 错误。回归 `test/cli-flags.test.mjs` 第 5/6/9/15 条。
   3. **导出**（D75）：TODO 规则收窄，引文去重改用完整哈希而非截断 60 字。
 - 出口：报表在边界条件下（空集、单币种、多币种、`--limit -1`、`--limit NaN`）各有一条断言；CLI 的每个数值 flag 有边界回归。
 
