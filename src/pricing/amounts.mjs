@@ -3,7 +3,9 @@ export function round4(value) {
 }
 
 export function addAmount(amounts, currency, value) {
-  amounts.set(currency, (amounts.get(currency) ?? 0) + value);
+  const next = (amounts.get(currency) ?? 0) + value;
+  if (next === 0) amounts.delete(currency);
+  else amounts.set(currency, next);
 }
 
 export function mergeAmounts(target, source) {
@@ -15,7 +17,7 @@ export function amountsObject(amounts) {
 }
 
 export function currencySet(amounts) {
-  return new Set(amounts.keys());
+  return new Set([...amounts].filter(([, amount]) => amount !== 0).map(([currency]) => currency));
 }
 
 export function singleCurrencyAmount(currencies, amounts, empty = 0) {
@@ -25,5 +27,16 @@ export function singleCurrencyAmount(currencies, amounts, empty = 0) {
 }
 
 export function scaleAmounts(amounts, factor) {
-  return new Map([...amounts].map(([currency, amount]) => [currency, amount * factor]));
+  return new Map([...amounts].map(([currency, amount]) => [currency, amount * factor]).filter(([, amount]) => amount !== 0));
+}
+
+export function compareAmountRows(a, b) {
+  const aCurrencies = Object.keys(a.estimated_amounts_by_currency ?? {});
+  const bCurrencies = Object.keys(b.estimated_amounts_by_currency ?? {});
+  if (aCurrencies.length === 1 && bCurrencies.length === 1 && aCurrencies[0] === bCurrencies[0]
+    && Number.isFinite(a.estimated_amount) && Number.isFinite(b.estimated_amount)) {
+    const byAmount = b.estimated_amount - a.estimated_amount;
+    if (byAmount !== 0) return byAmount;
+  }
+  return (b.total_tokens ?? 0) - (a.total_tokens ?? 0);
 }

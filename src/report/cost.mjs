@@ -6,7 +6,8 @@
 import { effectivePrices, buildPriceIndex, resolvePrice } from '../pricing/store.mjs';
 import { costForBucket, priceDisplay } from '../pricing/cost.mjs';
 import { normalizeModelKey, resolveModelIdentity, modelIdentityRules } from '../pricing/model-identity.mjs';
-import { addAmount, amountsObject, currencySet as currenciesOf, mergeAmounts, round4, singleCurrencyAmount } from '../pricing/amounts.mjs';
+import { addAmount, amountsObject, compareAmountRows, currencySet as currenciesOf, mergeAmounts, round4, singleCurrencyAmount } from '../pricing/amounts.mjs';
+import { normalizeLimit } from './stats.mjs';
 import { addCreditUnit, creditView } from './credits.mjs';
 
 const TOKEN_FIELDS = [
@@ -193,7 +194,7 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
       peakCalendarUncovered = true;
       agg.peakCalendarUncovered = true;
     }
-    agg.currencies.add(price.currency);
+    if (cost.amount !== 0) agg.currencies.add(price.currency);
     addAmount(agg.amountsByCurrency, price.currency, cost.amount);
     const confidence = price.confidence ?? 'official';
     const confidenceAmounts = confidence === 'assumed' ? agg.assumedByCurrency : agg.officialByCurrency;
@@ -207,7 +208,7 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
     }
   }
 
-  const limit = Number(flagString(flags, 'limit') ?? 200);
+  const limit = normalizeLimit(flagString(flags, 'limit'), 200);
   const rows = [...byModel.values()]
     .map((row) => {
       const {
@@ -249,7 +250,7 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
     })
     .sort((a, b) => {
       if (a.priced !== b.priced) return a.priced ? -1 : 1;
-      if (a.priced) return (b.estimated_amount ?? 0) - (a.estimated_amount ?? 0);
+      if (a.priced) return compareAmountRows(a, b);
       return b.total_tokens - a.total_tokens;
     })
     .slice(0, limit);

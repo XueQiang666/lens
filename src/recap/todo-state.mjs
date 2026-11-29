@@ -13,7 +13,7 @@ export function recapTodoKey(todo) {
   const rawTs = todo.ts_utc ?? todo.ts;
   const ts = rawTs instanceof Date ? rawTs.toISOString() : new Date(rawTs).toISOString();
   return createHash('sha256').update(JSON.stringify([
-    todo.source, todo.session_id ?? todo.sessionId, ts, todo.quote,
+    todo.source, todo.session_id ?? todo.sessionId, ts, todo.text_hash ?? todo.textHash ?? todo.quote,
   ])).digest('hex');
 }
 

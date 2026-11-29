@@ -2,6 +2,13 @@
 // numbers can be independently recomputed for verification. Percentiles use
 // the nearest-rank method on the sorted finite values.
 
+export function normalizeLimit(value, fallback = 50, max = 1000) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(max, Math.max(1, Math.trunc(number)));
+}
+
 export function percentile(values, p) {
   const nums = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
   if (nums.length === 0) return null;

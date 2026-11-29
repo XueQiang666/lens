@@ -2,6 +2,22 @@
 
 # Changelog
 
+## 0.1.143 — 2026-11-29
+
+修复全库审查排期 R10 的剩余 11 卡：报表的币种、top-N、排序、项目键、会话键与积分口径，CLI 的 limit 和退出码，以及复盘 TODO 的规则与身份。
+
+- **零金额不再污染币种**（D89）：`addAmount()` 在归零时删除币种桶，`currencySet()` 同时过滤零值；成本行只在金额非零时把币种加入集合。此前“CNY 正数 + USD 零价”会把单币种合计变成 null。
+- **top-N 只在合并后截一次**（D90）：session 与通用报表不再先对 usage/activity 各自 `LIMIT`，而是取全部分组、合并排序后再 `slice`；活动聚合新增 `limit=null` 的无截断模式。
+- **limit 边界统一钳制**（D91/D99）：新增 `normalizeLimit()`，报表、活动、成本、矩阵和告警存储共用；CLI `alerts --limit` 改走 `numberFlag`。`-1` 钳到 1，`NaN` 回退默认值，不再直达 SQLite 或 `Array.slice`。
+- **跨币种不混算排序**（D92）：新增 `compareAmountRows()`，只有同币种且都有单币种金额时才按金额排序，否则按 token 排序；成本与矩阵共用，删除“取各币种最大金额再比较”的量纲混算。
+- **项目键不再误合并**（D93）：归一化后的完整路径键按盘符前缀保护，不再被当作另一个更长键的短名后缀合并；普通短名仍可在唯一命中时合并。
+- **会话元信息键无歧义**（D94）：session 报表的元信息 Map 与查找键从 `source:session_id` 改为 `JSON.stringify([source, session_id])`，冒号不再能制造碰撞。
+- **同轮次积分只计一次**（D95）：小时报先收集 `credit_event` 的轮次键，usage 侧命中同一轮次时不再重复加积分；token 与请求数仍照常累计。
+- **shutdown 优雅收口**（D100）：serve 关闭加 `shuttingDown` once 守卫，停止备份、采集、复盘与 MCP，关闭服务器并清理认证文件后设 `process.exitCode`，移除强制 `process.exit(0)`。
+- **LLM 失败不再伪装成功**（D101）：`recap --llm` 润色失败仍输出骨架与错误详情，但摘要 `ok=false` 且进程退出码为 1。
+- **TODO 规则与完整身份**（D75）：规则改为显式标记或“延期词 + 动作词”，不再把“下次会议”当待办；schema v19 新增 `text_hash`，以完整原文 SHA-256 去重，展示引文仍保持 60 字。迁移重建 `recap_todo`，保留旧行 id，并同步改写 `recap_todo_state` / `recap_todo_audit` 的旧键，已有确认状态与审计不丢失。
+- 验证：`npm test` 758/758；新增 `test/r10-reports.test.mjs` 8 条、`test/r10-cli.test.mjs` 3 条、`test/r10-recap.test.mjs` 2 条与 schema v19 迁移回归 1 条；`npm run gate:fast` 全绿。
+
 ## 0.1.142 — 2026-11-29
 
 修复全库审查排期 R9 的剩余 14 卡：采集侧的时间、游标与快照判定，存储侧的触发器回读、迁移与连接释放，以及配置路径和实时序号的一致性。

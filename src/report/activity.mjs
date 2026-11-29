@@ -1,3 +1,4 @@
+import { normalizeLimit } from './stats.mjs';
 import { parseRange } from '../time.mjs';
 
 function flagString(flags, key) {
@@ -48,7 +49,7 @@ export function buildActivityFilter(flags = {}, config = {}) {
 
 export function buildActivityAggregates(db, { flags = {}, config = {}, groupBy, limit = 50 } = {}) {
   const { clause, params } = buildActivityFilter(flags, config);
-  const boundedLimit = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(1000, Math.trunc(Number(limit)))) : 50;
+  const boundedLimit = limit === null ? null : normalizeLimit(limit, 50);
   const selects = {
     source: `source, COUNT(*) AS activity_sessions`,
     daily: `started_local_day AS ts_local_day, COUNT(*) AS activity_sessions`,
@@ -62,7 +63,7 @@ export function buildActivityAggregates(db, { flags = {}, config = {}, groupBy, 
     agent: `source, COALESCE(agent_role, 'unknown')`,
   }[groupBy];
   if (!group) return [];
-  return db.prepare(`SELECT ${selects[groupBy]},
+  const sql = `SELECT ${selects[groupBy]},
       0 AS requests,
       COALESCE(SUM(visible_input_replay_tokens), 0) AS input_tokens,
       0 AS cache_read_tokens,
@@ -78,8 +79,8 @@ export function buildActivityAggregates(db, { flags = {}, config = {}, groupBy, 
       NULL AS avg_output_tps
     FROM activity_session ${clause}
     GROUP BY ${group}
-    ORDER BY total_tokens DESC
-    LIMIT ?`).all(...params, boundedLimit).map((row) => ({
+    ORDER BY total_tokens DESC${boundedLimit === null ? '' : ' LIMIT ?'}`;
+  return db.prepare(sql).all(...params, ...(boundedLimit === null ? [] : [boundedLimit])).map((row) => ({
       ...row,
       activity_only: true,
       non_billable: true,
@@ -89,8 +90,7 @@ export function buildActivityAggregates(db, { flags = {}, config = {}, groupBy, 
 
 export function buildActivityReport(db, { flags = {}, config = {} } = {}) {
   const { clause, params, range } = buildActivityFilter(flags, config);
-  const requestedLimit = Number(flagString(flags, 'limit') ?? 100);
-  const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(1000, Math.trunc(requestedLimit))) : 100;
+  const limit = normalizeLimit(flagString(flags, 'limit'), 100);
   const rows = db.prepare(`SELECT * FROM activity_session ${clause}
     ORDER BY visible_total_replay_tokens DESC, started_at DESC, session_id, agent_id
     LIMIT ?`).all(...params, limit);

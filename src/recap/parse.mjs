@@ -2,9 +2,11 @@
 // and the incremental collector (store) go through this so the two calibers
 // cannot drift.
 
+import { createHash } from 'node:crypto';
+
 export const EDIT_TOOLS = new Set(['Edit', 'Write']);
 
-export const TODO_RE = /(先不做|先不急|待办|下次|回头|todo|待定|挂起|留到|改天|再看看|稍后|先留着)/i;
+export const TODO_RE = /(?:待办|todo|先不做|先不急|挂起|待定|(?:回头|稍后|改天|留到|先留着|下次).{0,16}(?:做|改|修|补|写|跑|验证|检查|处理|推进|实现|上线|发布|测试|review))/i;
 
 // User-role rows are not all typed input: Qoder injects context as
 // origin=human too (system reminders, skill loading headers). A message that
@@ -20,6 +22,16 @@ export function isInjectedText(text) {
 
 export function clipText(value, limit = 220) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
+}
+
+export function todoCandidate(text, ts, textHash = null) {
+  const value = String(text ?? '');
+  if (!TODO_RE.test(value)) return null;
+  return {
+    ts,
+    quote: clipText(value, 60),
+    textHash: textHash ?? createHash('sha256').update(value).digest('hex'),
+  };
 }
 
 function textOf(message) {
@@ -45,7 +57,7 @@ export function parseTranscriptRow(row) {
   if (row.type === 'user' && row.origin?.kind === 'human') {
     const raw = textOf(row.message);
     if (!raw.trim()) return { kind: 'other' };
-    return { kind: 'human', ts, text: clipText(raw), clean: !isInjectedText(raw) };
+    return { kind: 'human', ts, text: clipText(raw), clean: !isInjectedText(raw), textHash: createHash('sha256').update(raw).digest('hex') };
   }
   if (row.type === 'assistant' && Array.isArray(row.message.content)) {
     const tools = [];

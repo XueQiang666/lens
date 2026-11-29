@@ -43,7 +43,7 @@ export function shortNameMerges(keys) {
   const merges = new Map();
   for (const key of list) {
     // A "short name" has no drive prefix; a full path key never merges away.
-    if (/^[a-z]:-/.test(key)) continue;
+    if (/^[a-z](?:-|:)/.test(key)) continue;
     const holders = list.filter((other) => other !== key && other.endsWith(`-${key}`));
     if (holders.length === 1) merges.set(key, holders[0]);
   }

@@ -826,7 +826,7 @@ async function commandRecap(flags, positional = []) {
 
   const md = renderRecapMd({ ...base, polished, llm: llmInfo, llmError });
   const summary = {
-    ok: true,
+    ok: !llmError,
     days,
     mode,
     collected,
@@ -836,6 +836,7 @@ async function commandRecap(flags, positional = []) {
     skills: window.skills.length,
     llm: llmInfo ?? { requested: Boolean(flags.llm), ok: Boolean(flags.llm) ? false : null, error: llmError },
   };
+  if (llmError) process.exitCode = 1;
   const out = flagString(flags, 'out');
   if (out) {
     const path = writeExport(md, out, protectedExportPaths(flags, config, dbPath));
@@ -911,7 +912,7 @@ function commandAlerts(flags, positional) {
     }
     const alerts = listAlerts(db, {
       kind: flagString(flags, 'kind'),
-      limit: Number(flagString(flags, 'limit') ?? 100),
+      limit: numberFlag(flags, 'limit', { min: 1, max: 1000, fallback: 100 }),
       since: flagString(flags, 'since'),
     });
     output({ muted: config.alerts?.muted === true, thresholds: alertThresholds(config), defaults: ALERT_DEFAULTS, alerts }, flags);
@@ -1063,19 +1064,27 @@ async function commandServe(flags) {
   });
   backupWorker.start();
   output({ ok: true, port: actualPort, dbPath, endpoints: ['/events', '/snapshot', '/health', '/mcp', '/api/report', '/api/query', '/api/credits', '/api/accounts', '/api/dimensions', '/api/collectors', '/api/perf'] }, flags);
+  let shuttingDown = false;
   const shutdown = async () => {
-    backupWorker.stop();
-    collector.stop();
-    recapCollector.stop();
-    // Let an in-flight tick finish before the shared connection closes.
-    const deadline = Date.now() + 3000;
-    while ((collector.status.ticking || recapCollector.status.ticking) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      backupWorker.stop();
+      collector.stop();
+      recapCollector.stop();
+      // Let an in-flight tick finish before the shared connection closes.
+      const deadline = Date.now() + 3000;
+      while ((collector.status.ticking || recapCollector.status.ticking) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      await closeAllMcpSessions(usageMcpHandler);
+      await server.close();
+      clearServeAuth(config.dataDir, bootToken);
+      process.exitCode = 0;
+    } catch (error) {
+      console.error(`[lens serve] shutdown failed: ${String(error?.message ?? error)}`);
+      process.exitCode = 1;
     }
-    await closeAllMcpSessions(usageMcpHandler);
-    await server.close();
-    clearServeAuth(config.dataDir, bootToken);
-    process.exit(0);
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

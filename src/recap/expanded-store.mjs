@@ -97,8 +97,8 @@ function applyFacts(db, { source, sessionId, displaySessionId, relPath, facts, r
       current?.first_ts && current.first_ts < day.firstTs ? current.first_ts : day.firstTs,
       current?.last_ts && current.last_ts > day.lastTs ? current.last_ts : day.lastTs);
   }
-  const insertTodo = db.prepare('INSERT OR IGNORE INTO recap_todo(source,session_id,ts_utc,project_key,quote) VALUES (?,?,?,?,?)');
-  for (const todo of facts.todos) insertTodo.run(source, sessionId, new Date(todo.ts).toISOString(), projectKey, todo.quote);
+  const insertTodo = db.prepare('INSERT OR IGNORE INTO recap_todo(source,session_id,ts_utc,project_key,quote,text_hash) VALUES (?,?,?,?,?,?)');
+  for (const todo of facts.todos) insertTodo.run(source, sessionId, new Date(todo.ts).toISOString(), projectKey, todo.quote, todo.textHash);
 }
 
 async function readDsh(file, prev, rebuild) {

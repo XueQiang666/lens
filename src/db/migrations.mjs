@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
+
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 18;
+export const CURRENT_SCHEMA_VERSION = 19;
 
 const QODER_TURN_PRIORITY_TRIGGERS = `
 CREATE TRIGGER trg_usage_credit_turn_insert
@@ -627,6 +629,45 @@ CREATE INDEX idx_recap_todo_audit_key_time ON recap_todo_audit(todo_key, audit_i
 ALTER TABLE usage_event ADD COLUMN tokens_in_est INTEGER;
 ALTER TABLE usage_event ADD COLUMN tokens_out_est INTEGER;
 CREATE INDEX idx_event_source_model ON usage_event(source, model_raw);
+`);
+    },
+  },
+  {
+    version: 19,
+    name: 'recap-todo-full-text-identity',
+    up(db) {
+      db.exec(`
+ALTER TABLE recap_todo RENAME TO recap_todo_legacy;
+CREATE TABLE recap_todo (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  ts_utc TEXT NOT NULL,
+  project_key TEXT,
+  quote TEXT NOT NULL,
+  text_hash TEXT,
+  UNIQUE(source, session_id, ts_utc, text_hash)
+);
+`);
+      const rows = db.prepare('SELECT id, source, session_id, ts_utc, project_key, quote FROM recap_todo_legacy').all();
+      const insert = db.prepare(`INSERT INTO recap_todo
+        (id, source, session_id, ts_utc, project_key, quote, text_hash) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+      for (const row of rows) {
+        const textHash = createHash('sha256').update(row.quote).digest('hex');
+        insert.run(row.id, row.source, row.session_id, row.ts_utc, row.project_key, row.quote, textHash);
+        const identity = [row.source, row.session_id, row.ts_utc];
+        const oldKey = createHash('sha256').update(JSON.stringify([...identity, row.quote])).digest('hex');
+        const newKey = createHash('sha256').update(JSON.stringify([...identity, textHash])).digest('hex');
+        if (oldKey !== newKey) {
+          db.prepare('UPDATE recap_todo_state SET todo_key = ? WHERE todo_key = ?').run(newKey, oldKey);
+          db.prepare('UPDATE recap_todo_audit SET todo_key = ? WHERE todo_key = ?').run(newKey, oldKey);
+        }
+      }
+      db.exec(`
+DROP TABLE recap_todo_legacy;
+CREATE INDEX idx_recap_todo_ts ON recap_todo(ts_utc);
+CREATE UNIQUE INDEX idx_recap_todo_legacy_quote
+  ON recap_todo(source, session_id, ts_utc, quote) WHERE text_hash IS NULL;
 `);
     },
   },

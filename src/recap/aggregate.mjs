@@ -1,6 +1,6 @@
 import { normalizeProjectKey } from '../report/project-key.mjs';
 import { addCreditUnit, creditView } from '../report/credits.mjs';
-import { TODO_RE } from './parse.mjs';
+import { todoCandidate } from './parse.mjs';
 
 const EDIT_TOOL_NAMES = new Set(['edit', 'write', 'edit_file', 'write_file', 'apply_patch']);
 const editCount = (session) => Object.entries(session.toolNames ?? {})
@@ -143,14 +143,16 @@ export function collectTodos(sessions, { limit = 25 } = {}) {
   for (const session of sessions) {
     for (const item of session.human) {
       if (!item.clean) continue;
-      if (!TODO_RE.test(item.text)) continue;
+      const todo = todoCandidate(item.text, item.ts);
+      if (!todo) continue;
       todos.push({
-        ts: item.ts,
+        ts: todo.ts,
         project: session.project,
         sessionId: session.sessionId,
         displaySessionId: session.displaySessionId,
         source: session.source ?? 'qoder',
-        quote: item.text.slice(0, 60),
+        quote: todo.quote,
+        textHash: todo.textHash,
       });
     }
   }

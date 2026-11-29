@@ -1226,7 +1226,8 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
   2. **CLI 边界**（D91、D99、D102、D66 已完成部分）：所有 `limit` 走 `numberFlag` 并钳制（`activity.mjs:51-52` 已有正确写法）；未知参数报错；退出码语义正确（D100、D101）。
      - **D102 已修（0.1.139，待发布）**：随 D66 一起落地。`src/cli-args.mjs` 的 `COMMAND_FLAGS` 是每个命令的 flag 白名单，`parseArgs` 对白名单外的 key 抛 `CliUsageError`（`unknown flag --dryrun for lens query`，近名拼错追加 `did you mean --dry-run?`），`cli.mjs` 的 `main().catch` 只打印一行消息、不打印 stack、退出码 1。未知命令仍走原来的 `unknown command: x` 文案，不会被误报成 flag 错误。回归 `test/cli-flags.test.mjs` 第 5/6/9/15 条。
   3. **导出**（D75）：TODO 规则收窄，引文去重改用完整哈希而非截断 60 字。
-- 出口：报表在边界条件下（空集、单币种、多币种、`--limit -1`、`--limit NaN`）各有一条断言；CLI 的每个数值 flag 有边界回归。
+     - **R10 剩余 11 卡已修（0.1.143）**：D89 零金额不建币种桶且成本行不把零价币种加入集合；D90 合并 usage/activity 前不预截断；D91 报表、活动与告警 limit 统一钳制；D92 跨币种不比金额、同币种才按金额排序；D93 完整路径键不再当短名合并；D94 会话元信息键改 `JSON.stringify`；D95 小时报对同轮次双份积分只计一次；D99 CLI `alerts --limit` 走 `numberFlag`；D100 shutdown 加 once 守卫并移除 `process.exit(0)`；D101 LLM 失败输出 `ok=false` 且退出 1；D75 TODO 规则收窄，schema v19 用完整原文 SHA-256 作为身份并迁移旧状态/审计键，展示仍保持 60 字。
+- 出口：报表在边界条件下（空集、单币种、多币种、`--limit -1`、`--limit NaN`）各有一条断言；CLI 的每个数值 flag 有边界回归；`npm test` 758/758；`npm run gate:fast` 全绿。
 
 #### R11 实时稳态与告警（4 卡）
 

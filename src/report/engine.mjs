@@ -5,7 +5,7 @@
 
 import { recentIngestRuns } from '../store/state.mjs';
 import { schemaVersion } from '../db/index.mjs';
-import { summarize, ratio, weekStart, monthKey } from './stats.mjs';
+import { summarize, ratio, weekStart, monthKey, normalizeLimit } from './stats.mjs';
 import { buildCostReport } from './cost.mjs';
 import { buildBillingReport } from './billing.mjs';
 import { buildMatrixReport } from './matrix.mjs';
@@ -240,7 +240,7 @@ export function buildQuery(db, { flags = {}, config }) {
 
   let rows = null;
   if (flags.rows) {
-    const limit = Math.min(MAX_QUERY_ROWS, Math.max(1, Number(flagString(flags, 'limit') ?? 20) || 20));
+    const limit = normalizeLimit(flagString(flags, 'limit'), 20, MAX_QUERY_ROWS);
     const sort = SORTABLE_COLUMNS.has(flagString(flags, 'sort')) ? flagString(flags, 'sort') : 'ts_utc';
     const order = String(flagString(flags, 'order') ?? '').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
     // rowid breaks ties so multi-page reads never reshuffle rows with equal keys.
@@ -459,14 +459,16 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
     // the timezone math in SQL would break for non-whole-hour offsets and DST.
     const events = db
       .prepare(
-        `SELECT ts_utc, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens,
+        `SELECT source, session_id, turn_id, ts_utc, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens,
                 total_tokens, credits, credit_unit, token_quality
          FROM usage_event ${clause}`,
       )
       .all(...params);
     const creditEvents = db
-      .prepare(`SELECT ts_utc, credits, credit_unit FROM credit_event ${creditFilter.clause}`)
+      .prepare(`SELECT source, session_id, turn_id, ts_utc, credits, credit_unit FROM credit_event ${creditFilter.clause}`)
       .all(...creditFilter.params);
+    const creditedTurns = new Set(creditEvents.filter((event) => event.turn_id !== null && event.turn_id !== undefined)
+      .map((event) => JSON.stringify([event.source, event.session_id, event.turn_id])));
     const buckets = Array.from({ length: 24 }, (_, hour) => ({
       hour,
       requests: 0,
@@ -489,8 +491,10 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
       b.output_tokens += event.output_tokens ?? 0;
       b.reasoning_tokens += event.reasoning_tokens ?? 0;
       b.total_tokens += event.total_tokens ?? 0;
-      b.credits += event.credits ?? 0;
-      addCreditUnit(b, event.credits, event.credit_unit);
+      if (!event.turn_id || !creditedTurns.has(JSON.stringify([event.source, event.session_id, event.turn_id]))) {
+        b.credits += event.credits ?? 0;
+        addCreditUnit(b, event.credits, event.credit_unit);
+      }
       if (event.token_quality === 'estimated') b.estimated_requests += 1;
     }
     for (const event of creditEvents) {
@@ -520,7 +524,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
     // Sessions are the unit people actually reason about ("which conversation
     // cost that much"), so the report adds a readable label, the activity
     // window and a drill-down key on top of the plain aggregation.
-    const sessionLimit = Number(flagString(flags, 'limit') ?? 50);
+    const sessionLimit = normalizeLimit(flagString(flags, 'limit'), 50);
     const usageRows = db
       .prepare(
         `SELECT source, session_id,
@@ -538,21 +542,20 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
                 SUM(CASE WHEN token_quality = 'estimated' THEN 1 ELSE 0 END) AS estimated_requests
          FROM usage_event ${clause}
          GROUP BY source, session_id
-         ORDER BY total_tokens DESC
-         LIMIT ?`,
+         ORDER BY total_tokens DESC`,
       )
-      .all(...params, sessionLimit);
+      .all(...params);
     const rows = [
       ...usageRows,
-      ...buildActivityAggregates(db, { flags, config, groupBy: 'session', limit: sessionLimit }),
+      ...buildActivityAggregates(db, { flags, config, groupBy: 'session', limit: null }),
     ].sort((a, b) => b.total_tokens - a.total_tokens || String(a.session_id).localeCompare(String(b.session_id))).slice(0, sessionLimit);
     addCreditTotals(db, rows, { flags, config, groupBy: 'source, session_id', keyFields: ['source', 'session_id'] });
     const meta = db
       .prepare('SELECT source, session_id, title, project_key, agent_role, started_at, updated_at FROM session')
       .all();
-    const byKey = new Map(meta.map((m) => [`${m.source}:${m.session_id}`, m]));
+    const byKey = new Map(meta.map((m) => [JSON.stringify([m.source, m.session_id]), m]));
     for (const row of rows) {
-      const m = byKey.get(`${row.source}:${row.session_id}`) ?? null;
+      const m = byKey.get(JSON.stringify([row.source, row.session_id])) ?? null;
       row.title = m?.title ?? null;
       row.agent_role = m?.agent_role ?? null;
       row.project_key = row.project_key ?? m?.project_key ?? null;
@@ -696,7 +699,7 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
 
     const stored = db.prepare('SELECT key, path, display_name FROM project').all();
     const byKey = new Map(stored.map((p) => [normalizeProjectKey(p.key, p.path) ?? p.key, p]));
-    const limit = Number(flagString(flags, 'limit') ?? 50);
+    const limit = normalizeLimit(flagString(flags, 'limit'), 50);
     const rows = [...merged.values()]
       .sort((a, b) => b.total_tokens - a.total_tokens)
       .slice(0, limit)
@@ -924,12 +927,11 @@ export function buildReport(db, { kind = 'source', flags = {}, config }) {
               AVG(output_tps) AS avg_output_tps
        FROM usage_event ${clause}
        GROUP BY ${groupBy}
-       ORDER BY total_tokens DESC
-       LIMIT ?`,
+       ORDER BY total_tokens DESC`,
     )
-    .all(...params, limit);
+    .all(...params);
   const activityRows = ['daily', 'source', 'agent'].includes(kind)
-    ? buildActivityAggregates(db, { flags, config, groupBy: kind, limit })
+    ? buildActivityAggregates(db, { flags, config, groupBy: kind, limit: null })
     : [];
   const rows = [...usageRows, ...activityRows]
     .sort((a, b) => b.total_tokens - a.total_tokens || String(a.source ?? a.ts_local_day ?? a.agent_role ?? '').localeCompare(String(b.source ?? b.ts_local_day ?? b.agent_role ?? '')))

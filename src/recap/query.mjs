@@ -128,8 +128,9 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
     if (row.last_ts && Date.parse(row.last_ts) > session.lastTs) session.lastTs = Date.parse(row.last_ts);
   }
 
+  const todoColumns = new Set(db.prepare('PRAGMA table_info(recap_todo)').all().map((column) => column.name));
   const todos = db.prepare(
-    `SELECT id, ts_utc, project_key, session_id, source, quote FROM recap_todo
+    `SELECT id, ts_utc, project_key, session_id, source, quote, ${todoColumns.has('text_hash') ? 'text_hash' : 'NULL AS text_hash'} FROM recap_todo
       WHERE ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc`,
   ).all(sinceIso, untilIso).filter((row) => !ambiguousIds.has(row.session_id)).map((row) => ({
     ts: Date.parse(row.ts_utc),
@@ -138,6 +139,7 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
     source: row.source,
     displaySessionId: safeParse(metaById.get(row.session_id)?.meta_json).sessionId ?? row.session_id,
     quote: row.quote,
+    textHash: row.text_hash ?? null,
   }));
 
   const skills = db.prepare(

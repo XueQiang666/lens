@@ -1,4 +1,4 @@
-import { clipText, isInjectedText, TODO_RE } from './parse.mjs';
+import { clipText, isInjectedText, todoCandidate } from './parse.mjs';
 
 const EDIT_NAMES = new Set(['edit', 'write', 'edit_file', 'write_file', 'apply_patch']);
 
@@ -77,11 +77,13 @@ export function parseSourceRecords(source, input, prevState = null) {
     const ts = Number(record.time);
     if (!Number.isFinite(ts)) continue;
     if (record.type === 'user/message' && sourceKind(data.source) === 'user') {
-      const text = clipText(textOf(data.content));
+      const rawText = textOf(data.content);
+      const text = clipText(rawText);
       if (!text) continue;
       const clean = !isInjectedText(text);
       facts.human.push({ ts, text, clean });
-      if (clean && TODO_RE.test(text)) facts.todos.push({ ts, quote: text.slice(0, 60) });
+      const todo = clean ? todoCandidate(rawText, ts) : null;
+      if (todo) facts.todos.push(todo);
     } else if (record.type === 'tool/call') {
       const name = String(data.name ?? 'unknown');
       const filePath = filePathOf(name, data.arguments);

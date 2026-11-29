@@ -1,4 +1,5 @@
 import { localDayKey } from '../time.mjs';
+import { normalizeLimit } from '../report/stats.mjs';
 
 export function insertAlert(db, alert) {
   const result = db
@@ -19,7 +20,8 @@ export function listAlerts(db, { kind = null, limit = 100, since = null } = {}) 
     params.push(since);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  return db.prepare(`SELECT * FROM alert ${clause} ORDER BY id DESC LIMIT ?`).all(...params, Number(limit));
+  const safeLimit = normalizeLimit(limit, 100, 1000);
+  return db.prepare(`SELECT * FROM alert ${clause} ORDER BY id DESC LIMIT ?`).all(...params, safeLimit);
 }
 
 export function lastAlertAt(db, kind, source) {

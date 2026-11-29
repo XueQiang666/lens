@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { CURRENT_SCHEMA_VERSION } from '../src/db/migrations.mjs';
+import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { defaultQoderCreditsDbPath } from '../src/adapters/qoder-credits.mjs';
 import { readFileSnapshot } from '../src/adapters/file-state.mjs';
 import { scanSessionFiles } from '../src/qoder/scan.mjs';
@@ -36,6 +37,8 @@ let lens;
 let source;
 try {
   snapshotDatabase(lensPath, lensSnapshot);
+  const migratedSnapshot = openDatabase(lensSnapshot);
+  closeDatabase(migratedSnapshot);
   snapshotDatabase(sourcePath, sourceSnapshot);
   lens = new DatabaseSync(lensSnapshot, { readOnly: true });
   source = new DatabaseSync(sourceSnapshot, { readOnly: true });

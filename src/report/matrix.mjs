@@ -13,9 +13,12 @@ import {
   amountsObject,
   currencySet as currenciesOf,
   mergeAmounts,
+  compareAmountRows,
   round4,
   singleCurrencyAmount,
 } from '../pricing/amounts.mjs';
+
+import { normalizeLimit } from './stats.mjs';
 
 const TOKEN_FIELDS = ['input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens', 'total_tokens'];
 // D64: peak_rule_groups / calendar_uncovered_groups are counters, not flags, so
@@ -301,10 +304,9 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
   // Money first (that is the question), then tokens for the models we cannot
   // price yet. The unpriced tag stays visible so a zero column is not read as
   // "this repo is free".
-  const sortAmount = (row) => row.estimated_amount ?? Math.max(0, ...Object.values(row.estimated_amounts_by_currency));
-  all.sort((a, b) => (sortAmount(b) - sortAmount(a)) || (b.total_tokens - a.total_tokens));
+  all.sort(compareAmountRows);
 
-  const limit = Number(flagString(flags, 'limit') ?? 50);
+  const limit = normalizeLimit(flagString(flags, 'limit'), 50);
   let rows = all.slice(0, limit);
   const unassigned = all.find((row) => row.unassigned);
   if (unassigned && !rows.includes(unassigned)) rows = [...rows, unassigned];
