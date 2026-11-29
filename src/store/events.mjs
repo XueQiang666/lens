@@ -166,10 +166,10 @@ export function insertEvents(db, events, { timezone = 'Asia/Shanghai', transacti
         bad.push({ event_id: event?.event_id ?? null, reason: normalized.reason });
         continue;
       }
-      const result = statement.run(...EVENT_COLUMNS.map((column) => normalized.row[column]));
-      if (result.changes > 0) {
+      const returned = statement.get(...EVENT_COLUMNS.map((column) => normalized.row[column]));
+      if (returned) {
         inserted += 1;
-        insertedIds.push(Number(result.lastInsertRowid));
+        insertedIds.push(Number(returned.id));
       } else {
         duplicates += 1;
       }
