@@ -105,6 +105,26 @@ test('D46 qoder-credits treats an out-of-range created_at as an invalid row, not
   }
 });
 
+test('D88 qoder-credits normalizes second and microsecond created_at values', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    sourceDatabase(dbPath);
+    const db = new DatabaseSync(dbPath);
+    db.prepare('UPDATE chat_session_messages SET created_at = ? WHERE turn_id = ?').run(Math.floor(CREATED_AT / 1000), 'turn-1');
+    db.prepare('UPDATE chat_session_messages SET created_at = ? WHERE turn_id = ?').run(CREATED_AT * 1000 + 1000, 'turn-2');
+    db.close();
+    const discovery = await qoderCreditsAdapter.discover({ dbPath });
+    const result = await qoderCreditsAdapter.readIncremental({}, { dbPath }, discovery);
+    assert.equal(result.coverage.invalidRows, 0);
+    assert.deepEqual(result.creditEvents.map((row) => qoderCreditsAdapter.normalize(row).ts_utc), [
+      '2026-11-24T10:00:00.000Z',
+      '2026-11-24T10:00:00.001Z',
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
 test('qoder-credits incrementally re-reads updated turns and tolerates old schemas', async () => {
   const { dir, dbPath, cleanup } = makeTempHome();
   try {

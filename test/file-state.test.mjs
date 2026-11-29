@@ -8,7 +8,7 @@ import { assertFileSnapshot, inspectFile, isReplacement, readFileSnapshot } from
 
 const CHUNK = 4 * 1024 * 1024;
 
-test('file snapshot rejects a path changed before cursor commit', async () => {
+test('file snapshot allows append-only activity but rejects replacement before cursor commit', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lens-file-state-'));
   try {
     const filePath = join(dir, 'session.jsonl');
@@ -25,6 +25,8 @@ test('file snapshot rejects a path changed before cursor commit', async () => {
     ), true, 'a new file identity must force replacement detection');
     const snapshot = await readFileSnapshot(file, 0);
     appendFileSync(filePath, 'second\n', 'utf8');
+    assert.doesNotThrow(() => assertFileSnapshot(file, snapshot), 'an append cannot invalidate an already read prefix');
+    writeFileSync(filePath, 'x\n', 'utf8');
     assert.throws(() => assertFileSnapshot(file, snapshot), /changed before commit/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

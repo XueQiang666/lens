@@ -25,6 +25,17 @@ export function toIsoFromMs(ms) {
   return isRepresentableMs(ms) ? new Date(ms).toISOString() : null;
 }
 
+export function normalizeEpochMs(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  const integer = Math.trunc(number);
+  if (!isRepresentableMs(integer)) return null;
+  const magnitude = Math.abs(integer);
+  const ms = magnitude >= 1e14 ? integer / 1000 : magnitude >= 1e9 && magnitude < 1e11 ? integer * 1000 : integer;
+  return isRepresentableMs(ms) ? Math.trunc(ms) : null;
+}
+
 export function localDayKey(iso, timezone = 'Asia/Shanghai') {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;

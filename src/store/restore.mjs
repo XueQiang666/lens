@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, fsyncSync, re
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { validateDatabase } from '../db/index.mjs';
+import { closeDatabase, openDatabase, validateDatabase } from '../db/index.mjs';
 import { CURRENT_SCHEMA_VERSION } from '../db/migrations.mjs';
 import { readServeAuth } from '../realtime/auth-token.mjs';
 import { runBackup } from './backup.mjs';
@@ -90,6 +90,12 @@ export async function inspectBackup({ backupPath }) {
     needsMigration: inspected.summary.schemaVersion < CURRENT_SCHEMA_VERSION,
     summary: inspected.summary,
   };
+}
+
+function comparableCounts(summary) {
+  const counts = { ...summary.counts };
+  delete counts.schema_version;
+  return counts;
 }
 
 function normalizedPath(value) {
@@ -227,18 +233,23 @@ export async function restoreBackup({
     rmSync(`${dbPath}-shm`, { force: true });
     renameSync(temp, dbPath);
     replaced = true;
+    const migratedFrom = backup.needsMigration ? backup.schemaVersion : null;
+    if (backup.needsMigration) {
+      const migrationDb = openDatabase(dbPath);
+      closeDatabase(migrationDb);
+    }
     const restored = inspectDatabase(dbPath);
-    if (JSON.stringify(restored.summary) !== JSON.stringify(backup.summary)) {
+    if (JSON.stringify(comparableCounts(restored.summary)) !== JSON.stringify(comparableCounts(backup.summary))) {
       throw restoreError('restore_verification_failed', 'restored database summary does not match the backup');
     }
     releaseMutex();
-    return { ...result, applied: true, verified: true, safetyBackup, restored };
+    return { ...result, applied: true, verified: true, safetyBackup, restored, migratedFrom };
   } catch (error) {
     releaseMutex();
     if (lock) {
       try { lock.release(); } catch { /* preserve the original failure */ }
     }
-    rmSync(temp, { force: true });
+    try { rmSync(temp, { force: true }); } catch { /* preserve the original failure */ }
     if (replaced) {
       if (safetyBackup) {
         const rollback = join(destinationDir, `.lens.rollback-${process.pid}-${randomBytes(6).toString('hex')}.db`);
@@ -247,7 +258,7 @@ export async function restoreBackup({
         rmSync(`${dbPath}-shm`, { force: true });
         renameSync(rollback, dbPath);
       } else {
-        rmSync(dbPath, { force: true });
+        try { rmSync(dbPath, { force: true }); } catch { /* preserve the original failure */ }
       }
     }
     throw error;

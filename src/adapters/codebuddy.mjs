@@ -90,12 +90,23 @@ export function projectKeyFromLogName(relPath) {
   return name;
 }
 
-function keepRecent(map, limit = MAP_LIMIT) {
+function keepRecent(map, limit = MAP_LIMIT, pinnedKeys = []) {
   const keys = Object.keys(map);
   if (keys.length <= limit) return map;
+  const pinned = new Set(pinnedKeys.filter((key) => Object.hasOwn(map, key)));
+  for (let index = keys.length - 1; index >= 0 && pinned.size < limit; index -= 1) pinned.add(keys[index]);
   const next = {};
-  for (const key of keys.slice(keys.length - limit)) next[key] = map[key];
+  for (const key of keys) {
+    if (pinned.has(key)) next[key] = map[key];
+  }
   return next;
+}
+
+function touch(map, key) {
+  if (!Object.hasOwn(map, key)) return;
+  const value = map[key];
+  delete map[key];
+  map[key] = value;
 }
 
 function cloneMap(value) {
@@ -204,6 +215,10 @@ export function parseCodeBuddyLines(text, state = {}, { timezone = 'Asia/Shangha
       continue;
     }
 
+    if (line.includes('notifyStepStart') && !STEP_START_RE.test(line)) {
+      badLines += 1;
+      continue;
+    }
     const stepStart = STEP_START_RE.exec(line);
     if (stepStart) {
       stepStarts += 1;
@@ -218,6 +233,10 @@ export function parseCodeBuddyLines(text, state = {}, { timezone = 'Asia/Shangha
       continue;
     }
 
+    if (line.includes('notifyStepEnd') && !STEP_END_RE.test(line)) {
+      badLines += 1;
+      continue;
+    }
     const stepEnd = STEP_END_RE.exec(line);
     if (!stepEnd) continue;
     stepEnds += 1;
@@ -236,6 +255,7 @@ export function parseCodeBuddyLines(text, state = {}, { timezone = 'Asia/Shangha
 
     const [, step, requestId, messageId] = stepEnd;
     const request = openRequests[requestId] ?? null;
+    if (request) touch(openRequests, requestId);
     let conversationId = request?.conversationId ?? null;
     let inferred = false;
     if (!conversationId) {
@@ -248,12 +268,15 @@ export function parseCodeBuddyLines(text, state = {}, { timezone = 'Asia/Shangha
       }
     }
     const conversation = conversationId ? conversations[conversationId] : null;
+    if (conversationId && conversation) touch(conversations, conversationId);
     const startedAt = pendingSteps[`${requestId}:${step}`] ?? null;
+    if (startedAt !== null) touch(pendingSteps, `${requestId}:${step}`);
     delete pendingSteps[`${requestId}:${step}`];
 
     const endedAt = tsUtc ? Date.parse(tsUtc) : null;
     const durationMs = startedAt !== null && endedAt !== null && endedAt >= startedAt ? endedAt - startedAt : null;
     const finishReason = finishes[messageId] ?? null;
+    if (finishReason) touch(finishes, messageId);
     if (finishReason) delete finishes[messageId];
 
     events.push({
@@ -273,15 +296,18 @@ export function parseCodeBuddyLines(text, state = {}, { timezone = 'Asia/Shangha
     });
   }
 
+  const activeRequestIds = Object.keys(pendingSteps).map((key) => key.slice(0, key.lastIndexOf(':')));
+  const activeConversationIds = activeRequestIds.map((id) => openRequests[id]?.conversationId).filter(Boolean);
+  const activeAgents = activeRequestIds.map((id) => openRequests[id]?.agent).filter(Boolean);
   return {
     events,
     badLines,
     lineNo,
     coverage: { stepStarts, stepEnds, inferredConversation, unmappedConversation },
     state: {
-      requests: keepRecent(openRequests),
-      conversations: keepRecent(conversations),
-      agentModels: keepRecent(agentModels, 50),
+      requests: keepRecent(openRequests, MAP_LIMIT, activeRequestIds),
+      conversations: keepRecent(conversations, MAP_LIMIT, activeConversationIds),
+      agentModels: keepRecent(agentModels, 50, activeAgents),
       steps: keepRecent(pendingSteps),
       finishes: keepRecent(finishes),
     },

@@ -34,7 +34,7 @@ import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
 import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
-import { toIsoFromMs } from '../time.mjs';
+import { normalizeEpochMs, toIsoFromMs } from '../time.mjs';
 
 const SOURCE = 'minimax';
 const SESSION_PREFIX = 'session_';
@@ -143,9 +143,9 @@ export function parseMiniMaxLines(text, { lineNo = 0 } = {}) {
     // `toInt` only guarantees a finite integer; 1e300 and friends still make
     // `new Date(ms).toISOString()` throw, and that RangeError used to escape
     // this loop and leave the cursor stuck forever (D46).
-    const timestamp = toInt(message.timestamp);
+    const timestamp = normalizeEpochMs(message.timestamp);
     const endedAt = timestamp !== null ? toIsoFromMs(timestamp) : null;
-    if (timestamp !== null && endedAt === null) {
+    if (message.timestamp !== null && message.timestamp !== undefined && message.timestamp !== '' && endedAt === null) {
       badLines += 1;
       continue;
     }

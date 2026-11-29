@@ -16,18 +16,28 @@ function normalizeCapacity(capacity) {
 }
 
 export class RingBuffer {
-  constructor(capacity = DEFAULT_RING_CAPACITY) {
+  constructor(capacity = DEFAULT_RING_CAPACITY, { startSeq = 0 } = {}) {
     this.capacity = normalizeCapacity(capacity);
     this.items = [];
-    this.seq = 0;
+    const initial = Number(startSeq);
+    this.seq = Number.isSafeInteger(initial) && initial > 0 ? initial : 0;
+    this.truncated = false;
   }
 
   push(event) {
     this.seq += 1;
     const item = { seq: this.seq, event };
     this.items.push(item);
-    if (this.items.length > this.capacity) this.items.shift();
+    if (this.items.length > this.capacity) {
+      this.items.shift();
+      this.truncated = true;
+    }
     return this.seq;
+  }
+
+  hasGapSince(lastSeq) {
+    const from = Number(lastSeq);
+    return Number.isFinite(from) && this.items.length > 0 && from < this.items[0].seq - 1;
   }
 
   since(lastSeq) {
@@ -46,6 +56,10 @@ export class RingBuffer {
 
   get lastSeq() {
     return this.seq;
+  }
+
+  get firstSeq() {
+    return this.items[0]?.seq ?? null;
   }
 
   get size() {

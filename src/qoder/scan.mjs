@@ -24,7 +24,7 @@ async function walk(rootDir, dir, depth, results) {
   for (const entry of entries) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (depth === 0 || !SKIP_DIRS.has(entry.name)) {
+      if (!SKIP_DIRS.has(entry.name)) {
         await walk(rootDir, fullPath, depth + 1, results);
       }
       continue;

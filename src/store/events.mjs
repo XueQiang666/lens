@@ -149,10 +149,11 @@ export function insertEvents(db, events, { timezone = 'Asia/Shanghai', transacti
   const ingestedAt = new Date().toISOString();
   const placeholders = EVENT_COLUMNS.map(() => '?').join(', ');
   const statement = db.prepare(
-    `INSERT OR IGNORE INTO usage_event (${EVENT_COLUMNS.join(', ')}) VALUES (${placeholders})`,
+    `INSERT OR IGNORE INTO usage_event (${EVENT_COLUMNS.join(', ')}) VALUES (${placeholders}) RETURNING id`,
   );
 
   const bad = [];
+  const insertedIds = [];
   const insertedEvents = [];
   let inserted = 0;
   let duplicates = 0;
@@ -168,12 +169,14 @@ export function insertEvents(db, events, { timezone = 'Asia/Shanghai', transacti
       const result = statement.run(...EVENT_COLUMNS.map((column) => normalized.row[column]));
       if (result.changes > 0) {
         inserted += 1;
-        const stored = db.prepare('SELECT * FROM usage_event WHERE source = ? AND event_id = ?')
-          .get(normalized.row.source, normalized.row.event_id);
-        insertedEvents.push(stored);
+        insertedIds.push(Number(result.lastInsertRowid));
       } else {
         duplicates += 1;
       }
+    }
+    for (let offset = 0; offset < insertedIds.length; offset += 500) {
+      const ids = insertedIds.slice(offset, offset + 500);
+      insertedEvents.push(...db.prepare(`SELECT * FROM usage_event WHERE id IN (${ids.map(() => '?').join(', ')}) ORDER BY id`).all(...ids));
     }
     if (transaction) db.exec('COMMIT');
   } catch (error) {

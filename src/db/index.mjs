@@ -1,12 +1,22 @@
 import { DatabaseSync } from 'node:sqlite';
 import { migrations, CURRENT_SCHEMA_VERSION } from './migrations.mjs';
 
-const REQUIRED_TABLES = ['usage_event', 'source_state', 'ingest_run', 'schema_version'];
+const REQUIRED_TABLES = [
+  'usage_event', 'credit_event', 'activity_session', 'source_state', 'ingest_run', 'schema_version',
+  'session', 'project', 'model_price', 'calibration', 'alert', 'credit_account',
+  'account_sync_state', 'account_audit', 'recap_session', 'recap_day', 'recap_todo', 'recap_skill',
+  'recap_todo_state', 'recap_todo_audit',
+];
 
 function databaseError(code, message) {
   const error = new Error(message);
   error.code = code;
   return error;
+}
+
+function missingRequiredTables(db) {
+  const tables = new Set(listTables(db));
+  return REQUIRED_TABLES.filter((table) => !tables.has(table));
 }
 
 export function validateDatabase(db, { readOnly = false } = {}) {
@@ -16,7 +26,7 @@ export function validateDatabase(db, { readOnly = false } = {}) {
   if (version > CURRENT_SCHEMA_VERSION) {
     throw databaseError('database_schema_newer', `database schema ${version} is newer than supported schema ${CURRENT_SCHEMA_VERSION}`);
   }
-  const missing = REQUIRED_TABLES.filter((table) => !tables.has(table));
+  const missing = missingRequiredTables(db);
   if (missing.length) throw databaseError('database_schema_invalid', `database is missing required tables: ${missing.join(', ')}`);
   if (!readOnly) {
     const checks = db.prepare('PRAGMA quick_check').all();
@@ -46,7 +56,11 @@ export function runMigrations(db) {
   const hasVersionTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").get();
   if (hasVersionTable) {
     const current = db.prepare('SELECT MAX(version) AS version FROM schema_version').get()?.version ?? 0;
-    if (current >= CURRENT_SCHEMA_VERSION) return;
+    if (current >= CURRENT_SCHEMA_VERSION) {
+      const missing = missingRequiredTables(db);
+      if (missing.length) throw databaseError('database_schema_invalid', `database is missing required tables: ${missing.join(', ')}`);
+      return;
+    }
   }
   db.exec('BEGIN IMMEDIATE');
   try {

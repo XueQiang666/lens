@@ -674,6 +674,8 @@ export function createRealtimeServer({
         ok: true,
         bootId,
         lastSeq: ring.lastSeq,
+        ringTruncated: ring.truncated,
+        firstSeq: ring.firstSeq,
         clients: clients.size,
         dataVersion: version.version,
         cache: results.stats,

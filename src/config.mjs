@@ -93,13 +93,8 @@ export function resolveConfigPath(explicitPath) {
 }
 
 export function loadConfig(explicitPath) {
-  const base = defaultConfig();
-  for (const file of configCandidates(explicitPath)) {
-    if (!existsSync(file)) continue;
-    const user = JSON.parse(readFileSync(file, 'utf8'));
-    return mergeConfig(base, user);
-  }
-  return base;
+  const path = resolveConfigPath(explicitPath);
+  return mergeConfig(defaultConfig(), readConfigObject(path));
 }
 
 function readConfigObject(path) {

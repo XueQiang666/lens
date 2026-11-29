@@ -256,17 +256,15 @@ async function commandIngest(flags) {
   const only = flagString(flags, 'source');
   const targets = resolveAdapters(config, { only, includeDisabled: Boolean(only) });
   const runs = [];
-
-  for (const { adapter, config: sourceConfig } of targets) {
-    const { run } = await ingestSource(db, adapter, sourceConfig, { timezone: config.timezone, forceRebuild: Boolean(flags.rebuild) });
-    runs.push(run);
+  try {
+    for (const { adapter, config: sourceConfig } of targets) {
+      const { run } = await ingestSource(db, adapter, sourceConfig, { timezone: config.timezone, forceRebuild: Boolean(flags.rebuild) });
+      runs.push(run);
+    }
+    pruneIngestRuns(db);
+  } finally {
+    closeDatabase(db);
   }
-
-  // Retention (D10): the CLI ingest is an explicit user action, a natural
-  // point to trim surplus duplicate-only history without a background job.
-  pruneIngestRuns(db);
-
-  closeDatabase(db);
 
   const totals = runs.reduce(
     (acc, run) => ({
@@ -964,11 +962,14 @@ async function commandServe(flags) {
   const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
   const port = numberFlag(flags, 'port', { min: 0, max: 65535, strict: true, fallback: numberFromConfig(config.realtime?.port, 8787, { min: 0, max: 65535 }) });
   const bootToken = createBootToken();
-  const ring = new RingBuffer(numberFlag(flags, 'buffer', { min: 1, max: MAX_RING_CAPACITY, fallback: DEFAULT_RING_CAPACITY }));
   // One connection serves collector and HTTP so the collector's own commits do
   // not look like external writes; PRAGMA data_version then only moves for
   // another process (CLI ingest, price set), which forces a snapshot reload.
   const db = openDatabase(dbPath);
+  const ring = new RingBuffer(
+    numberFlag(flags, 'buffer', { min: 1, max: MAX_RING_CAPACITY, fallback: DEFAULT_RING_CAPACITY }),
+    { startSeq: db.prepare('SELECT COALESCE(MAX(id), 0) AS seq FROM usage_event').get().seq },
+  );
   // MCP surface: usage_report / usage_query, read-only, over the same usage
   // database as /api/report and the CLI. Session bookkeeping lives in-process.
   const usageMcpHandler = createUsageMcpHandler({
@@ -1227,6 +1228,7 @@ async function main() {
     commandHelp();
     return;
   }
+  flags.config = resolveConfigPath(flagString(flags, 'config'));
 
   switch (command) {
     case 'init':

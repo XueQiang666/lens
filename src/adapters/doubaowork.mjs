@@ -381,7 +381,7 @@ export const doubaoWorkAdapter = defineAdapter({
       const startedAt = mainStartedBySession.get(file.sessionId) ?? null;
       const metadataChanged = !prev || prev.agent_role !== metadata.agent_role || prev.started_at !== startedAt;
       const unchanged = !reset && prev.size === file.size && prev.mtimeMs === file.mtimeMs
-        && prev.identity === file.identity && prev.head === file.head;
+        && prev.identity === file.identity && prev.head === file.head && prev.offset === file.size;
 
       if (unchanged) {
         const state = { ...prev, agent_role: metadata.agent_role, started_at: startedAt };

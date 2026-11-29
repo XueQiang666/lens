@@ -176,6 +176,8 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
       lastRequest: last,
       recentEvents: ring ? ring.recent(50).map((item) => ({ seq: item.seq, ...item.event })) : [],
       lastSeq: ring ? ring.lastSeq : 0,
+      ringTruncated: ring ? ring.truncated : false,
+      firstSeq: ring ? ring.firstSeq : null,
     };
   }
 

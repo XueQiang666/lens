@@ -4,7 +4,7 @@ import path from 'node:path';
 import { defineAdapter } from './base.mjs';
 import { readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-state.mjs';
 import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS } from './sqlite-source.mjs';
-import { toIsoFromMs } from '../time.mjs';
+import { normalizeEpochMs, toIsoFromMs } from '../time.mjs';
 
 const APP_ID = 'com.qodercn.app.stable';
 const OVERLAP_MS = 1000;
@@ -43,7 +43,7 @@ function openSource(dbPath) {
 function normalizeTurn(raw) {
   const sessionId = raw.sessionId == null ? null : String(raw.sessionId);
   const turnId = raw.turnId == null ? null : String(raw.turnId);
-  const createdAt = Number(raw.createdAt);
+  const createdAt = normalizeEpochMs(raw.createdAt);
   const credits = Number(raw.credits);
   if (!sessionId || !turnId || !Number.isFinite(createdAt) || createdAt <= 0 || !Number.isFinite(credits) || credits < 0) {
     return null;

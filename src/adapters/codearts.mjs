@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
+import { wallTimeToUtc } from '../time.mjs';
 import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 
 function toToken(value) {
@@ -10,8 +11,18 @@ function toToken(value) {
   return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : null;
 }
 
-function toIso(value) {
+function toIso(value, timezone) {
   if (typeof value !== 'string' || !value) return null;
+  const wall = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?$/.exec(value);
+  if (wall) {
+    const parts = {
+      year: Number(wall[1]), month: Number(wall[2]), day: Number(wall[3]),
+      hour: Number(wall[4]), minute: Number(wall[5]), second: Number(wall[6]),
+      millisecond: Number((wall[7] ?? '').padEnd(3, '0').slice(0, 3)),
+    };
+    const iso = wallTimeToUtc(parts, timezone);
+    return Number.isFinite(Date.parse(iso)) ? iso : null;
+  }
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
@@ -66,7 +77,7 @@ async function readSessionMeta(file) {
   };
 }
 
-export function parseCodeArtsLines(text, { lineNo = 0 } = {}) {
+export function parseCodeArtsLines(text, { lineNo = 0, timezone = 'Asia/Shanghai' } = {}) {
   const events = [];
   let badLines = 0;
   let skipped = 0;
@@ -107,7 +118,7 @@ export function parseCodeArtsLines(text, { lineNo = 0 } = {}) {
       model: typeof modelRef.model_id === 'string' && modelRef.model_id ? modelRef.model_id : null,
       providerId: typeof modelRef.provider_id === 'string' && modelRef.provider_id ? modelRef.provider_id : null,
       agent: typeof record.agent === 'string' && record.agent ? record.agent : null,
-      endedAt: toIso(record.timestamp),
+      endedAt: toIso(record.timestamp, timezone),
       finishReason: typeof record.finish_reason === 'string' && record.finish_reason ? record.finish_reason : null,
       synthetic: record.synthetic === true,
       input,
@@ -249,7 +260,7 @@ export const codeartsAdapter = defineAdapter({
       const identity = !rotated && prev?.sessionId
         ? { sessionId: prev.sessionId, cwd: prev.cwd ?? null }
         : await readSessionMeta(file);
-      const parsed = parseCodeArtsLines(consumable, { lineNo: rotated ? 0 : (prev?.lines ?? 0) });
+      const parsed = parseCodeArtsLines(consumable, { lineNo: rotated ? 0 : (prev?.lines ?? 0), timezone: sourceConfig.timezone || 'Asia/Shanghai' });
       badLines += parsed.badLines;
       skipped += parsed.skipped;
       assistantMessages += parsed.assistantMessages;

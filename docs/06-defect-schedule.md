@@ -1211,11 +1211,12 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
 - 卡片：D69、D71、D72、D77、D78、D80、D82、D84、D85、D86、D87、D88、D98、D103、D104、D105、D106。
 - 分组验收：
   1. **适配器记账契约**（D84、D85、D86、D87、D88、D82）：每个适配器在任何 `continue` 之前必须使 `badLines`/`skipped` 至少加一；新增一组契约测试，对全部适配器遍历断言“丢弃必记账”。这是本轮最重要的结构性修复，修完后再出现静默丢数据会被测试拦住。
-  2. **存储一致性**（D77、D106、D105）：触发器改写后回读不为 NULL；事件插入改用 `INSERT ... RETURNING *`（SQLite 3.35+，Node 22 内置版本支持）；ring buffer 增加 truncated 标记，重启后不全量重放。
+  2. **存储一致性**（D77、D106、D105）：触发器改写后回读不为 NULL；事件插入先用 `INSERT ... RETURNING id` 收集主键，再每 500 条一次回读完整行（`RETURNING *` 实测不包含 `AFTER TRIGGER` 的后续改写，不能单独解决 D77）；ring buffer 增加 truncated 标记，重启后从库内最大事件 id 续接序号。
   3. **配置与恢复**（D103、D104、D78、D80）：配置读写指向同一文件；损坏配置的报错含路径；恢复路径的 `needsMigration` 真正被使用；迁移跳过判定与必检表清单补全。
   4. **游标与重建**（D69、D71、D72）：跨日缓存失效；复盘重建清旧行；空解码文本也推进游标。
      - **D69 / D71 / D72 已修（0.1.141，待发布）**：D69 把相对窗口所属的本地日并入实时缓存键（`clock` 注入 + `dayScopedUrl()`，四个出口统一）；D71 新增 `resetRecapRows()`，三表删除与游标重写同事务，`rescan` 与 `needsReset` 共用；D72 无完整记录时走只落游标的 idle 路径并新增 `filesIdle` 计数，`unchanged` 改按快照 `size` 比较。三条各有回归（`test/live-cache.test.mjs`、`test/recap-store.test.mjs`、`test/recap-expanded.test.mjs` 各 1 条）。
-- 出口：上述四组的回归全部先红后绿；`npm test` 全绿；契约测试对每个适配器都有断言。
+     - **R9 其余 14 卡已修（0.1.142）**：D84 快照守卫允许纯追加并修复小文件头摘要误判；D85 保护活跃请求地图；D82/D86/D88 补齐时区、尾行重读与时间单位；D87 根层跳过名单生效；D77/D106 用 `RETURNING id` + 每 500 条回读兼顾触发器真实值与 N+1；D78 恢复后执行迁移；D80 必检表补齐；D98 `try/finally` 关连接；D103/D104 钉定配置路径并带路径报错；D105 增加截断标记、gap 观测与跨重启序号。回归见 `test/r9-adapters.test.mjs`、`test/r9-storage.test.mjs` 与 `test/qoder-credits.test.mjs`。
+- 出口：上述四组的回归全部先红后绿；`npm test` 744/744；`npm run gate:fast` 全绿。
 
 #### R10 报表口径与 CLI（12 卡）
 

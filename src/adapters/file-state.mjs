@@ -1,5 +1,5 @@
 import { promises as fs } from 'node:fs';
-import { statSync } from 'node:fs';
+import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 const HEAD_BYTES = 256;
@@ -92,7 +92,8 @@ export function hasFileTracking(prev) {
 export function isReplacement(prev, file) {
   if (!prev) return false;
   if (prev.identity && file.identity && prev.identity !== file.identity) return true;
-  if (prev.head !== null && prev.head !== undefined && file.head !== null && file.head !== undefined && prev.head !== file.head) return true;
+  if (prev.head !== null && prev.head !== undefined && file.head !== null && file.head !== undefined && prev.head !== file.head
+    && (file.size === prev.size || (prev.size >= HEAD_BYTES && file.size >= HEAD_BYTES))) return true;
   if (file.size < prev.offset) return true;
   return prev.anchor === undefined && (file.size !== prev.size || file.mtimeMs !== prev.mtimeMs);
 }
@@ -115,10 +116,23 @@ export function createSnapshotGuard(entries) {
   };
 }
 
+function readHeadSync(filePath) {
+  const handle = openSync(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(HEAD_BYTES);
+    const bytesRead = readSync(handle, buffer, 0, buffer.length, 0);
+    return createHash('sha256').update(buffer.subarray(0, bytesRead)).digest('base64');
+  } finally {
+    closeSync(handle);
+  }
+}
+
 export function assertFileSnapshot(file, snapshot) {
   const current = statSync(file.path);
-  if (fileIdentity(current) !== snapshot.identity || current.size !== snapshot.stat.size
-    || current.mtimeMs !== snapshot.stat.mtimeMs || current.ctimeMs !== snapshot.stat.ctimeMs) {
+  const sameSize = current.size === snapshot.stat.size;
+  if (fileIdentity(current) !== snapshot.identity || current.size < snapshot.stat.size
+    || ((snapshot.stat.size >= HEAD_BYTES || sameSize) && readHeadSync(file.path) !== snapshot.head)
+    || (sameSize && (current.mtimeMs !== snapshot.stat.mtimeMs || current.ctimeMs !== snapshot.stat.ctimeMs))) {
     throw new Error('file changed before commit');
   }
 }
@@ -151,8 +165,10 @@ export async function readFileSnapshot(file, offset = 0, { limit = MAX_SNAPSHOT_
     const buffer = parts.length === 1 ? parts[0] : Buffer.concat(parts, read);
     const head = await readHead(handle);
     const after = await handle.stat();
-    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) {
-      throw new Error('file changed while reading');
+    if (after.size < before.size) throw new Error('file changed while reading');
+    if (after.size === before.size || before.size >= HEAD_BYTES) {
+      const currentHead = await readHead(handle);
+      if (currentHead !== file.head) throw new Error('file changed while reading');
     }
     result = { buffer, bytesRead: read, head, stat: before, identity: fileIdentity(before) };
   } finally {
