@@ -87,8 +87,8 @@ export function createCollector({
       if (totalNew > 0) {
         const drafts = evaluateAlerts(db, { config, newEvents: freshEvents, now: new Date().toISOString() });
         for (const draft of drafts) {
-          const stored = insertAlert(db, draft);
-          onAlert?.({ ...stored, muted: config.alerts?.muted === true });
+          const stored = insertAlert(db, draft, { timezone: config.timezone });
+          if (stored) onAlert?.({ ...stored, muted: config.alerts?.muted === true });
         }
       }
 

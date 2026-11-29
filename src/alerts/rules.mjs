@@ -21,6 +21,7 @@ export const ALERT_DEFAULTS = Object.freeze({
 });
 
 export const ALERT_KINDS = Object.freeze(['daily_budget', 'request_tokens', 'ttft', 'error_rate']);
+const FAILURE_STATUSES = new Set(['error', 'interrupt', 'cancelled', 'manualStop', 'content_filter']);
 
 export function assertAlertWindow(value, label) {
   if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${label} must be a positive safe integer`);
@@ -81,10 +82,10 @@ export function evaluateAlerts(db, { config, newEvents = [], now = new Date().to
     if (!suppressed('error_rate', source)) {
       const recent = db.prepare('SELECT status FROM usage_event WHERE source = ? ORDER BY ts_utc DESC LIMIT ?').all(source, t.errorRateWindow);
       if (recent.length >= t.errorRateMinSample) {
-        const bad = recent.filter((r) => (r.status ?? 'unknown') !== 'completed').length;
+        const bad = recent.filter((r) => FAILURE_STATUSES.has(r.status ?? 'unknown')).length;
         const rate = bad / recent.length;
         if (rate > t.errorRate) {
-          emit('error_rate', source, rate, t.errorRate, `错误率 ${(rate * 100).toFixed(1)}% 超阈值 ${(t.errorRate * 100).toFixed(1)}%（最近 ${recent.length} 次请求，非完成 ${bad} 次）`);
+          emit('error_rate', source, rate, t.errorRate, `错误率 ${(rate * 100).toFixed(1)}% 超阈值 ${(t.errorRate * 100).toFixed(1)}%（最近 ${recent.length} 次请求，已知失败 ${bad} 次）`);
         }
       }
     }

@@ -1238,7 +1238,8 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
      - **D68 / D70 已修（0.1.141，待发布）**：D68 的 `createClientSet()` 统一广播、心跳与 `close()` 的出口，`MAX_CLIENT_BUFFER_BYTES`（1MB）超限即剔除并销毁，`error`/`close` 自动移出集合；D70 的 `createCollectorStatsCache()` 把三处全表聚合收进 `SOURCE_STATS_TTL_MS`（5 秒）TTL，版本号不再进 key。回归：`test/live-cache.test.mjs` 各 1 条（死连接与积压连接；TTL 内 5 次版本 bump 零重扫、到期追平）。**口径说明**：`/api/collectors` 数字最多滞后 5 秒，面板是状态视图不是账本。
   3. 错误率规则不再把 `'unknown'` 当失败，zcode/qoder 不再恒 100% 错误率（D74）。
   4. 告警日界用配置时区；先 COUNT 再插的 TOCTOU 改成单语句（D81）。
-- 出口：24 小时长跑内存与告警数量平稳；三类状态（成功/失败/无状态）各有断言。
+     - **D74 / D81 已修（0.1.144）**：D74 只把 `error`、`interrupt`、`cancelled`、`manualStop`、`content_filter` 计入已知失败，`unknown` 与未识别状态不再拉高错误率；D81 `insertAlert()` 接收配置时区，日预算用带 `WHERE NOT EXISTS` 的单条 `INSERT ... RETURNING` 做最终去重，采集器跳过重复插入返回的 null。回归 `test/alerts.test.mjs` 2 条覆盖三类状态、非默认时区日界与同日重复插入。
+- 出口：24 小时长跑内存与告警数量平稳；三类状态（成功/失败/无状态）各有断言；`npm test` 760/760；`npm run gate:fast` 全绿。
 
 #### R12 安全边界与桌面端（15 卡）
 

@@ -2,6 +2,15 @@
 
 # Changelog
 
+## 0.1.144 — 2026-11-29
+
+修复全库审查排期 R11 的最后两张卡：错误率把未知状态当失败，以及日预算告警的时区与并发去重不一致。
+
+- **未知状态不再污染错误率**（D74）：错误率只统计 `error`、`interrupt`、`cancelled`、`manualStop`、`content_filter` 这些已知失败状态；`unknown` 与未识别状态仍保留在窗口分母中，但不算失败。Qoder / ZCode 未记录状态的请求不再制造恒 100% 的错误率。
+- **告警日界跟随配置时区**（D81）：`insertAlert()` 新增 `timezone` 选项，未显式传 `ts_local_day` 时按配置时区计算；采集器把 `config.timezone` 传入存储层。
+- **日预算最终去重改成单语句**（D81）：`daily_budget` 插入改为一条带 `WHERE NOT EXISTS` 的 `INSERT ... RETURNING id`，把“查重 + 插入”合成原子语句；重复时返回 null，采集器不再发送重复通知。评估阶段的 `alertExistsToday()` 仍用于提前跳过，但不再充当并发安全边界。
+- 验证：`npm test` 760/760；`test/alerts.test.mjs` 新增 2 条回归（成功/失败/无状态三类口径、非默认时区日界与同日重复插入）；`npm run gate:fast` 全绿。
+
 ## 0.1.143 — 2026-11-29
 
 修复全库审查排期 R10 的剩余 11 卡：报表的币种、top-N、排序、项目键、会话键与积分口径，CLI 的 limit 和退出码，以及复盘 TODO 的规则与身份。

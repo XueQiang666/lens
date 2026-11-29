@@ -135,6 +135,43 @@ test('error rate uses the recent window with a minimum sample', () => {
   }, few);
 });
 
+test('D74 error rate separates completed, failed and unknown statuses', () => {
+  const unknown = Array.from({ length: 10 }, (_, index) => event({ event_id: `u${index}`, status: 'unknown' }));
+  withDb((db) => {
+    const trigger = event({ event_id: 'unknown-trigger', status: 'unknown' });
+    insertEvents(db, [trigger], { timezone: TZ });
+    assert.deepEqual(evaluateAlerts(db, { config: { timezone: TZ }, newEvents: [trigger], now: NOW })
+      .filter((alert) => alert.kind === 'error_rate'), [], 'unknown is not a failed request');
+  }, unknown);
+
+  const mixed = [
+    ...Array.from({ length: 2 }, (_, index) => event({ event_id: `e${index}`, status: 'error' })),
+    ...Array.from({ length: 8 }, (_, index) => event({ event_id: `x${index}`, status: 'unknown' })),
+  ];
+  withDb((db) => {
+    const trigger = event({ event_id: 'mixed-trigger', status: 'completed' });
+    insertEvents(db, [trigger], { timezone: TZ });
+    const alerts = evaluateAlerts(db, { config: { timezone: TZ, alerts: { errorRateWindow: 11 } }, newEvents: [trigger], now: NOW })
+      .filter((alert) => alert.kind === 'error_rate');
+    assert.equal(alerts.length, 0, '2 known failures out of 11 is not above the 20% threshold');
+  }, mixed);
+});
+
+test('D81 alert insertion uses the configured day and atomically deduplicates daily budgets', () => {
+  withDb((db) => {
+    const timestamp = '2026-11-25T02:00:00.000Z';
+    const first = insertAlert(db, {
+      kind: 'daily_budget', source: 'zcode', ts_utc: timestamp, value: 101, threshold: 100, message: 'budget',
+    }, { timezone: 'America/Los_Angeles' });
+    assert.equal(first.ts_local_day, '2026-11-24');
+    const duplicate = insertAlert(db, {
+      kind: 'daily_budget', source: 'zcode', ts_utc: timestamp, ts_local_day: '2026-11-24', value: 102, threshold: 100, message: 'duplicate',
+    });
+    assert.equal(duplicate, null);
+    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM alert WHERE kind='daily_budget' AND source='zcode' AND ts_local_day='2026-11-24'").get().c, 1);
+  });
+});
+
 test('error-rate window sizes are validated before reaching SQLite', () => {
   withDb((db) => {
     assert.throws(
