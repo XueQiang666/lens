@@ -142,6 +142,94 @@ test('credential store rejects malformed chunk encoding instead of decoding it s
   await assert.rejects(() => store.get(REF), (error) => error.code === 'credential_store_error');
 });
 
+function memoryCredentialStore({ failChunkDelete = false } = {}) {
+  const values = new Map();
+  const store = createCredentialStore({
+    platform: 'win32',
+    runner: async ({ operation, items, targets }) => {
+      if (operation === 'set_many') for (const item of items) values.set(item.target, item.secret);
+      if (operation === 'get_many') return { ok: true, values: Object.fromEntries(targets.map((target) => [target, values.get(target) ?? null])) };
+      if (operation === 'delete_many') {
+        if (failChunkDelete && targets.some((target) => target.includes(':chunk:'))) throw new Error('injected chunk delete failure');
+        for (const target of targets) values.delete(target);
+      }
+      return { ok: true };
+    },
+  });
+  return { values, store };
+}
+
+function oversizedMeta(meta, count = 93) {
+  return JSON.stringify({
+    ...meta,
+    stale: Array.from({ length: count }, (_, index) => ({
+      generation: `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`,
+      chunks: 1,
+    })),
+  });
+}
+
+test('S09 repeated refresh stops before writing an unparseable stale list', async () => {
+  const { values, store } = memoryCredentialStore({ failChunkDelete: true });
+  let attempts = 0;
+  let rejection = null;
+  for (let index = 1; index <= 93; index += 1) {
+    try {
+      await store.set(REF, `TEST_SECRET_${index}`);
+      attempts += 1;
+    } catch (error) {
+      rejection = error;
+      break;
+    }
+  }
+  assert.equal(attempts, 92);
+  assert.equal(rejection?.code, 'credential_stale_limit');
+  assert.equal(rejection?.message.includes('TEST_SECRET_'), false);
+  const meta = JSON.parse(values.get(`${REF}:meta`));
+  assert.equal(meta.stale.length, 91);
+  assert.equal(values.has(`${REF}:pending`), false);
+  assert.equal(await store.get(REF), 'TEST_SECRET_92');
+});
+
+test('S09 oversized legacy active meta stays readable and refreshes after stale cleanup', async () => {
+  const { values, store } = memoryCredentialStore();
+  await store.set(REF, 'TEST_SECRET_OLD');
+  values.set(`${REF}:meta`, oversizedMeta(JSON.parse(values.get(`${REF}:meta`))));
+  assert.equal(await store.get(REF), 'TEST_SECRET_OLD');
+  await store.set(REF, 'TEST_SECRET_NEW');
+  assert.equal(await store.get(REF), 'TEST_SECRET_NEW');
+  assert.deepEqual(JSON.parse(values.get(`${REF}:meta`)).stale, []);
+});
+
+test('S09 oversized legacy active meta can be revoked without trusting its stale count', async () => {
+  const { values, store } = memoryCredentialStore();
+  await store.set(REF, 'TEST_SECRET_OLD');
+  const meta = JSON.parse(values.get(`${REF}:meta`));
+  values.set(`${REF}:meta`, oversizedMeta(meta));
+  await store.delete(REF);
+  assert.equal(values.size, 0);
+  assert.equal(await store.get(REF), null);
+});
+
+test('S09 failed overflow cleanup preserves the readable active credential', async () => {
+  const { values, store } = memoryCredentialStore({ failChunkDelete: true });
+  await store.set(REF, 'TEST_SECRET_OLD');
+  values.set(`${REF}:meta`, oversizedMeta(JSON.parse(values.get(`${REF}:meta`))));
+  assert.equal(await store.get(REF), 'TEST_SECRET_OLD');
+  await assert.rejects(() => store.set(REF, 'TEST_SECRET_NEW'), (error) => error.code === 'credential_stale_limit');
+  await assert.rejects(() => store.delete(REF), (error) => error.code === 'credential_store_error');
+  assert.equal(await store.get(REF), 'TEST_SECRET_OLD');
+  assert.equal(JSON.parse(values.get(`${REF}:meta`)).stale.length, 93);
+});
+
+test('S09 overflow recovery still rejects malformed stale generations', async () => {
+  const { values, store } = memoryCredentialStore();
+  await store.set(REF, 'TEST_SECRET_OLD');
+  const meta = JSON.parse(values.get(`${REF}:meta`));
+  values.set(`${REF}:meta`, JSON.stringify({ ...meta, stale: [{ generation: 'not-a-uuid', chunks: 1 }] }));
+  await assert.rejects(() => store.get(REF), (error) => error.code === 'credential_store_error');
+});
+
 test('failed chunk cleanup leaves a deletion tombstone and fails the revoke', async () => {
   const values = new Map();
   let failDelete = false;

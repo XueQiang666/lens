@@ -1190,10 +1190,11 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### S09：凭据 stale 列表无写入上限，可自锁死
 
-- 状态：待修。泳道：安全边界；严重度：High；依赖：无。
-- 现状：`src/accounts/credential-store.mjs:247` 每次 `set()` 都把旧 generation 追加进 `stale`，只有 `tryDelete` 成功才回写清空（`:274`）；而 `parseMeta`（`:183`）硬性要求 `stale.length <= MAX_CHUNKS * 2`（= 92），写入侧完全没有上限校验。删除持续失败（如 `CredDeleteW` 返回访问被拒）时 stale 只增不减，92 次 `set()` 后写出的 meta 自己都解析不了，此后 `get()`/`delete()` 在 `readMeta` 阶段全部抛错——凭据永久不可读且**无法通过 revoke 清除**。
-- 范围：`set()` 里 stale 超阈值时拒绝写入并报错，或强制先清理；`parseMeta` 的阈值与写入侧共享同一常量。
-- 验收标准：1. 模拟删除持续失败，第 92 次 `set()` 返回明确错误而不是写出不可解析的 meta；2. 阈值常量只有一处定义；3. 正常路径（删除成功）行为不变；4. 已有自锁死的 meta 提供恢复路径（如按 generation 前缀扫描清理）；5. 全程不把明文 secret 写进日志。
+- 状态：已修（0.1.149）。泳道：安全边界；严重度：High；依赖：无。
+- 原现状：`src/accounts/credential-store.mjs` 每次 `set()` 都把旧 generation 追加进 `stale`，只有 `tryDelete` 成功才回写清空；而 `parseMeta` 硬性要求 `stale.length <= MAX_CHUNKS * 2`（= 92），写入侧完全没有上限校验。删除持续失败时 stale 只增不减，最终写出的 meta 自己都解析不了，此后 `get()`/`delete()` 在 `readMeta` 阶段全部抛错。
+- 范围：新增共享 `MAX_STALE_GENERATIONS = MAX_CHUNKS * 2`，写入侧在写任何新数据前为 pending 的新 generation 预留位置，达到上限以 `credential_stale_limit` 拒绝；正常解析失败后仅允许“结构合法但 stale 超长”的 active meta 进入恢复解析，`get()` 读取 active，`set()`/`delete()` 按已验证 generation 精确清理 stale chunks 后再刷新或写 tombstone。
+- 验收标准：1. 模拟删除持续失败，临界 `set()` 返回明确错误而不是写出不可解析的 meta；2. 阈值常量只有一处定义；3. 正常路径（删除成功）行为不变；4. 已有自锁死的 meta 提供恢复路径；5. 全程不把明文 secret 写进日志。
+- 验收证据（0.1.149）：前 92 次 `set()` 成功，第 93 次拒绝，active meta 的 stale 为 91、pending 不存在、旧密钥仍可读。原验收的“第 92 次”漏算 pending 额外保存的新 generation，实际边界为 93。超长旧 meta 可读取、刷新与撤销；stale 清理失败时 active 保持可读；非法 generation 仍失败关闭。`npm test` 812/812，新增 5 条 S09 回归。
 
 #### S12：声明了 CASCADE 但没开 `foreign_keys`
 

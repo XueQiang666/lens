@@ -2,6 +2,16 @@
 
 # Changelog
 
+## 0.1.149 — 2026-11-30
+
+完成全库审查 S09：凭据 stale 列表不再能写出解析器无法读取的元数据，已超长的历史 active 元数据也保留读取、刷新与撤销能力。
+
+- **共享上限**：新增 `MAX_STALE_GENERATIONS = MAX_CHUNKS * 2`，解析与写入共用；写入前为新 pending generation 预留位置，达到上限时以 `credential_stale_limit` 拒绝，且不写 pending、chunks 或 active meta。
+- **边界校正**：删除持续失败时，前 92 次 `set()` 成功，第 93 次被拒绝；原验收写“第 92 次”漏算了 pending 中额外保存的新 generation。拒绝后旧 active 仍可读取，meta 的 stale 保持 91 且 pending 不存在。
+- **旧坏 meta 恢复**：正常解析失败后，仅对“结构合法但 stale 超长”的 active meta 启用恢复解析；`get()` 仍只读 active generation，`set()`/`delete()` 先按 meta 中已验证的 generation 精确删除 stale chunks，成功后再刷新或写 tombstone。无需枚举 Credential Manager 前缀，也不会静默丢掉损坏条目。
+- **失败保持安全**：stale 清理失败时刷新返回 `credential_stale_limit`、撤销返回 `credential_store_error`，active 密钥仍可读；非法 generation、chunks、哈希或 JSON 仍失败关闭，全程不记录明文 secret。
+- 验证：`npm test` 812/812；新增 5 条 S09 回归覆盖上限边界、超长读取/刷新/撤销、清理失败保留 active 与损坏条目拒绝。
+
 ## 0.1.148 — 2026-11-30
 
 完成全库审查 S12：把账号外键从运行时默认行为改成显式、可验证的连接契约，并补存量孤儿清理迁移。

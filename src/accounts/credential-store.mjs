@@ -6,6 +6,8 @@ const CREDENTIAL_REF = /^lens:account:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const MAX_SECRET_BYTES = 16 * 1024;
 const CHUNK_BYTES = 360;
 const MAX_CHUNKS = Math.ceil(MAX_SECRET_BYTES / CHUNK_BYTES);
+const MAX_STALE_GENERATIONS = MAX_CHUNKS * 2;
+const STALE_OVERFLOW = Symbol('credential-stale-overflow');
 const META_SUFFIX = ':meta';
 const PENDING_SUFFIX = ':pending';
 const GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -106,6 +108,12 @@ function credentialError() {
   return error;
 }
 
+function staleLimitError() {
+  const error = new Error('credential stale generation limit reached; recover or delete stale credentials');
+  error.code = 'credential_stale_limit';
+  return error;
+}
+
 export function powerShellPath(platform = process.platform, env = process.env) {
   if (platform !== 'win32' || !env.SystemRoot) return null;
   const executable = join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -172,7 +180,7 @@ function legacyTargets(ref) {
   return Array.from({ length: MAX_CHUNKS }, (_, index) => `${ref}:chunk:${index}`);
 }
 
-function parseMeta(raw) {
+function parseMeta(raw, { allowStaleOverflow = false } = {}) {
   if (raw === null || raw === undefined) return null;
   let meta;
   try { meta = JSON.parse(raw); } catch { throw credentialError(); }
@@ -190,7 +198,7 @@ function parseMeta(raw) {
     || !Number.isSafeInteger(meta.bytes) || meta.bytes < 1 || meta.bytes > MAX_SECRET_BYTES
     || meta.chunks !== Math.ceil(meta.bytes / CHUNK_BYTES)
     || typeof meta.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(meta.sha256)
-    || !Array.isArray(meta.stale) || meta.stale.length > MAX_CHUNKS * 2
+    || !Array.isArray(meta.stale) || (!allowStaleOverflow && meta.stale.length > MAX_STALE_GENERATIONS)
     || meta.stale.some((entry) => !entry || typeof entry.generation !== 'string' || !GENERATION.test(entry.generation)
       || !Number.isSafeInteger(entry.chunks) || entry.chunks < 1 || entry.chunks > MAX_CHUNKS)) {
     throw credentialError();
@@ -230,7 +238,15 @@ export function createCredentialStore({ platform = process.platform, runner = wi
   };
   const readMeta = async (ref) => {
     const result = await invoke({ operation: 'get_many', targets: [ref + META_SUFFIX] });
-    return parseMeta(result.values?.[ref + META_SUFFIX]);
+    const raw = result.values?.[ref + META_SUFFIX];
+    try {
+      return parseMeta(raw);
+    } catch (error) {
+      if (raw === null || raw === undefined) throw error;
+      const recovered = parseMeta(raw, { allowStaleOverflow: true });
+      Object.defineProperty(recovered, STALE_OVERFLOW, { value: true });
+      return recovered;
+    }
   };
   const readPending = async (ref) => {
     const result = await invoke({ operation: 'get_many', targets: [ref + PENDING_SUFFIX] });
@@ -252,8 +268,12 @@ export function createCredentialStore({ platform = process.platform, runner = wi
       if (typeof secret !== 'string' || !secret || Buffer.byteLength(secret) > MAX_SECRET_BYTES) {
         throw new Error('invalid credential secret');
       }
-      const previous = await readMeta(ref);
+      let previous = await readMeta(ref);
       const previousPending = await readPending(ref);
+      if (previous?.[STALE_OVERFLOW]) {
+        if (!await tryDelete(entriesTargets(ref, previous.stale))) throw staleLimitError();
+        previous = { ...previous, stale: [] };
+      }
       const bytes = Buffer.from(secret, 'utf8');
       const chunks = [];
       for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
@@ -265,6 +285,7 @@ export function createCredentialStore({ platform = process.platform, runner = wi
         ? [...previous.stale, { generation: previous.generation, chunks: previous.chunks }]
         : previous?.generations ?? []);
       const uniqueStale = [...new Map(stale.map((entry) => [`${entry.generation}:${entry.chunks}`, entry])).values()];
+      if (uniqueStale.length >= MAX_STALE_GENERATIONS) throw staleLimitError();
       const active = {
         version: 2,
         state: 'active',
@@ -319,8 +340,12 @@ export function createCredentialStore({ platform = process.platform, runner = wi
     },
     async delete(ref) {
       if (!CREDENTIAL_REF.test(ref)) throw new Error('invalid credential reference');
-      const meta = await readMeta(ref);
+      let meta = await readMeta(ref);
       const pending = await readPending(ref);
+      if (meta?.[STALE_OVERFLOW]) {
+        if (!await tryDelete(entriesTargets(ref, meta.stale))) throw credentialError();
+        meta = { ...meta, stale: [] };
+      }
       if (!meta && !pending) {
         if (!await tryDelete(legacyTargets(ref))) throw credentialError();
         return;
