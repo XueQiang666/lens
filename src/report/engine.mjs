@@ -143,6 +143,13 @@ export function listDimensions(db, config = {}) {
 
 // Watermark for exports: the caliber breakdown and the snapshot instant, so a
 // file that leaves the machine still says what it is and when it was true.
+function exportFilters(flags) {
+  const omitted = new Set(['json', 'out', 'format', 'rows', 'limit', 'kind']);
+  return new URLSearchParams(Object.entries(flags)
+    .filter(([key, value]) => !omitted.has(key) && typeof value === 'string')
+    .sort(([a], [b]) => a.localeCompare(b))).toString();
+}
+
 export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
   if (kind === 'activity') {
     const { clause, params, range } = buildActivityFilter(flags, config);
@@ -155,6 +162,7 @@ export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
       dataThrough: stats.dataThrough,
       quality: { recorded: 0, estimated: stats.sessions, mixed: 0 },
       creditUnits: [],
+      filters: exportFilters(flags),
       estimatedRatio: ratio(stats.sessions, stats.sessions),
       note: '豆包工作会话活动统计；token 为可见转录全量回放粗估，按会话创建日归属，非请求数/积分/账单；dataThrough 为会话创建时间水位，不是采集水位',
     };
@@ -203,6 +211,7 @@ export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
     activitySessions: activityMeta.sessions,
     activityReplayTokens: activityMeta.replay_tokens,
     creditUnits,
+    filters: exportFilters(flags),
     estimatedRatio: ratio(quality.estimated, total),
     // D60: a row that only recorded one token side is neither a clean
     // measurement nor an estimate. Keeping its share separate lets a reader of

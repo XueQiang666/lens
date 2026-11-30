@@ -59,6 +59,7 @@ const SCRIPT = `
       return '&#39;';
     });
   }
+  function raw(value) { return { __lensRawHtml: value }; }
   function num(v) { return v == null ? '—' : Number(v).toLocaleString('zh-CN'); }
   function tok(v) {
     var n = Number(v) || 0;
@@ -69,7 +70,7 @@ const SCRIPT = `
   function pct(v) { return v == null ? '—' : (Number(v) * 100).toFixed(1) + '%'; }
   function credits(v, units) {
     var parts = Object.keys(units || {});
-    if (parts.length) return parts.map(function (unit) { return esc(unit) + ' ' + Number(units[unit]).toFixed(2); }).join(' / ');
+    if (parts.length) return parts.map(function (unit) { return unit + ' ' + Number(units[unit]).toFixed(2); }).join(' / ');
     return v == null ? '—' : Number(v).toFixed(2);
   }
   function setStatus(text, bad) {
@@ -105,7 +106,7 @@ const SCRIPT = `
   function statusBadge(status) {
     var labels = { ok: '正常', error: '异常', partial: '部分失败', unavailable: '不可用', idle: '待采集', disabled: '停用' };
     var key = labels[status] ? status : 'idle';
-    return '<span class="st st-' + key + '">' + esc(labels[status] || status) + '</span>';
+    return raw('<span class="st st-' + key + '">' + esc(labels[status] || status) + '</span>');
   }
   var lastPerf = null;
   function cpuPercent(perf) {
@@ -126,7 +127,9 @@ const SCRIPT = `
     for (var r = 0; r < rows.length; r += 1) {
       html += '<tr>';
       for (var c = 0; c < rows[r].length; c += 1) {
-        html += '<td' + (c ? ' class="num"' : '') + '>' + rows[r][c] + '</td>';
+        var cell = rows[r][c];
+        var content = cell && Object.hasOwn(cell, '__lensRawHtml') ? cell.__lensRawHtml : esc(cell);
+        html += '<td' + (c ? ' class="num"' : '') + '>' + content + '</td>';
       }
       html += '</tr>';
     }
@@ -142,22 +145,22 @@ const SCRIPT = `
     $('c-priced').textContent = pct(c.pricedTokenRatio);
 
     table($('t-source'), ['来源', '请求', '输入', '输出', '总 token', '积分', '估算占比'], (source.rows || []).map(function (r) {
-      return [esc(r.source), num(r.requests), tok(r.input_tokens), tok(r.output_tokens), tok(r.total_tokens), credits(r.credits, r.credits_by_unit), pct(r.estimated_ratio)];
+      return [r.source, num(r.requests), tok(r.input_tokens), tok(r.output_tokens), tok(r.total_tokens), credits(r.credits, r.credits_by_unit), pct(r.estimated_ratio)];
     }));
 
     table($('t-model'), ['模型', '请求', '输入', '输出', '总 token', '首字均值'], (model.rows || []).map(function (r) {
       var name = r.model_display || r.model_raw || '（未记录）';
-      return [esc(name), num(r.requests), tok(r.input_tokens), tok(r.output_tokens), tok(r.total_tokens), r.avg_ttft_ms == null ? '—' : Math.round(r.avg_ttft_ms) + ' ms'];
+      return [name, num(r.requests), tok(r.input_tokens), tok(r.output_tokens), tok(r.total_tokens), r.avg_ttft_ms == null ? '—' : Math.round(r.avg_ttft_ms) + ' ms'];
     }));
 
     table($('t-project'), ['项目', '请求', '总 token', '来源数', '会话数'], (project.rows || []).map(function (r) {
-      return [esc(r.display_name || r.project_key || '（未归属）'), num(r.requests), tok(r.total_tokens), num(r.sources), num(r.sessions)];
+      return [r.display_name || r.project_key || '（未归属）', num(r.requests), tok(r.total_tokens), num(r.sources), num(r.sessions)];
     }));
 
     table($('t-cost'), ['模型', '请求', '总 token', '估算金额', '可信度'], (cost.rows || []).map(function (r) {
-      var amount = r.priced ? Number(r.estimated_amount || 0).toFixed(2) + (r.partial ? ' <span class="warn">部分定价</span>' : '') : '<span class="warn">未定价</span>';
-      var conf = r.price && r.price.confidence ? esc(r.price.confidence) : '—';
-      return [esc(r.model || '（未记录）'), num(r.requests), tok(r.total_tokens), amount, conf];
+      var amount = r.priced ? raw(Number(r.estimated_amount || 0).toFixed(2) + (r.partial ? ' <span class="warn">部分定价</span>' : '')) : raw('<span class="warn">未定价</span>');
+      var conf = r.price && r.price.confidence ? r.price.confidence : '—';
+      return [r.model || '（未记录）', num(r.requests), tok(r.total_tokens), amount, conf];
     }));
 
     var meta = [];
@@ -198,7 +201,7 @@ const SCRIPT = `
       var coverage = row.coverage?.outcome === 'partial'
         ? num(row.coverage.databasesScanned) + '/' + num(row.coverage.databases) + ' 库'
         : '—';
-      return [esc(row.label || row.id), statusBadge(row.status), delta, num(row.requests), fmtAgo(row.lastEventAt), coverage, esc(row.lastError || '—')];
+      return [row.label || row.id, statusBadge(row.status), delta, num(row.requests), fmtAgo(row.lastEventAt), coverage, row.lastError || '—'];
     }));
   }
   function load() {

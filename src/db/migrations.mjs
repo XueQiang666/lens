@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 19;
+export const CURRENT_SCHEMA_VERSION = 20;
 
 const QODER_TURN_PRIORITY_TRIGGERS = `
 CREATE TRIGGER trg_usage_credit_turn_insert
@@ -669,6 +669,22 @@ CREATE INDEX idx_recap_todo_ts ON recap_todo(ts_utc);
 CREATE UNIQUE INDEX idx_recap_todo_legacy_quote
   ON recap_todo(source, session_id, ts_utc, quote) WHERE text_hash IS NULL;
 `);
+    },
+  },
+  {
+    version: 20,
+    name: 'recap-todo-key-index',
+    up(db) {
+      db.exec('ALTER TABLE recap_todo ADD COLUMN todo_key TEXT');
+      const rows = db.prepare('SELECT id, source, session_id, ts_utc, quote, text_hash FROM recap_todo').all();
+      const update = db.prepare('UPDATE recap_todo SET todo_key = ? WHERE id = ?');
+      for (const row of rows) {
+        const key = createHash('sha256').update(JSON.stringify([
+          row.source, row.session_id, row.ts_utc, row.text_hash ?? row.quote,
+        ])).digest('hex');
+        update.run(key, row.id);
+      }
+      db.exec('CREATE UNIQUE INDEX idx_recap_todo_key ON recap_todo(todo_key)');
     },
   },
 ];

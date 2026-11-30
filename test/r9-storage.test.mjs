@@ -72,9 +72,11 @@ test('D78 restoring an old snapshot runs pending migrations before verification'
     insertEvents(source, [event('u1')]);
     source.exec(`
       DROP INDEX idx_event_source_model;
+      DROP INDEX idx_recap_todo_key;
       ALTER TABLE usage_event DROP COLUMN tokens_in_est;
       ALTER TABLE usage_event DROP COLUMN tokens_out_est;
-      DELETE FROM schema_version WHERE version IN (18, 19);
+      ALTER TABLE recap_todo DROP COLUMN todo_key;
+      DELETE FROM schema_version WHERE version IN (18, 19, 20);
     `);
     closeDatabase(source);
     const backup = runBackup({ dbPath, backupsDir: join(dir, 'backups') });
@@ -86,7 +88,7 @@ test('D78 restoring an old snapshot runs pending migrations before verification'
     assert.equal(result.applied, true);
     assert.equal(result.backup.needsMigration, true);
     assert.equal(result.migratedFrom, 17);
-    assert.equal(result.restored.summary.schemaVersion, 19);
+    assert.equal(result.restored.summary.schemaVersion, 20);
     assert.equal(result.restored.summary.counts.usage_event, 1);
     const restored = openDatabase(target, { readOnly: true });
     try {

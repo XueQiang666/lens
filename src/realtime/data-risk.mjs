@@ -19,7 +19,7 @@ export function buildSourceStale(db, { config, now = Date.now() } = {}) {
     if (config?.sources?.[id]?.enabled !== true) continue;
     const lastOkAt = states.get(id) ?? null;
     if (!lastOkAt) continue;
-    const ageMs = now - Date.parse(lastOkAt);
+    const ageMs = Math.max(0, now - Date.parse(lastOkAt));
     const thresholdDays = staleThresholdDays(id);
     if (Number.isFinite(ageMs) && ageMs > thresholdDays * DAY_MS) {
       stale.push({

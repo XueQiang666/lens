@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import { defineAdapter } from './base.mjs';
+import { defineChunkedAdapter } from './base.mjs';
 import { toInt } from './util.mjs';
 import { walkFiles } from './walk.mjs';
 import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
@@ -215,7 +215,7 @@ function coverageTotals(filesState, rotatedMissingIds) {
   };
 }
 
-export const workbuddyAdapter = defineAdapter({
+export const workbuddyAdapter = defineChunkedAdapter({
   id: 'workbuddy',
   chunked: true, // qua.start/end 与审计游标跨读取续接（请求标记跨 tick 落盘）
   label: 'WorkBuddy 国内版',
@@ -427,7 +427,7 @@ export const workbuddyAdapter = defineAdapter({
 // WorkBuddy International writes to its own data root (~/.workbuddy-ai) and is
 // a separate product install, not an older build of the domestic one. It runs
 // through the same parser but stays a distinct source so usage never mixes.
-export const workbuddyIntlAdapter = defineAdapter({
+export const workbuddyIntlAdapter = defineChunkedAdapter({
   id: 'workbuddy-intl',
   chunked: true, // 与国内版同骨架：qua 标记与审计游标跨读取续接
   label: 'WorkBuddy 国际版',

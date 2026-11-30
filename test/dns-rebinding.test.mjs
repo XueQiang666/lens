@@ -86,7 +86,7 @@ test('D35 a real browser DNS-rebinding style request is rejected by Host/Origin 
     // Inside an Electron-based host ELECTRON_RUN_AS_NODE=1 is inherited and
     // Electron would boot as plain Node, so main.mjs cannot import 'electron'.
     delete electronEnv.ELECTRON_RUN_AS_NODE;
-    electron = spawn(electronPath, ['.', `--remote-debugging-port=${cdpPort}`, '--host-resolver-rules=MAP evil.example 127.0.0.1'], {
+    electron = spawn(electronPath, ['.', `--user-data-dir=${join(home.dir, 'electron-profile')}`, `--remote-debugging-port=${cdpPort}`, '--host-resolver-rules=MAP evil.example 127.0.0.1'], {
       cwd: projectRoot, env: electronEnv, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';

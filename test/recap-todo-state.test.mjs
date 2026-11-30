@@ -75,6 +75,14 @@ test('todo workflow rejects illegal transitions and stale versions without writi
     transitionRecapTodo(db, { todoKey: key, action: 'confirm', expectedVersion: 0 });
     assert.throws(() => transitionRecapTodo(db, { todoKey: key, action: 'confirm', expectedVersion: 0 }), (error) => error.code === 'todo_version_conflict');
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM recap_todo_audit').get().n, 1);
+    transitionRecapTodo(db, { todoKey: key, action: 'complete', expectedVersion: 1 });
+    const auditsBefore = db.prepare('SELECT COUNT(*) AS n FROM recap_todo_audit').get().n;
+    transitionRecapTodo(db, { todoKey: key, action: 'undo', expectedVersion: 2 });
+    const afterUndo = db.prepare('SELECT * FROM recap_todo_state').get();
+    assert.throws(() => transitionRecapTodo(db, { todoKey: key, action: 'undo', expectedVersion: 3 }), /cannot undo todo twice/);
+    assert.deepEqual(db.prepare('SELECT * FROM recap_todo_state').get(), afterUndo);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM recap_todo_audit').get().n, auditsBefore + 1);
+    assert.equal(afterUndo.status, 'confirmed');
   } finally {
     closeDatabase(db);
   }

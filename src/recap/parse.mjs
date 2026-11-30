@@ -20,6 +20,10 @@ export function isInjectedText(text) {
   return INJECTED_PREFIX.test(head) || INJECTED_TEXT.test(head);
 }
 
+export function isSubagentPrompt(text) {
+  return /^你是.{0,40}(子代理|代理)/.test(String(text ?? '').trim());
+}
+
 export function clipText(value, limit = 220) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
 }

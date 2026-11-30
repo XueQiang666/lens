@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 
 import { scanSessionFiles } from '../qoder/scan.mjs';
-import { EDIT_TOOLS, clipText, isInjectedText, parseTranscriptRow } from './parse.mjs';
+import { EDIT_TOOLS, clipText, isInjectedText, isSubagentPrompt, parseTranscriptRow } from './parse.mjs';
 
 export { EDIT_TOOLS, clipText, isInjectedText };
 export const RECAP_DEFAULT_DAYS = 7;
@@ -90,7 +90,7 @@ export async function extractSessions({ projectsDir, since, until = Date.now() }
     // Qoder records subagent runs as regular transcripts without an
     // isSidechain flag; the task prompt is the only reliable marker.
     const firstClean = session.human.find((item) => item.clean)?.text ?? '';
-    session.subagent = /^你是.{0,40}(子代理|代理)/.test(firstClean) || firstClean.includes('子代理');
+    session.subagent = isSubagentPrompt(firstClean);
     sessions.push(session);
   }
 

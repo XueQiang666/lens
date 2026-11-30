@@ -33,7 +33,7 @@
 
 import path from 'node:path';
 
-import { defineAdapter } from './base.mjs';
+import { defineChunkedAdapter } from './base.mjs';
 import { toInt } from './util.mjs';
 import { walkFiles } from './walk.mjs';
 import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
@@ -329,7 +329,7 @@ export function normalizeCodeBuddy(raw, { timezone = 'Asia/Shanghai', source = '
   };
 }
 
-export const codebuddyAdapter = defineAdapter({
+export const codebuddyAdapter = defineChunkedAdapter({
   id: 'codebuddy',
   chunked: true, // step 起止/模型/会话映射跨 tick 续接（M27 游标状态）
   label: 'CodeBuddy',

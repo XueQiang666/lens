@@ -450,6 +450,21 @@ test('D44 redacts URL userinfo and query credentials from failure reasons', asyn
   }
 });
 
+test('S23 bounds miaoshou failure text before redaction', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const bad = new DatabaseSync(path.join(dir, 'conversation-long.db'));
+    bad.exec(`CREATE VIEW chat_messages AS SELECT * FROM "missing_${'x'.repeat(5000)} token=sk-secret"`);
+    bad.close();
+    const discovery = await miaoshouAdapter.discover({ dbDir: dir });
+    const reason = discovery.errors[0]?.reason ?? '';
+    assert.ok(reason.length <= 300);
+    assert.ok(!reason.includes('sk-secret'));
+  } finally {
+    cleanup();
+  }
+});
+
 test('D44 probe-stage failures are redacted and preserve the raw cursor key', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

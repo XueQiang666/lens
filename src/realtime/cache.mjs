@@ -70,7 +70,7 @@ export function createDataVersion({ db }) {
       const next = read();
       const changed = next !== null && observed !== null && next !== observed;
       if (changed) version += 1;
-      observed = next;
+      if (next !== null) observed = next;
       return { version, changed };
     },
   };

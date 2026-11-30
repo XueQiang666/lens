@@ -2,6 +2,17 @@
 
 # Changelog
 
+## 0.1.147 — 2026-11-30
+
+完成全库审查排期 R14 的 21 张 P3 卡，收敛代码卫生、报表契约、转义边界与跨块适配器状态能力；无新增依赖。
+
+- **代码卫生**（D96/D97/D116/A08/A12/A13）：PRAGMA 瞬时失败保留上次失效基线；校准写入尊重外层事务；schema v20 为复盘待办增加 SHA-256 `todo_key` 唯一索引，正常查询走索引且兼容历史空键；DSH 不再跨适配器 import；备份/恢复校验真实表名；适配器重复 id 与未知 source 明确报错。
+- **报表与实时契约**（D107/D108/D110/D111/D112/D113）：matrix 严格遵守 limit；reconcile 的 estimatedModels 套用同一时间过滤；导出补齐 filters；未定价峰谷金额返回 null；热换间隔保留 active/idle 原 cadence；未来时间戳的停滞年龄钳到 0。
+- **转义与校验**（D109/S13/S22/S23）：Markdown 表格单元格统一转义竖线、HTML 与控制字符；账号状态机拒绝原型链动作；本机报表页由 table 统一转义，仅显式 raw 富文本绕过；妙手错误文本先截断 4000 字符再脱敏，最终不超过 300。
+- **状态机与文档**（D114/D115/S20/S21）：子代理只认句首角色声明；连续 undo 在写状态与审计前拒绝；README 明示 Windows chmod 不设置 NTFS ACL；未知账号撤销回归固定为 404 `account_not_found`。
+- **跨块能力**（A09）：六个 chunked 适配器改用统一 JSON 游标边界，`resolveAdapters` 运行时断言 `parseState`/`serializeState`，游标输入输出均做对象校验与 JSON 往返。
+- 验证：`npm test` 804/804；`npm run gate:fast` 的代码、文档与临时夹具检查通过，唯一未通过项是 M27 真实 CodeBuddy 日志 reconciliation——本机日志日期目录当前为空，源返回 `source unavailable`；M27 临时夹具 6 项全过。
+
 ## 0.1.146 — 2026-11-29
 
 完成全库审查排期 R13 的 11 张架构卡，按六次抽取分别提交；本版只做结构与边界收敛，不改报表、采集与 API 的可观察行为。

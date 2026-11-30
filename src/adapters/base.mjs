@@ -56,6 +56,32 @@ export function defaultCrossChunkEventKey(event) {
   return JSON.stringify(event?.request ?? event);
 }
 
+export function parseState(value) {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('adapter cursor state must be an object');
+  return JSON.parse(JSON.stringify(value));
+}
+
+export function serializeState(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('chunked adapter must return cursor state');
+  return JSON.parse(JSON.stringify(value));
+}
+
+export function defineChunkedAdapter(spec) {
+  if (!spec || spec.chunked !== true) throw new Error(`adapter ${spec?.id ?? '(unknown)'} must declare chunked: true`);
+  if (typeof spec.readIncremental !== 'function') throw new Error(`adapter ${spec.id} requires method readIncremental()`);
+  const readIncremental = spec.readIncremental;
+  return defineAdapter({
+    ...spec,
+    parseState,
+    serializeState,
+    async readIncremental(cursor = {}, ...args) {
+      const result = await readIncremental(parseState(cursor), ...args);
+      return { ...result, cursor: serializeState(result.cursor) };
+    },
+  });
+}
+
 export function defineAdapter(spec) {
   if (!spec || typeof spec.id !== 'string' || spec.id.length === 0) {
     throw new Error('adapter requires a non-empty string id');

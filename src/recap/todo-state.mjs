@@ -34,7 +34,9 @@ function assertTodoKey(todoKey) {
 
 export function findTodoByKey(db, todoKey) {
   assertTodoKey(todoKey);
-  for (const row of db.prepare('SELECT * FROM recap_todo').all()) {
+  const indexed = db.prepare('SELECT * FROM recap_todo WHERE todo_key = ?').get(todoKey);
+  if (indexed) return indexed;
+  for (const row of db.prepare('SELECT * FROM recap_todo WHERE todo_key IS NULL').all()) {
     if (recapTodoKey(row) === todoKey) return row;
   }
   throw inputError('todo candidate not found', 'todo_not_found', 404);
@@ -93,6 +95,10 @@ export function transitionRecapTodo(db, { todoKey, action, expectedVersion, oper
     }
     if (!rule.from.includes(current.status)) {
       throw inputError(`cannot ${action} todo from ${current.status}`, 'invalid_todo_transition');
+    }
+    const lastAction = db.prepare('SELECT action FROM recap_todo_audit WHERE todo_key = ? ORDER BY audit_id DESC LIMIT 1').get(todoKey)?.action;
+    if (action === 'undo' && lastAction === 'undo') {
+      throw inputError('cannot undo todo twice in a row', 'invalid_todo_transition');
     }
     const toStatus = action === 'undo' ? (current.previousStatus ?? 'candidate') : rule.to;
     const previousStatus = current.status;

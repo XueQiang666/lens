@@ -12,7 +12,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { defineAdapter } from './base.mjs';
+import { defineChunkedAdapter } from './base.mjs';
 import { assertFileSnapshot, createSnapshotGuard, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
 import { estimateTokens, extractText } from '../qoder/estimate.mjs';
@@ -285,7 +285,7 @@ function normalizeActivity(raw) {
   };
 }
 
-export const doubaoWorkAdapter = defineAdapter({
+export const doubaoWorkAdapter = defineChunkedAdapter({
   id: SOURCE,
   chunked: true,
   label: '豆包工作 · 转录粗估',

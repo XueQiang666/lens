@@ -15,4 +15,6 @@ test('account authorization rejects invalid or terminal transitions', () => {
   assert.throws(() => nextAccountStatus('pending', 'refresh'), /invalid account authorization transition/);
   assert.throws(() => nextAccountStatus('revoked', 'authorize'), /invalid account authorization transition/);
   assert.throws(() => nextAccountStatus('unknown', 'authorize'), /invalid account status/);
+  assert.throws(() => nextAccountStatus('pending', 'toString'), /invalid account authorization transition/);
+  assert.throws(() => nextAccountStatus('pending', '__proto__'), /invalid account authorization transition/);
 });

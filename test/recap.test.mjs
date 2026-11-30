@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { clipText, extractSessions, isInjectedText } from '../src/recap/extract.mjs';
+import { isSubagentPrompt } from '../src/recap/parse.mjs';
 import { aggregateProjects, collectTodos, rankFiles, summarize } from '../src/recap/aggregate.mjs';
 import { renderRecapMd } from '../src/recap/render.mjs';
 import { buildPolishMessages, buildPolishPrompt, polish, resolveLlmDestination } from '../src/recap/llm.mjs';
@@ -66,6 +67,13 @@ test('isInjectedText keeps real input that quotes attachments or skills', () => 
   assert.equal(isInjectedText('dsh 更新打不开了 附件引用： - 文件：C:\\x'), false);
   assert.equal(isInjectedText('[@Token 消耗面板](skill://token-panel) 看下用量'), false);
   assert.equal(isInjectedText('   '), true);
+});
+
+test('D114 subagent detection requires an explicit leading role declaration', () => {
+  assert.equal(isSubagentPrompt('你是 Standards 轴代码评审子代理。'), true);
+  assert.equal(isSubagentPrompt('你是代理'), true);
+  assert.equal(isSubagentPrompt('请解释一下子代理是什么'), false);
+  assert.equal(isSubagentPrompt('先讨论子代理方案'), false);
 });
 
 test('clipText flattens whitespace and truncates', () => {

@@ -160,6 +160,8 @@ test('engine reconcile exposes calibration metadata and estimated models', () =>
     const qf = report.estimatedModels.find((m) => m.model_raw === 'qfmodel');
     assert.equal(qf.requests, 2);
     assert.ok(!report.estimatedModels.some((m) => m.model_raw === 'dfmodel'), 'recorded-only models are not estimated');
+    const empty = buildReport(db, { kind: 'reconcile', flags: { since: '2026-11-19', until: '2026-11-20' }, config: { timezone: TZ } });
+    assert.deepEqual(empty.estimatedModels, [], 'estimated models obey the report time window');
   } finally {
     closeDatabase(db);
     cleanup();

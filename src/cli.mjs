@@ -251,10 +251,10 @@ async function commandIngest(flags) {
   if (flags.rebuild && flagString(flags, 'source') !== 'raccoon') throw new Error('--rebuild currently requires --source raccoon');
   const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
   const db = openDatabase(dbPath);
-  const only = flagString(flags, 'source');
-  const targets = resolveAdapters(config, { only, includeDisabled: Boolean(only) });
   const runs = [];
   try {
+    const only = flagString(flags, 'source');
+    const targets = resolveAdapters(config, { only, includeDisabled: Boolean(only) });
     for (const { adapter, config: sourceConfig } of targets) {
       const { run } = await ingestSource(db, adapter, sourceConfig, { timezone: config.timezone, forceRebuild: Boolean(flags.rebuild), dbPath });
       runs.push(run);
@@ -295,9 +295,9 @@ function commandQuery(flags) {
 
 function mdTable(rows, columns) {
   if (!rows.length) return '(empty)\n';
-  const header = `| ${columns.join(' | ')} |`;
+  const header = `| ${columns.map(escapeMd).join(' | ')} |`;
   const sep = `| ${columns.map(() => '---').join(' | ')} |`;
-  const body = rows.map((row) => `| ${columns.map((c) => String(row[c] ?? '')).join(' | ')} |`).join('\n');
+  const body = rows.map((row) => `| ${columns.map((c) => escapeMd(String(row[c] ?? ''))).join(' | ')} |`).join('\n');
   return `${header}\n${sep}\n${body}\n`;
 }
 
@@ -426,7 +426,7 @@ function formatCreditUnits(byUnit = {}) {
 
 function formatCredits(value, byUnit = {}) {
   const parts = Object.entries(byUnit ?? {});
-  if (parts.length) return parts.map(([unit, amount]) => `${escapeMd(unit)} ${amount}`).join(' / ');
+  if (parts.length) return parts.map(([unit, amount]) => `${unit} ${amount}`).join(' / ');
   return value === null || value === undefined ? '—' : String(value);
 }
 

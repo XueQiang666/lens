@@ -16,7 +16,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { defineAdapter } from './base.mjs';
+import { defineChunkedAdapter } from './base.mjs';
 import { toInt } from './util.mjs';
 import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
 import { projectKeyFromPath } from '../report/project-key.mjs';
@@ -407,7 +407,7 @@ async function walkSessions(rootDir) {
   return files;
 }
 
-export const raccoonAdapter = defineAdapter({
+export const raccoonAdapter = defineChunkedAdapter({
   id: 'raccoon',
   chunked: true, // step/start 与 usage 跨块续接（D01 同族，parseState 契约）
   label: '小浣熊',

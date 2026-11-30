@@ -14,6 +14,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, ren
 import { dirname, join } from 'node:path';
 
 import { DatabaseSync } from 'node:sqlite';
+import { assertTableName } from './sql-identifiers.mjs';
 
 // Snapshots are named lens-YYYY-MM-DD-HHmmss.db; a same-second collision gets
 // an extra -N suffix, so the pattern must accept it or those snapshots would be
@@ -137,7 +138,7 @@ export function runBackup({ dbPath, backupsDir, keep = null, now = new Date(), p
     try {
       const check = snap.prepare('PRAGMA integrity_check').get();
       integrity = Object.values(check ?? {})[0] ?? null;
-      rows = countQuery ? snap.prepare(`SELECT COUNT(*) AS n FROM ${countQuery}`).get().n : null;
+      rows = countQuery ? snap.prepare(`SELECT COUNT(*) AS n FROM ${assertTableName(countQuery, snap)}`).get().n : null;
     } finally {
       snap.close();
     }

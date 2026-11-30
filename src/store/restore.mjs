@@ -9,6 +9,7 @@ import { readServeAuth } from '../realtime/auth-token.mjs';
 import { runBackup } from './backup.mjs';
 import { allowedRestoreSnapshot } from './restore-policy.mjs';
 import { acquireFileMutex } from './file-mutex.mjs';
+import { assertTableName } from './sql-identifiers.mjs';
 
 const COUNT_TABLES = [
   'usage_event', 'credit_event', 'activity_session', 'source_state', 'ingest_run',
@@ -31,7 +32,7 @@ function summarize(db) {
   const tables = tableNames(db);
   const counts = {};
   for (const table of COUNT_TABLES) {
-    counts[table] = tables.has(table) ? db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n : null;
+    counts[table] = tables.has(table) ? db.prepare(`SELECT COUNT(*) AS n FROM ${assertTableName(table, db)}`).get().n : null;
   }
   const usage = tables.has('usage_event')
     ? db.prepare(`SELECT COUNT(*) AS rows,

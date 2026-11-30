@@ -53,6 +53,9 @@ test('account API lists sanitized accounts and revokes only after explicit confi
     assert.equal(revoked.status, 200);
     assert.equal(JSON.parse(revoked.body).account.status, 'revoked');
     assert.equal(values.has(account.credential_ref), false);
+    const missing = await request(port, '/api/accounts/revoke', { method: 'POST', body: { accountId: 'missing-account', confirm: true } });
+    assert.equal(missing.status, 404);
+    assert.deepEqual(JSON.parse(missing.body), { error: 'account_not_found' });
   } finally {
     await server.close();
     closeDatabase(db);

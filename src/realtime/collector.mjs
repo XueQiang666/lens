@@ -136,7 +136,7 @@ export function createCollector({
       if (Number.isFinite(nextIdle) && nextIdle >= MIN_POLL_INTERVAL_MS) idleMs = Math.min(Math.trunc(nextIdle), MAX_POLL_INTERVAL_MS);
       if (timer && !stopped && !ticking) {
         clearTimeout(timer);
-        timer = setTimeout(tick, idleMs);
+        timer = setTimeout(tick, lastNew > 0 ? activeMs : idleMs);
       }
       return { activeIntervalMs: activeMs, idleIntervalMs: idleMs };
     },

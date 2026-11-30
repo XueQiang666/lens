@@ -14,6 +14,7 @@ import { doubaoworkAdapter } from './doubaowork.mjs';
 const registry = new Map();
 
 export function registerAdapter(adapter) {
+  if (registry.has(adapter.id)) throw new Error(`duplicate adapter id: ${adapter.id}`);
   registry.set(adapter.id, adapter);
   return adapter;
 }
@@ -32,7 +33,10 @@ export function resolveAdapters(config, { only = null, includeDisabled = false }
 
   for (const id of wanted) {
     const adapter = registry.get(id);
-    if (!adapter) continue;
+    if (!adapter) throw new Error(`unknown source: ${id}; available sources: ${listAdapters().join(', ')}`);
+    if (adapter.chunked && (typeof adapter.parseState !== 'function' || typeof adapter.serializeState !== 'function')) {
+      throw new Error(`chunked adapter ${id} requires parseState() and serializeState()`);
+    }
     const sourceConfig = config?.sources?.[id] ?? {};
     if (!includeDisabled && !sourceConfig.enabled) continue;
     resolved.push({ adapter, config: sourceConfig });

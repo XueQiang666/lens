@@ -20,7 +20,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-import { defineAdapter } from './base.mjs';
+import { defineChunkedAdapter } from './base.mjs';
 import { MAX_SNAPSHOT_BYTES, assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { toInt } from './util.mjs';
 import { projectKeyFromPath } from '../report/project-key.mjs';
@@ -480,7 +480,7 @@ async function walkSessions(rootDir) {
   return files;
 }
 
-export const dshAdapter = defineAdapter({
+export const dshAdapter = defineChunkedAdapter({
   id: 'dsh',
   chunked: true, // 多帧 zstd + open step/model selection 续接（D02 同族，parseState 契约）
   label: 'DSH',

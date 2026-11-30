@@ -238,8 +238,8 @@ export function buildCostReport(db, { clause, params, creditClause = clause, cre
         periods: {
           peak_tokens: row.periods.peak_tokens,
           offpeak_tokens: row.periods.offpeak_tokens,
-          peak_amount: row.priced && rowCurrencies.size === 1 ? round4(row.periods.peak_amount) : row.priced ? null : 0,
-          offpeak_amount: row.priced && rowCurrencies.size === 1 ? round4(row.periods.offpeak_amount) : row.priced ? null : 0,
+          peak_amount: row.priced && rowCurrencies.size === 1 ? round4(row.periods.peak_amount) : null,
+          offpeak_amount: row.priced && rowCurrencies.size === 1 ? round4(row.periods.offpeak_amount) : null,
         },
       };
     })

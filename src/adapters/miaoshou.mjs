@@ -51,6 +51,7 @@ function openSource(dbPath) {
 
 function redactFailureText(value) {
   return String(value)
+    .slice(0, 4000)
     .replace(/\bBearer\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;]+)/gi, 'Bearer [redacted]')
     .replace(/(["']?(?:authorization|token|password|secret|api[_-]?key)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/gi,
       (_match, prefix, value) => {

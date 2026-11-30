@@ -302,9 +302,7 @@ export function buildMatrixReport(db, { clause, params, creditClause = clause, c
   all.sort(compareAmountRows);
 
   const limit = normalizeLimit(flagString(flags, 'limit'), 50);
-  let rows = all.slice(0, limit);
-  const unassigned = all.find((row) => row.unassigned);
-  if (unassigned && !rows.includes(unassigned)) rows = [...rows, unassigned];
+  const rows = all.slice(0, limit);
 
   const summarySources = [...new Set(all.flatMap((row) => row.sources))].sort();
   const totalRequests = all.reduce((sum, row) => sum + row.requests, 0);

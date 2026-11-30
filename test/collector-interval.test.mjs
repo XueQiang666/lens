@@ -51,6 +51,45 @@ test('collector accepts a live cadence change without restarting', async () => {
   }
 });
 
+async function pendingDelayAfterHotSwap(sources, dbPath) {
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const delays = [];
+  let collector;
+  globalThis.setTimeout = (_fn, delay) => {
+    delays.push(delay);
+    return delays.length;
+  };
+  globalThis.clearTimeout = () => {};
+  try {
+    collector = createCollector({
+      config: { timezone: 'UTC', sources }, dbPath,
+      activeIntervalMs: 1000, idleIntervalMs: 5000,
+    });
+    collector.start();
+    for (let attempt = 0; attempt < 100 && (collector.status.ticks === 0 || collector.status.ticking); attempt += 1) {
+      await new Promise((resolve) => originalSetTimeout(resolve, 10));
+    }
+    assert.equal(collector.status.ticks, 1);
+    collector.setIntervals({ activeIntervalMs: 1200, idleIntervalMs: 2300 });
+    return delays.at(-1);
+  } finally {
+    collector?.stop();
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+}
+
+test('D112 hot-swapped pending timers keep the active or idle cadence', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    assert.equal(await pendingDelayAfterHotSwap({ fixture: { enabled: true } }, dbPath), 1200);
+    assert.equal(await pendingDelayAfterHotSwap({}, dbPath), 2300);
+  } finally {
+    cleanup();
+  }
+});
+
 test('POST /api/collectors/interval hot-swaps, persists and rejects unknown choices', async () => {
   const { dir, dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);

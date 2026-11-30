@@ -278,14 +278,14 @@ test('matrix keeps mixed currencies separate at cell, project and summary levels
   }
 });
 
-test('matrix limit keeps the unassigned row and rerun is deterministic', () => {
+test('matrix limit never appends an extra unassigned row and rerun is deterministic', () => {
   const { db, cleanup } = seededDb();
   try {
     seedEvents(db);
     const first = buildReport(db, { kind: 'matrix', flags: { limit: '1' }, config: CONFIG });
-    assert.equal(first.rows.length, 2, 'one project row + the always-visible 未归属 row');
+    assert.equal(first.rows.length, 1);
     assert.equal(first.rows[0].project_key, 'd-workspace-alpha', 'money first: the peak-heavy repo leads');
-    assert.ok(first.rows.some((row) => row.unassigned));
+    assert.equal(first.rows.some((row) => row.unassigned), false);
     const again = buildReport(db, { kind: 'matrix', flags: { limit: '1' }, config: CONFIG });
     assert.equal(JSON.stringify(first), JSON.stringify(again));
   } finally {

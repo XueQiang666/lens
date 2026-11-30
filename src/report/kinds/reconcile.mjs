@@ -26,8 +26,8 @@ export function build(ctx) {
     quality,
     calibration: db.prepare('SELECT * FROM calibration ORDER BY model_raw, direction').all(),
     estimatedModels: db.prepare(`SELECT model_raw, COUNT(*) AS requests
-           FROM usage_event WHERE token_quality = 'estimated'
-           GROUP BY model_raw ORDER BY requests DESC`).all(),
+           FROM usage_event ${clause ? `${clause} AND` : 'WHERE'} token_quality = 'estimated'
+           GROUP BY model_raw ORDER BY requests DESC`).all(...params),
     recentIngestRuns: recentIngestRuns(db, { limit: 5 }),
     sourceStates: db.prepare('SELECT * FROM source_state ORDER BY source').all(),
     coverage: db.prepare('SELECT source, coverage_json FROM source_state WHERE coverage_json IS NOT NULL ORDER BY source').all().map((row) => {

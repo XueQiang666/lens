@@ -211,6 +211,22 @@ test('cli report --out writes csv with watermark comments and parseable rows', (
   }
 });
 
+test('D109 markdown report cells escape pipes, HTML and newlines', () => {
+  const { dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+    const db = openDatabase(dbPath);
+    db.prepare("UPDATE usage_event SET model_display = ?, model_raw = ? WHERE event_id = 'fixture-0'").run('a|b\n<script>', 'a|b\n<script>');
+    closeDatabase(db);
+    const md = runCli(['report', 'model', '--format', 'md', '--db', dbPath], { env }).stdout;
+    assert.ok(md.includes('a\\|b \\<script\\>'));
+    assert.ok(!md.includes('<script>'));
+  } finally {
+    cleanup();
+  }
+});
+
 test('cli report --out writes markdown with watermark and flattened status columns', () => {
   const { dir, dbPath, env, cleanup } = makeTempHome();
   try {

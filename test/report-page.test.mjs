@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import vm from 'node:vm';
 
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
+import { renderReportPage } from '../src/realtime/report-page.mjs';
 import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
@@ -39,9 +41,24 @@ test('serve exposes a self-contained read-only report page', async () => {
     assert.ok(html.includes('/api/report?kind=cost'), 'cost table reads the shared report API');
     assert.ok(html.includes('function esc('), 'dynamic strings are escaped before rendering');
     assert.ok(!/https?:\/\//.test(html), 'page must not load external resources');
+    assert.ok(!html.includes('esc(r.source)'), 'table owns escaping instead of pre-escaping callers');
   } finally {
     await server.close();
     closeDatabase(db);
     cleanup();
   }
+});
+
+test('report table escapes plain cells and permits only explicit rich cells', () => {
+  const script = renderReportPage().match(/<script>([\s\S]*)<\/script>/)[1];
+  const source = script.slice(script.indexOf('function esc'), script.indexOf('function render'));
+  const context = vm.createContext({ Object });
+  vm.runInContext(`${source}\nthis.table = table; this.raw = raw;`, context);
+  const el = { innerHTML: '' };
+  context.table(el, ['模型|名称'], [['<img src=x onerror=alert(1)>'], ['line1\nline2'], [context.raw('<span class="warn">未定价</span>')]]);
+  assert.ok(el.innerHTML.includes('<th>模型|名称</th>'));
+  assert.ok(el.innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(!el.innerHTML.includes('<img'));
+  assert.ok(el.innerHTML.includes('line1\nline2'));
+  assert.ok(el.innerHTML.includes('<span class="warn">未定价</span>'));
 });

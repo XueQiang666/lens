@@ -559,9 +559,11 @@ test('qoder-desktop is configured, registered and resolvable', () => {
   assert.equal(cfg.sources['qoder-desktop'].enabled, true);
   assert.match(cfg.sources['qoder-desktop'].projectsDir, /\.qoder[\\/]projects$/);
   assert.ok(listAdapters().includes('qoder-desktop'));
-  const ids = resolveAdapters(cfg).map((t) => t.adapter.id);
+  const { codex, ...sources } = cfg.sources;
+  const ids = resolveAdapters({ ...cfg, sources }).map((t) => t.adapter.id);
   assert.ok(ids.includes('qoder-desktop'));
   assert.ok(ids.includes('qoder'));
+  assert.throws(() => resolveAdapters(cfg), /unknown source: codex/);
 });
 
 test('model resolution keeps working for known keys', () => {

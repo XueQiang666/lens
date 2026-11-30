@@ -5,7 +5,8 @@ export function upsertCalibration(db, calibration, { version }) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   let written = 0;
-  db.exec('BEGIN');
+  const ownsTransaction = !db.isTransaction;
+  if (ownsTransaction) db.exec('BEGIN');
   try {
     for (const [model, cal] of Object.entries(calibration ?? {})) {
       if (cal.in !== null && cal.in !== undefined) {
@@ -17,9 +18,9 @@ export function upsertCalibration(db, calibration, { version }) {
         written += 1;
       }
     }
-    db.exec('COMMIT');
+    if (ownsTransaction) db.exec('COMMIT');
   } catch (error) {
-    db.exec('ROLLBACK');
+    if (ownsTransaction && db.isTransaction) db.exec('ROLLBACK');
     throw error;
   }
   return written;

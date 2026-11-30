@@ -5,8 +5,9 @@ import { assertFileSnapshot, hasFileTracking, isReplacement, readBoundaryAnchor,
 import { loadSourceState, saveSourceState } from '../store/state.mjs';
 import { normalizeProjectKey } from '../report/project-key.mjs';
 import { localDayKey } from '../time.mjs';
-import { EDIT_TOOLS, parseTranscriptRow, todoCandidate } from './parse.mjs';
+import { EDIT_TOOLS, isSubagentPrompt, parseTranscriptRow, todoCandidate } from './parse.mjs';
 import { collectExpandedRecap } from './expanded-store.mjs';
+import { recapTodoKey } from './todo-state.mjs';
 
 export const RECAP_SOURCE = 'qoder';
 export const RECAP_STATE_SOURCE = 'recap';
@@ -184,7 +185,7 @@ function applyRows(db, { rows, sessionId, displaySessionId, relPath, projectSlug
       bucket.messages += 1;
       if (event.clean) {
         if (!sawClean && event.text) {
-          state.subagent = /^你是.{0,40}(子代理|代理)/.test(event.text) || event.text.includes('子代理');
+          state.subagent = isSubagentPrompt(event.text);
           sawClean = true;
         }
         const todo = todoCandidate(event.text, event.ts, event.textHash);
@@ -247,9 +248,13 @@ function applyRows(db, { rows, sessionId, displaySessionId, relPath, projectSlug
 
   if (todos.length) {
     const insertTodo = db.prepare(
-      `INSERT OR IGNORE INTO recap_todo(source, session_id, ts_utc, project_key, quote, text_hash) VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO recap_todo(source, session_id, ts_utc, project_key, quote, text_hash, todo_key) VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
-    for (const todo of todos) insertTodo.run(RECAP_SOURCE, sessionId, isoOf(todo.ts), state.projectKey, todo.quote, todo.textHash);
+    for (const todo of todos) {
+      const ts = isoOf(todo.ts);
+      insertTodo.run(RECAP_SOURCE, sessionId, ts, state.projectKey, todo.quote, todo.textHash,
+        recapTodoKey({ source: RECAP_SOURCE, session_id: sessionId, ts_utc: ts, text_hash: todo.textHash }));
+    }
   }
 }
 
