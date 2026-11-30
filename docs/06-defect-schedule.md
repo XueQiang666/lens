@@ -1162,31 +1162,35 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### D83：DST 时区日切错一天
 
-- 状态：待修。泳道：数据可信；严重度：High；依赖：无。
+- 状态：已修（0.1.150）。泳道：数据可信；严重度：High；依赖：无。
 - 现状：`src/time.mjs:121-128` 的 `startOfLocalDay` 用单次 `localOffsetMs` 修正，跳变日不收敛；`:89-94` 的 `parseWall` end 用硬拼 `23:59:59.999`。实测 `America/Santiago` 2026-04-05：`startOfLocalDay` 返回 `2026-04-05T03:00:00.000Z`，而该时刻 `localDayKey` 为 `2026-04-04`；`since=2026-09-05&until=2026-09-06` 得 `until=2026-09-07T02:59:59.999Z`，多出一天。
 - 范围：offset 修正改成迭代到稳定（最多两次）；`parseWall` 的 end 改用 `startOfNextDay` 减 1ms 而不是硬拼。
 - 验收标准：1. `America/Santiago` 与 `America/New_York` 的春/秋跳变日各一条回归，`localDayKey(startOfLocalDay(d)) === d` 恒成立；2. date-only 上界不多出一天；3. `Asia/Shanghai` 默认行为不变；4. 不存在的本地时间仍按 `RangeInputError` 报错（既有行为不回退）。
+- 验收证据（0.1.150）：起点改为固定 wall-clock 基准上最多两轮 offset 校正，并用 `localDayKey` 校验目标日；date-only 上界改为下一日本地起点减 1ms。圣地亚哥 04-05 起点 04:00Z、09-06 首个属于目标日的瞬间 04:00Z；纽约 03-08 窗口 23 小时、11-01 窗口 25 小时；上海口径不变；圣地亚哥 09-06 date-only since 仍报 `RangeInputError`。
 
 #### S01：`/report` 免鉴权下发凭据 cookie，且缺 `frame-ancestors`
 
-- 状态：待修。泳道：安全边界；严重度：High；依赖：无。
+- 状态：已修（0.1.150，头加固部分）。泳道：安全边界；严重度：High；依赖：无。
 - 现状：`src/realtime/server.mjs:566` 的 `publicRoute = req.url === '/health' || req.url === '/report'` 让 `/report` 免鉴权，`:576` 直接 `Set-Cookie: lens_auth=${bootToken}`，`:573` 的 CSP 无 `frame-ancestors`，全文件也无 `X-Frame-Options`。任意网页可 iframe 嵌入后发起同源 POST（重载、改采集间隔、关备份、吊销账户），`SameSite=Strict` 与 `sec-fetch-site` 对 iframe 内的同源请求都不拦。
 - 范围：CSP 加 `frame-ancestors 'none'`，响应头加 `X-Frame-Options: DENY`。更彻底的做法是 `/report` 不下发 cookie，改成页面加载时用一次性 code 换 cookie——本卡先做头加固，换 code 方案若采纳另开卡。
 - 验收标准：1. `/report` 响应含 `frame-ancestors 'none'` 与 `X-Frame-Options: DENY`；2. 其他路由的 CSP 不被削弱；3. 真实浏览器 iframe 嵌入被拒（记录 CDP 证据）；4. `/health` 行为不变。
+- 验收证据（0.1.150）：`test/report-page.test.mjs` 断言两个防嵌入头；`test/dns-rebinding.test.mjs` 在真实 Electron/CDP 中加载 file 父页与 `/report` iframe，帧树中没有 `/report` 子帧，原 DNS 重绑定 403 断言仍通过。按本卡范围只做头加固，一次性 code 换 cookie 未纳入。
 
 #### S02：请求体按字符数限长，逐块 `toString` 破坏多字节
 
-- 状态：待修。泳道：安全边界；严重度：High；依赖：无。
+- 状态：已修（0.1.146，0.1.150 补强回归）。泳道：安全边界；严重度：High；依赖：无。
 - 现状：`src/realtime/server.mjs:322-325` 的 `body += chunk; if (body.length > maxBytes)` 中 `body.length` 是 UTF-16 码元数（实测 `'中'.length === 1` 而 `Buffer.byteLength('中') === 3`），64KB 名义上限实际可达约 192KB；且每块独立 `toString('utf8')`，跨 TCP 分片的多字节序列被替换成 U+FFFD，JSON 损坏后 500。
 - 范围：`chunks.push(chunk)` + 累计 `chunk.length` 判限 + `Buffer.concat(chunks).toString('utf8')`。`src/mcp/usage.mjs:47-49` 已是正确写法，直接照搬（这也是 A07 的收敛方向）。
 - 验收标准：1. 中文/emoji 载荷跨 chunk 边界时 JSON 不再损坏；2. 字节上限真实生效（构造 65KB 中文载荷被拒）；3. 正常 ASCII 请求行为不变；4. 回归需能模拟 TCP 分片，不能只测单块。
+- 验收证据：0.1.146 起 HTTP/MCP 共用 `src/realtime/body.mjs`；0.1.150 把分片点拆到“中”字符内部，并新增 65KB 中文载荷 413 回归；既有 malformed JSON 400 与正常请求回归保持通过。排期原“待修”是未回填，不是真实缺口。
 
 #### S03：畸形 `req.url` 使 `new URL` 抛错，请求回调无异常边界
 
-- 状态：待修。泳道：安全边界；严重度：High；依赖：S02。
+- 状态：已修（0.1.150）。泳道：安全边界；严重度：High；依赖：S02。
 - 现状：`src/realtime/server.mjs:563` 的 `http.createServer((req, res) => {...})` 回调无 try/catch，`:568` 的 `new URL(req.url, 'http://127.0.0.1')` 遇 `GET //[ HTTP/1.1` 抛 `ERR_INVALID_URL`（已实测），冒泡成进程级 `uncaughtException`（`src/cli.mjs:931` 只 `console.error` 后继续），该连接永不响应。
 - 范围：`new URL` 包 try/catch 回 400；整个回调加顶层 try/catch 兜底 500 且不回显内部消息（与 S05 共用出口）。
 - 验收标准：1. 畸形 URL 返回 400 且连接正常关闭；2. 回调内任意异常不产生 `uncaughtException`；3. 兜底 500 响应不含内部消息；4. 需要 token 才能到达该行，验收同时断言未授权请求仍是 401。
+- 验收证据（0.1.150）：URL 解析单独捕获并返回 400 `invalid_url`；HTTP 回调改为 async + 顶层 try/catch，异步路由拒绝也进入统一错误出口。`test/server-guards.test.mjs` 覆盖带 token 的 `//[` 返回 400、无 token 返回 401、health handler 抛含 secret 的异常时返回 500 `internal_error` 且无 `uncaughtException`。
 
 #### S09：凭据 stale 列表无写入上限，可自锁死
 

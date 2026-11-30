@@ -113,11 +113,16 @@ function parseWall(value, timezone, edge) {
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.exec(value);
   if (dateOnly) {
     const [year, month, day] = value.split('-').map(Number);
-    const parts = edge === 'end'
-      ? { year, month, day, hour: 23, minute: 59, second: 59, millisecond: 999 }
-      : { year, month, day };
-    const iso = wallTimeToUtc(parts, timezone);
-    if (!wallMatches(iso, parts, timezone)) throw new RangeInputError(`invalid range: ${value}`);
+    let iso;
+    if (edge === 'end') {
+      const next = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+      iso = new Date(Date.parse(startOfDayKey(next, timezone)) - 1).toISOString();
+    } else {
+      const parts = { year, month, day };
+      iso = startOfDayKey(value, timezone);
+      if (!wallMatches(iso, parts, timezone)) throw new RangeInputError(`invalid range: ${value}`);
+    }
+    if (localDayKey(iso, timezone) !== value) throw new RangeInputError(`invalid range: ${value}`);
     return iso;
   }
   const timeNoZone = /^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
@@ -145,13 +150,24 @@ function parseWall(value, timezone, edge) {
   return date.toISOString();
 }
 
-function startOfLocalDay(date, timezone) {
+function startOfDayKey(day, timezone) {
+  const parts = day.split('-').map(Number);
+  const wallAsUtc = Date.UTC(parts[0], parts[1] - 1, parts[2], 0, 0, 0);
+  let utcMs = wallAsUtc;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const corrected = wallAsUtc - localOffsetMs(new Date(utcMs), timezone);
+    // A skipped midnight resolves to the first instant that still belongs to the requested day.
+    if (localDayKey(new Date(corrected).toISOString(), timezone) === day) return new Date(corrected).toISOString();
+    if (corrected === utcMs) break;
+    utcMs = corrected;
+  }
+  return new Date(utcMs).toISOString();
+}
+
+export function startOfLocalDay(date, timezone) {
   const day = localDayKey(date.toISOString(), timezone);
   if (!day) return null;
-  const parts = day.split('-').map(Number);
-  const utcMs = Date.UTC(parts[0], parts[1] - 1, parts[2], 0, 0, 0);
-  const offsetMs = localOffsetMs(new Date(utcMs), timezone);
-  return new Date(utcMs - offsetMs).toISOString();
+  return startOfDayKey(day, timezone);
 }
 
 function localOffsetMs(date, timezone) {

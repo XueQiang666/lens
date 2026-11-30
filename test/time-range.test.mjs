@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { parseRange, RangeInputError } from '../src/time.mjs';
+import { localDayKey, parseRange, RangeInputError, startOfLocalDay } from '../src/time.mjs';
 import { makeTempHome, runCli } from './helpers.mjs';
 
 const TZ = 'Asia/Shanghai';
@@ -39,6 +39,32 @@ test('D36 valid local-day and timestamp bounds keep their existing semantics', (
   assert.equal(day.until, '2026-11-18T15:59:59.999Z');
   const zoned = parseRange({ since: '2026-11-18T10:00:00+08:00', timezone: TZ });
   assert.equal(zoned.since, '2026-11-18T02:00:00.000Z');
+});
+
+test('D83 local-day starts converge across spring and fall DST transitions', () => {
+  const cases = [
+    ['America/Santiago', '2026-04-05', '2026-04-05T04:00:00.000Z'],
+    ['America/Santiago', '2026-09-06', '2026-09-06T04:00:00.000Z'],
+    ['America/New_York', '2026-03-08', '2026-03-08T05:00:00.000Z'],
+    ['America/New_York', '2026-11-01', '2026-11-01T04:00:00.000Z'],
+  ];
+  for (const [timezone, day, expected] of cases) {
+    const start = startOfLocalDay(new Date(`${day}T12:00:00.000Z`), timezone);
+    assert.equal(start, expected, `${timezone} ${day}`);
+    assert.equal(localDayKey(start, timezone), day);
+    if (timezone === 'America/Santiago' && day === '2026-09-06') {
+      invalid(() => parseRange({ since: day, timezone }), 'Santiago skipped local midnight');
+      continue;
+    }
+    const range = parseRange({ since: day, until: day, timezone });
+    assert.equal(range.since, expected);
+    assert.equal(localDayKey(range.until, timezone), day);
+    const hours = timezone === 'America/New_York' && day === '2026-03-08' ? 23 : day === '2026-11-01' ? 25 : 24;
+    assert.equal(Date.parse(range.until) - Date.parse(range.since) + 1, hours * 3600000);
+  }
+  const shanghai = parseRange({ since: '2026-11-18', until: '2026-11-18', timezone: TZ });
+  assert.equal(shanghai.since, '2026-11-17T16:00:00.000Z');
+  assert.equal(shanghai.until, '2026-11-18T15:59:59.999Z');
 });
 
 test('D36 CLI rejects invalid range input with a non-zero exit and range error', () => {

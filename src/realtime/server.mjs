@@ -647,7 +647,8 @@ export function createRealtimeServer({
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-cache',
-      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:",
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'",
+      'X-Frame-Options': 'DENY',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
       'Set-Cookie': `lens_auth=${bootToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600`,
@@ -698,26 +699,36 @@ export function createRealtimeServer({
     accountRevoke: handleAccountRevoke,
   });
 
-  const server = http.createServer((req, res) => {
-    const actualPort = server.address()?.port ?? port;
-    if (!trustedLoopbackSource(req, actualPort)) return sendJson(res, { error: 'untrusted origin' }, 403);
-    const publicRoute = req.url === '/health' || req.url === '/report';
-    if (!publicRoute && !requestAuthenticated(req, bootToken)) return sendJson(res, { error: 'unauthorized' }, 401);
-    const url = new URL(req.url, 'http://127.0.0.1');
-    const route = routes.find((entry) => entry.path === url.pathname && (entry.method === '*' || entry.method === req.method));
-    if (url.pathname.startsWith('/api/')) {
-      if (req.method === 'POST') {
-        if (!requireJson(req, res)) return;
-        if (!route) return sendJson(res, { error: 'method_not_allowed' }, 405);
-      } else if (req.method !== 'GET') {
-        return sendJson(res, { error: 'method not allowed' }, 405);
+  const server = http.createServer(async (req, res) => {
+    try {
+      const actualPort = server.address()?.port ?? port;
+      if (!trustedLoopbackSource(req, actualPort)) return sendJson(res, { error: 'untrusted origin' }, 403);
+      const publicRoute = req.url === '/health' || req.url === '/report';
+      if (!publicRoute && !requestAuthenticated(req, bootToken)) return sendJson(res, { error: 'unauthorized' }, 401);
+      let url;
+      try {
+        url = new URL(req.url, 'http://127.0.0.1');
+      } catch {
+        return sendJson(res, { error: 'invalid_url' }, 400);
       }
-      if (!route) return sendJson(res, { error: 'not found' }, 404);
-      return route.handler(req, res, url);
+      const route = routes.find((entry) => entry.path === url.pathname && (entry.method === '*' || entry.method === req.method));
+      if (url.pathname.startsWith('/api/')) {
+        if (req.method === 'POST') {
+          if (!requireJson(req, res)) return;
+          if (!route) return sendJson(res, { error: 'method_not_allowed' }, 405);
+        } else if (req.method !== 'GET') {
+          return sendJson(res, { error: 'method not allowed' }, 405);
+        }
+        if (!route) return sendJson(res, { error: 'not found' }, 404);
+        return await route.handler(req, res, url);
+      }
+      if (route && (!route.optional || route.handler)) return await route.handler(req, res, url);
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not found' }));
+    } catch (error) {
+      if (res.headersSent) return res.destroy();
+      return sendError(res, error instanceof HttpError ? error.status : 500, errorCode(error, 'internal_error'), error);
     }
-    if (route && (!route.optional || route.handler)) return route.handler(req, res, url);
-    res.writeHead(404, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'not found' }));
   });
 
   return {

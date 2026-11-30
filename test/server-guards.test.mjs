@@ -17,6 +17,18 @@ function get(port, path) {
   });
 }
 
+function rawGet(port, path, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path, headers }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.setTimeout(1000, () => req.destroy(new Error('raw request timeout')));
+    req.on('error', reject);
+  });
+}
+
 function post(port, path, payload) {
   return new Promise((resolve, reject) => {
     const body = typeof payload === 'string' ? payload : JSON.stringify(payload);
@@ -92,6 +104,31 @@ test('S04 a malformed JSON body is a 400 with a stable code, not a crash', async
     const health = JSON.parse((await get(port, '/health')).body);
     assert.equal(health.ok, true);
   });
+});
+
+test('S03 malformed URLs and handler failures are contained without leaking details', async () => {
+  const ring = new RingBuffer(10);
+  Object.defineProperty(ring, 'lastSeq', { get() { throw new Error('SQL CANARY secret at C:\\private'); } });
+  const uncaught = [];
+  const onUncaught = (error) => uncaught.push(error);
+  process.on('uncaughtException', onUncaught);
+  try {
+    await withServer(async (port) => {
+      const malformed = await rawGet(port, '//[', authHeaders());
+      assert.equal(malformed.status, 400);
+      assert.deepEqual(JSON.parse(malformed.body), { error: 'invalid_url' });
+      const unauthorized = await rawGet(port, '//[');
+      assert.equal(unauthorized.status, 401);
+      assert.deepEqual(JSON.parse(unauthorized.body), { error: 'unauthorized' });
+      const failed = await get(port, '/health');
+      assert.equal(failed.status, 500);
+      assert.deepEqual(JSON.parse(failed.body), { error: 'internal_error' });
+      assert.doesNotMatch(failed.body, /SQL|CANARY|private/);
+      assert.deepEqual(uncaught, []);
+    }, { ring });
+  } finally {
+    process.removeListener('uncaughtException', onUncaught);
+  }
 });
 
 test('S05 internal errors return only a stable code', async () => {

@@ -30,6 +30,8 @@ test('serve exposes a self-contained read-only report page', async () => {
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type') ?? '', /text\/html/);
     assert.match(res.headers.get('content-security-policy') ?? '', /default-src 'none'/);
+    assert.match(res.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
+    assert.equal(res.headers.get('x-frame-options'), 'DENY');
     const html = await res.text();
     for (const id of ['range', 'auto', 'collector-idle', 'c-cpu', 't-collector', 't-source', 't-model', 't-project', 't-cost']) {
       assert.ok(html.includes(`id="${id}"`), `missing #${id}`);

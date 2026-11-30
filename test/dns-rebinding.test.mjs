@@ -116,6 +116,25 @@ test('D35 a real browser DNS-rebinding style request is rejected by Host/Origin 
     while (!probe.responses.some((response) => response.status === 403) && Date.now() < responseDeadline) await wait(100);
     assert.ok(probe.responses.some((response) => response.status === 403), JSON.stringify(probe.responses));
     assert.ok(probe.responses.every((response) => !response.url.includes(TEST_AUTH_TOKEN)));
+
+    const iframePage = join(home.dir, 'iframe.html');
+    writeFileSync(iframePage, `<!doctype html><title>frame probe</title><iframe src="http://127.0.0.1:${port}/report"></iframe>`, 'utf8');
+    await probe.send('Page.enable');
+    await probe.send('Page.navigate', { url: pathToFileURL(iframePage).href });
+    const frameDeadline = Date.now() + 5000;
+    let frameTree;
+    while (Date.now() < frameDeadline) {
+      frameTree = await probe.send('Page.getFrameTree');
+      const frames = [];
+      const visit = (frame) => { frames.push(frame.frame); for (const child of frame.childFrames ?? []) visit(child); };
+      visit(frameTree.frameTree);
+      if (!frames.some((frame) => frame.url === `http://127.0.0.1:${port}/report`)) break;
+      await wait(50);
+    }
+    const frames = [];
+    const visit = (frame) => { frames.push(frame.frame); for (const child of frame.childFrames ?? []) visit(child); };
+    visit(frameTree.frameTree);
+    assert.ok(!frames.some((frame) => frame.url === `http://127.0.0.1:${port}/report`), JSON.stringify(frameTree));
   } finally {
     probe?.ws.close();
     if (electron && electron.exitCode === null) {

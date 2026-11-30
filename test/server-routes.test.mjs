@@ -11,7 +11,9 @@ import { openDatabase } from '../src/db/index.mjs';
 import { TEST_AUTH_TOKEN, makeTempHome } from './helpers.mjs';
 
 test('shared body reader parses UTF-8 and classifies malformed JSON', async () => {
-  const parsed = await readBody(Readable.from([Buffer.from('{"value":"'), Buffer.from('中文"}')]));
+  const bytes = Buffer.from('{"value":"中文"}');
+  const split = bytes.indexOf(Buffer.from('中')) + 1;
+  const parsed = await readBody(Readable.from([bytes.subarray(0, split), bytes.subarray(split)]));
   assert.deepEqual(parsed, { value: '中文' });
   await assert.rejects(() => readBody(Readable.from(['{bad'])), (error) => {
     assert.ok(error instanceof HttpError);
@@ -23,6 +25,16 @@ test('shared body reader parses UTF-8 and classifies malformed JSON', async () =
 
 test('shared body reader enforces byte limits instead of character limits', async () => {
   await assert.rejects(() => readBody(Readable.from([Buffer.from('中文文')]), { maxBytes: 5 }), (error) => {
+    assert.equal(error.status, 413);
+    assert.equal(error.code, 'body_too_large');
+    return true;
+  });
+});
+
+test('S02 a 65KB UTF-8 body is rejected by the shared byte limit', async () => {
+  const body = Buffer.from(`{"value":"${'中'.repeat(23000)}"}`);
+  assert.ok(body.length > 65 * 1024);
+  await assert.rejects(() => readBody(Readable.from([body]), { maxBytes: 64 * 1024 }), (error) => {
     assert.equal(error.status, 413);
     assert.equal(error.code, 'body_too_large');
     return true;
