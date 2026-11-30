@@ -58,3 +58,10 @@ node src/cli.mjs backup restore --from <snapshot.db> --apply
 ## 回滚
 
 `--apply` 在覆盖前自动生成 `lens-pre-restore-YYYY-MM-DD-HHmmss.db`。若恢复后复核失败，实现会尝试用该安全快照回滚；人工回滚时停掉 serve，再以安全快照作为 `--from` 重新执行 `--apply`。不要直接复制带 WAL 的正在使用主库。
+
+## S12 外键迁移演练（2026-11-30）
+
+- 版本：0.1.148，schema v21。
+- 方式：对真实中心库使用只读连接执行 `VACUUM INTO`，只在临时副本上运行 v20/v21 迁移；随后在副本上创建临时账号及两张子表记录，删除账号验证级联。
+- 结果：真实源库 v19，`account_sync_state` / `account_audit` 各 0 行且孤儿各 0；副本升 v21 时 v21 实删 0/0，`foreign_keys=1`，`foreign_key_check` 返回 0 行；级联删除后两张子表临时记录均为 0；真实源库 mtime 未变。
+- 非零删除与回滚由 `test/s12-foreign-keys.test.mjs` 覆盖：合成 v20 旧库两类孤儿各 1 条，迁移各删 1 条并保留合法子行；删除审计触发器中拒绝时整批回滚，schema 保持 v20。

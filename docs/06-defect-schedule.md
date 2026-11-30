@@ -1197,10 +1197,11 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### S12：声明了 CASCADE 但没开 `foreign_keys`
 
-- 状态：待修。泳道：安全边界；严重度：High；依赖：无。
-- 现状：`src/db/migrations.mjs:567,579` 声明 `REFERENCES credit_account(account_id) ON DELETE CASCADE`，但 `src/db/index.mjs:29-43` 的 `openDatabase` 只设了 `busy_timeout` 与 WAL，全仓 `grep foreign_keys` 零命中。SQLite 外键默认关闭且需每连接开启。
-- 范围：`openDatabase` 里 `db.exec('PRAGMA foreign_keys = ON')`。**注意**：必须先清理存量孤儿行，否则开启后历史数据会触发约束错误——因此本卡拆两步：先加一个只清孤儿行的迁移，再开 PRAGMA。
+- 状态：已修（0.1.148）。泳道：安全边界；严重度：High；依赖：无。
+- 原现状：`src/db/migrations.mjs:567,579` 声明 `REFERENCES credit_account(account_id) ON DELETE CASCADE`，但 `src/db/index.mjs` 的 `openDatabase` 只设了 `busy_timeout` 与 WAL，全仓 `grep foreign_keys` 零命中。原审查据此判断“SQLite 外键默认关闭”；2026-11-30 校正：Node 22/24 的 `DatabaseSync` 选项 `enableForeignKeyConstraints` 官方默认值为 `true`，本机实测也为 1，因此旧成因不适用于项目支持的运行时。实际缺口是迁移期开关未显式控制、最终状态未验证，以及历史孤儿未清理。
+- 范围：新增 v21 `cleanup-account-orphans`，只删除 `account_sync_state` / `account_audit` 中无父账号的行并返回删除计数；`openDatabase` 先以 `enableForeignKeyConstraints:false` 完成迁移，事务提交后再 `PRAGMA foreign_keys = ON` 并读回校验，只读连接同样显式开启。`runMigrations` 返回 `{from,to,applied}`，供验收读取 v21 的 `removedOrphans`。
 - 验收标准：1. 孤儿行迁移在真实库副本上演练，删除行数有记录；2. 开启后删除账号确实级联清理 `account_sync_state`/`account_audit`；3. 现有全部写入路径不因外键约束报错（全量测试即验证）；4. 迁移幂等，重复执行不报错；5. 演练只在副本上做，不碰真实库。
+- 验收证据（0.1.148）：真实库只读 `VACUUM INTO` 副本源为 v19，两类孤儿均 0，v21 实删 0/0；副本升 v21 后 `foreign_keys=1`、`foreign_key_check=0`，临时账号删除级联两张子表均归 0，源库 mtime 不变。合成 v20 旧库验证两类孤儿各删 1、合法子行保留、触发器中失败时整批回滚且 schema 停留 v20；`npm test` 807/807。
 
 ### 9.6 R9–R14 分组范围与验收
 

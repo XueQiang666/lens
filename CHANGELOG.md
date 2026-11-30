@@ -2,6 +2,16 @@
 
 # Changelog
 
+## 0.1.148 — 2026-11-30
+
+完成全库审查 S12：把账号外键从运行时默认行为改成显式、可验证的连接契约，并补存量孤儿清理迁移。
+
+- **旧成因校正**：Node 22/24 官方文档中的 `DatabaseSync` `enableForeignKeyConstraints` 默认为 `true`，本机实测也为 1；原审查“SQLite 默认关闭所以项目未开”的结论不适用于项目支持的 Node 版本。风险仍在于项目未显式控制迁移期开关、未验证最终状态，且历史库可能残留孤儿。
+- **v21 孤儿清理**：新增 `cleanup-account-orphans`，只删除 `account_sync_state` / `account_audit` 中找不到父账号的行，返回两类删除计数；迁移在单事务内执行，失败整体回滚，已发布迁移不改。
+- **连接级外键契约**：`openDatabase` 先以 `enableForeignKeyConstraints:false` 打开并完成迁移，提交后再执行 `PRAGMA foreign_keys = ON`，读回不为 1 时以 `database_foreign_keys_unavailable` 失败；只读连接同样显式开启。
+- **迁移报告**：`runMigrations` 返回 `{from,to,applied}`，v21 的 `removedOrphans` 可直接用于验收记录，不污染 JSON 输出或新增审计表。
+- 验证：`npm test` 807/807；真实库只读 `VACUUM INTO` 副本从 v19 升到 v21，孤儿删除数 0/0、外键违规 0、账号删除级联通过，源库 mtime 不变；合成旧库验证每类孤儿各删 1 条、合法子行保留与失败回滚。
+
 ## 0.1.147 — 2026-11-30
 
 完成全库审查排期 R14 的 21 张 P3 卡，收敛代码卫生、报表契约、转义边界与跨块适配器状态能力；无新增依赖。

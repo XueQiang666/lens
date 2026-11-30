@@ -37,12 +37,16 @@ export function validateDatabase(db, { readOnly = false } = {}) {
 }
 
 export function openDatabase(dbPath, { readOnly = false } = {}) {
-  const db = new DatabaseSync(dbPath, { readOnly });
+  const db = new DatabaseSync(dbPath, { readOnly, enableForeignKeyConstraints: false });
   try {
     if (!readOnly) {
       db.exec('PRAGMA busy_timeout = 5000');
       db.exec('PRAGMA journal_mode = WAL');
       runMigrations(db);
+    }
+    db.exec('PRAGMA foreign_keys = ON');
+    if (db.prepare('PRAGMA foreign_keys').get()?.foreign_keys !== 1) {
+      throw databaseError('database_foreign_keys_unavailable', 'database foreign key enforcement could not be enabled');
     }
     validateDatabase(db, { readOnly });
     return db;
@@ -53,15 +57,17 @@ export function openDatabase(dbPath, { readOnly = false } = {}) {
 }
 
 export function runMigrations(db) {
+  let current = 0;
   const hasVersionTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").get();
   if (hasVersionTable) {
-    const current = db.prepare('SELECT MAX(version) AS version FROM schema_version').get()?.version ?? 0;
+    current = db.prepare('SELECT MAX(version) AS version FROM schema_version').get()?.version ?? 0;
     if (current >= CURRENT_SCHEMA_VERSION) {
       const missing = missingRequiredTables(db);
       if (missing.length) throw databaseError('database_schema_invalid', `database is missing required tables: ${missing.join(', ')}`);
-      return;
+      return { from: current, to: current, applied: [] };
     }
   }
+  const appliedReports = [];
   db.exec('BEGIN IMMEDIATE');
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS schema_version (
@@ -74,15 +80,17 @@ export function runMigrations(db) {
     );
     for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
       if (applied.has(migration.version)) continue;
-      migration.up(db);
+      const details = migration.up(db);
       db.prepare('INSERT INTO schema_version(version, name, applied_at) VALUES (?, ?, ?)').run(
         migration.version,
         migration.name,
         new Date().toISOString(),
       );
+      appliedReports.push({ version: migration.version, name: migration.name, ...(details ?? {}) });
       applied.add(migration.version);
     }
     db.exec('COMMIT');
+    return { from: current, to: schemaVersion(db), applied: appliedReports };
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK');
     throw error;

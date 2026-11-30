@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 20;
+export const CURRENT_SCHEMA_VERSION = 21;
 
 const QODER_TURN_PRIORITY_TRIGGERS = `
 CREATE TRIGGER trg_usage_credit_turn_insert
@@ -685,6 +685,22 @@ CREATE UNIQUE INDEX idx_recap_todo_legacy_quote
         update.run(key, row.id);
       }
       db.exec('CREATE UNIQUE INDEX idx_recap_todo_key ON recap_todo(todo_key)');
+    },
+  },
+  {
+    version: 21,
+    name: 'cleanup-account-orphans',
+    up(db) {
+      const sync = db.prepare(`DELETE FROM account_sync_state
+        WHERE NOT EXISTS (SELECT 1 FROM credit_account a WHERE a.account_id = account_sync_state.account_id)`).run();
+      const audit = db.prepare(`DELETE FROM account_audit
+        WHERE NOT EXISTS (SELECT 1 FROM credit_account a WHERE a.account_id = account_audit.account_id)`).run();
+      return {
+        removedOrphans: {
+          account_sync_state: Number(sync.changes),
+          account_audit: Number(audit.changes),
+        },
+      };
     },
   },
 ];
