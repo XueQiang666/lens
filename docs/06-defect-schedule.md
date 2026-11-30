@@ -1292,11 +1292,16 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
 - **口径不混**：recorded/estimated/mixed、token/积分/金额、cache 子集、跨币种与跨积分单位继续分列。D64/D65 引入的“未覆盖年份”是新口径，必须在 UI 与 CLI 同时可见，不能只落一个汇总位。
 - **数据恢复**：D47（schema cookie）、S12（foreign_keys）、D54/D55（事务与索引）、R13 的 A14 涉及主键或迁移，必须先备份临时库并在验收中证明可重复执行；不在真实库上做首次试验。
 - **版本纪律**：每批收口只自裁升 patch；minor/major 与 push 须明确指令。本文件不预占版本号。
-- **本轮未覆盖**（不得因其他卡片通过而被视为已验证）：
-  - 真实源故障注入与长时间（>24 小时）稳定性；
-  - 双进程 Windows 竞态的真实复现（D54 的验收靠模拟，非真实双进程压测）；
-  - 浏览器侧 DNS rebinding 与点击劫持的完整利用链（S01 只验证头存在与 iframe 被拒）；
-  - Electron 真窗 / 高 DPI / 打包产物的桌面端行为（S16–S19 靠静态断言）；
-  - 依赖漏洞云扫（本轮只核对了依赖面极窄：运行时仅 `@modelcontextprotocol/sdk ^1.32.2`，未做 CVE 比对）；
-  - 性能压测（D50、D56、D67 的耗时数字来自单次实测，非基准套件）。
+- **验证缺口覆盖矩阵（2026-11-30）**：
+
+  | 缺口 | 状态 | 可重跑入口与实测证据 |
+  |---|---|---|
+  | 真实源故障注入与 >24 小时稳定性 | 部分覆盖 | 临时源故障注入由现有测试覆盖；`npm run verify:soak -- --seconds 15` 合成源 677 次 tick / 677 行、无错误、integrity ok，RSS 56.2→71.2MB。15 秒合成 soak 不代表真实源 >24 小时长跑；M27 真实 CodeBuddy 日志目录仍为空 |
+  | Windows 双进程竞态 | 已覆盖 | `npm run verify:concurrency`：10 万行临时 WorkBuddy 日志，第一进程写 100000 行，第二进程真实返回 `ingest_in_progress`；唯一事件 100000、integrity ok、锁释放、源 mtime 不变 |
+  | 浏览器 DNS rebinding 与点击劫持链 | 已覆盖 | `node --test test/dns-rebinding.test.mjs`：真实 Electron/CDP 同一会话内恶意域请求返回 403，`/report` iframe 未进入帧树 |
+  | Electron 真窗 / 高 DPI / 打包产物 | 已覆盖 | `LENS_UI_SCALE=2 npm run verify:ui`：真实 Electron 2× DPI，78 项 UI 检查全过且无横向溢出；`npm run verify:m21`：119MB NSIS 与打包后 Lens.exe 8/8，通过 About、快照桥、更新开关和网络策略 |
+  | 依赖漏洞云扫 | 已扫描，发现遗留风险 | `npm run verify:dependencies` 使用官方 registry：运行时依赖 0 漏洞；完整依赖树 6 个 moderate，集中在 `electron-builder` / `app-builder-lib` / `minimatch` 等开发链，官方建议降级到 `electron-builder@25.1.0`（跨大版本），本轮不擅自降级 |
+  | 性能压测 | 已建立基线 | `npm run verify:performance`：64MB 分块读 30.6ms、RSS 增 128.8MB；1 万条 Qoder 历史全量 132.3ms、291B 增量 2.0ms；10 万事件 snapshot 应用 253ms、窗口峰值 364、RSS 增 8MB |
+
+- **仍未覆盖**：真实源 >24 小时连续运行；上述 6 个开发依赖 moderate 的修复决策与复测。短跑、镜像 registry 的 404 或静态断言均不得替代这两项。
 - **D73 空档**：D73 在审查快照中不存在，此处不复用。若后续复审需要新编号，从 D117 起继续。

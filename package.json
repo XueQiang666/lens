@@ -59,6 +59,11 @@
     "verify:m47": "node scripts/verify-m47.mjs",
     "verify:ui": "node scripts/verify-ui.mjs",
     "verify:restore-drill": "node scripts/restore-drill.mjs",
+    "verify:concurrency": "node scripts/verify-concurrency.mjs",
+    "verify:performance": "node scripts/verify-performance.mjs",
+    "verify:soak": "node scripts/verify-soak.mjs",
+    "verify:dependencies": "node scripts/verify-dependencies.mjs",
+    "verify:gaps": "npm run verify:concurrency && npm run verify:performance && npm run verify:soak && npm run verify:dependencies",
     "gate": "node scripts/gate.mjs",
     "gate:fast": "node scripts/gate.mjs --fast",
     "release": "npm run gate && npm run dist"

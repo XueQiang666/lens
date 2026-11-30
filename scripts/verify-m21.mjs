@@ -150,9 +150,11 @@ const feed = http.createServer((req, res) => {
 await new Promise((resolve) => feed.listen(FEED_PORT, '127.0.0.1', resolve));
 
 // Launch the packaged app itself, not the dev shell.
-const app = spawn(exePath, [`--remote-debugging-port=${CDP_PORT}`], {
+const appEnv = { ...process.env, LENS_HOME: home };
+delete appEnv.ELECTRON_RUN_AS_NODE;
+const app = spawn(exePath, [`--user-data-dir=${join(home, 'electron-profile')}`, `--remote-debugging-port=${CDP_PORT}`], {
   cwd: ROOT,
-  env: { ...process.env, LENS_HOME: home },
+  env: appEnv,
   stdio: 'ignore',
   windowsHide: true,
 });
@@ -256,6 +258,10 @@ if (dashboardTarget) {
     invalidUrl = await dashboard.evaluate(`window.lens.setUpdateSettings({ updateCheckUrl: 'file:///C:/x.json' })`);
     await dashboard.evaluate(`window.lens.setUpdateSettings({ updateCheck: false, updateCheckUrl: '' })`);
     afterDisable = await dashboard.evaluate('window.lens.checkUpdate()');
+    await waitUntil(() => {
+      const saved = JSON.parse(readFileSync(join(home, 'desktop-settings.json'), 'utf8'));
+      return saved.updateCheck === false && saved.updateCheckUrl === '';
+    }, 5000);
 
     check('M21-4 About page shows version, commit, build time, runtime and snapshot', about.version === buildInfo.version
       && about.commit === buildInfo.commit && about.built !== '—' && /Electron/.test(about.runtime)

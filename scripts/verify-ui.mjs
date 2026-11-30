@@ -21,6 +21,8 @@ import { assertRenderHealth } from './render-health.mjs';
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
 const CDP_PORT = 9225;
+const DEVICE_SCALE = Number(process.env.LENS_UI_SCALE ?? 1);
+if (!Number.isFinite(DEVICE_SCALE) || DEVICE_SCALE < 1 || DEVICE_SCALE > 4) throw new Error('LENS_UI_SCALE must be between 1 and 4');
 const results = [];
 const warnings = [];
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -165,7 +167,7 @@ try {
 
   let electronOut = '';
   let electronErr = '';
-  electron = spawn(electronPath, ['.', `--remote-debugging-port=${CDP_PORT}`], { cwd: projectRoot, env: electronEnv({ LENS_HOME: home }) });
+  electron = spawn(electronPath, ['.', `--user-data-dir=${join(home, 'electron-profile')}`, `--force-device-scale-factor=${DEVICE_SCALE}`, `--remote-debugging-port=${CDP_PORT}`], { cwd: projectRoot, env: electronEnv({ LENS_HOME: home }) });
   electron.stdout.on('data', (c) => { electronOut += c; });
   electron.stderr.on('data', (c) => { electronErr += c; });
   const ready = await waitForValue(async () => electronOut.includes('desktop-ready'), 30000);
@@ -180,6 +182,10 @@ try {
   // yields a null #notices and a hero read that silently passes on `undefined`.
   const domReady = await waitForValue(async () => (await evaluate(`document.readyState`)) === 'complete', 20000);
   check('UI-2 the dashboard document finished loading', Boolean(domReady), { domReady: Boolean(domReady) });
+  const dpiState = await evaluate(`({ dpi: window.devicePixelRatio, width: innerWidth, height: innerHeight, overflowX: document.documentElement.scrollWidth - innerWidth })`);
+  check('UI-2b the real Electron window honors the requested device scale without horizontal overflow',
+    dpiState?.dpi >= DEVICE_SCALE && dpiState.overflowX <= 1,
+    { requestedScale: DEVICE_SCALE, ...dpiState });
   // Sampled here, before a single click: later checks open the main window on
   // purpose (settings, the alert landing), so the cold-start fact only exists
   // in the first seconds after boot.

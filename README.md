@@ -263,6 +263,7 @@ claude mcp add lens-usage -- lens mcp --port 8787
 - 本机报表页（serve 自带，浏览器打开即看；来源 / 模型 / 项目 / 成本四张表，5 秒自动刷新）：`http://127.0.0.1:8787/report`
 - 桌面（先启动 serve，再开界面；主窗口 + 悬浮框）：`npm run desktop`
 - 测试：`npm test`
+- 第 9.7 节缺口验证：Windows 双进程 `npm run verify:concurrency`；性能基线 `npm run verify:performance`；短时 soak `npm run verify:soak -- --seconds 15`（不冒充 24 小时长跑）；完整依赖树审计 `npm run verify:dependencies`；真实 Electron 2× DPI `LENS_UI_SCALE=2 npm run verify:ui`
 - M0 验收：`npm run verify:m0`
 - M1 验收（真实日志只读对账 + 临时副本增量/坏行/轮转）：`npm run verify:m1`
 - M2 验收（真实库只读独立复算对账 + 轮级交叉校验）：`npm run verify:m2`
