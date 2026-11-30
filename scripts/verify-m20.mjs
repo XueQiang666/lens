@@ -201,6 +201,8 @@ try {
   runBackup({ dbPath, backupsDir: join(home, 'backups') });
   runBackup({ dbPath, backupsDir: join(home, 'backups') });
   serve = await startServe(home, dbPath);
+  let serveErr = '';
+  serve.child.stderr.on('data', (chunk) => { serveErr += chunk.toString(); });
   const { port } = serve;
   authToken = readServeAuth(home, { port })?.token ?? null;
   if (!authToken) throw new Error('serve auth credential missing');
@@ -209,7 +211,9 @@ try {
   const httpSnapshot = JSON.parse((await get(port, '/snapshot')).body);
   let electronOut = '';
   let electronErr = '';
-  electron = spawn(electronPath, ['.', '--remote-debugging-port=9224'], { cwd: projectRoot, env: { ...process.env, LENS_HOME: home } });
+  const electronEnv = { ...process.env, LENS_HOME: home };
+  delete electronEnv.ELECTRON_RUN_AS_NODE;
+  electron = spawn(electronPath, ['.', `--user-data-dir=${join(home, 'electron-profile')}`, '--remote-debugging-port=9224'], { cwd: projectRoot, env: electronEnv });
   electron.stdout.on('data', (c) => { electronOut += c; });
   electron.stderr.on('data', (c) => { electronErr += c; });
   const ready = await waitFor(() => electronOut.includes('desktop-ready'), 30000);
@@ -219,6 +223,7 @@ try {
   const dash = targets.find((t) => t.type === 'page' && t.url.includes('dashboard.html'));
   const float = targets.find((t) => t.type === 'page' && t.url.includes('index.html'));
   check('M20-4a Electron shell boots with both bridge windows', ready && Boolean(dash) && Boolean(float), { ready, targets: targets.length, dash: Boolean(dash), float: Boolean(float) });
+  if (!dash || !float) throw new Error(`Electron targets missing: ${electronErr.slice(-500)}`);
 
   const openProbe = async (target) => {
     const ws = new WebSocket(target.webSocketDebuggerUrl);
@@ -341,10 +346,14 @@ try {
       return card ? { value: card.querySelector('.v')?.textContent, detail: card.querySelector('.s')?.textContent } : null;
     })()`);
     const partialSource = await evaluate(`document.querySelector('#col-grid .mgr-card.partial')?.textContent ?? ''`);
+    const collectorApi = JSON.parse((await get(port, '/api/collectors')).body);
     check('M20-4f dashboard collector summary includes partial failures', partialReady
       && partialCard?.value === '1' && partialCard?.detail === '0 错误 · 1 部分失败 · 0 不可用'
       && partialSource.includes('部分失败') && partialSource.includes('库 1/2') && partialSource.includes('conversation-bad.db'), {
       partialReady, partialCard, partialSource,
+      collector: collectorApi.summary?.collector,
+      sources: collectorApi.collectors?.map((row) => ({ id: row.id, status: row.status, coverage: row.coverage, lastError: row.lastError })),
+      serveErr: serveErr.slice(-500),
     });
 
     const riskUi = await evaluate(`(() => {
@@ -382,6 +391,8 @@ try {
     staleDb.exec('PRAGMA busy_timeout = 5000');
     staleDb.prepare("UPDATE source_state SET last_ok_at = ? WHERE source = 'miaoshou'")
       .run(new Date(Date.now() - 8 * 86400000).toISOString());
+    staleDb.exec(`CREATE TRIGGER keep_miaoshou_stale BEFORE UPDATE OF last_ok_at ON source_state
+      WHEN OLD.source = 'miaoshou' BEGIN SELECT RAISE(IGNORE); END`);
     staleDb.close();
     const staleReady = await waitFor(async () => evaluate(`Boolean(document.querySelector('#col-grid .mgr-card.stale'))`), 15000);
     const staleText = await evaluate(`document.querySelector('#col-grid .mgr-card.stale')?.textContent ?? ''`);

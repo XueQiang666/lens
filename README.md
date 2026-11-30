@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-当前发布：**0.1.150**。功能主干覆盖本地用量、积分流水、实时桌面与只读 MCP；当前维护重点是数据可信与可恢复发布：采集重建/轮转同事务、部分失败可见、WAL 快照原子发布、迁移串行回滚、开库完整性守卫、CLI 恢复演练与统一发布门禁。
+当前发布：**0.1.151**。功能主干覆盖本地用量、积分流水、实时桌面与只读 MCP；当前维护重点是数据可信与可恢复发布：采集重建/轮转同事务、部分失败可见、WAL 快照原子发布、迁移串行回滚、开库完整性守卫、CLI 恢复演练与统一发布门禁。
 
 M8 完整程序界面：`npm run desktop` 启动即开主窗口（总览 / 时间 / 编辑器 / 模型 / 项目 / 会话 / 时延 / 实时八视图），按时间 × 编辑器 × 模型 × 口径筛选，行点击下钻到请求级明细；实时页 SSE 秒级推送请求流。总览页以 token 为主视角：卡片给出总 token / 输入 / 输出（缓存按数据是否存在显示），可切换请求数或总 token 口径查看图表；筛选条件一改即查询（无需点「应用」）。底部还有今日分时趋势与最近请求明细；图表使用**本地内置**的 Apache ECharts（`desktop/renderer/vendor/echarts.min.js`，不走 CDN）；筛选条带自动刷新开关与 1 秒 / 5 秒 / 30 秒 / 1 分钟 / 5 分钟间隔，默认勾选 5 秒（1 秒刷新走版本化缓存与内存快照，空闲轮询不重复查库）。主界面与 CLI 共用 `src/report/engine.mjs` 报表引擎，serve 提供只读 `/api/report`、`/api/query`、`/api/dimensions`，界面数字与 `lens report` 同口径永不漂移。53 项单元测试与 M6（含 live 连接断言）/ M7 / M8 / M9 四套自动化验收全绿。剩可选的 M4 Codex（10-19 后已停更）。M6 悬浮框的透明渲染 / 穿透手感 / 不抢焦点 / 多屏 DPI 仍需手工验证（`npm run desktop`）。
 
@@ -179,7 +179,7 @@ node src/cli.mjs backup restore --from D:/lens-backups/lens-2026-11-27-040327.db
 | MiniMax Code（MCode） | 能，token 精确 | `~/.minimax/v2/sessions/<年>/<月>/<日>/<会话>/messages.jsonl` 每条 assistant 记录带 `usage`；`totalTokens = input + output + cacheRead + cacheWrite`（实测 2953/2953），input 不含缓存，入库时折算为 `input+cacheRead+cacheWrite`；`cost` 全 0 不是真实价格，积分留空；只有完成时间戳，时序记 unknown；会话里没有工作区字段，项目维度归未归属 |
 | 华为码道（CodeArts） | 能，token 精确 | `~/.codearts/kernel/sessions/**/history.jsonl` 每条 Assistant 记录带 `token_usage`；`prompt_tokens` 含缓存、`reasoning_tokens` 是输出子集，`total = prompt + completion`；`meta.json` 提供会话与工作区；只有完成时间戳，时序记 unknown |
 | 美团妙手（Miaoshou） | 能，token 精确 + 请求时长 | `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` 的 `chat_messages.payload` 内模型完成事件带 `model_usage`；未缓存输入 + 缓存读写 + 输出 = 当前上下文 token，入库折叠缓存；开始/完成事件可算请求时长，工作区来自目录表 |
-| Codex | 能，精确但量小 | rollout 里的 `token_usage_record`；10-19 后已停更 |
+| Codex | 未实现 | 10-19 后已停更；默认配置不再残留该 source，避免 collector 因未知源整体失败 |
 | Trae | 第一阶段不做 | 会话库是加密或私有格式，日志没有用量字段；官方用量接口需要登录态，粒度未知 |
 | Claude Code / QWork / Qoder 国际版 | 本机暂无数据 | 留适配器位 |
 

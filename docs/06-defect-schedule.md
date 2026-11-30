@@ -1283,6 +1283,7 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
   4. **文档性修正**（D108、D114、D115、S20、A09）：`estimatedModels` 套时间过滤；`includes('子代理')` 判定收窄；`undo` 只能执行一次；Windows `chmod` 限制写进文档；`chunked` 契约在 `resolveAdapters` 里断言而非靠 grep。
 - 出口：无新增依赖；纯卫生改动不夹带行为变更，每条都有对应回归。
 - **R14 已修（0.1.147）**：21 卡全部落地。schema v20 用 `recap_todo.todo_key` 唯一索引替代正常路径全表 SHA256；matrix/export/cost/reconcile/collector/data-risk 契约各有回归；Markdown 与本机报表页改为渲染层统一转义；连续 undo 拒绝且不写状态/审计；六个 chunked 适配器统一经过 JSON 游标边界，`resolveAdapters` 断言状态方法；Windows ACL 限制写入 README。`npm test` 804/804；`npm run gate:fast` 仅 M27 真实 CodeBuddy 日志 reconciliation 未通过（本机日志日期目录为空，源不可用），其余检查与 M27 临时夹具 6 项全过。
+- **A13 推送前回归（0.1.151）**：未知 source 抛错暴露默认配置仍残留未实现的 `codex`，真实 collector 会每轮失败。已从 `defaultConfig` 与示例配置删除该过期源，并把 qoder 默认配置回归改为“所有默认 source 均可解析”；M20 真实 Electron 验收恢复全绿。
 
 ### 9.7 本轮护栏、证据与缺口
 

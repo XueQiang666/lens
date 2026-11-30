@@ -2,6 +2,15 @@
 
 # Changelog
 
+## 0.1.151 — 2026-11-30
+
+修复推送前全量 gate 暴露的默认配置回归，并加固 Electron 验收脚本的隔离与确定性。
+
+- **默认 source 可解析**（A13 回归）：删除 `defaultConfig` 与 `lens.config.example.json` 中未实现的 `codex` 源。此前未知 source 抛错会让真实 collector 每轮失败，导致 WorkBuddy/豆包追加事件与 SSE 全部停更；现在默认配置只包含已注册适配器。
+- **回归证据**：qoder 默认配置测试改为断言所有默认 source 均可解析；M20 真实 Electron 验收恢复全绿，包括部分失败、停滞源、SSE、豆包增量、悬浮框与恢复流程。
+- **验收脚本加固**：M20/M21 使用独立 Electron `--user-data-dir` 并清除宿主 `ELECTRON_RUN_AS_NODE`；M20 停滞夹具先写旧水位再阻止覆盖，M21 等待更新开关关闭真正落盘后再断言网络策略。
+- 验证：`npm test` 815/815；`npm run verify:m20` 全绿；`npm run verify:m21` 8/8。
+
 ## 0.1.150 — 2026-11-30
 
 完成 D83/S01/S02/S03 四卡对账：S02 确认早先已修并补强回归，D83、S01、S03 三处真实缺口在本版修复。

@@ -63,11 +63,6 @@
     "doubaowork": {
       "enabled": false,
       "sessionsDir": "~/AppData/Local/DoubaoWork/User Data/Default/.doubaowork/agent_mode/workspace/.sessions"
-    },
-    "codex": {
-      "enabled": false,
-      "sessionsDir": "~/.codex/sessions",
-      "archivedDir": "~/.codex/archived_sessions"
     }
   }
 }

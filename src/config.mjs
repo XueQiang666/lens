@@ -68,11 +68,6 @@ export function defaultConfig() {
       codearts: { enabled: true, sessionsDir: expand('~/.codearts/kernel/sessions') },
       miaoshou: { enabled: true, dbDir: defaultMiaoshouDbDir() },
       doubaowork: { enabled: false, sessionsDir: defaultDoubaoWorkSessionsDir() },
-      codex: {
-        enabled: false,
-        sessionsDir: expand('~/.codex/sessions'),
-        archivedDir: expand('~/.codex/archived_sessions'),
-      },
     },
   };
 }
