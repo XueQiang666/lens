@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSettings, saveSettings } from './settings.mjs';
+import { loadConfig } from '../src/config.mjs';
 import { getAppInfo } from './app-info.mjs';
 import { checkForUpdate, normalizeFeedUrl } from './update-check.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
@@ -21,6 +22,25 @@ import { previewRestore, restoreBackup } from '../src/store/restore.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let settings = loadSettings();
+// One authority for the port: an explicit desktop override, otherwise the
+// lens config, otherwise the documented default. Previously the desktop always
+// dialed 8787 and a configured port produced an endless reconnect UI (D161/A22).
+if (settings.portExplicit !== true) {
+  try { settings.port = Number(loadConfig().realtime?.port) || 8787; } catch { settings.port = 8787; }
+}
+function persistedServeFlags() {
+  if (restoreServeFlags) return restoreServeFlags;
+  const flags = {};
+  if (settings.serveDb) flags['--db'] = settings.serveDb;
+  if (settings.serveConfig) flags['--config'] = settings.serveConfig;
+  return Object.keys(flags).length ? flags : null;
+}
+function rememberServeFlags(carried) {
+  if (!carried || typeof carried !== 'object') return;
+  if (carried['--db']) settings.serveDb = carried['--db'];
+  if (carried['--config']) settings.serveConfig = carried['--config'];
+  if (carried['--db'] || carried['--config']) scheduleSettingsSave();
+}
 // Release identity is read once at startup: packaged builds carry build-info.json,
 // dev checkouts fall back to git; the About page never blocks on a subprocess.
 const BUILD_INFO = getAppInfo({
@@ -323,6 +343,13 @@ function createMainWindow() {
   };
   mainWin.on('resize', saveSoon);
   mainWin.on('move', saveSoon);
+  const sendVisibility = () => {
+    if (!mainWin || mainWin.isDestroyed() || mainWin.webContents.isLoading()) return;
+    mainWin.webContents.send('window-visibility', mainWin.isVisible());
+  };
+  mainWin.webContents.on('did-finish-load', sendVisibility);
+  mainWin.on('show', sendVisibility);
+  mainWin.on('hide', sendVisibility);
   mainWin.on('close', () => persistMainBounds(mainWin));
   mainWin.on('closed', () => {
     mainWin = null;
@@ -632,8 +659,9 @@ handle('restart-serve', async (event) => {
     // LENS_NODE 显式指定系统 node 时优先。
     nodeBinary: process.env.LENS_NODE || process.execPath,
     runtimeEnv: { ELECTRON_RUN_AS_NODE: '1', LENS_RUNTIME_EXE: process.env.LENS_NODE || process.execPath },
-    carriedFlags: restoreServeFlags,
+    carriedFlags: persistedServeFlags(),
   });
+  rememberServeFlags(result?.carriedFlags);
   console.log(JSON.stringify({
     event: 'serve-restart',
     ok: result.ok,
@@ -670,7 +698,10 @@ handle('stop-serve', async (event) => {
     port: settings.port,
     cliEntry: resolveCliEntry({ packaged: app.isPackaged, appPath: app.getAppPath(), resourcesPath: process.resourcesPath }),
   });
-  if (result?.ok && result.stopped) restoreServeFlags = result.carriedFlags ?? null;
+  if (result?.ok && result.stopped) {
+    restoreServeFlags = result.carriedFlags ?? null;
+    rememberServeFlags(restoreServeFlags);
+  }
   return result;
 });
 
@@ -715,10 +746,19 @@ handle('export-csv', (event, payload) => {
     const home = process.env.LENS_HOME || path.join(homedir(), '.lens');
     const dir = path.join(home, 'exports');
     mkdirSync(dir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const file = path.join(dir, `${name}-${stamp}.csv`);
-    writeFileSync(file, `\ufeff${csv}`, 'utf8');
-    return { ok: true, path: file, bytes: Buffer.byteLength(csv) };
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23);
+    for (let attempt = 0; attempt < 1000; attempt += 1) {
+      const file = path.join(dir, `${name}-${stamp}${attempt ? `-${attempt}` : ''}.csv`);
+      try {
+        // Exclusive create: two exports in one second must not silently replace
+        // the first file (D127).
+        writeFileSync(file, `\ufeff${csv}`, { encoding: 'utf8', flag: 'wx' });
+        return { ok: true, path: file, bytes: Buffer.byteLength(csv) };
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+      }
+    }
+    throw new Error('unable to allocate a unique export name');
   } catch (error) {
     return { ok: false, error: String(error?.message ?? error) };
   }

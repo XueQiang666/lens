@@ -14,6 +14,11 @@ export const DEFAULT_SETTINGS = {
   autostart: false,
   clickThrough: false,
   port: 8787,
+  // A saved `port` predating this flag counts as explicit; a fresh install
+  // follows lens.config realtime.port until the user overrides it (D161/A22).
+  portExplicit: false,
+  serveDb: null,
+  serveConfig: null,
   updateCheck: false,
   updateCheckUrl: '',
   // Float preferences: 3s keeps the snapshot feeling live without the 1s
@@ -36,7 +41,8 @@ export const DEFAULT_SETTINGS = {
 export function loadSettings() {
   try {
     const parsed = JSON.parse(readFileSync(settingsFile(), 'utf8'));
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    const hasPort = Object.prototype.hasOwnProperty.call(parsed, 'port');
+    return { ...DEFAULT_SETTINGS, ...parsed, portExplicit: parsed.portExplicit ?? hasPort };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

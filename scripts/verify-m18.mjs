@@ -244,11 +244,13 @@ try {
   let electronOut = '';
   electron = spawn(electronPath, ['.', '--remote-debugging-port=9223'], { cwd: projectRoot, env: { ...process.env, LENS_HOME: home } });
   electron.stdout.on('data', (c) => { electronOut += c; });
-  electron.stderr.on('data', () => {});
+  electron.stderr.on('data', (c) => { electronOut += c; });
   const ready = await waitFor(() => electronOut.includes('desktop-ready'), 30000);
   await wait(2500);
   const ui = await probeUi(serve.port);
-  check('M18-8 Electron alerts view + mute switch + float badge live', ready && ui.ok, ui);
+  check('M18-8 Electron alerts view + mute switch + float badge live', ready && ui.ok, {
+    ...ui, ready, electronOutput: electronOut.slice(-1200),
+  });
 } finally {
   if (electron?.pid) killTree(electron.pid);
   capture?.close();

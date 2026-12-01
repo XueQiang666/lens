@@ -61,9 +61,20 @@ export function resolveCliEntry({ packaged = false, appPath, resourcesPath }) {
   return path.join(resourcesPath ?? process.resourcesPath, 'app.asar.unpacked', 'src', 'cli.mjs');
 }
 
-function execText(file, args, io) {
+function execText(file, args, io, timeoutMs = 2500) {
   return new Promise((resolve) => {
-    io.exec(file, args, (error, stdout) => resolve(error ? '' : String(stdout ?? '')));
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve('');
+    }, timeoutMs);
+    io.exec(file, args, (error, stdout) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(error ? '' : String(stdout ?? ''));
+    });
   });
 }
 
@@ -345,7 +356,10 @@ async function doRestart(options) {
 
   const health = await Promise.race([waitHealthy(port, io, startTimeoutMs), spawnFailure.then((error) => ({ ok: false, error }))]);
   if (!health.ok) {
-    return { ...base, ok: false, pid: child.pid ?? null, previousPid: previousPids[0] ?? null, elapsedMs: Date.now() - startedAt, error: health.error };
+    // A detached child that never became healthy is an orphan the desktop can
+    // no longer address through the port (D159).
+    try { if (child.pid) io.kill(child.pid); } catch { /* already gone */ }
+    return { ...base, ok: false, pid: child.pid ?? null, previousPid: previousPids[0] ?? null, carriedFlags, elapsedMs: Date.now() - startedAt, error: health.error };
   }
 
   return {
@@ -354,6 +368,7 @@ async function doRestart(options) {
     pid: child.pid ?? null,
     previousPid: previousPids[0] ?? null,
     started: previousPids.length === 0,
+    carriedFlags,
     elapsedMs: Date.now() - startedAt,
   };
 }

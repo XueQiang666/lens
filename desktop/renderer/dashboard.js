@@ -4333,18 +4333,26 @@ function paintScopeNote(view) {
   }
 }
 
+let lensWindowVisible = false;
+let refreshGeneration = 0;
+let refreshInFlightKey = null;
+
 async function refreshView() {
   const view = state.view;
   const fn = RENDERERS[view];
   if (!fn) return;
+  const key = view + '|' + JSON.stringify(state.filters);
+  if (refreshInFlightKey === key) return;
+  refreshInFlightKey = key;
+  const generation = ++refreshGeneration;
   state.viewSummary = '';
   beginProgress();
   try {
     await fn();
     if (view === 'collectors') void loadRestoreSnapshots();
-    // A fetch that was in flight when the user switched views must not paint
-    // its stale summary/conn state over the now-active view.
-    if (state.view !== view) return;
+    // A fetch that was in flight when the user switched views or filters must
+    // not paint its stale summary/conn state over the now-active view (D157).
+    if (state.view !== view || generation !== refreshGeneration) return;
     if (loadErrorNoticeId) {
       dismissNotice(loadErrorNoticeId);
       loadErrorNoticeId = null;
@@ -4352,12 +4360,14 @@ async function refreshView() {
     if (view !== 'live') setConn(true);
     paintScopeNote(view);
   } catch (err) {
-    if (state.view !== view) return;
+    if (state.view !== view || generation !== refreshGeneration) return;
     setConn(false);
     // The filter note is a scope summary now; load failures live in the notice
     // host so they stay visible on the views that hide the filter bar.
     loadErrorNoticeId = notify(describeLoadFailure(err), { level: 'error' });
   } finally {
+    // A failed request must not leave a key behind for the rest of the session.
+    if (generation === refreshGeneration) refreshInFlightKey = null;
     endProgress();
   }
 }
@@ -4805,7 +4815,10 @@ function applyAutoRefresh() {
     // under the user's cursor would be disorienting. Settings has no data feed,
     // and a repaint there would clobber a half-typed update URL.
     if (state.view === 'drill' || state.view === 'settings') return;
-    if (document.hidden) return;
+    // The dashboard is created hidden at cold start. Chromium can still report
+    // document.visible for a show:false window, so main also sends an explicit
+    // visibility state (D158).
+    if (document.hidden || !lensWindowVisible) return;
     // Dimensions reconcile even on skipped ticks: a select rebuild deferred
     // while focused must still land once the user leaves it.
     if (await idleSkip()) {
@@ -4817,4 +4830,8 @@ function applyAutoRefresh() {
   }, intervalMs);
 }
 
+window.lens?.onWindowVisibility?.((visible) => {
+  lensWindowVisible = visible === true;
+  if (lensWindowVisible) refreshView();
+});
 main();

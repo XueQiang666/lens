@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('lens', {
   openSettings: () => ipcRenderer.invoke('open-settings'),
   // Main-process navigation intent (tray/float → settings view in this window).
   onNavigate: (cb) => ipcRenderer.on('navigate', (_e, view) => cb(view)),
+  onWindowVisibility: (cb) => ipcRenderer.on('window-visibility', (_e, visible) => cb(visible)),
   // Pull-style fallback: a navigate intent issued before this window finished
   // wiring its listeners is parked in the main process and claimed on load.
   takeNavigate: () => ipcRenderer.invoke('take-navigate'),

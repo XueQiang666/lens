@@ -10,6 +10,7 @@ import http from 'node:http';
 export const API_METHODS = new Set(['GET', 'POST']);
 export const MAX_PATH_LENGTH = 2048;
 export const MAX_BODY_BYTES = 64 * 1024;
+export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 // Only the read models the windows actually render, plus the two mutating
 // endpoints they expose (collector toggle, alert mute).
@@ -62,7 +63,7 @@ export function validateRequest(payload) {
  * transport errors: the renderer gets `{ ok:false, status:0, error }` so a
  * stopped serve degrades to the existing "重连中" UI instead of an IPC throw.
  */
-export function requestLoopback({ port, host = '127.0.0.1', token = null, payload, timeoutMs = 10000 }) {
+export function requestLoopback({ port, host = '127.0.0.1', token = null, payload, timeoutMs = 10000, maxResponseBytes = MAX_RESPONSE_BYTES }) {
   return new Promise((resolve) => {
     let target;
     try {
@@ -88,8 +89,17 @@ export function requestLoopback({ port, host = '127.0.0.1', token = null, payloa
 
     const req = http.request({ host, port, path: target.path, method: target.method, headers }, (res) => {
       let text = '';
+      let bytes = 0;
       res.setEncoding('utf8');
-      res.on('data', (chunk) => { text += chunk; });
+      res.on('data', (chunk) => {
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > maxResponseBytes) {
+          res.destroy();
+          resolve({ ok: false, status: 0, error: 'response too large' });
+          return;
+        }
+        text += chunk;
+      });
       res.on('end', () => {
         let json = null;
         try { json = text ? JSON.parse(text) : null; } catch { json = null; }

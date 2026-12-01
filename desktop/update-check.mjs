@@ -57,7 +57,17 @@ export async function checkForUpdate({ feedUrl, currentVersion, fetchImpl = glob
       signal: controller.signal,
     });
     if (!response.ok) return { ok: false, status: 'error', error: `更新源返回 HTTP ${response.status}` };
-    const manifest = await response.json().catch(() => null);
+    const limit = 1024 * 1024;
+    const declared = Number(response.headers?.get?.('content-length'));
+    if (Number.isFinite(declared) && declared > limit) return { ok: false, status: 'error', error: '更新源响应过大' };
+    let manifest = null;
+    if (typeof response.text === 'function') {
+      const text = await response.text();
+      if (Buffer.byteLength(text) > limit) return { ok: false, status: 'error', error: '更新源响应过大' };
+      try { manifest = JSON.parse(text); } catch { manifest = null; }
+    } else {
+      manifest = await response.json().catch(() => null);
+    }
     const parsed = parseManifest(manifest, currentVersion);
     return { ...parsed, checkedAt: new Date().toISOString(), feedUrl: url };
   } catch (error) {
