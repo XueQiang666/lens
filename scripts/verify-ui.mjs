@@ -385,6 +385,24 @@ try {
   }, 10000);
   check('UI-27 leaving dock restores the stored pass-through preference', leftState?.docked === false && leftState?.storedClickThrough === false, leftState);
 
+  // 重复的同向请求必须是空操作：连着退出两次不能把窗口重置回保存的矩形，
+  // 那正是两条入口交错时用户看到的“位置凭空跳走”。高度不参与比较——退出
+  // 吸附本来就会按内容重新贴一次高度，位置和宽度才是用户眼里的“原位”。
+  const beforeDock = await evaluate(`window.lens.getFloatBounds()`);
+  await evaluate(`document.querySelector('[data-floatmode="dock"]')?.click()`);
+  await waitForValue(async () => (await pointer())?.docked === true, 10000);
+  await evaluate(`document.querySelector('[data-floatmode="detailed"]')?.click()`);
+  await evaluate(`document.querySelector('[data-floatmode="detailed"]')?.click()`);
+  const backAgain = await waitForValue(async () => {
+    const state = await pointer();
+    return state?.docked === false && state?.ignore === false ? state : null;
+  }, 10000);
+  const afterBounds = await evaluate(`window.lens.getFloatBounds()`);
+  const samePlace = Boolean(beforeDock && afterBounds)
+    && Math.abs(afterBounds.x - beforeDock.x) <= 1 && Math.abs(afterBounds.y - beforeDock.y) <= 1
+    && Math.abs(afterBounds.width - beforeDock.width) <= 1;
+  check('UI-27b leaving the strip twice keeps the float where it was', Boolean(backAgain) && samePlace, { backAgain, beforeDock, afterBounds });
+
   const rowBack = await waitForValue(async () => {
     const value = await evaluate(`(() => { const b = document.getElementById('clickthrough'); return { checked: b?.checked, disabled: b?.disabled }; })()`);
     return value?.disabled === false ? value : null;

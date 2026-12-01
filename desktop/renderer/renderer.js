@@ -598,6 +598,10 @@ function applyFloatSettings(next, fit = true) {
     document.body.classList.toggle('compact', floatMode === 'compact');
     document.body.classList.toggle('dock', docked);
     applyDockWidth();
+    // 模式切换后主进程会自己定穿透值（吸附强制开、退出按保存的偏好），本地
+    // 缓存必须作废重发：留着旧值会让下一次 applyIgnore() 被去重吃掉，窗口的
+    // 真实穿透状态和渲染端认知从此对不上。
+    if (changed) ignoreState = null;
     // 吸附默认整条穿透；退出后回到用户保存的穿透偏好。
     if (throughReady) applyIgnore(throughMode || docked);
     // Startup keeps the persisted size; only a live mode switch re-fits, so a

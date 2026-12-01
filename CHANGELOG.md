@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.157 — 2026-12-01
+
+修复吸附带进出模式的竞态：悬浮条与设置页两个入口连着切时，窗口会漏掉一次退出，或把用户刚拖到的位置重置掉。
+
+- **根因**：`set-float-settings` 拿 `preDockRect` 的真假当“当前是否吸附”的替身，而 `enterDock()` / `leaveDock()` 自己又读写这个变量。两条入口（`desktop/renderer/renderer.js` 的 `btn-mode`、`desktop/renderer/dashboard.js` 的 `[data-floatmode]`）交错到达时，`settings.floatMode` 已经改成 `detailed` 而 `preDockRect` 仍非空，此后 `!preDockRect` 永不成立，窗口卡在“设置说没吸附、实际还留着吸附矩形”的状态；重复进入则会把 `preDockRect` 覆盖成吸附条自己的尺寸，退出后回不到原位。
+- **修法**：新增 `desktop/dock-state.mjs`，把“目标模式 + 真实吸附态”收敛成一个动作（`resolveDockTransition({ floatMode, docked })` 返回 `enter` / `leave` / `none`）。主进程新增独立的 `docked` 状态位，`preDockRect` 退回它本来的含义——退出时要恢复的矩形。`enterDock()` / `leaveDock()` 各自幂等，重复同向请求是空操作；`leaveDock()` 先清状态再动窗口，窗口已销毁时也不会留下残留状态。
+- **迟到的穿透**：退出吸附前渲染端会发一次 `mouseleave`，这条 IPC 常常晚一步到达，把刚退出的窗口重新设成穿透——UI-27 的偶发失败就是这么来的。`float-set-ignore` 现在只在“吸附中”或“用户确实保存了穿透偏好”时才允许打开穿透。
+- **读回口径**：`float-pointer-state` 的 `docked` 改报窗口的真实状态，不再报 `settings.floatMode`。设置写入与窗口变形之间有时间差，验收脚本和设置页看到的是窗口此刻的样子。
+- **渲染端**：模式切换后作废 `ignoreState` 本地缓存。`applyIgnore()` 靠这个缓存去重，留着旧值会让下一次“收回穿透”被吃掉，窗口真实穿透态与渲染端认知从此对不上。
+- **验收**：`scripts/verify-ui.mjs` 新增 UI-27b，连点两次“详细”后比对窗口位置与宽度必须与吸附前一致（高度不参与——退出吸附本来就会按内容重新贴一次高度）。`test/dock-state.test.mjs` 覆盖状态收敛的四组组合、重复请求幂等，以及主进程确实接线。`npm test` 826/826，`npm run verify:ui` 80 项全绿。
+
 ## 0.1.156 — 2026-12-01
 
 修复桌面主窗总览页右侧那条竖排的“数据截至”：页脚被当成了窗口右缘的一列，主区因此被挤窄。

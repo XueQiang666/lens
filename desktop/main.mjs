@@ -10,6 +10,7 @@ import { loadSettings, saveSettings } from './settings.mjs';
 import { getAppInfo } from './app-info.mjs';
 import { checkForUpdate, normalizeFeedUrl } from './update-check.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
+import { resolveDockTransition } from './dock-state.mjs';
 import { nearestWorkArea, onAnyDisplay, resolveMainBounds } from './window-bounds.mjs';
 import { isTrustedSenderUrl, parseSseFrame, requestLoopback } from './ipc-bridge.mjs';
 import { restartServe, resolveCliEntry, stopServe } from './serve-control.mjs';
@@ -108,6 +109,10 @@ const DOCK_HEIGHT = 52;
 // 通栏太散：720px 居中的观测带，读数与心电图都收在一只眼睛能扫到的宽度里。
 const DOCK_WIDTH = 720;
 let preDockRect = null;
+// 真实的吸附态。preDockRect 只是“退出时要恢复的矩形”，不再兼任状态位：
+// 早先两处入口交错时，它被当成“是否已吸附”的替身，于是重复进入会覆盖原始
+// 矩形、重复退出会把用户刚拖到的位置重置掉。两者现在分开记账。
+let docked = false;
 // Last value handed to win.setIgnoreMouseEvents. The dock override, the hover
 // reclaim path and the saved preference all route through setFloatIgnore(), so
 // this is the single truth an operator (or a test) can read back.
@@ -145,8 +150,13 @@ function dockRect() {
 }
 
 function enterDock() {
+  // 幂等：已经吸附时再进一次会把 preDockRect 覆盖成吸附条自己的尺寸，
+  // 退出后窗口就回不到原样了。真正的判断交给 resolveDockTransition()，
+  // 这里只守住“不重复进入”这一条。
+  if (docked) return;
   const target = dockRect();
   preDockRect = { ...floatRect };
+  docked = true;
   floatRect = target;
   if (!win || win.isDestroyed()) return;
   win.setResizable(false);
@@ -159,15 +169,23 @@ function enterDock() {
 }
 
 function leaveDock() {
-  if (!win || win.isDestroyed()) return;
+  // 幂等：没吸附过就没有要恢复的矩形，重复退出会把浮动窗口重置到
+  // settings.floatBounds，用户刚拖到的位置会凭空跳走。
+  if (!docked) return;
   const base = preDockRect ?? settings.floatBounds ?? { width: 320, height: 380, x: screen.getPrimaryDisplay().workArea.width - 340, y: 40 };
   // Clamp back onto the monitor the float came from, not the primary one.
   const area = nearestWorkArea(base, screen.getAllDisplays());
+  docked = false;
+  preDockRect = null;
+  floatRect = applyFloatPatch({ x: base.x, y: base.y, width: base.width, height: base.height }, {}, area);
+  // 窗口没了也要把状态收干净：残留的 docked 会让下一次进吸附变成空操作。
+  if (!win || win.isDestroyed()) {
+    setFloatIgnore(settings.clickThrough === true, 'leave-dock');
+    return;
+  }
   win.setMaximumSize(FLOAT_MAX.width, FLOAT_MAX.height);
   win.setMinimumSize(FLOAT_MIN.width, FLOAT_MIN.height);
   win.setResizable(true);
-  floatRect = applyFloatPatch({ x: base.x, y: base.y, width: base.width, height: base.height }, {}, area);
-  preDockRect = null;
   win.setBounds(floatRect);
   // 吸附期间从不改写用户在设置页里的偏好，退出时按它恢复（开着就还是开着）。
   setFloatIgnore(settings.clickThrough === true, 'leave-dock');
@@ -242,6 +260,9 @@ function createWindow() {
   win.on('closed', () => {
     win = null;
     effectiveIgnore = null;
+    // 窗口重建时 enterDock() 要从“未吸附”起步，否则旧状态会让它变成空操作。
+    docked = false;
+    preDockRect = null;
   });
 }
 
@@ -741,8 +762,11 @@ handle('set-float-settings', (event, patch) => {
     settings.floatOpacity = value;
   }
   scheduleSettingsSave();
-  if (settings.floatMode === 'dock' && !preDockRect) enterDock();
-  else if (settings.floatMode !== 'dock' && preDockRect) leaveDock();
+  // 两种模式按钮（悬浮条、设置页）可能交错到达：只看目标模式与真实吸附状态，
+  // 让重复的同向请求变成空操作，避免 preDockRect 被覆盖或残留。
+  const transition = resolveDockTransition({ floatMode: settings.floatMode, docked });
+  if (transition === 'enter') enterDock();
+  else if (transition === 'leave') leaveDock();
   const applied = {
     floatTheme: FLOAT_THEMES.has(settings.floatTheme) ? settings.floatTheme : 'void',
     floatMode: settings.floatMode,
@@ -822,12 +846,18 @@ handle('float-hide', () => {
 // makes the header/grips (and, in dock mode, the whole strip) clickable on
 // hover without changing the saved setting.
 on('float-set-ignore', (_event, value) => {
+  // 只有两个来源可以把窗口变回穿透态：吸附带强制、用户保存的偏好。渲染端的
+  // 悬停收回只能把它关掉。退出吸附前发出的那次 mouseleave 会晚一步到达，若不
+  // 拦下来，窗口会在已经离开吸附之后被重新设成穿透，UI-27 就是这样偶发失败的。
+  if (value && !docked && settings.clickThrough !== true) return;
   setFloatIgnore(value);
 });
 // Observable pointer state: the stored preference and the effective ignore flag
 // legitimately differ while docked, and tests need to see the main-process side.
 handle('float-pointer-state', () => ({
-  docked: settings.floatMode === 'dock',
+  // 报真实吸附态而不是 settings.floatMode：设置写入与窗口变形之间有一段
+  // 时间差，外部（设置页、验收脚本）看到的是窗口此刻的样子。
+  docked,
   ignore: effectiveIgnore === true,
   storedClickThrough: settings.clickThrough === true,
 }));
