@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.156 — 2026-12-01
+
+修复桌面主窗总览页右侧那条竖排的“数据截至”：页脚被当成了窗口右缘的一列，主区因此被挤窄。
+
+- **根因**：`desktop/renderer/dashboard.html` 里 `#sidebar`、`#main`、`<footer id="data-through">` 是 `#app` 的三个平级子元素，而 `#app` 是 `display: flex` 的默认 row。页脚于是被排成最右一列，又因 `align-items: stretch` 拉满整列高度、内容贴顶，“数据截至 HH:MM:SS”就竖着排在窗口右缘。
+- **修法**：新增 `#content` 包住 `#main` 与页脚，`#app` 变回“侧栏 | 内容列”两子元素；`#content` 自己是 `flex-direction: column`，页脚重新变回底部一行。`#main` 加 `min-height: 0`，让它在内容列里正常收缩滚动。
+- **不变**：页脚仍常驻可见（UI-18 要求的“数据截至”不变），`id="data-through"` 与浮窗的 `id="float-data-through"` 一字未改；`#modal`、`#notices` 仍是 `position: fixed`，不受影响；浮窗域 `style.css` 的 `body.dock #app` 未动。
+- **验收**：`scripts/verify-ui.mjs` 新增 UI-63b，用 `getBoundingClientRect` 断言页脚宽度不小于主区、高度小于 60px、顶部不高于主区底边；实测 footer {x:184,y:683,w:994,h:35}、main {x:184,y:0,w:994,h:683}。`test/ui-tickets.test.mjs` 新增结构守卫。`npm test` 822/822，`npm run verify:ui` 全绿。
+
 ## 0.1.155 — 2026-12-01
 
 接入 WorkBuddy 每请求积分：同一份日志里早就记着每次调用的实扣积分，此前一直没读。

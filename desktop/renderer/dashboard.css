@@ -66,6 +66,10 @@ body::after {
 .spark-stop-b { stop-color: rgba(var(--interactive-rgb), 0); }
 
 #app { display: flex; height: 100vh; }
+/* 侧栏右侧是一整列：#main 撑满剩余高度，页脚“数据截至”压在它下面。
+   页脚曾经和 #sidebar / #main 平级挂在 #app 的 row 里，于是成了窗口右缘
+   一条竖排窄列——主区被挤窄、时间竖着读。 */
+#content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
 /* ---------- 侧栏（骨架在 shell.css；这里只保留用量域的个性覆盖） ---------- */
 
@@ -113,7 +117,7 @@ body::after {
 
 /* ---------- 主区与筛选条 ---------- */
 
-#main { flex: 1; overflow-y: auto; padding: 16px 20px 28px; min-width: 0; }
+#main { flex: 1; overflow-y: auto; padding: 16px 20px 28px; min-width: 0; min-height: 0; }
 
 #filterbar {
   /* 吸顶：长表格滚动时筛选器始终可达；浮在内容上靠不透明底 + 投影分层。

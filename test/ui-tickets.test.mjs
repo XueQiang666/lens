@@ -174,6 +174,16 @@ test('10 switching views shows a progress bar and the data timestamp', () => {
   assert.match(floatJs, /数据截至 \$\{fmtClockSec/);
 });
 
+// #app is a row: sidebar | content column. The footer used to sit beside both
+// children, so it rendered as a full-height strip on the window's right edge.
+test('10 the data timestamp is a footer row inside the content column', () => {
+  const content = dashHtml.slice(dashHtml.indexOf('id="content"'), dashHtml.indexOf('id="modal"'));
+  assert.ok(content.includes('id="main"'), 'the content column holds #main');
+  assert.ok(content.includes('id="data-through"'), 'the content column holds the footer');
+  assert.match(dashCss, /#app \{ display: flex; height: 100vh; \}/, '#app stays the sidebar row');
+  assert.match(dashCss, /#content \{[^}]*flex: 1[^}]*flex-direction: column/);
+});
+
 test('11 no body text below 10px, and the dashboard uses exactly six sizes', () => {
   const sizes = [...floatCss.matchAll(/font-size:\s*([\d.]+)px/g)].map((m) => Number(m[1]));
   assert.ok(sizes.every((size) => size >= 10), `float sizes: ${[...new Set(sizes)].sort((a, b) => a - b)}`);

@@ -59,6 +59,9 @@
         </div>
       </aside>
       <script src="shell.js"></script>
+      <!-- 内容列：#main 与页脚“数据截至”竖排。页脚原先和 #sidebar / #main 并列在
+           #app 的 row 里，被排成窗口右缘的一条窄列：主区被挤窄，时间竖着读。 -->
+      <div id="content">
       <main id="main">
         <div id="progress" class="progress" hidden aria-hidden="true"></div>
         <header id="filterbar">
@@ -801,6 +804,7 @@
         </section>
       </main>
       <footer id="data-through" class="data-through" role="status" aria-live="polite">数据截至 —</footer>
+      </div>
       <!-- 应用内弹层：确认与失败都在窗口里完成，不打断到系统原生 alert/confirm -->
       <div id="modal" class="modal" hidden>
         <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">

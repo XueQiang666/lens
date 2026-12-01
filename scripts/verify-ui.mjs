@@ -847,6 +847,29 @@ try {
   check('UI-63 the footer says when the numbers were taken',
     /数据截至 \d{2}:\d{2}:\d{2}/.test(String(throughText)), { throughText });
 
+  // The footer is the last row of the content column. While it was a third
+  // child of the row-layout #app it became a full-height strip pinned to the
+  // window's right edge: the time read vertically and #main lost that width.
+  const footerBox = await evaluate(`(() => {
+    const footer = document.getElementById('data-through');
+    const main = document.getElementById('main');
+    if (!footer || !main) return null;
+    const f = footer.getBoundingClientRect();
+    const m = main.getBoundingClientRect();
+    return {
+      footer: { x: Math.round(f.x), y: Math.round(f.y), w: Math.round(f.width), h: Math.round(f.height) },
+      main: { x: Math.round(m.x), y: Math.round(m.y), w: Math.round(m.width), h: Math.round(m.height) },
+      innerWidth, innerHeight,
+    };
+  })()`);
+  check('UI-63b the data timestamp is a footer row under the main column, not a column beside it',
+    Boolean(footerBox)
+      && footerBox.footer.w >= footerBox.main.w - 2
+      && footerBox.footer.h < 60
+      && footerBox.footer.y >= footerBox.main.y + footerBox.main.h - 2
+      && footerBox.footer.x <= footerBox.main.x + 2,
+    footerBox);
+
   const guideHiddenWithData = await evaluate(`document.getElementById('ov-guide')?.hidden`);
   check('UI-64 a populated library hides the onboarding card', guideHiddenWithData === true, { guideHiddenWithData });
   await evaluate(`renderEmptyGuide()`);
