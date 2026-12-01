@@ -1296,6 +1296,10 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
   - **积分面板**：按“编辑器 × 积分单位”展开成行，单位从不合并成一个数；多于一个单位时副标题写明“按积分单位分列 · 不折算金额”。条形与表格都可钻取到该编辑器的请求明细。
   - **验收**：`npm test` 829/829（新增 `test/views.test.mjs` 两条固定窗口用例，覆盖 168 格、跨本地日、周一开头、占位格与积分分单位）；`npm run verify:ui` 82 项全绿，新增 UI-74（日历 154 个可聚焦格、单 tab stop、行标签为日期、副标题含固定窗口字样）与 UI-75（切到“今天”后积分面板跟着变、两块固定窗口文案不变）。实测 UI-74 证据：`weekRows` 为 11-25 周三 … 12-01 周二、`calendarCells` 154、`placeholders` 7、`calendarStops` 1；UI-75 证据：`credit` 变“今天 · 当前筛选下无积分记录”，`week` 仍“固定最近 7 天 · 4 次请求 · 1 个活跃时段”、`calendar` 仍“固定最近 6 个月 · 4 次请求 · 1 个活跃日”。
   - **未覆盖**：只在本机夹具库与临时 home 上验证；本机真实数据仅 61 天（2026-09-02 至 2026-12-01），不足 6 个月，零填充路径由单测覆盖，尚无半年级真实数据的目视核对。
+- **加载失败提示按状态码区分（0.1.159）**：0.1.158 上线后，界面在总览页报“加载失败：HTTP 400（请确认 serve 已启动）”，而 serve 实际在跑（PID 监听 8787、`kind=heatmap` 返回 200）。真实成因是 serve 进程是 12:26 启动的旧构建，不认识 16:50 才落地的 `weekhours` / `calendar`，两路 400 让 `Promise.all` 整页失败；文案却指向“进程没起”，排查方向被带偏。
+  - **改法**：`desktop/renderer/dashboard.js` 的 `api()` 抛出前把 `status` 挂到 Error 上；新增 `describeLoadFailure(err)` 按状态分派——400 且错误码为 `unknown_report_kind` 提示“后台服务还是旧版本，不认识这个报表；请点「重启后台服务」”，其它 400 提示“请求被后台服务拒绝”，401/403 提示“凭据失效，请重启后台服务”，status 0（传输失败）才提示“请确认 serve 已启动”，其余带 HTTP 状态码。`refreshView()` 的 catch 改为调用该函数，不再硬编码单一文案。
+  - **验收**：`npm test` 830/830（新增 `test/dashboard.test.mjs` 用例，直接执行 `describeLoadFailure` 断言五条分支文案，并断言渲染层调用点已换）；`npm run verify:ui` 82 项全绿。现场复核：`restartServe()` 重启到 PID 4568 后 `weekhours` / `calendar` 均返回 200，`/health` 正常。
+  - **顺手修掉的夹具竞态**：UI-65 在库里有数据时会在“强制 `renderEmptyGuide()`”与“读取卡片”之间被自动刷新插队，`refreshView()` 发现库不空就调 `hideGuide()` 把卡片抹掉，断言随机变红。改法是在该检查前后临时关掉自动刷新（`#f-autorefresh`），断完再打开；`scripts/verify-ui.mjs` 只增 5 行。
 ### 9.7 本轮护栏、证据与缺口
 
 - **采集只读**：全部验收在临时夹具、临时库与真实库副本上进行，不写、不迁移、不删除任何 WorkBuddy / ZCode / Qoder / CodeBuddy / MiniMax / CodeArts / Miaoshou / dsh / raccoon 源文件。真实源只在 R7 收口时做一次只读对账（记录 mtime 不变）。

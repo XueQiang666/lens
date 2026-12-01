@@ -890,6 +890,11 @@ try {
 
   const guideHiddenWithData = await evaluate(`document.getElementById('ov-guide')?.hidden`);
   check('UI-64 a populated library hides the onboarding card', guideHiddenWithData === true, { guideHiddenWithData });
+  // This library is populated, so any refresh tick that lands between the forced
+  // renderEmptyGuide() and the read below calls hideGuide() and wipes the card
+  // again. Park the timer for the length of the check instead of racing it.
+  await evaluate(`(() => { const box = document.getElementById('f-autorefresh'); if (box.checked) box.click(); })()`);
+  await wait(300);
   await evaluate(`renderEmptyGuide()`);
   await wait(300);
   const guideCard = await evaluate(`(() => {

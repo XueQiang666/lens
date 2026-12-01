@@ -707,6 +707,36 @@ test('failed collector actions surface in a global notice region, not the hidden
   assert.ok(idle.includes('notify('), 'interval failures must raise a notice');
 });
 
+test('load failures name their cause instead of always blaming a stopped serve', () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+
+  // api() must carry the HTTP status out of the bridge; without it every
+  // failure looks identical and the notice can only guess.
+  assert.match(js, /error\.status = Number\(res\?\.status\) \|\| 0;/, 'api() must attach the status to the error');
+  const body = fnBody(js, 'describeLoadFailure');
+  const describe = new Function(`${body}\nreturn describeLoadFailure;`)();
+
+  const stale = describe(Object.assign(new Error('unknown_report_kind'), { status: 400 }));
+  assert.match(stale, /旧版本/, 'a 400 unknown kind means the running build predates the page');
+  assert.match(stale, /重启后台服务/, 'the fix is a restart, not a start');
+
+  const refused = describe(Object.assign(new Error('bad_request'), { status: 400 }));
+  assert.ok(!/旧版本/.test(refused), 'other 400s must not be blamed on an old build');
+
+  const auth = describe(Object.assign(new Error('unauthorized'), { status: 401 }));
+  assert.match(auth, /凭据失效/);
+
+  const down = describe(Object.assign(new Error('connect ECONNREFUSED'), { status: 0 }));
+  assert.match(down, /确认 serve 已启动/, 'a transport failure is the only case that means serve is not running');
+
+  const other = describe(Object.assign(new Error('boom'), { status: 500 }));
+  assert.match(other, /HTTP 500/);
+
+  // The render path must route through the describer, not the old one-liner.
+  assert.ok(js.includes('notify(describeLoadFailure(err)'), 'the load-failure notice must use the describer');
+  assert.ok(!js.includes('（请确认 serve 已启动）`, { level: \'error\' }'), 'the old single-cause notice must be gone');
+});
+
 // ---------- ticket 03: exact records, abbreviated readings ----------
 
 function fnBody(js, name) {

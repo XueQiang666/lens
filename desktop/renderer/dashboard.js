@@ -309,8 +309,34 @@ function sourceTag(r) {
 
 async function api(path, options) {
   const res = await window.lens.api(path, options);
-  if (!res?.ok) throw new Error(res?.error ?? `HTTP ${res?.status}`);
+  if (!res?.ok) {
+    // Keep the status on the error. "The page will not load" has two very
+    // different causes — the collector is not running, or it is running with a
+    // build that predates a report the page asks for — and the notice has to
+    // tell them apart instead of always blaming a stopped serve.
+    const error = new Error(res?.error ?? `HTTP ${res?.status}`);
+    error.status = Number(res?.status) || 0;
+    throw error;
+  }
   return res.json;
+}
+
+// Two shapes of "the page cannot load", which used to share one line:
+//   status 0   — nothing is listening on the port, so serve is not running;
+//   400 + unknown_report_kind — serve is up but its build is older than the
+//   renderer, so a report kind the page asks for does not exist yet.
+// The second one looks like the first in the UI unless the text says so, and
+// the fix is different: start the collector vs restart the collector.
+function describeLoadFailure(err) {
+  const status = Number(err?.status) || 0;
+  const detail = String(err?.message ?? err);
+  if (status === 400 && detail.includes('unknown_report_kind')) {
+    return `加载失败：${detail}（后台服务还是旧版本，不认识这个报表；请点「重启后台服务」）`;
+  }
+  if (status === 400) return `加载失败：${detail}（请求被后台服务拒绝）`;
+  if (status === 401 || status === 403) return `加载失败：${detail}（后台服务凭据失效，请重启后台服务）`;
+  if (status === 0) return `加载失败：${detail}（请确认 serve 已启动）`;
+  return `加载失败：${detail}（HTTP ${status}）`;
 }
 
 function filterQuery(extra = {}) {
@@ -4287,7 +4313,7 @@ async function refreshView() {
     setConn(false);
     // The filter note is a scope summary now; load failures live in the notice
     // host so they stay visible on the views that hide the filter bar.
-    loadErrorNoticeId = notify(`加载失败：${err.message}（请确认 serve 已启动）`, { level: 'error' });
+    loadErrorNoticeId = notify(describeLoadFailure(err), { level: 'error' });
   } finally {
     endProgress();
   }
