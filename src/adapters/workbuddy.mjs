@@ -11,6 +11,22 @@ import { wallTimeToUtc } from '../time.mjs';
 const END_MARKER = 'qua.end:';
 const START_MARKER = 'qua.start:';
 const ENQUEUE_MARKER = 'qua.enqueue:';
+// The app bills each model request separately from its qua.end usage row: a
+// `credit consumed` line carries the request's messageId and the credits it
+// cost. The id matches the qua.end message_id 1:1 (verified on real logs: 996
+// of 997 credit ids resolve to an ingested request), so the two can be joined
+// by event_id without a turn table. The neighbouring `[CreditUsageSource]`
+// line reports the same number twice (source=modelUsage and source=rawUsage),
+// so it is deliberately ignored; `credit consumed` is emitted once per request.
+const CREDIT_MARKER = 'credit consumed';
+const CREDIT_UNIT = 'workbuddy-credit';
+const CREDIT_FIELD_RE = {
+  source: /(?:^|\s)source=([^\s]+)/,
+  sessionId: /(?:^|\s)sessionId=([^\s]+)/,
+  requestId: /(?:^|\s)requestId=([^\s]+)/,
+  messageId: /(?:^|\s)messageId=([^\s]+)/,
+  credit: /(?:^|\s)credit=(-?\d+(?:\.\d+)?)(?:\s|$)/,
+};
 // The app leaves month/day unpadded on single-digit days ("2026/12/1") while
 // hour/minute/second stay two digits; a strict \d{2} here silently drops every
 // line written on the 1st-9th of a month.
@@ -29,8 +45,11 @@ const AUDIT_VERSION = 2;
 // every line written on the 1st-9th used to parse to tsUtc=null, get rejected by
 // normalizeEvent, and be lost while the cursor moved on. A v1 (or absent)
 // parserVersion forces exactly one full rescan; the re-emitted rows dedup on
-// event_id, so the pass only fills holes.
-const PARSER_VERSION = 2;
+// event_id, so the pass only fills holes. v3 = `credit consumed` lines are read:
+// until then the parser walked past them, so requests already ingested before
+// this change would keep credits=null even though their billing line is still on
+// disk. Same one-time rescan, same dedup.
+const PARSER_VERSION = 3;
 
 async function walkLogs(rootDir) {
   return walkFiles(rootDir, { match: (name) => name.toLowerCase().endsWith('.log') });
@@ -64,6 +83,30 @@ function projectKeyFromName(relPath) {
   return separator > 0 ? base.slice(0, separator) : base;
 }
 
+// `credit consumed` is a flat `key=value` tail, not JSON, so it is parsed field
+// by field. A line that carries the marker but no usable credit number is
+// reported as a bad line instead of being turned into a zero-credit row.
+function parseCreditLine(line) {
+  const fields = {};
+  for (const [name, pattern] of Object.entries(CREDIT_FIELD_RE)) {
+    const match = pattern.exec(line);
+    fields[name] = match ? match[1] : null;
+  }
+  if (!fields.messageId) return null;
+  // Number(null) is 0, so the raw match has to be checked before converting:
+  // `credit=undefined` (the SessionManager line shape) must not bill zero.
+  if (fields.credit === null) return null;
+  const credit = Number(fields.credit);
+  if (!Number.isFinite(credit) || credit < 0) return null;
+  return {
+    messageId: fields.messageId,
+    sessionId: fields.sessionId,
+    requestId: fields.requestId,
+    source: fields.source,
+    credit,
+  };
+}
+
 function collectChunkStats(payload) {
   const stats = {};
   for (const [key, value] of Object.entries(payload)) {
@@ -73,6 +116,7 @@ function collectChunkStats(payload) {
 }
 
 export function normalizeWorkBuddy(raw, { timezone = 'Asia/Shanghai', source = 'workbuddy' } = {}) {
+  if (raw?.kind === 'credit') return normalizeWorkBuddyCredit(raw, { source });
   const payload = raw?.payload ?? raw ?? {};
   const relPath = raw?.relPath ?? '';
   const lineNo = raw?.lineNo ?? 0;
@@ -128,6 +172,37 @@ export function normalizeWorkBuddy(raw, { timezone = 'Asia/Shanghai', source = '
     credits: null,
     status,
     stop_reason: payload.finish_reason || null,
+    raw_ref: `${relPath}:${lineNo}`,
+  };
+}
+
+// A credit line becomes its own credit_event row rather than a column on the
+// usage row: the billing line is written after qua.end (median 13 lines later),
+// so it usually lands in a later chunk than the request it pays for. Keying the
+// credit row on the same messageId keeps the join explicit — credit_event
+// (source, event_id) matches usage_event event_id — without rewriting an
+// already-inserted usage row, and turn_id stays null because WorkBuddy bills per
+// request, not per turn.
+function normalizeWorkBuddyCredit(raw, { source = 'workbuddy' } = {}) {
+  const relPath = raw?.relPath ?? '';
+  const lineNo = raw?.lineNo ?? 0;
+  return {
+    source,
+    event_id: raw.messageId,
+    session_id: raw.sessionId ?? null,
+    turn_id: null,
+    project_key: projectKeyFromName(relPath),
+    project_path: null,
+    model_raw: null,
+    model_display: null,
+    provider: 'workbuddy',
+    ts_utc: raw?.tsUtc ?? null,
+    credits: raw.credit,
+    credit_unit: CREDIT_UNIT,
+    agent_role: 'request',
+    status: raw?.source ? `credit:${raw.source}` : null,
+    token_quality: 'unknown',
+    timing_quality: 'unknown',
     raw_ref: `${relPath}:${lineNo}`,
   };
 }
@@ -271,11 +346,14 @@ export const workbuddyAdapter = defineChunkedAdapter({
     const startIds = new Set();
     const endIds = new Set();
     const enqueueIds = new Set();
+    const creditEvents = [];
+    const creditIds = new Set();
     let bytesRead = 0;
     let badLines = 0;
     let startLines = 0;
     let endLines = 0;
     let enqueueLines = 0;
+    let creditLines = 0;
     const rotatedMissingIds = new Set(cursor?.rotatedMissingIds ?? []);
     // Only a pre-audit cursor (version 0) forces a rescan; a v1 array audit is
     // upgraded in place by cloneAudit, no rescan needed (D13).
@@ -359,10 +437,27 @@ export const workbuddyAdapter = defineChunkedAdapter({
         const isEnd = line.includes(END_MARKER);
         const isStart = line.includes(START_MARKER);
         const isEnqueue = !isEnd && !isStart && line.includes(ENQUEUE_MARKER);
-        if (!isEnd && !isStart && !isEnqueue) continue;
+        // Credit lines are billed per request and carry no qua marker, so they
+        // are matched separately and never advance the qua audit sequence.
+        const isCredit = !isEnd && !isStart && !isEnqueue && line.includes(CREDIT_MARKER);
+        if (!isEnd && !isStart && !isEnqueue && !isCredit) continue;
 
         const prefix = parsePrefix(line);
         const tsUtc = prefix ? wallTimeToUtc(prefix, timezone) : null;
+
+        if (isCredit) {
+          const parsed = parseCreditLine(line);
+          if (!parsed) {
+            badLines += 1;
+            continue;
+          }
+          if (creditIds.has(parsed.messageId)) continue;
+          creditIds.add(parsed.messageId);
+          creditLines += 1;
+          creditEvents.push({ kind: 'credit', ...parsed, relPath: file.relPath, lineNo, tsUtc });
+          continue;
+        }
+
         const marker = isEnd ? END_MARKER : isStart ? START_MARKER : ENQUEUE_MARKER;
         let payload = null;
         try {
@@ -423,6 +518,7 @@ export const workbuddyAdapter = defineChunkedAdapter({
 
     return {
       events,
+      creditEvents,
       cursor: { files: nextFiles, rotatedMissingIds: [...rotatedMissingIds], auditVersion: AUDIT_VERSION, parserVersion: PARSER_VERSION },
       filesScanned: files.length,
       bytesRead,
@@ -434,9 +530,11 @@ export const workbuddyAdapter = defineChunkedAdapter({
         startLines,
         endLines,
         enqueueLines,
+        creditLines,
         startUniqueIds: startIds.size,
         endUniqueIds: endIds.size,
         enqueueUniqueIds: enqueueIds.size,
+        creditUniqueIds: creditIds.size,
         missingEndIds: [...startIds].filter((id) => !endIds.has(id)),
         totals: coverageTotals(nextFiles, rotatedMissingIds),
       },

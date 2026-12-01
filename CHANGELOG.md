@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.155 — 2026-12-01
+
+接入 WorkBuddy 每请求积分：同一份日志里早就记着每次调用的实扣积分，此前一直没读。
+
+- **积分行来源**：日志除 `qua.end` 外还有 `[AcpUsagePublisher]  [AcpUsagePublisher] credit consumed source=stream sessionId=… requestId=… messageId=… credit=0.48` 一行一次调用。`messageId` 与 `qua.end` 的 `message_id` 完全相同，也就是 `usage_event.event_id`，可直接对齐到已入库的请求。
+- **为什么另建 credit_event 而不写进 usage 行**：积分行稳定出现在 `qua.end` 之后（实测中位 13 行、最远 266 行），常常落在下一个 chunk，甚至下一个 tick。写成独立的 `credit_event`（`event_id=messageId`、`turn_id=null`、`credit_unit=workbuddy-credit`、`raw_ref=<relPath>:<lineNo>`）不需要跨 tick 回填，`INSERT OR IGNORE` 天然幂等，报表层已按 `credit_unit` 分列。
+- **去重口径**：同一请求还有 `[CreditUsageSource]` 的 `modelUsage` / `rawUsage` 两行同值记录，直接忽略，只认 `credit consumed`（实测两者数值零冲突，`credit consumed` 每个 `messageId` 恰好一行）。`credit=undefined` 的 `SessionManager` 行不当作 0 积分入账，计入 `badLines`。
+- **游标**：`PARSER_VERSION` 提到 3。旧游标（v2 或更早）读到后对该源全部文件重扫一次，此前被跳过但日志仍在的积分行一并补回；再跑一次 `bytesRead=0`、`rowsNew=0`，不形成重扫循环。
+- **实测**：本机主库副本上补出 1006 条 WorkBuddy `credit_event`，合计 569.91 积分（2026-11-30 267 条 / 84.68；2026-12-01 739 条 / 485.23），其中 1005 条能 join 到 `usage_event`；`report credits --range 7d` 的 `credits_by_unit` 同时出现 `qoder-credit` 与 `workbuddy-credit`。`npm test` 822/822。
+- **仍未接入**：`~/.workbuddy/workbuddy.db` 的 `session_usage.credit_json` 没有读。该表按轮次存积分快照，key 是 `conversation_request_id` 而非 `messageId`，且只覆盖近期会话；日志行信息更全，故本期不引入这条路径。
 ## 0.1.154 — 2026-12-01
 
 修复 0.1.152 放宽日期前缀后“历史已丢弃行仍补不回来”的问题：解析器版本进入游标，语法放宽时自动重扫一次。

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { normalizeWorkBuddy, workbuddyAdapter, workbuddyIntlAdapter } from '../src/adapters/workbuddy.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { deleteEventsByRawRefPrefix, insertEvents } from '../src/store/events.mjs';
+import { ingestSource } from '../src/store/ingest.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 const REL = '2026-11-18/test-workspace__abc.log';
@@ -246,7 +247,7 @@ test('workbuddy stale parserVersion rescans and recovers lines the old grammar d
 
     const repaired = await workbuddyAdapter.readIncremental(consumed, sourceConfig, discovery);
     assert.equal(repaired.events.length, 1, 'the skipped line is re-read');
-    assert.equal(repaired.cursor.parserVersion, 2);
+    assert.equal(repaired.cursor.parserVersion, 3);
 
     const db = openDatabase(dbPath);
     try {
@@ -293,6 +294,88 @@ test('workbuddy normalize maps metrics and derives rate', () => {
   assert.equal(event.raw_ref, `${REL}:2`);
   assert.equal(event.status, 'completed');
   assert.ok(event.chunk_stats_json.interval_0_50_count === '5');
+});
+
+function creditLine(time, { sessionId = 'c1', requestId = 'r1', messageId = 'm1', credit = '0.48', source = 'stream' } = {}) {
+  return `[${time}] [Info] [pid=1] [AcpUsagePublisher]  [AcpUsagePublisher] credit consumed source=${source} sessionId=${sessionId} requestId=${requestId} messageId=${messageId} credit=${credit}`;
+}
+
+test('workbuddy reads credit consumed lines into credit events keyed by message id', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const logsDir = join(dir, 'logs');
+    const full = join(logsDir, REL);
+    mkdirSync(dirname(full), { recursive: true });
+    const lines = [
+      logLine('2026/11/18 21:17:31.668', 'qua.end:', endPayload('m1')),
+      creditLine('2026/11/18 21:17:31.882', { messageId: 'm1', credit: '0.48' }),
+      // The neighbouring [CreditUsageSource] line reports the same request
+      // twice (modelUsage/rawUsage); it must never become a second charge.
+      `[2026/11/18 21:17:31.596] [Info] [pid=1] [AcpUsagePublisher]  [CreditUsageSource] source=modelUsage sessionId=c1 requestId=r1 messageId=m1 credit=0.48`,
+      `[2026/11/18 21:17:31.596] [Info] [pid=1] [AcpUsagePublisher]  [CreditUsageSource] source=rawUsage sessionId=c1 requestId=r1 messageId=m1 credit=0.48`,
+      // A billing line without a usable amount is reported, not billed as zero.
+      creditLine('2026/11/18 21:18:00.000', { messageId: 'm2', credit: 'n/a' }),
+    ];
+    writeFileSync(full, `${lines.join('\n')}\n`, 'utf8');
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const result = await workbuddyAdapter.readIncremental({}, sourceConfig, await workbuddyAdapter.discover(sourceConfig));
+
+    assert.equal(result.events.length, 1);
+    assert.equal(result.creditEvents.length, 1);
+    assert.equal(result.creditEvents[0].messageId, 'm1');
+    assert.equal(result.creditEvents[0].credit, 0.48);
+    assert.equal(result.creditEvents[0].sessionId, 'c1');
+    assert.equal(result.creditEvents[0].tsUtc, '2026-11-18T13:17:31.882Z');
+    assert.equal(result.badLines, 1, 'the unusable credit line is counted once');
+    assert.equal(result.coverage.creditUniqueIds, 1);
+
+    const row = workbuddyAdapter.normalize(result.creditEvents[0], sourceConfig);
+    assert.equal(row.event_id, 'm1', 'credit rows join usage rows on event_id');
+    assert.equal(row.credits, 0.48);
+    assert.equal(row.credit_unit, 'workbuddy-credit');
+    assert.equal(row.turn_id, null);
+    assert.equal(row.session_id, 'c1');
+    assert.equal(row.source, 'workbuddy');
+    assert.equal(row.raw_ref, `${REL}:2`);
+    // The usage row keeps its own credit column empty so the two never double.
+    assert.equal(workbuddyAdapter.normalize(result.events[0], sourceConfig).credits, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('workbuddy credit rows reach the store once and dedup on re-read', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const logsDir = join(dir, 'logs');
+    const full = join(logsDir, REL);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, `${[
+      logLine('2026/11/18 21:17:31.668', 'qua.end:', endPayload('m1')),
+      creditLine('2026/11/18 21:17:31.882', { messageId: 'm1', credit: '0.48' }),
+    ].join('\n')}\n`, 'utf8');
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const db = openDatabase(dbPath);
+    try {
+      const first = await ingestSource(db, workbuddyAdapter, sourceConfig);
+      assert.equal(first.run.rowsNew, 2, 'one usage row plus one credit row');
+      assert.equal(first.run.rowsBad, 0);
+      const stored = db.prepare("SELECT source, event_id, credits, credit_unit FROM credit_event").all();
+      assert.deepEqual(JSON.parse(JSON.stringify(stored)), [
+        { source: 'workbuddy', event_id: 'm1', credits: 0.48, credit_unit: 'workbuddy-credit' },
+      ]);
+
+      // A re-read of the same lines must not charge twice.
+      const second = await ingestSource(db, workbuddyAdapter, sourceConfig);
+      assert.equal(second.run.rowsNew, 0);
+      assert.equal(db.prepare('SELECT COUNT(*) c FROM credit_event').get().c, 1);
+      assert.equal(db.prepare("SELECT COUNT(*) c FROM usage_event WHERE source='workbuddy'").get().c, 1);
+    } finally {
+      closeDatabase(db);
+    }
+  } finally {
+    cleanup();
+  }
 });
 
 test('workbuddy-intl runs the same parser as its own source', () => {
