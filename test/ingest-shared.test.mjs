@@ -137,6 +137,47 @@ test('resident collector surfaces per-source failures in lastError', async () =>
   }
 });
 
+test('D124 a post-commit hook failure is reported without rolling the cursor back', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const adapter = {
+      id: 'post-commit-test',
+      chunked: false,
+      async discover() { return { available: true }; },
+      async readIncremental() {
+        return {
+          events: [{
+            source: 'post-commit-test', event_id: 'e1', session_id: 's1', project_key: 'p1',
+            ts_utc: '2026-11-18T10:00:00.000Z', input_tokens: 1, output_tokens: 1,
+          }],
+          cursor: { offset: 1 },
+        };
+      },
+      normalize(event) { return event; },
+    };
+    const { run } = await ingestSource(db, adapter, {}, {
+      hooks: {
+        onCommit() { throw new Error('sse delivery failed'); },
+        onEvent() { throw new Error('ring push failed'); },
+      },
+    });
+    assert.equal(run.rowsNew, 1);
+    assert.match(run.error, /onCommit: sse delivery failed/);
+    assert.match(run.error, /onEvent: ring push failed/);
+    const state = JSON.parse(db.prepare("SELECT cursor_json FROM source_state WHERE source = 'post-commit-test'").get().cursor_json);
+    assert.deepEqual(state, { offset: 1 }, 'the committed event keeps its cursor');
+
+    const second = await ingestSource(db, adapter, {}, {});
+    assert.equal(second.run.rowsNew, 0, 'the next tick does not replay committed data');
+    assert.equal(second.run.rowsDup, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM session').get().c, 1, 'dimensions were still derived');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('D25 a failed rotation insert rolls back the preceding purge', async () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);

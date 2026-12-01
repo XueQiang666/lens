@@ -114,6 +114,32 @@ function setupSources(dir, names = [DB_NAME]) {
   return { dbDir, paths: names.map((name) => path.join(dbDir, name)) };
 }
 
+test('D129 an out-of-range occurredAt is a bad event, not a source-stopping exception', () => {
+  const parsed = parseMiaoshouPayload({
+    blocks: [{
+      value: {
+        v2ModelEvents: {
+          events: [
+            { eventId: 'start', eventType: 'conversation.model_request.started', occurredAt: 1e300, payload: {} },
+            {
+              eventId: 'end',
+              eventType: 'conversation.model_request.completed',
+              occurredAt: 1e300,
+              payload: {
+                model_request_start_id: 'start',
+                model_usage: { input_tokens: 10, output_tokens: 2 },
+              },
+            },
+          ],
+        },
+      },
+    }],
+  }, { conversationId: CONV, messageId: 'msg-bad-time', seq: 1 });
+
+  assert.equal(parsed.events.length, 0);
+  assert.equal(parsed.badEvents, 1, 'the unplaceable event is counted and the batch continues');
+});
+
 test('miaoshou parses completed events and folds cache into input', () => {
   const parsed = parseMiaoshouPayload(JSON.parse(payload()), { conversationId: CONV, messageId: 'msg-1', seq: 2, relPath: DB_NAME, cwd: CWD });
   assert.equal(parsed.events.length, 1);
@@ -227,6 +253,24 @@ test('miaoshou incremental reads row updates with overlap and store-level dedupl
     putMessage(source, { seq: 2, id: 'msg-2', eventId: 'sevt-completed-2', startId: 'sevt-started-2', updatedAt: 1795526230073 });
     const third = await miaoshouAdapter.readIncremental(second.cursor, config, await miaoshouAdapter.discover(config));
     assert.ok(third.events.some((event) => event.eventId === 'sevt-completed-2'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('D120 a failed Miaoshou upgrade keeps the old parser version pending', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { dbDir, paths } = setupSources(dir);
+    putMessage(paths[0], { updatedAt: 1795526230073 });
+    const config = { dbDir };
+    const discovery = await miaoshouAdapter.discover(config);
+    rmSync(paths[0], { force: true });
+
+    const result = await miaoshouAdapter.readIncremental({ files: {}, parserVersion: 0 }, config, discovery);
+    assert.equal(result.errors.length, 1);
+    assert.equal(result.cursor.parserVersion, 0, 'the next tick must retry the full-version upgrade');
+    assert.equal(result.rebuild, true);
   } finally {
     cleanup();
   }

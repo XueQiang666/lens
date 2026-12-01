@@ -37,6 +37,7 @@ async function readSessionMeta(file) {
   } catch {
     meta = {};
   }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) meta = {};
   return {
     sessionId: typeof meta.session_id === 'string' && meta.session_id ? meta.session_id : path.basename(sessionDir),
     cwd: typeof meta.working_directory === 'string' && meta.working_directory ? meta.working_directory : null,

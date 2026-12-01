@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { buildReport } from '../src/report/engine.mjs';
-import { loadCatalog } from '../src/pricing/catalog.mjs';
+import { loadCatalog, validateCatalog } from '../src/pricing/catalog.mjs';
 import {
   buildPriceIndex,
   effectivePrices,
@@ -63,6 +63,27 @@ test('bundled catalog is valid, versioned and sourced', () => {
     assert.ok(model.keys.includes(model.key) || model.key, 'alias list present');
     assert.ok(model.source || catalog.source, `source missing for ${model.key}`);
     assert.ok(['official', 'assumed'].includes(model.confidence), `confidence missing for ${model.key}`);
+  }
+});
+
+test('D141 negative prices are rejected by catalog, store and the database guard', () => {
+  const catalog = structuredClone(loadCatalog());
+  if (catalog.models[0].peak) catalog.models[0].peak.input = -1;
+  else catalog.models[0].input = -1;
+  assert.throws(() => validateCatalog(catalog), /non-negative/i);
+
+  const { db, cleanup } = seededDb();
+  try {
+    assert.throws(() => upsertPriceRow(db, {
+      modelKey: 'negative-store', currency: 'CNY', unit: '1M tokens', input: -1, output: 1,
+      version: 'bad', fetchedAt: '2026-12-01T00:00:00.000Z',
+    }), /non-negative/i);
+    assert.throws(() => db.prepare(`INSERT INTO model_price
+      (model_key, source, provider, is_manual, currency, unit, input_price, output_price, fetched_at)
+      VALUES ('negative-direct', '', '', 0, 'CNY', '1M tokens', -1, 1, '2026-12-01T00:00:00.000Z')`).run(),
+    /non-negative/i);
+  } finally {
+    cleanup();
   }
 });
 

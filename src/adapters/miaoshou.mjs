@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { defineAdapter } from './base.mjs';
+import { defineAdapter, nextUpgradeVersion } from './base.mjs';
 import { toToken } from './util.mjs';
 import { projectKeyFromPath } from '../report/project-key.mjs';
 import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS, readSqliteIdentity } from './sqlite-source.mjs';
@@ -21,7 +21,9 @@ export function defaultMiaoshouDbDir() {
 
 function toIso(value) {
   const num = Number(value);
-  return Number.isFinite(num) && num > 0 ? new Date(num).toISOString() : null;
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const date = new Date(num);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
 function sourceIdentity(dbPath) {
@@ -159,10 +161,17 @@ export function parseMiaoshouPayload(payload, context = {}) {
       const cacheRead = toToken(usage.cache_read_input_tokens) ?? 0;
       const cacheWrite = toToken(usage.cache_creation_input_tokens) ?? 0;
       const start = starts.get(data.model_request_start_id);
+      const endedAt = toIso(event.occurredAt);
+      if (endedAt === null) {
+        // A timestamp outside Date's range used to throw out of the parser and
+        // pin the database cursor forever (D129). It is one bad event.
+        badEvents += 1;
+        continue;
+      }
       const startedAt = Number(start?.occurredAt);
-      const endedAt = Number(event.occurredAt);
-      const durationMs = Number.isFinite(startedAt) && Number.isFinite(endedAt) && endedAt >= startedAt
-        ? endedAt - startedAt
+      const endedAtMs = Number(event.occurredAt);
+      const durationMs = toIso(startedAt) !== null && endedAtMs >= startedAt
+        ? endedAtMs - startedAt
         : null;
       events.push({
         eventId: typeof event.eventId === 'string' && event.eventId ? event.eventId : null,
@@ -175,7 +184,7 @@ export function parseMiaoshouPayload(payload, context = {}) {
         parentConversationId: context.parentConversationId ?? null,
         model: typeof data.model === 'string' && data.model ? data.model : null,
         provider: typeof data.provider === 'string' && data.provider ? data.provider : null,
-        endedAt: toIso(endedAt),
+        endedAt,
         durationMs,
         input: (input ?? 0) + cacheRead + cacheWrite,
         cacheRead,
@@ -378,10 +387,11 @@ export const miaoshouAdapter = defineAdapter({
     const outcome = databases === 0 ? (errors.length ? 'unavailable' : 'empty')
       : scannedFiles.length === 0 ? 'unavailable'
         : errors.length ? 'partial' : 'complete';
+    const upgradeComplete = !staleParser || errors.length === 0;
     return {
       events,
       errors,
-      cursor: { files: nextFiles, parserVersion: PARSER_VERSION },
+      cursor: { files: nextFiles, parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, upgradeComplete) },
       filesScanned: scannedFiles.length,
       bytesRead: 0,
       badLines,

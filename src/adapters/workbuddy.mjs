@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-import { defineChunkedAdapter } from './base.mjs';
+import { defineChunkedAdapter, nextUpgradeVersion } from './base.mjs';
 import { toInt } from './util.mjs';
 import { walkFiles } from './walk.mjs';
 import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
@@ -516,10 +516,16 @@ export const workbuddyAdapter = defineChunkedAdapter({
       };
     }
 
+    const upgradeComplete = !rescan || (unreadable.size === 0 && errors.length === 0);
     return {
       events,
       creditEvents,
-      cursor: { files: nextFiles, rotatedMissingIds: [...rotatedMissingIds], auditVersion: AUDIT_VERSION, parserVersion: PARSER_VERSION },
+      cursor: {
+        files: nextFiles,
+        rotatedMissingIds: [...rotatedMissingIds],
+        auditVersion: nextUpgradeVersion(cursor?.auditVersion, AUDIT_VERSION, upgradeComplete),
+        parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, upgradeComplete),
+      },
       filesScanned: files.length,
       bytesRead,
       badLines,

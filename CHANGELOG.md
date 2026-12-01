@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.163 — 2026-12-01
+
+R16 数据契约批：schema v22、四适配器升级重扫契约、提交后副作用隔离、恢复生命周期锁与报表/定价边界。
+
+- **D120 / A16**：新增 `nextUpgradeVersion()`。WorkBuddy（parser+audit）、CodeBuddy、DSH、Miaoshou 在升级重扫遇到任一不可读文件时保留旧版本，下一轮继续重试；不再出现“版本已推进、旧行永远补不回”。
+- **D121**：文件锁改为私有临时文件写完 PID 后用硬链接原子发布；空/坏 PID 锁按崩溃残留恢复，不再永久阻塞 ingest/restore。
+- **D123**：serve 启动持有 `<db>.serve.lock` 至停机，restore 在同一锁内替换数据库；探测后的竞态窗口由锁裁决，失败方明确报 `serve_or_restore_active`。
+- **D124 / A17**：事件提交后的 `onCommit`、ring/`onEvent`、维度写入改为可重试副作用；失败记入 run.error，但 cursor 照常保存。维度改从全部规范化事件推导，上一轮失败可由下一轮重复事件修复。
+- **D128 / D129**：CodeArts `meta.json` 为 JSON null 时回退目录身份；Miaoshou 越界 `occurredAt` 计坏行而不是抛出整源异常。
+- **D134 / D135**：项目过滤按 `(project_key, project_path)` 联合身份解析，不同路径的 NULL key 不再互相混入；积分合并移到 limit 截断之前，纯积分分组不再突破 limit 或打乱排序。
+- **D141**：catalog、`upsertPriceRow` 与 schema v22 触发器三层拒绝负价；部分缺价（null）仍保留 D27 语义。迁移新增 `trg_model_price_nonnegative_insert/update`。
+- **验证**：新增 12 条先红后绿回归（D120 四源、D121、D123、D124、D128、D129、D134、D135、D141）。`npm test` 848/848；`verify:m10` 7/7、`verify:m11` 14/14、`verify:m16` 8/8、`verify:m7` 8/8、`verify:m5` 6/6。`verify:m16` 同时修正了 Markdown 下划线转义后的过期断言。
+- **未覆盖**：`verify:m26` 的真实 WorkBuddy 日志仍报 1 个 end-only message_id 超出当前 enqueue 窗口（活日志历史漂移，与本批代码路径无关），继续作为真实源审计缺口保留。
+
 ## 0.1.162 — 2026-12-01
 
 修复 R15 四项 P0：备份命令的失败开放、导出覆盖备份，以及 CodeBuddy 轮转读取失败时的“只删不补”。

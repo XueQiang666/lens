@@ -35,6 +35,25 @@ test('engine buildFilters maps flags to SQL clause with the same semantics as CL
   assert.equal(empty.range.label, 'all');
 });
 
+test('D134 a project filter never merges NULL keys from different paths', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = seedDb(dbPath, [
+      { source: 'zcode', event_id: 'alpha', project_key: null, project_path: 'D:\\Alpha', ts_utc: '2026-11-20T01:00:00.000Z', input_tokens: 1, output_tokens: 1 },
+      { source: 'zcode', event_id: 'beta', project_key: null, project_path: 'D:\\Beta', ts_utc: '2026-11-20T02:00:00.000Z', input_tokens: 1, output_tokens: 1 },
+    ]);
+    try {
+      const filters = buildFilters({ project: 'd-alpha' }, { timezone: TZ }, db);
+      const ids = db.prepare(`SELECT event_id FROM usage_event ${filters.clause} ORDER BY event_id`).all(...filters.params).map((row) => row.event_id);
+      assert.deepEqual(ids, ['alpha'], 'only the selected path may pass a NULL-key filter');
+    } finally {
+      closeDatabase(db);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
 test('engine buildReport source matches known fixture literals and CLI output', () => {
   const { dbPath, env, cleanup } = makeTempHome();
   try {

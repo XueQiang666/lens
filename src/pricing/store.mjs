@@ -119,10 +119,21 @@ function peakRuleJson(entry) {
   return JSON.stringify(rule);
 }
 
+function assertNonNegativePrice(value, label) {
+  // A missing side is an explicit partial price (D27), not an invalid one.
+  if (value === null || value === undefined) return;
+  if (!Number.isFinite(value) || value < 0) throw new Error(`${label} must be a non-negative number`);
+}
+
 export function upsertPriceRow(db, row) {
   const modelKey = normalizeModelKey(row.modelKey);
   if (!modelKey) throw new Error('modelKey is required');
   if (row.unit !== '1M tokens') throw new Error('unit must be 1M tokens');
+  assertNonNegativePrice(row.input, 'input price');
+  assertNonNegativePrice(row.output, 'output price');
+  for (const [label, value] of [['cacheRead price', row.cacheRead], ['cacheWrite price', row.cacheWrite], ['reasoning price', row.reasoning]]) {
+    if (value !== null && value !== undefined) assertNonNegativePrice(value, label);
+  }
   const source = normalizeModelKey(row.source) ?? '';
   const provider = normalizeModelKey(row.provider) ?? '';
   const existing = db

@@ -232,11 +232,23 @@ after.close();
 check('M16-8 missing --version is rejected; md/csv exports carry the price watermark and rows', badSet.status !== 0
   && /--version/.test(`${badSet.stderr}${badSet.stdout}`)
   && md.includes('# report cost') && md.includes('价格版本 2026.09.24') && md.includes('manual-test')
-  && md.includes('| model |') && md.includes('estimated_amount')
+  && md.includes('| model |') && md.includes('estimated\\_amount')
   && csv.includes('price_version') && csv.includes('estimated_amount') && csv.includes('price_confidence')
   && csvExport.ok === true && csvExport.format === 'csv'
   && countAfter === countBefore && priceAfter === priceBefore, {
   badExit: badSet.status, mdBytes: md.length, csvHeader: csv.split('\n').find((line) => line.startsWith('model')), csvPath: csvExport.path, counts: { events: [countBefore, countAfter], prices: [priceBefore, priceAfter] },
+  checks: {
+    badVersionRejected: /--version/.test(`${badSet.stderr}${badSet.stdout}`),
+    mdCost: md.includes('# report cost'),
+    mdVersion: md.includes('价格版本 2026.09.24'),
+    mdManual: md.includes('manual-test'),
+    mdModel: md.includes('| model |'),
+    mdEstimated: md.includes('estimated\\_amount'),
+    csvVersion: csv.includes('price_version'),
+    csvEstimated: csv.includes('estimated_amount'),
+    csvConfidence: csv.includes('price_confidence'),
+    exportOk: csvExport.ok === true && csvExport.format === 'csv',
+  },
 });
 
 rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

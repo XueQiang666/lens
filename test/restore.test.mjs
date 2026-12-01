@@ -7,6 +7,7 @@ import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 import { runBackup } from '../src/store/backup.mjs';
 import { inspectBackup, previewRestore, restoreBackup } from '../src/store/restore.mjs';
+import { acquireFileMutex } from '../src/store/file-mutex.mjs';
 import { allowedRestoreSnapshot } from '../src/store/restore-policy.mjs';
 import { makeTempHome } from './helpers.mjs';
 
@@ -77,6 +78,44 @@ test('restore dry-run inspects a snapshot without touching the target', async ()
     const db = openDatabase(dbPath, { readOnly: true });
     assert.equal(db.prepare('SELECT COUNT(*) c FROM usage_event').get().c, 3);
     closeDatabase(db);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D123 restore refuses to race a serve that holds the database lifecycle lock', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    seed(dbPath, ['a', 'b']);
+    const backupsDir = join(dir, 'backups');
+    const backup = runBackup({ dbPath, backupsDir });
+    seed(dbPath, ['a', 'b', 'c']);
+    const releaseServe = acquireFileMutex(`${dbPath}.serve.lock`);
+
+    try {
+      await assert.rejects(
+        () => restoreBackup({
+          backupPath: backup.path, dbPath, backupsDir, dataDir: dir, apply: true,
+          probeServe: async () => ({ running: false }),
+        }),
+        (error) => error.code === 'serve_or_restore_active',
+      );
+    } finally {
+      releaseServe();
+    }
+    const stillCurrent = openDatabase(dbPath, { readOnly: true });
+    try {
+      assert.equal(stillCurrent.prepare('SELECT COUNT(*) c FROM usage_event').get().c, 3, 'no replacement may happen while serve owns the lock');
+    } finally {
+      closeDatabase(stillCurrent);
+    }
+
+    const result = await restoreBackup({
+      backupPath: backup.path, dbPath, backupsDir, dataDir: dir, apply: true,
+      probeServe: async () => ({ running: false }),
+    });
+    assert.equal(result.applied, true);
+    assert.equal(result.restored.summary.counts.usage_event, 2);
   } finally {
     cleanup();
   }

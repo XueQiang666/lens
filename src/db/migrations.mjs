@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 21;
+export const CURRENT_SCHEMA_VERSION = 22;
 
 const QODER_TURN_PRIORITY_TRIGGERS = `
 CREATE TRIGGER trg_usage_credit_turn_insert
@@ -701,6 +701,37 @@ CREATE UNIQUE INDEX idx_recap_todo_legacy_quote
           account_audit: Number(audit.changes),
         },
       };
+    },
+  },
+  {
+    version: 22,
+    name: 'model-price-nonnegative-guards',
+    // Catalog validation and upsertPriceRow guard the known write paths; these
+    // triggers make the invariant hold for any future writer too (D141).
+    up(db) {
+      db.exec(`
+CREATE TRIGGER trg_model_price_nonnegative_insert
+BEFORE INSERT ON model_price
+WHEN COALESCE(NEW.input_price, 0) < 0
+  OR COALESCE(NEW.output_price, 0) < 0
+  OR COALESCE(NEW.cache_read_price, 0) < 0
+  OR COALESCE(NEW.cache_write_price, 0) < 0
+  OR COALESCE(NEW.reasoning_price, 0) < 0
+BEGIN
+  SELECT RAISE(ABORT, 'model_price prices must be non-negative');
+END;
+
+CREATE TRIGGER trg_model_price_nonnegative_update
+BEFORE UPDATE OF input_price, output_price, cache_read_price, cache_write_price, reasoning_price ON model_price
+WHEN COALESCE(NEW.input_price, 0) < 0
+  OR COALESCE(NEW.output_price, 0) < 0
+  OR COALESCE(NEW.cache_read_price, 0) < 0
+  OR COALESCE(NEW.cache_write_price, 0) < 0
+  OR COALESCE(NEW.reasoning_price, 0) < 0
+BEGIN
+  SELECT RAISE(ABORT, 'model_price prices must be non-negative');
+END;
+`);
     },
   },
 ];

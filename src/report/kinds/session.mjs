@@ -22,9 +22,9 @@ export function build(ctx) {
          FROM usage_event ${clause}
          GROUP BY source, session_id
          ORDER BY total_tokens DESC`).all(...params);
-  const rows = [...usageRows, ...buildActivityAggregates(db, { flags, config, groupBy: 'session', limit: null })]
-    .sort((a, b) => b.total_tokens - a.total_tokens || String(a.session_id).localeCompare(String(b.session_id))).slice(0, sessionLimit);
-  addCreditTotals(db, rows, { flags, config, groupBy: 'source, session_id', keyFields: ['source', 'session_id'] });
+  const sortRows = (a, b) => b.total_tokens - a.total_tokens || String(a.session_id).localeCompare(String(b.session_id));
+  const rows = [...usageRows, ...buildActivityAggregates(db, { flags, config, groupBy: 'session', limit: null })];
+  addCreditTotals(db, rows, { flags, config, groupBy: 'source, session_id', keyFields: ['source', 'session_id'], limit: sessionLimit, sort: sortRows });
   const meta = db.prepare('SELECT source, session_id, title, project_key, agent_role, started_at, updated_at FROM session').all();
   const byKey = new Map(meta.map((row) => [JSON.stringify([row.source, row.session_id]), row]));
   for (const row of rows) {

@@ -80,6 +80,31 @@ test('D28 exports sanitize unit labels and spreadsheet formula prefixes', () => 
   }
 });
 
+test('D135 credit-only groups cannot push a limited report past its limit', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    usage(db, { source: 'alpha', eventId: 'usage-a', credits: 1, unit: 'u' });
+    usage(db, { source: 'beta', eventId: 'usage-b', credits: 1, unit: 'u' });
+    upsertCreditEvents(db, [
+      {
+        source: 'credit-a', event_id: 'credit-a', ts_utc: '2026-11-20T11:00:00.000Z',
+        credits: 9, credit_unit: 'other-credit',
+      },
+      {
+        source: 'credit-b', event_id: 'credit-b', ts_utc: '2026-11-20T11:01:00.000Z',
+        credits: 9, credit_unit: 'other-credit',
+      },
+    ]);
+    const report = buildReport(db, { kind: 'source', flags: { limit: '2' }, config: { timezone: 'Asia/Shanghai' } });
+    assert.equal(report.rows.length, 2, 'the final row set must respect limit after credit merging');
+    assert.equal(report.summary.totalRequests, report.rows.reduce((sum, row) => sum + row.requests, 0));
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('D28 project report keeps pure-credit projects and short-name unit merges', () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);

@@ -20,7 +20,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-import { defineChunkedAdapter } from './base.mjs';
+import { defineChunkedAdapter, nextUpgradeVersion } from './base.mjs';
 import { MAX_SNAPSHOT_BYTES, assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { toInt } from './util.mjs';
 import { projectKeyFromPath } from '../report/project-key.mjs';
@@ -668,9 +668,10 @@ export const dshAdapter = defineChunkedAdapter({
     // purge to exactly those files: sessions deleted upstream keep their rows
     // (lens is an archive) and unreadable ones are retried instead of purged.
     const rebuild = files.length > 0 && (rotatedFiles.length > 0 || staleParser);
+    const upgradeComplete = !staleParser || unreadable.size === 0;
     return {
       events,
-      cursor: { files: nextFiles, parserVersion: PARSER_VERSION },
+      cursor: { files: nextFiles, parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, upgradeComplete) },
       filesScanned: files.length,
       bytesRead,
       badLines,

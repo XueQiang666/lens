@@ -23,15 +23,26 @@ export function buildFilters(flags, config, db = null, { includeTime = true } = 
   }
   const project = flagString(flags, 'project');
   if (project) {
-    const rawKeys = db ? rawProjectKeysFor(db, project) : null;
-    if (rawKeys && rawKeys.length) {
-      const named = rawKeys.filter((key) => key !== null);
+    const refs = db ? rawProjectRefsFor(db, project) : null;
+    if (refs && refs.length) {
+      const named = [...new Set(refs.filter((ref) => ref.key !== null).map((ref) => ref.key))];
+      const nullPaths = new Map();
+      for (const ref of refs) {
+        if (ref.key === null) nullPaths.set(ref.path === null ? '\u0000' : String(ref.path), ref.path);
+      }
       const parts = [];
       if (named.length) {
         parts.push(`project_key IN (${named.map(() => '?').join(', ')})`);
         params.push(...named);
       }
-      if (rawKeys.includes(null)) parts.push('project_key IS NULL');
+      for (const path of nullPaths.values()) {
+        if (path === null) {
+          parts.push('(project_key IS NULL AND project_path IS NULL)');
+        } else {
+          parts.push('(project_key IS NULL AND project_path = ?)');
+          params.push(path);
+        }
+      }
       where.push(parts.length ? `(${parts.join(' OR ')})` : '0');
     } else {
       where.push('project_key = ?');
@@ -94,7 +105,7 @@ export function buildCreditFilter(flags, config, db, options) {
   return buildFilters(creditFlags, config, db, options);
 }
 
-export function addCreditTotals(db, rows, { flags, config, groupBy, keyFields }) {
+export function addCreditTotals(db, rows, { flags, config, groupBy, keyFields, limit = null, sort = null }) {
   const { clause, params } = buildFilters(flags, config, db);
   const keyOf = (row) => JSON.stringify(keyFields.map((field) => row[field] ?? null));
   const byKey = new Map(rows.map((row) => [keyOf(row), row]));
@@ -141,6 +152,13 @@ export function addCreditTotals(db, rows, { flags, config, groupBy, keyFields })
     }
     addCreditUnit(row, amount, credit.credit_unit);
   }
+  // Credit-only groups are appended above. Apply ordering and the row limit
+  // only after that merge, or a limited report can grow past its limit (D135).
+  if (sort) rows.sort(sort);
+  if (limit !== null && limit !== undefined) {
+    const cap = Number(limit);
+    if (Number.isFinite(cap) && cap >= 0) rows.splice(Math.trunc(cap));
+  }
   for (const row of rows) Object.assign(row, creditView(row));
 }
 
@@ -170,18 +188,25 @@ export function localDowOf(iso, timezone) {
   return DOW_INDEX[formatter.format(date)] ?? null;
 }
 
-function rawProjectKeysFor(db, normalizedKey) {
+function rawProjectRefsFor(db, normalizedKey) {
   const wanted = normalizedKey === '(未归属)' ? null : normalizedKey;
   const rows = db.prepare(`SELECT project_key, project_path FROM usage_event
     UNION SELECT project_key, project_path FROM credit_event`).all();
-  const normalizedOf = new Map();
-  for (const row of rows) normalizedOf.set(row.project_key, normalizeProjectKey(row.project_key, row.project_path));
-  const merges = shortNameMerges([...normalizedOf.values()].filter(Boolean));
-  const keys = new Set();
+  // A null key is not an identity by itself: two sources can omit the key for
+  // different directories. Normalize each (key, path) pair, never a Map keyed
+  // only by project_key, or the last NULL path overwrites all the others (D134).
+  const normalizedByRef = new Map();
   for (const row of rows) {
-    const normalized = normalizedOf.get(row.project_key);
-    const display = normalized === null ? null : canonicalProjectKey(normalized, merges);
-    if (display === wanted) keys.add(row.project_key);
+    const ref = JSON.stringify([row.project_key, row.project_path]);
+    normalizedByRef.set(ref, normalizeProjectKey(row.project_key, row.project_path));
   }
-  return [...keys];
+  const merges = shortNameMerges([...normalizedByRef.values()].filter(Boolean));
+  const refs = new Map();
+  for (const row of rows) {
+    const normalized = normalizedByRef.get(JSON.stringify([row.project_key, row.project_path]));
+    const display = normalized === null ? null : canonicalProjectKey(normalized, merges);
+    if (display !== wanted) continue;
+    refs.set(JSON.stringify([row.project_key, row.project_path]), { key: row.project_key, path: row.project_path });
+  }
+  return [...refs.values()];
 }

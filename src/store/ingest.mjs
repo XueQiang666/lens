@@ -227,14 +227,41 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
     }
 
     const reset = Boolean(result?.rebuild) || (result?.rotatedFiles?.length ?? 0) > 0;
-    // Calibration writes change reconcile reports without adding events.
+    // The rows are committed at this point. Realtime delivery and dimension
+    // upserts are retriable side effects, not part of that commit: letting them
+    // throw reached the catch below and rewound the cursor even though the rows
+    // were durable (D124). Record the failure, keep going, and derive from ALL
+    // normalized rows so a previous dimension failure is repaired by the next
+    // duplicate pass.
+    const postCommitFailures = [];
+    const recordPostCommitFailure = (stage, error) => {
+      const reason = `${stage}: ${error?.message ?? error}`;
+      postCommitFailures.push({ stage, reason });
+    };
     if (hooks.onCommit && (inserted.inserted > 0 || changedCredits.length > 0 || (activityResult?.changedRows?.length ?? 0) > 0 || reset || run.calibrationWritten > 0 || run.rowsRepriced > 0)) {
-      hooks.onCommit({ events: inserted.insertedEvents, creditEvents: changedCredits, activityEvents: activityResult?.changedRows ?? [], reset });
+      try {
+        hooks.onCommit({ events: inserted.insertedEvents, creditEvents: changedCredits, activityEvents: activityResult?.changedRows ?? [], reset });
+      } catch (error) {
+        recordPostCommitFailure('onCommit', error);
+      }
     }
-    deriveDimensions(db, [...inserted.insertedEvents, ...changedCredits]);
+    try {
+      deriveDimensions(db, [...events, ...(creditEvents ?? [])]);
+    } catch (error) {
+      recordPostCommitFailure('deriveDimensions', error);
+    }
     for (const row of inserted.insertedEvents) {
-      const seq = hooks.ring ? hooks.ring.push(row) : null;
-      hooks.onEvent?.({ seq, event: row });
+      try {
+        const seq = hooks.ring ? hooks.ring.push(row) : null;
+        hooks.onEvent?.({ seq, event: row });
+      } catch (error) {
+        recordPostCommitFailure('onEvent', error);
+        break;
+      }
+    }
+    if (postCommitFailures.length) {
+      run.errors.push(...postCommitFailures);
+      run.error = run.errors.map((error) => typeof error === 'string' ? error : `${error.file ? `${error.file}: ` : ''}${error.reason}`).join('; ');
     }
     saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null, coverage: result?.coverage ?? null, error: run.error });
     insertedEvents = inserted.insertedEvents;

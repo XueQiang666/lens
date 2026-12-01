@@ -24,8 +24,9 @@ export function build(ctx) {
        GROUP BY ${groupBy}
        ORDER BY total_tokens DESC`).all(...params);
   const activityRows = ['daily', 'source', 'agent'].includes(kind) ? buildActivityAggregates(db, { flags, config, groupBy: kind, limit: null }) : [];
-  const rows = [...usageRows, ...activityRows].sort((a, b) => b.total_tokens - a.total_tokens || String(a.source ?? a.ts_local_day ?? a.agent_role ?? '').localeCompare(String(b.source ?? b.ts_local_day ?? b.agent_role ?? ''))).slice(0, limit);
-  addCreditTotals(db, rows, { flags, config, groupBy, keyFields: CREDIT_KEYS[kind] });
+  const sortRows = (a, b) => b.total_tokens - a.total_tokens || String(a.source ?? a.ts_local_day ?? a.agent_role ?? '').localeCompare(String(b.source ?? b.ts_local_day ?? b.agent_role ?? ''));
+  const rows = [...usageRows, ...activityRows];
+  addCreditTotals(db, rows, { flags, config, groupBy, keyFields: CREDIT_KEYS[kind], limit, sort: sortRows });
   let summary = null;
   if (kind === 'source') {
     const qualityBySource = db.prepare(`SELECT source, token_quality, COUNT(*) AS c FROM usage_event ${clause} GROUP BY source, token_quality`).all(...params);

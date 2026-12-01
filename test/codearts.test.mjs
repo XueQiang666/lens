@@ -67,6 +67,21 @@ function setupSession(dir, lines, { withMeta = true } = {}) {
   return { sessionsDir, full };
 }
 
+test('D128 a JSON null meta.json falls back to the directory identity instead of failing the source', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir, full } = setupSession(dir, [record()]);
+    writeFileSync(join(dirname(full), 'meta.json'), 'null', 'utf8');
+
+    const result = await codeartsAdapter.readIncremental({}, { sessionsDir }, await codeartsAdapter.discover({ sessionsDir }));
+    assert.equal(result.events.length, 1);
+    assert.equal(result.events[0].sessionId, SESSION_ID);
+    assert.equal(result.coverage.badLines ?? 0, 0);
+  } finally {
+    cleanup();
+  }
+});
+
 test('codearts discover finds history files and reads session identity from meta.json', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

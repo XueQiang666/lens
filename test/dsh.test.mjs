@@ -433,6 +433,27 @@ test('dsh cold start and stale cursors rebuild with a scoped purge list', async 
   }
 });
 
+test('D120 a failed DSH upgrade decode keeps the old parser version pending', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const sessionsDir = join(dir, 'sessions');
+    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-abc');
+    mkdirSync(fileDir, { recursive: true });
+    const full = join(fileDir, 'session.v4.jsonl.zstd');
+    writeFileSync(full, zstdFrames([jsonl(sampleSession())]));
+    const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
+    const discovery = await dshAdapter.discover(config);
+    rmSync(full);
+
+    const result = await dshAdapter.readIncremental({ files: {}, parserVersion: 1 }, config, discovery);
+    assert.equal(result.cursor.parserVersion, 1, 'a failed file must not let the upgrade commit');
+    assert.equal(result.rebuild, true);
+    assert.deepEqual(result.scannedFiles, []);
+  } finally {
+    cleanup();
+  }
+});
+
 test('dsh reports a truncated session as rotated and rebuilds it', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

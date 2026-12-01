@@ -32,6 +32,13 @@ export function validateCatalog(raw) {
       if (!Number.isFinite(price?.input) || !Number.isFinite(price?.output)) {
         errors.push(`${at}.${label} needs numeric input/output price`);
       }
+      for (const field of ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning']) {
+        const value = price?.[field];
+        if (value === null || value === undefined) continue;
+        if (!Number.isFinite(value) || value < 0) {
+          errors.push(`${at}.${label}.${field} must be a non-negative number`);
+        }
+      }
     }
     if (model?.confidence && !['official', 'assumed'].includes(model.confidence)) {
       errors.push(`${at}.confidence must be official|assumed`);

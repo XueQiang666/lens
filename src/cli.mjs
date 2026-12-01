@@ -48,6 +48,7 @@ import { createBackupWorker } from './store/backup-worker.mjs';
 import { createUsageMcpHandler, closeAllMcpSessions } from './mcp/usage.mjs';
 import { runUsageMcpStdio } from './mcp/stdio.mjs';
 import { createBootToken } from './realtime/http-auth.mjs';
+import { acquireFileMutex } from './store/file-mutex.mjs';
 import { clearServeAuth, writeServeAuth } from './realtime/auth-token.mjs';
 import { createAccountService } from './accounts/service.mjs';
 import { createCredentialStore } from './accounts/credential-store.mjs';
@@ -972,6 +973,10 @@ async function commandServe(flags) {
   const configPath = resolveConfigPath(flagString(flags, 'config'));
   const config = loadConfig(configPath);
   const dbPath = ensureDatabaseFile(config, flagString(flags, 'db'));
+  const releaseServeLock = acquireFileMutex(`${dbPath}.serve.lock`, {
+    code: 'serve_or_restore_active',
+    message: 'another lens serve or a restore already owns this database',
+  });
   const port = numberFlag(flags, 'port', { min: 0, max: 65535, strict: true, fallback: numberFromConfig(config.realtime?.port, 8787, { min: 0, max: 65535 }) });
   const bootToken = createBootToken();
   // One connection serves collector and HTTP so the collector's own commits do
@@ -1095,6 +1100,8 @@ async function commandServe(flags) {
     } catch (error) {
       console.error(`[lens serve] shutdown failed: ${String(error?.message ?? error)}`);
       process.exitCode = 1;
+    } finally {
+      releaseServeLock();
     }
   };
   process.on('SIGINT', shutdown);

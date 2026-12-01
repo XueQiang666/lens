@@ -28,6 +28,22 @@ test('file mutex is exclusive, idempotent to release and recovers stale pid file
   }
 });
 
+test('D121 empty or malformed lock files are recovered instead of blocking forever', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lens-file-mutex-'));
+  try {
+    for (const contents of ['', 'not-a-pid', '0', '-1']) {
+      const lock = join(dir, `${contents || 'empty'}.lock`);
+      writeFileSync(lock, contents, 'utf8');
+      const release = acquireFileMutex(lock);
+      assert.equal(existsSync(lock), true, 'the recovered lock is now owned');
+      release();
+      assert.equal(existsSync(lock), false, `${JSON.stringify(contents)} must not poison the lock path`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('ingest reports a busy cross-process lock without touching source state', async () => {
   const { dir, dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);

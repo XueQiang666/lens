@@ -208,6 +208,20 @@ export async function restoreBackup({
   mkdirSync(destinationDir, { recursive: true });
   mkdirSync(safetyDir, { recursive: true });
   const releaseMutex = acquireRestoreMutex(dbPath);
+  // Serve holds this lock for its whole lifetime. Acquiring it after the probe
+  // closes the probe -> rename window: whichever process wins the lock owns the
+  // database lifecycle; the loser fails loudly instead of writing two databases
+  // through the same path (D123).
+  let releaseServeLock = null;
+  try {
+    releaseServeLock = acquireFileMutex(`${dbPath}.serve.lock`, {
+      code: 'serve_or_restore_active',
+      message: 'lens serve or another restore owns the database lifecycle lock',
+    });
+  } catch (error) {
+    releaseMutex();
+    throw restoreError('serve_or_restore_active', String(error?.message ?? error));
+  }
   let safetyBackup = null;
   const temp = join(destinationDir, `.lens.restore-${process.pid}-${randomBytes(6).toString('hex')}.db`);
   try {
@@ -235,9 +249,11 @@ export async function restoreBackup({
       throw restoreError('restore_verification_failed', 'restored database summary does not match the backup');
     }
     releaseMutex();
+    releaseServeLock();
     return { ...result, applied: true, verified: true, safetyBackup, restored, migratedFrom };
   } catch (error) {
     releaseMutex();
+    releaseServeLock();
     if (lock) {
       try { lock.release(); } catch { /* preserve the original failure */ }
     }

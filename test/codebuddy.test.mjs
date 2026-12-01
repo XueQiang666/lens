@@ -292,6 +292,21 @@ test('D119 an empty replacement is still a successful rotation and retires old r
   }
 });
 
+test('D120 a failed CodeBuddy upgrade rescan keeps the old parser version', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { logsDir, full } = setupLog(dir, basicLines());
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const discovery = await codebuddyAdapter.discover(sourceConfig);
+    unlinkSync(full);
+
+    const result = await codebuddyAdapter.readIncremental({ files: {}, parserVersion: 1 }, sourceConfig, discovery);
+    assert.equal(result.cursor.parserVersion, 1, 'the next tick must retry the rescan');
+  } finally {
+    cleanup();
+  }
+});
+
 test('D48 codebuddy detects an equal-size same-path replacement as a rotation', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

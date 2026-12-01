@@ -34,7 +34,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-import { defineChunkedAdapter } from './base.mjs';
+import { defineChunkedAdapter, nextUpgradeVersion } from './base.mjs';
 import { toInt } from './util.mjs';
 import { walkFiles } from './walk.mjs';
 import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
@@ -367,6 +367,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
     // A grammar change that widened what the parser accepts must re-read the
     // files once: lines the old parser rejected were skipped by the cursor.
     const rescan = (cursor?.parserVersion ?? 0) < PARSER_VERSION;
+    let upgradeIncomplete = false;
     let bytesRead = 0;
     let badLines = 0;
     let stepStarts = 0;
@@ -381,6 +382,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
         try {
           rotated = await readBoundaryAnchor(file.path, prev.offset) !== prev.anchor;
         } catch {
+          if (rescan) upgradeIncomplete = true;
           nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: 0, mtimeMs: 0, lines: 0 };
           continue;
         }
@@ -422,6 +424,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
       try {
         snapshot = await readFileSnapshot(file, offset);
       } catch {
+        if (rescan) upgradeIncomplete = true;
         nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: 0, mtimeMs: 0, lines: 0 };
         continue;
       }
@@ -439,6 +442,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
         assertFileSnapshot(file, snapshot);
         snapshots.push({ file, snapshot });
       } catch {
+        if (rescan) upgradeIncomplete = true;
         nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: 0, mtimeMs: 0, lines: 0 };
         continue;
       }
@@ -481,9 +485,10 @@ export const codebuddyAdapter = defineChunkedAdapter({
       };
     }
 
+    const upgradeComplete = !rescan || !upgradeIncomplete;
     return {
       events,
-      cursor: { files: nextFiles, parserVersion: PARSER_VERSION },
+      cursor: { files: nextFiles, parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, upgradeComplete) },
       guard: createSnapshotGuard(snapshots),
       filesScanned: files.length,
       bytesRead,

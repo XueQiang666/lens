@@ -267,6 +267,26 @@ test('workbuddy stale parserVersion rescans and recovers lines the old grammar d
   }
 });
 
+test('D120 a failed upgrade rescan keeps the old parser and audit versions', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const logsDir = join(dir, 'logs');
+    const full = join(logsDir, '2026-12-01/unreadable__abc.log');
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, `${logLine('2026/12/1 08:10:19.081', 'qua.end:', endPayload('m1'))}\n`, 'utf8');
+    const config = { logsDir, timezone: 'Asia/Shanghai' };
+    const discovery = await workbuddyAdapter.discover(config);
+    unlinkSync(full);
+
+    const result = await workbuddyAdapter.readIncremental({ files: {}, parserVersion: 0, auditVersion: 0 }, config, discovery);
+    assert.equal(result.errors.length, 1);
+    assert.equal(result.cursor.parserVersion, 0, 'the upgrade must stay pending until the file is re-read');
+    assert.equal(result.cursor.auditVersion, 0);
+  } finally {
+    cleanup();
+  }
+});
+
 test('workbuddy normalize maps metrics and derives rate', () => {
   const raw = {
     payload: endPayload('m1'),

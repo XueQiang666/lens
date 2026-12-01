@@ -56,6 +56,16 @@ export function defaultCrossChunkEventKey(event) {
   return JSON.stringify(event?.request ?? event);
 }
 
+// A parser/audit upgrade is a promise: every discovered file was re-read under
+// the new grammar. If any file was unreadable this round, keep the previous
+// version so the next tick retries the whole upgrade. Advancing it anyway makes
+// the offset look current and permanently skips the lines only the new parser
+// accepts (D120).
+export function nextUpgradeVersion(previous, current, complete) {
+  if (complete) return current;
+  return Number.isInteger(previous) && previous >= 0 ? previous : 0;
+}
+
 export function parseState(value) {
   if (value === undefined || value === null) return {};
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error('adapter cursor state must be an object');
