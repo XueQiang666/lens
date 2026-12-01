@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lens · 吸附带 UI 优化候选</title>
+<style>
+  @font-face {
+    font-family: "Space Grotesk";
+    src: url("../../desktop/renderer/vendor/fonts/SpaceGrotesk-var.woff2") format("woff2");
+    font-weight: 300 700;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: "JetBrains Mono";
+    src: url("../../desktop/renderer/vendor/fonts/JetBrainsMono-var.woff2") format("woff2");
+    font-weight: 100 800;
+    font-display: swap;
+  }
+
+  :root {
+    --page: #080a0e;
+    --line: rgba(183, 198, 222, 0.13);
+    --text: #eef2f8;
+    --muted: #8e99ac;
+    --faint: #5f697b;
+    --cyan: #6fd6ff;
+    --cyan-rgb: 111, 214, 255;
+    --green: #63d3a6;
+    --amber: #f2b558;
+    --display: "Space Grotesk", "Microsoft YaHei", sans-serif;
+    --mono: "JetBrains Mono", "Microsoft YaHei", monospace;
+    --body: "Segoe UI Variable Text", "Microsoft YaHei", sans-serif;
+    --hero: linear-gradient(100deg, #b18cff, #6fd6ff 25%, #63d3a6 50%, #ffd97a 75%, #b18cff 100%);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 34px 40px 60px;
+    background: radial-gradient(1100px 700px at 78% -12%, rgba(111, 214, 255, 0.06), transparent 60%), var(--page);
+    color: var(--text); font-family: var(--body); min-width: 800px;
+  }
+  h1 { font-family: var(--display); font-size: 21px; margin: 0 0 6px; font-weight: 600; }
+  .lede { color: var(--muted); font-size: 13px; margin: 0 0 28px; max-width: 760px; line-height: 1.7; }
+  .lede b { color: var(--text); font-weight: 600; }
+
+  .case { margin: 0 0 30px; }
+  .case-head { display: flex; align-items: baseline; gap: 10px; margin: 0 0 9px; }
+  .case-title { font-family: var(--display); font-size: 14px; font-weight: 600; }
+  .case-tag { font-family: var(--mono); font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+  .case-tag.bad { color: var(--amber); border-color: rgba(242, 181, 88, 0.4); }
+  .case-tag.good { color: var(--green); border-color: rgba(99, 211, 166, 0.4); }
+  .case-note { color: var(--faint); font-size: 12px; line-height: 1.65; margin: 8px 0 0; max-width: 740px; }
+  .case-note em { color: var(--muted); font-style: normal; }
+
+  .stage { width: max-content; }
+  .strip {
+    position: relative; display: flex; align-items: center;
+    background: linear-gradient(180deg, rgba(23, 29, 40, 0.94), rgba(15, 19, 27, 0.96));
+    border: 1px solid rgba(var(--cyan-rgb), 0.30);
+    border-radius: 24px;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    overflow: hidden;
+    font-size: 10px;
+  }
+  .strip::before {
+    content: ""; position: absolute; left: 13px; top: 13px; width: 7px; height: 7px;
+    border-left: 1px solid rgba(var(--cyan-rgb), 0.5); border-top: 1px solid rgba(var(--cyan-rgb), 0.5); border-radius: 2px 0 0 0;
+  }
+
+  .brand { display: flex; align-items: center; gap: 6px; padding-left: 20px; flex: none; }
+  .iris { width: 8px; height: 8px; border-radius: 50%; background: conic-gradient(from 210deg, #b18cff, var(--cyan), var(--green), #ffd97a, #b18cff); box-shadow: 0 0 8px rgba(var(--cyan-rgb), 0.5); flex: none; }
+  .wordmark { font-family: var(--display); font-size: 13px; font-weight: 600; letter-spacing: 0.02em; }
+  .hint { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 10px; color: var(--cyan); white-space: nowrap; }
+  .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--cyan); flex: none; }
+  .status { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 10px; color: var(--muted); white-space: nowrap; }
+  .status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
+
+  /* f-body 的等效区：右侧留出常驻控件的位置 */
+  .hero { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding-left: 8px; padding-right: 118px; overflow: hidden; }
+  .th-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1; }
+  .value {
+    font-family: var(--display); font-size: 20px; font-weight: 700; line-height: 1;
+    letter-spacing: 0.01em; font-variant-numeric: tabular-nums;
+    background: var(--hero); background-size: 200% 100%;
+    -webkit-background-clip: text; background-clip: text;
+    -webkit-text-fill-color: transparent; color: transparent;
+    filter: drop-shadow(0 0 10px rgba(var(--cyan-rgb), 0.22));
+  }
+  .unit { font-size: 0.62em; font-weight: 600; margin-left: 1px; letter-spacing: 0; }
+  .delta { font-family: var(--mono); font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 20px; flex: none; color: var(--faint); background: rgba(98, 107, 128, 0.1); border: 1px solid rgba(98, 107, 128, 0.22); }
+  .ecg { flex: 1; min-width: 56px; height: 28px; align-self: center; }
+  .ecg path { fill: none; stroke: url(#fade); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+  .sub { font-family: var(--mono); font-size: 10px; color: var(--muted); white-space: nowrap; }
+
+  .controls { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: flex; gap: 4px; }
+  .fbtn { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px; border: 1px solid rgba(var(--cyan-rgb), 0.22); background: rgba(var(--cyan-rgb), 0.06); color: var(--cyan); }
+  .fbtn svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; stroke-linecap: round; }
+
+  /* ---- 当前（窄带 490）：复现折行 ---- */
+  .v-current { width: 490px; height: 52px; }
+
+  /* ---- A 宽（720）：数字不折行、单位小号、明细完整 ---- */
+  .v-a-wide { width: 720px; height: 52px; }
+  .v-a-wide .value, .v-a .value { font-size: 18px; white-space: nowrap; flex: none; }
+  .v-a-wide .th-line, .v-a .th-line { gap: 6px; }
+  .v-a-wide .ecg { flex: 1 1 60px; min-width: 40px; }
+
+  /* ---- A 窄（490）：先让心电图、再让提示，明细兜底截断 ---- */
+  .v-a { width: 490px; height: 52px; }
+  .v-a .hint { display: none; }
+  .v-a .ecg { display: none; }
+  .v-a .th-line { flex: 0 0 auto; }
+  .v-a .hero { gap: 10px; }
+  .v-a .sub { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ---- B（490）：两行明细，无心电图 ---- */
+  .v-b { width: 490px; height: 52px; }
+  .v-b .hint { display: none; }
+  .v-b .value { font-size: 17px; white-space: nowrap; flex: none; }
+  .v-b .th-line { gap: 6px; flex: 0 0 auto; }
+  .v-b .ecg { display: none; }
+  .v-b .sub-col { display: flex; flex-direction: column; gap: 2px; font-family: var(--mono); font-size: 9.5px; color: var(--muted); white-space: nowrap; flex: none; line-height: 1.25; }
+  .v-b .sub-col b { color: var(--cyan); font-weight: 600; }
+
+  /* ---- C（720 固定）：宽带上完整显示，最小宽度不再允许拖窄 ---- */
+  .v-c { width: 720px; height: 52px; }
+  .v-c .value { font-size: 18px; white-space: nowrap; flex: none; }
+  .v-c .th-line { gap: 6px; }
+  .v-c .ecg { flex: 1 1 60px; min-width: 40px; }
+</style>
+</head>
+<body>
+  <h1>吸附带 UI · 优化候选</h1>
+  <p class="lede">
+    你的截图约为 <b>490 × 52 CSS px</b>（窗口被拖窄），这也是折行最容易发生的宽度。核心修法一致：数字不折行、单位降字号；
+    差异在于宽度不够时先牺牲什么。下面的带子按真实密度绘制，右侧预留常驻控件区。
+  </p>
+
+  <svg width="0" height="0" style="position:absolute">
+    <defs>
+      <linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="224" y2="0">
+        <stop offset="0" stop-color="rgba(111,214,255,0.22)" />
+        <stop offset="0.55" stop-color="rgba(111,214,255,0.5)" />
+        <stop offset="1" stop-color="rgba(111,214,255,0.92)" />
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <section class="case">
+    <div class="case-head"><span class="case-title">当前 · 490px</span><span class="case-tag bad">问题复现</span></div>
+    <div class="stage">
+      <div class="strip v-current">
+        <div class="brand"><span class="iris"></span><span class="wordmark">lens</span><span class="hint"><span class="dot"></span>穿透中 · 悬停可操作</span><span class="status">空闲</span></div>
+        <div class="hero">
+          <div class="th-line">
+            <span class="value">3039.9万</span><span class="delta">+0</span>
+            <svg class="ecg" viewBox="0 0 224 36" preserveAspectRatio="none"><path d="M0 28 H40 L46 26 L50 30 L54 28 H96 L100 20 L104 30 L108 28 H150 L156 14 L160 30 L164 28 H224" /></svg>
+          </div>
+          <span class="sub">入 3030.7万 / 出 9.2万 · 173 次请求</span>
+        </div>
+        <div class="controls"><span class="fbtn"><svg viewBox="0 0 16 16"><path d="M8 1.8l6 3.1-6 3.1-6-3.1z"/><path d="M2 8.1l6 3.1 6-3.1"/><path d="M2 11.2l6 3.1 6-3.1"/></svg></span><span class="fbtn"><svg viewBox="0 0 16 16"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg></span><span class="fbtn"><svg viewBox="0 0 16 5"><path d="M2.5 1h11M4.5 2.5h7M6.5 4h3"/></svg></span></div>
+      </div>
+    </div>
+    <p class="case-note"><em>问题：</em>数字可收缩，在“万”前折成两行并顶满高度；明细与心电图进一步把数字挤窄。</p>
+  </section>
+
+  <section class="case">
+    <div class="case-head"><span class="case-title">方案 A · 自适应优先级</span><span class="case-tag good">推荐</span></div>
+    <div class="stage">
+      <div class="strip v-a-wide">
+        <div class="brand"><span class="iris"></span><span class="wordmark">lens</span><span class="hint"><span class="dot"></span>穿透中 · 悬停可操作</span><span class="status">空闲</span></div>
+        <div class="hero">
+          <div class="th-line"><span class="value">3039.9<span class="unit">万</span></span><span class="delta">+0</span><svg class="ecg" viewBox="0 0 224 36" preserveAspectRatio="none"><path d="M0 28 H40 L46 26 L50 30 L54 28 H96 L100 20 L104 30 L108 28 H150 L156 14 L160 30 L164 28 H224" /></svg></div>
+          <span class="sub">入 3030.7万 · 出 9.2万 · 173次</span>
+        </div>
+        <div class="controls"><span class="fbtn"><svg viewBox="0 0 16 16"><path d="M8 1.8l6 3.1-6 3.1-6-3.1z"/><path d="M2 8.1l6 3.1 6-3.1"/><path d="M2 11.2l6 3.1 6-3.1"/></svg></span><span class="fbtn"><svg viewBox="0 0 16 16"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg></span><span class="fbtn"><svg viewBox="0 0 16 5"><path d="M2.5 1h11M4.5 2.5h7M6.5 4h3"/></svg></span></div>
+      </div>
+    </div>
+    <div class="stage" style="margin-top:10px">
+      <div class="strip v-a">
+        <div class="brand"><span class="iris"></span><span class="wordmark">lens</span><span class="hint"><span class="dot"></span>穿透中 · 悬停可操作</span><span class="status">空闲</span></div>
+        <div class="hero">
+          <div class="th-line"><span class="value">3039.9<span class="unit">万</span></span><span class="delta">+0</span></div>
+          <span class="sub">入 3030.7万 · 出 9.2万 · 173次</span>
+        </div>
+        <div class="controls"><span class="fbtn"><svg viewBox="0 0 16 16"><path d="M8 1.8l6 3.1-6 3.1-6-3.1z"/><path d="M2 8.1l6 3.1 6-3.1"/><path d="M2 11.2l6 3.1 6-3.1"/></svg></span><span class="fbtn"><svg viewBox="0 0 16 16"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg></span><span class="fbtn"><svg viewBox="0 0 16 5"><path d="M2.5 1h11M4.5 2.5h7M6.5 4h3"/></svg></span></div>
+      </div>
+    </div>
+    <p class="case-note">
+      <em>宽（上，720）：</em>数字不折行、单位 62% 字号，明细全量、心电图保留。<br />
+      <em>窄（下，490）：</em>先隐藏心电图、再隐藏“穿透中 · 悬停可操作”，数字与入/出/次数始终可读，再不够时明细省略号兜底。
+      落地按 640 / 520 两档切 class（ResizeObserver），不需要用户手动切换。
+    </p>
+  </section>
+
+  <section class="case">
+    <div class="case-head"><span class="case-title">方案 B · 窄带两行明细</span><span class="case-tag">不放宽前提</span></div>
+    <div class="stage">
+      <div class="strip v-b">
+        <div class="brand"><span class="iris"></span><span class="wordmark">lens</span><span class="hint"><span class="dot"></span>穿透中 · 悬停可操作</span><span class="status">空闲</span></div>
+        <div class="hero">
+          <div class="th-line"><span class="value">3039.9<span class="unit">万</span></span><span class="delta">+0</span></div>
+          <span class="sub-col"><span>入 <b>3030.7万</b> · 出 9.2万</span><span>173 次请求</span></span>
+        </div>
+        <div class="controls"><span class="fbtn"><svg viewBox="0 0 16 16"><path d="M8 1.8l6 3.1-6 3.1-6-3.1z"/><path d="M2 8.1l6 3.1 6-3.1"/><path d="M2 11.2l6 3.1 6-3.1"/></svg></span><span class="fbtn"><svg viewBox="0 0 16 16"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg></span><span class="fbtn"><svg viewBox="0 0 16 5"><path d="M2.5 1h11M4.5 2.5h7M6.5 4h3"/></svg></span></div>
+      </div>
+    </div>
+    <p class="case-note"><em>做法：</em>490px 也保留完整明细，把它拆成两行小字，同时让出“穿透中 · 悬停可操作”的宽度；代价是心电图彻底让位、字号降到 9.5px。</p>
+  </section>
+
+  <section class="case">
+    <div class="case-head"><span class="case-title">方案 C · 固定 720，不再允许拖窄</span><span class="case-tag">最省事</span></div>
+    <div class="stage">
+      <div class="strip v-c">
+        <div class="brand"><span class="iris"></span><span class="wordmark">lens</span><span class="hint"><span class="dot"></span>穿透中 · 悬停可操作</span><span class="status">空闲</span></div>
+        <div class="hero">
+          <div class="th-line"><span class="value">3039.9<span class="unit">万</span></span><span class="delta">+0</span><svg class="ecg" viewBox="0 0 224 36" preserveAspectRatio="none"><path d="M0 28 H40 L46 26 L50 30 L54 28 H96 L100 20 L104 30 L108 28 H150 L156 14 L160 30 L164 28 H224" /></svg></div>
+          <span class="sub">入 3030.7万 · 出 9.2万 · 173次</span>
+        </div>
+        <div class="controls"><span class="fbtn"><svg viewBox="0 0 16 16"><path d="M8 1.8l6 3.1-6 3.1-6-3.1z"/><path d="M2 8.1l6 3.1 6-3.1"/><path d="M2 11.2l6 3.1 6-3.1"/></svg></span><span class="fbtn"><svg viewBox="0 0 16 16"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg></span><span class="fbtn"><svg viewBox="0 0 16 5"><path d="M2.5 1h11M4.5 2.5h7M6.5 4h3"/></svg></span></div>
+      </div>
+    </div>
+    <p class="case-note"><em>做法：</em>主进程把吸附带最小宽度从 260 提到 720（与默认/最大一致），只修数字不折行。信息永远完整，代价是不能再拖窄。</p>
+  </section>
+
+  <p class="case-note">三案共用：数字 <em>white-space: nowrap</em>、单位小号、52px 高度不变。A 改动集中在 style.css + 一个宽度监听；B 只改 CSS；C 只改主进程最小宽度 + 两条 CSS。</p>
+</body>
+</html>

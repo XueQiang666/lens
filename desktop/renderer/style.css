@@ -490,10 +490,16 @@ body.dock .f-body > .readout:not(.today-hero) { display: none; }
 body.dock .today-hero { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; animation: none; }
 body.dock .today-hero .r-label { display: none; }
 body.dock .th-line { flex: 1; align-items: center; gap: 9px; min-width: 0; }
-body.dock .th-value { font-size: 20px; line-height: 1; }
+body.dock .th-value { font-size: 18px; line-height: 1; flex: none; }
 body.dock .th-gauge { display: none; }
-body.dock .th-sub { margin: 0; white-space: nowrap; }
-body.dock .th-ecg { height: 28px; }
+/* 明细是可压缩的一项：数字与增量固定，明细先省略号，再不够才由下面的
+   两档宽度规则让出心电图与穿透提示。 */
+body.dock .th-sub { margin: 0; flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.dock .th-ecg { height: 28px; flex: 1 1 60px; min-width: 36px; }
+/* 窄带优先级：< 640 收走心电图；< 520 再收走“穿透中 · 悬停可操作”。 */
+body.dock.dock-mid .th-ecg,
+body.dock.dock-narrow .th-ecg { display: none; }
+body.dock.dock-narrow .dock-hint { display: none; }
 body.dock .th-ecg .trace { stroke-width: 1.5; }
 body.dock .f-foot { display: none; }
 body.dock [data-resize] { display: none; }
@@ -501,18 +507,26 @@ body.dock [data-resize] { display: none; }
 /* 今日总 token 英雄读数：光谱流光数字 + 棱镜 gauge 扫光 + 更新辉光脉冲 */
 .today-hero { border-left: 0; padding-left: 0; animation: th-rise 0.5s var(--ease) both; }
 @keyframes th-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+/* 数字与单位拆成两段：单位降一档字号，数字永不折行（吸附带拖窄时
+   “3039.9万”曾在“万”前断成两行）。渐变落在两段文字上，父级只留投影。 */
 .th-value {
+  display: inline-flex; align-items: baseline;
   font-family: var(--font-display);
   font-size: 29px; font-weight: 700; line-height: 1.12;
   letter-spacing: 0.01em; font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  filter: drop-shadow(0 0 10px rgba(var(--cyan-rgb), 0.22));
+  /* 流光只在数值变化时走一遍，常驻循环属于干扰。 */
+}
+.th-value .th-num,
+.th-value .th-unit {
   /* 首尾同色保证 background-repeat 平铺无缝，流光循环不露接缝 */
   background: var(--hero-gradient);
   background-size: 200% 100%;
   -webkit-background-clip: text; background-clip: text;
   -webkit-text-fill-color: transparent; color: transparent;
-  filter: drop-shadow(0 0 10px rgba(var(--cyan-rgb), 0.22));
-  /* 流光只在数值变化时走一遍，常驻循环属于干扰。 */
 }
+.th-value .th-unit { font-size: 0.62em; font-weight: 600; margin-left: 1px; letter-spacing: 0; }
 @keyframes th-hue { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
 /* 刷新增量徽标：小字号 pill，正增量绿弹跳 / 零增量灰 / 负增量琥珀 */
 .th-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
@@ -555,7 +569,9 @@ body.dock [data-resize] { display: none; }
 }
 @keyframes th-sweep { 0% { transform: translateX(-100%); } 60% { transform: translateX(100%); } 100% { transform: translateX(100%); } }
 .th-sub { font-family: var(--font-data); font-size: 10px; color: var(--muted); margin-top: 5px; }
-.today-hero.tick .th-value { animation: th-hue 1.4s linear 1, th-flash 0.8s var(--ease); }
+.today-hero.tick .th-value { animation: th-flash 0.8s var(--ease); }
+.today-hero.tick .th-value .th-num,
+.today-hero.tick .th-value .th-unit { animation: th-hue 1.4s linear 1; }
 .today-hero.tick .th-sweep { animation: th-sweep 1.4s var(--ease) 1; }
 @keyframes th-flash {
   0% { filter: drop-shadow(0 0 4px rgba(var(--cyan-bright-rgb), 0.1)); transform: scale(1); }
@@ -634,6 +650,7 @@ body[data-stream="offline"] .today-hero.tick .th-value { animation: none; }
 .col-card.error { border-left-color: var(--coral); }
 .col-card.partial { border-left-color: var(--amber); }
 .col-card.unavailable { border-left-color: var(--amber); }
+.col-card.empty { border-left-color: var(--faint); }
 .col-card.idle { border-left-color: var(--cyan); }
 .col-card.disabled { opacity: 0.55; }
 .col-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -642,6 +659,7 @@ body[data-stream="offline"] .today-hero.tick .th-value { animation: none; }
 .col-card.error .col-dot { background: var(--coral); }
 .col-card.partial .col-dot { background: var(--amber); }
 .col-card.unavailable .col-dot { background: var(--amber); }
+.col-card.empty .col-dot { background: var(--faint); }
 .col-card.idle .col-dot { background: var(--cyan); }
 .col-name { font-family: var(--font-data); font-size: 10.5px; color: var(--text); flex: none; }
 .col-label { font-size: 10px; color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -650,6 +668,7 @@ body[data-stream="offline"] .today-hero.tick .th-value { animation: none; }
 .col-card.error .col-state { color: var(--coral); border-color: rgba(var(--coral-rgb), 0.35); }
 .col-card.partial .col-state { color: var(--amber); border-color: rgba(var(--amber-rgb), 0.3); }
 .col-card.unavailable .col-state { color: var(--amber); border-color: rgba(var(--amber-rgb), 0.3); }
+.col-card.empty .col-state { color: var(--faint); }
 .col-card.idle .col-state { color: var(--cyan); border-color: rgba(var(--cyan-rgb), 0.3); }
 .col-path { font-family: var(--font-data); font-size: 10px; color: var(--faint); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .col-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-family: var(--font-data); font-size: 10px; color: var(--muted); margin-top: 3px; }
@@ -703,13 +722,14 @@ body[data-theme="blueprint"] .float {
 body[data-theme="blueprint"] .float::before { background: linear-gradient(90deg, #1f6feb 0 68%, #c2571a 68% 100%); }
 body[data-theme="blueprint"] .corners::before, body[data-theme="blueprint"] .corners::after { border-radius: 0; }
 body[data-theme="blueprint"] .iris { border-radius: 2px; box-shadow: none; }
-body[data-theme="blueprint"] .th-value {
+body[data-theme="blueprint"] .th-value,
+body[data-theme="blueprint"] .th-value .th-num,
+body[data-theme="blueprint"] .th-value .th-unit {
   background: none;
   -webkit-text-fill-color: var(--text);
   color: var(--text);
-  filter: none;
-  animation: none;
 }
+body[data-theme="blueprint"] .th-value { filter: none; animation: none; }
 body[data-theme="blueprint"] .th-ecg .head,
 body[data-theme="blueprint"] .f-btn:hover,
 body[data-theme="blueprint"] .f-btn.active { filter: none; box-shadow: none; }
@@ -723,10 +743,14 @@ body[data-theme="sugar"] .float::before { background: linear-gradient(100deg, #e
 body[data-theme="sugar"] .corners::before, body[data-theme="sugar"] .corners::after { border-radius: 10px 0 0; }
 body[data-theme="sugar"] .corners::after { border-radius: 0 0 10px; }
 body[data-theme="sugar"] .iris { box-shadow: 0 0 9px rgba(var(--cyan-rgb), 0.38); }
-body[data-theme="sugar"] .th-value {
+body[data-theme="sugar"] .th-value,
+body[data-theme="sugar"] .th-value .th-num,
+body[data-theme="sugar"] .th-value .th-unit {
   background: none;
   -webkit-text-fill-color: var(--cyan);
   color: var(--cyan);
+}
+body[data-theme="sugar"] .th-value {
   filter: drop-shadow(0 2px 0 rgba(255, 255, 255, 0.72));
   animation: sugar-value 3.8s ease-in-out infinite;
 }
@@ -740,10 +764,14 @@ body[data-theme="forest"] .float::before { background: linear-gradient(100deg, #
 body[data-theme="forest"] .corners::before, body[data-theme="forest"] .corners::after { border-radius: 10px 0 0; }
 body[data-theme="forest"] .corners::after { border-radius: 0 0 10px; }
 body[data-theme="forest"] .iris { border-radius: 50% 50% 50% 18%; }
-body[data-theme="forest"] .th-value {
+body[data-theme="forest"] .th-value,
+body[data-theme="forest"] .th-value .th-num,
+body[data-theme="forest"] .th-value .th-unit {
   background: none;
   -webkit-text-fill-color: var(--cyan);
   color: var(--cyan);
+}
+body[data-theme="forest"] .th-value {
   filter: drop-shadow(0 0 12px rgba(var(--cyan-rgb), 0.20));
   animation: forest-value 4.8s ease-in-out infinite;
 }

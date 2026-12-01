@@ -42,6 +42,7 @@ td .ok { color:var(--green); }
 .st-error { color:#f28b82; border-color:rgba(242,139,130,.45); }
 .st-partial { color:var(--amber); border-color:rgba(242,181,88,.45); }
 .st-unavailable { color:var(--amber); border-color:rgba(242,181,88,.45); }
+.st-empty { color:var(--muted); border-color:rgba(139,147,167,.35); }
 .v.warn-v { color:var(--amber); }
 .v.hot-v { color:#f28b82; }
 `;
@@ -104,7 +105,7 @@ const SCRIPT = `
     return Math.round(seconds / 3600) + ' 小时前';
   }
   function statusBadge(status) {
-    var labels = { ok: '正常', error: '异常', partial: '部分失败', unavailable: '不可用', idle: '待采集', disabled: '停用' };
+    var labels = { ok: '正常', error: '异常', partial: '部分失败', unavailable: '不可用', empty: '未检测到日志', idle: '待采集', disabled: '停用' };
     var key = labels[status] ? status : 'idle';
     return raw('<span class="st st-' + key + '">' + esc(labels[status] || status) + '</span>');
   }

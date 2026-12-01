@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { defineChunkedAdapter } from './base.mjs';
@@ -10,7 +11,10 @@ import { wallTimeToUtc } from '../time.mjs';
 const END_MARKER = 'qua.end:';
 const START_MARKER = 'qua.start:';
 const ENQUEUE_MARKER = 'qua.enqueue:';
-const PREFIX_RE = /^\[(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})\]/;
+// The app leaves month/day unpadded on single-digit days ("2026/12/1") while
+// hour/minute/second stay two digits; a strict \d{2} here silently drops every
+// line written on the 1st-9th of a month.
+const PREFIX_RE = /^\[(\d{4})\/(\d{1,2})\/(\d{1,2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})\]/;
 const PID_RE = /\[pid=(\d+)\]/;
 // Bump when the coverage audit state shape changes: cursors written before the
 // audit existed trigger a one-time full rescan so totals are not stuck at zero.
@@ -223,8 +227,12 @@ export const workbuddyAdapter = defineChunkedAdapter({
   async discover(sourceConfig = {}) {
     const logsDir = sourceConfig.logsDir;
     if (!logsDir) return { available: false, reason: 'logsDir not configured', files: [] };
+    if (!existsSync(logsDir)) return { available: false, reason: 'logsDir not found', files: [] };
     const files = await walkLogs(logsDir);
-    return { available: files.length > 0, logsDir, files };
+    // A readable directory without logs is "nothing to collect yet", not a
+    // failure; the status surface keeps it apart from a missing source.
+    if (files.length === 0) return { available: false, reason: 'no log files found', files: [] };
+    return { available: true, logsDir, files };
   },
 
   async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {

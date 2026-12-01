@@ -13,6 +13,10 @@ const PATH_KEYS = ['logsDir', 'dbPath', 'dbDir', 'projectsDir', 'sessionsDir', '
 // discover()-level absence (product not installed / dir missing) is a normal
 // "unavailable" state rather than a runtime failure; match the known reasons.
 const UNAVAILABLE_RE = /not configured|not found|not readable|is not a directory|unavailable|no such file|ENOENT/i;
+// A source directory that exists but holds no log files is "nothing to collect
+// yet" — its own state so the panel does not call it unavailable. Must win over
+// UNAVAILABLE_RE, which would otherwise match the trailing "not found".
+const NO_LOGS_RE = /^no log files found$/i;
 
 function displayPath(value) {
   if (typeof value !== 'string' || value === '') return null;
@@ -25,6 +29,7 @@ function displayPath(value) {
 function statusOf({ enabled, state, coverage }) {
   if (!enabled) return 'disabled';
   if (coverage?.outcome === 'partial' && state?.last_error) return 'partial';
+  if (state?.last_error && NO_LOGS_RE.test(state.last_error)) return 'empty';
   if (coverage?.outcome === 'unavailable' || coverage?.outcome === 'empty') return 'unavailable';
   if (state?.last_error) return UNAVAILABLE_RE.test(state.last_error) ? 'unavailable' : 'error';
   if (state?.last_ok_at) return 'ok';
@@ -175,6 +180,7 @@ export function buildCollectors(db, { config, collector = null, stats = null, st
     error: collectors.filter((c) => c.status === 'error').length,
     partial: collectors.filter((c) => c.status === 'partial').length,
     unavailable: collectors.filter((c) => c.status === 'unavailable').length,
+    empty: collectors.filter((c) => c.status === 'empty').length,
     idle: collectors.filter((c) => c.status === 'idle').length,
     disabled: collectors.filter((c) => c.status === 'disabled').length,
     stale: collectors.filter((c) => c.stale).length,

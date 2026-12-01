@@ -31,6 +31,7 @@
 // Privacy: the same log carries prompt text (`onAgentStart: userInput=…`). Only
 // ids, model, usage and timings are read; no text leaves this module.
 
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { defineChunkedAdapter } from './base.mjs';
@@ -40,7 +41,9 @@ import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
 import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { wallTimeToUtc } from '../time.mjs';
 
-const PREFIX_RE = /^\[(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})\]/;
+// Same prefix shape as WorkBuddy logs: month/day are unpadded on single-digit
+// days, so \d{1,2} instead of \d{2}.
+const PREFIX_RE = /^\[(\d{4})\/(\d{1,2})\/(\d{1,2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})\]/;
 const AGENT_RE = /\[BaseAgent:([\w.\-]+)\]/;
 const STEP_END_RE = /notifyStepEnd, step: (\d+), requestId: ([\w-]+), messageId: ([\w-]+), usage: (\{[^}]*\})/;
 const STEP_START_RE = /notifyStepStart, step: (\d+), requestId: ([\w-]+), messageId: ([\w-]+)/;
@@ -337,8 +340,12 @@ export const codebuddyAdapter = defineChunkedAdapter({
   async discover(sourceConfig = {}) {
     const logsDir = sourceConfig.logsDir;
     if (!logsDir) return { available: false, reason: 'logsDir not configured', files: [] };
+    if (!existsSync(logsDir)) return { available: false, reason: 'logsDir not found', files: [] };
     const files = await walkLogs(logsDir);
-    return { available: files.length > 0, logsDir, files };
+    // Same rule as WorkBuddy: an existing but empty log directory means the
+    // source has no activity, not that collection is broken.
+    if (files.length === 0) return { available: false, reason: 'no log files found', files: [] };
+    return { available: true, logsDir, files };
   },
 
   async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {

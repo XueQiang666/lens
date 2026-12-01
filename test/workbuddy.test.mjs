@@ -86,6 +86,25 @@ test('workbuddy parses qua.end, counts bad lines and coverage gap', async () => 
   }
 });
 
+test('workbuddy accepts unpadded month/day in the log prefix', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const logsDir = join(dir, 'logs');
+    const full = join(logsDir, '2026-12-01/single-digit-day__abc.log');
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, `${logLine('2026/12/1 08:10:19.081', 'qua.end:', endPayload('m1'))}\n`, 'utf8');
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const result = await workbuddyAdapter.readIncremental({}, sourceConfig, await workbuddyAdapter.discover(sourceConfig));
+
+    assert.equal(result.events.length, 1);
+    assert.equal(result.events[0].tsUtc, '2026-12-01T00:10:19.081Z');
+    const event = workbuddyAdapter.normalize(result.events[0], sourceConfig);
+    assert.equal(event.ts_utc, '2026-12-01T00:10:19.081Z', 'an unpadded day must not yield a null timestamp');
+  } finally {
+    cleanup();
+  }
+});
+
 test('workbuddy coverage audits the enqueue denominator with missing-end attribution', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

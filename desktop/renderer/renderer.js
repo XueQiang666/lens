@@ -41,6 +41,26 @@ function fmtTokens(n) {
   return fmtInt(num);
 }
 
+// Hero splits the shorthand into number and unit so the unit can stay one
+// size step down and the number never wraps mid-value on a narrow dock strip.
+function heroParts(value) {
+  const text = fmtTokens(value);
+  const match = /^(.+?)(亿|万)$/.exec(text);
+  return match ? [match[1], match[2]] : [text, ''];
+}
+
+let heroNumEl = null;
+let heroUnitEl = null;
+function paintHeroValue(value) {
+  if (!heroNumEl) {
+    heroNumEl = document.querySelector('#th-value .th-num');
+    heroUnitEl = document.querySelector('#th-value .th-unit');
+  }
+  const [num, unit] = heroParts(value);
+  heroNumEl.textContent = num;
+  if (heroUnitEl.textContent !== unit) heroUnitEl.textContent = unit;
+}
+
 function fmtMs(n) {
   if (n === null || n === undefined) return '—';
   return n >= 1000 ? `${(n / 1000).toFixed(1)}s` : `${Math.round(n)}ms`;
@@ -52,7 +72,7 @@ function fmtDuration(n) {
 }
 
 const NUM_FMT = new Intl.NumberFormat('en-US');
-const COL_STATE_TEXT = { ok: '正常', error: '错误', partial: '部分失败', unavailable: '不可用', idle: '待采集', disabled: '已停用' };
+const COL_STATE_TEXT = { ok: '正常', error: '错误', partial: '部分失败', unavailable: '不可用', empty: '未检测到日志', idle: '待采集', disabled: '已停用' };
 
 function fmtAgo(iso) {
   if (!iso) return '从未';
@@ -109,6 +129,7 @@ function renderCollectors(data) {
   const errors = Number(sum.error) || 0;
   const partial = Number(sum.partial) || 0;
   const unavailable = Number(sum.unavailable) || 0;
+  const empty = Number(sum.empty) || 0;
   const idle = Number(sum.idle) || 0;
   const collector = sum.collector ?? null;
   const live = collector?.ticking === true;
@@ -117,6 +138,7 @@ function renderCollectors(data) {
   if (errors) parts.push(`${errors} 错误`);
   if (partial) parts.push(`${partial} 部分失败`);
   if (unavailable) parts.push(`${unavailable} 不可用`);
+  if (empty) parts.push(`${empty} 未检测到日志`);
   if (idle) parts.push(`${idle} 待采集`);
   const summaryText = parts.join(' · ');
   const poll = live ? '采集中' : `上轮 ${fmtAgo(lastTickAt)}`;
@@ -260,14 +282,13 @@ function paintDelta(delta) {
 }
 
 function setHero(total, input, output, requests, day = null) {
-  const valueEl = $('th-value');
   const target = Number(total) || 0;
   const changed = target !== heroRaw;
   if (heroRaf) cancelAnimationFrame(heroRaf);
   heroRaf = 0;
   if (reduceMotion || !changed) {
     heroRaw = target;
-    valueEl.textContent = fmtTokens(target);
+    paintHeroValue(target);
   } else {
     const from = heroRaw;
     heroRaw = target;
@@ -276,7 +297,7 @@ function setHero(total, input, output, requests, day = null) {
     const step = (t) => {
       const p = Math.min(1, (t - t0) / dur);
       const eased = 1 - Math.pow(1 - p, 4);
-      valueEl.textContent = fmtTokens(from + (target - from) * eased);
+      paintHeroValue(from + (target - from) * eased);
       heroRaf = p < 1 ? requestAnimationFrame(step) : 0;
     };
     heroRaf = requestAnimationFrame(step);
@@ -290,7 +311,7 @@ function setHero(total, input, output, requests, day = null) {
   $('th-in').style.width = inW;
   $('th-out').style.width = outW;
   const reqText = (Number(requests) || 0).toLocaleString('en-US');
-  $('th-sub').textContent = `入 ${fmtTokens(inTok)} / 出 ${fmtTokens(outTok)} · ${reqText} 次请求`;
+  $('th-sub').textContent = `入 ${fmtTokens(inTok)} · 出 ${fmtTokens(outTok)} · ${reqText}次`;
   // 增量徽标按固定 3 秒节拍采样：同日取窗口差值，跨日从 0 起算，首读记 +0。
   // 两次节拍之间的刷新只更新数字，徽标保持不变，1 秒档才不会每秒归零。
   // 断流时整段跳过：心电图与增量必须停住，不能继续“跑”出没有发生的增量。
@@ -555,6 +576,15 @@ function fitToContent() {
   window.lens.setFloatBounds({ height });
 }
 
+// 吸附带可被拖宽拖窄：宽度两档降级，优先保住数字与入/出读数。
+// 640 以下先让出心电图，520 以下再让出“穿透中”提示；明细最后以省略号兜底。
+function applyDockWidth() {
+  const width = window.innerWidth;
+  document.body.classList.toggle('dock-mid', docked && width < 640);
+  document.body.classList.toggle('dock-narrow', docked && width < 520);
+}
+window.addEventListener('resize', applyDockWidth);
+
 function applyFloatSettings(next, fit = true) {
   if (!next || typeof next !== 'object') return;
   if (['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest'].includes(next.floatTheme)) {
@@ -567,6 +597,7 @@ function applyFloatSettings(next, fit = true) {
     paintModeMenu();
     document.body.classList.toggle('compact', floatMode === 'compact');
     document.body.classList.toggle('dock', docked);
+    applyDockWidth();
     // 吸附默认整条穿透；退出后回到用户保存的穿透偏好。
     if (throughReady) applyIgnore(throughMode || docked);
     // Startup keeps the persisted size; only a live mode switch re-fits, so a

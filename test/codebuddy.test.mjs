@@ -96,6 +96,21 @@ test('codebuddy discover lists daily log files', async () => {
   }
 });
 
+test('codebuddy accepts unpadded month/day in the log prefix', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { logsDir } = setupLog(dir, basicLines().map((line) => line.replaceAll('2026/11/20', '2026/12/1')));
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const result = await codebuddyAdapter.readIncremental({}, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+
+    assert.equal(result.events.length, 1);
+    assert.equal(result.events[0].endedAt, '2026-12-01T04:52:29.342Z');
+    assert.equal(result.events[0].durationMs, 14580, 'step window still resolves');
+  } finally {
+    cleanup();
+  }
+});
+
 test('codebuddy resolves model, conversation, duration and finish reason from sibling lines', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

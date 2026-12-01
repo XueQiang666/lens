@@ -2564,6 +2564,7 @@ const COL_STATE = {
   error: ['错误', 'bad'],
   partial: ['部分失败', 'approx'],
   unavailable: ['不可用', 'approx'],
+  empty: ['未检测到日志', 'est'],
   idle: ['待采集', 'est'],
   disabled: ['已停用', 'off'],
 };

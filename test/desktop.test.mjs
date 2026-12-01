@@ -334,6 +334,11 @@ test('float hero reads today total with animated spectrum readout', () => {
   assert.ok(css.includes('.th-value'));
   assert.ok(css.includes('.th-sweep'));
   assert.ok(css.includes('@keyframes th-hue'));
+  assert.ok(html.includes('class="th-num"') && html.includes('class="th-unit"'), 'number and unit split so the unit can sit a size step down');
+  assert.match(css, /\.th-value \{[^}]*white-space: nowrap/, 'hero number must never wrap mid-value on a narrow dock strip');
+  assert.ok(css.includes('body.dock.dock-narrow .dock-hint'), 'narrow dock yields the pass-through hint');
+  assert.ok(js.includes('function paintHeroValue'));
+  assert.ok(js.includes('function applyDockWidth'));
   assert.ok(html.includes('id="th-delta"'), 'sampled delta badge beside the hero number');
   assert.ok(js.includes('beatDay !== day'), 'delta must compare within the same local day');
   assert.ok(js.includes('BEAT_MS'), 'delta and ECG sampling must not follow the refresh cadence');

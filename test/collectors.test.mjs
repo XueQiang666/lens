@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,6 +12,7 @@ import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { buildCollectors } from '../src/realtime/collectors.mjs';
 import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { insertEvents } from '../src/store/events.mjs';
+import { ingestSource } from '../src/store/ingest.mjs';
 import { recordIngestRun, saveSourceState } from '../src/store/state.mjs';
 import { TEST_AUTH_TOKEN, authHeaders, makeTempHome } from './helpers.mjs';
 
@@ -118,6 +119,29 @@ test('buildCollectors classifies status, picks the latest run and totals per sou
 
     const offline = buildCollectors(db, { config });
     assert.equal(offline.summary.collector, null);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('a readable log directory without files reports empty, not unavailable', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const logsDir = join(dir, 'empty-workbuddy-logs');
+    mkdirSync(logsDir, { recursive: true });
+    const config = { timezone: TZ, sources: { workbuddy: { enabled: true, logsDir } } };
+    const { workbuddyAdapter } = await import('../src/adapters/workbuddy.mjs');
+    const { run } = await ingestSource(db, workbuddyAdapter, config.sources.workbuddy, { timezone: TZ });
+    assert.equal(run.error, 'no log files found');
+
+    const out = buildCollectors(db, { config });
+    const wb = out.collectors.find((c) => c.id === 'workbuddy');
+    assert.equal(wb.status, 'empty', 'existing but empty directory is not a failure');
+    assert.equal(wb.lastError, 'no log files found');
+    assert.equal(out.summary.empty, 1);
+    assert.equal(out.summary.unavailable, 0);
   } finally {
     closeDatabase(db);
     cleanup();
