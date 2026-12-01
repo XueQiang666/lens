@@ -462,6 +462,11 @@ test('overview keeps activity estimates out of request totals and lays out credi
   assert.equal(creditCard.unit, 'qoder-credit');
   assert.equal(creditCard.s, '今天 · 不折算金额');
   assert.equal(creditCard.d, '较上期 ▲ 20.0%', 'credit deltas must include independent turn-credit events');
+  const activityCard = $('ov-cards').cards.find((card) => card.k === '豆包粗估');
+  assert.ok(activityCard, 'the overview must show the Doubao activity estimate as its own card');
+  assert.equal(activityCard.raw, 100, 'the card reads the replay estimate from the source summary');
+  assert.equal(activityCard.s, '1 个会话 · 转录回放 · 非账单');
+  assert.equal(activityCard.d, '不计入请求 token 与积分');
 
   state.filters.range = '7d';
   await runOverview();

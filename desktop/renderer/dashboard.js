@@ -1111,6 +1111,10 @@ async function renderOverview() {
   const creditTotals = sumCreditUnits(source.rows);
   const creditUnits = Object.keys(creditTotals.credits_by_unit);
   const usageRows = source.rows.filter((row) => !row.activity_only);
+  // Activity replay estimates are their own data domain: they get a card of
+  // their own so the number stays visible without entering request totals.
+  const activitySessions = Number(source.summary?.activitySessions) || 0;
+  const activityReplayTokens = Number(source.summary?.activityReplayTokens) || 0;
 
   // Activity replay estimates stay in the scope note, outside request totals.
   const sum = (field) => usageRows.reduce((a, r) => a + (Number(r[field]) || 0), 0);
@@ -1170,6 +1174,12 @@ async function renderOverview() {
       s: `${rangeLabel()} · 不折算金额`, d: cardDelta(creditTotals.credits, comparablePrevCredits),
     },
     { k: '平均首字', raw: avgTtft, fmt: fmtMs, s: '按请求数加权', d: cardDelta(avgTtft, prevAgg?.avg_ttft_ms) },
+    {
+      k: '豆包粗估', raw: activityReplayTokens, cls: 'activity-card',
+      fmt: (value) => activitySessions > 0 ? fmtTokens(value) : '—',
+      s: activitySessions > 0 ? `${fmtInt(activitySessions)} 个会话 · 转录回放 · 非账单` : '当前筛选下无活动会话',
+      d: activitySessions > 0 ? '不计入请求 token 与积分' : '',
+    },
   ];
   renderCards($('ov-cards'), cards);
 
@@ -1309,10 +1319,9 @@ async function renderOverview() {
   api('/snapshot')
     .then((snapshot) => setDataThrough(snapshot?.generatedAt))
     .catch(() => setDataThrough(null));
-  const activitySessions = Number(source.summary?.activitySessions) || 0;
+  const activityRecords = Number(source.summary?.activityRecords) || 0;
   if (activitySessions > 0) {
-    const activityRecords = Number(source.summary?.activityRecords) || 0;
-    const activityTokens = Number(source.summary?.activityReplayTokens) || 0;
+    const activityTokens = activityReplayTokens;
     const previous = state.activitySnapshot?.key === q ? state.activitySnapshot : null;
     const deltaRecords = previous ? activityRecords - previous.records : null;
     const deltaTokens = previous ? activityTokens - previous.tokens : null;

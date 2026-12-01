@@ -308,6 +308,15 @@ select:focus-visible, input[type="date"]:focus-visible, input[type="search"]:foc
 .card.credit-card.mixed .v { font-size: 13px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
 .card .s { font-size: 11px; color: var(--faint); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .d { font-size: 11px; color: var(--muted); margin-top: 4px; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
+/* 豆包活动粗估：占满一行的横带，不挤走六张核心读数卡片 */
+.cards .card.activity-card {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline;
+  column-gap: 14px; row-gap: 2px; padding: 9px 15px;
+}
+.card.activity-card .k { margin-bottom: 0; flex: 0 0 auto; }
+.card.activity-card .v { font-size: 16px; flex: 0 0 auto; }
+.card.activity-card .s { margin-top: 0; flex: 1 1 auto; min-width: 0; }
+.card.activity-card .d { margin-top: 0; margin-left: auto; flex: 0 0 auto; }
 
 /* Token 分解行：输入/输出/缓存是英雄读数的分解 */
 .token-cards { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
