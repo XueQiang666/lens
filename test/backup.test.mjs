@@ -313,6 +313,59 @@ test('D26 cli backup reports invalid keep without touching snapshots and preserv
   }
 });
 
+test('D117 cli backup --dry-run is rejected before any snapshot is written or pruned', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    const backupsDir = join(dir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    const oldName = 'lens-2026-01-01-000001.db';
+    writeFileSync(join(backupsDir, oldName), 'existing snapshot bytes', 'utf8');
+
+    const result = runCli(['backup', '--db', dbPath, '--dir', backupsDir, '--dry-run', '--json'], { env });
+    assert.notEqual(result.status, 0, 'backup --dry-run must be an error, not a real backup');
+    assert.match(`${result.stderr}${result.stdout}`, /dry-run.*restore|restore.*dry-run/i);
+    assert.deepEqual(readdirSync(backupsDir), [oldName], 'no snapshot may be written or pruned');
+    assert.equal(readFileSync(join(backupsDir, oldName), 'utf8'), 'existing snapshot bytes');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D118 cli backup rejects an unknown subcommand instead of running a real backup', () => {
+  const { dir, dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    const backupsDir = join(dir, 'backups');
+
+    const result = runCli(['backup', 'restaur', '--db', dbPath, '--dir', backupsDir, '--json'], { env });
+    assert.notEqual(result.status, 0, 'a misspelled backup subcommand must fail');
+    assert.match(`${result.stderr}${result.stdout}`, /unknown backup (subcommand|command)/i);
+    assert.equal(existsSync(backupsDir), false, 'the misspelled command must not create a backup');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D122 report export refuses to overwrite an existing backup snapshot', () => {
+  const { dbPath, env, cleanup } = makeTempHome();
+  try {
+    runCli(['init', '--json', '--db', dbPath], { env });
+    runCli(['ingest', '--source', 'fixture', '--json', '--db', dbPath], { env });
+    const backup = runCli(['backup', '--json', '--db', dbPath], { env });
+    assert.equal(backup.status, 0, backup.stderr);
+    const snapshot = JSON.parse(backup.stdout).path;
+    const before = readFileSync(snapshot);
+
+    const exported = runCli(['report', 'source', '--db', dbPath, '--out', snapshot, '--json'], { env });
+    assert.notEqual(exported.status, 0, 'an export must not replace a backup snapshot');
+    assert.match(`${exported.stderr}${exported.stdout}`, /拒绝导出|受保护/);
+    assert.deepEqual(readFileSync(snapshot), before, 'the snapshot bytes must be unchanged');
+  } finally {
+    cleanup();
+  }
+});
+
 test('cli backup restore defaults to dry-run and applies only with --apply', () => {
   const { dbPath, env, cleanup } = makeTempHome();
   try {

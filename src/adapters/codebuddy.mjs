@@ -395,10 +395,12 @@ export const codebuddyAdapter = defineChunkedAdapter({
       // One-time grammar upgrade: re-read from the top. Rows already in the
       // store dedup on event_id, so only the holes are filled.
       const offset = rotated || rescan ? 0 : (prev?.offset ?? 0);
-      if (rotated) rotatedFiles.push(file.relPath);
 
       const length = file.size - offset;
       if (length <= 0) {
+        // A zero-byte replacement has no content to read, but its emptiness is
+        // itself the successful result: the old incarnation's rows must go.
+        if (rotated) rotatedFiles.push(file.relPath);
         nextFiles[file.relPath] = {
           offset: file.size,
           size: file.size,
@@ -440,6 +442,11 @@ export const codebuddyAdapter = defineChunkedAdapter({
         nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: 0, mtimeMs: 0, lines: 0 };
         continue;
       }
+      // Deleting the previous incarnation is only safe once the replacement has
+      // actually been read and survived the snapshot guard. Reporting it before
+      // the read made an unreadable rotation purge rows that could never be
+      // re-inserted (D119).
+      if (rotated) rotatedFiles.push(file.relPath);
       if (consumable === '') {
         nextFiles[file.relPath] = {
           ...(rotated || rescan ? { lines: 0 } : (prev ?? { lines: 0 })),

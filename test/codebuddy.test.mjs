@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
@@ -248,6 +248,45 @@ test('codebuddy rotation rescans the file and reports it', async () => {
     truncateSync(full, 10);
     const rotated = await codebuddyAdapter.readIncremental(first.cursor, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
     assert.deepEqual(rotated.rotatedFiles, [REL]);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D119 a rotation that cannot be read keeps the old cursor and reports no rotated file', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { logsDir, full } = setupLog(dir, basicLines());
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const first = await codebuddyAdapter.readIncremental({}, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+    assert.equal(first.events.length, 1);
+    const previous = first.cursor.files[REL];
+
+    truncateSync(full, 10);
+    const discovery = await codebuddyAdapter.discover(sourceConfig);
+    unlinkSync(full);
+    const failed = await codebuddyAdapter.readIncremental(first.cursor, sourceConfig, discovery);
+
+    assert.deepEqual(failed.rotatedFiles, [], 'an unreadable replacement must not authorize deleting old rows');
+    assert.deepEqual(failed.cursor.files[REL], previous, 'the old cursor must survive a failed rotation read');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D119 an empty replacement is still a successful rotation and retires old rows', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { logsDir, full } = setupLog(dir, basicLines());
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const first = await codebuddyAdapter.readIncremental({}, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+
+    writeFileSync(full, '', 'utf8');
+    const rotated = await codebuddyAdapter.readIncremental(first.cursor, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+
+    assert.deepEqual(rotated.rotatedFiles, [REL], 'a readable empty replacement retires the old incarnation');
+    assert.equal(rotated.events.length, 0);
+    assert.equal(rotated.cursor.files[REL].offset, 0);
   } finally {
     cleanup();
   }

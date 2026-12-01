@@ -32,7 +32,7 @@ import { queryCreditLedgerAll, buildCreditExportMeta } from './credits/ledger.mj
 import { ALERT_DEFAULTS, alertThresholds, assertAlertWindow } from './alerts/rules.mjs';
 import { listAlerts } from './store/alerts.mjs';
 import { recentIngestRuns, pruneIngestRuns } from './store/state.mjs';
-import { DEFAULT_KEEP, listBackups, parseRetention, runBackup } from './store/backup.mjs';
+import { BACKUP_PATTERN, DEFAULT_KEEP, listBackups, parseRetention, runBackup } from './store/backup.mjs';
 import { restoreBackup } from './store/restore.mjs';
 import { DEFAULT_CATALOG_PATH, loadCatalog } from './pricing/catalog.mjs';
 import { latestPriceSummary, seedCatalog, upsertPriceRow } from './pricing/store.mjs';
@@ -594,6 +594,7 @@ function protectedExportPaths(flags, config, dbPath) {
 
   addDatabase(dbPath);
   add(resolveConfigPath(flagString(flags, 'config')));
+  add(config.dataDir ? join(config.dataDir, 'backups') : null, true);
   add(config.recap?.skillUsagePath);
   for (const source of Object.values(config.sources ?? {})) {
     for (const key of EXPORT_SOURCE_FILE_KEYS) add(source[key]);
@@ -640,8 +641,16 @@ function isWithinExportDirectory(path, directory) {
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
 }
 
+const SAFETY_BACKUP_PATTERN = /^lens-pre-restore-\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?\.db$/;
+
 function assertSafeExportPath(outPath, protectedPaths) {
   const target = resolve(outPath);
+  // Snapshot names are protected by shape as well as directory: --dir can point
+  // the backup command at any folder, and that folder is not known here (D122).
+  const name = basename(target);
+  if (BACKUP_PATTERN.test(name) || SAFETY_BACKUP_PATTERN.test(name)) {
+    throw new Error(`拒绝导出到受保护路径：${target}（与备份快照命名冲突）`);
+  }
   const canonicalTarget = canonicalExportPath(target);
   for (const entry of protectedPaths) {
     const canonicalProtected = canonicalExportPath(entry.path);
@@ -1096,8 +1105,20 @@ async function commandBackup(flags, positional) {
   const config = loadConfig(flagString(flags, 'config'));
   const dbPath = databasePath(config, flagString(flags, 'db'));
   const backupsDir = flagString(flags, 'dir') ?? join(config.dataDir, 'backups');
+  const subcommand = positional[0] ?? null;
 
-  if (positional[0] === 'restore') {
+  // Fail closed: a misspelled subcommand and a dry-run request used to fall
+  // through to the ordinary branch and perform a real backup (D117/D118).
+  if (positional.length > 1) throw new Error(`backup accepts at most one subcommand, got: ${positional.join(' ')}`);
+  if (subcommand !== null && subcommand !== 'restore') throw new Error(`unknown backup subcommand: ${subcommand}`);
+  if (subcommand === null && flags['dry-run'] === true) {
+    throw new Error('backup --dry-run is only valid with backup restore; the database is not modified.');
+  }
+  if (subcommand === null && flagString(flags, 'from') !== null) {
+    throw new Error('backup --from is only valid with backup restore');
+  }
+
+  if (subcommand === 'restore') {
     const from = flagString(flags, 'from');
     if (!from) throw new Error('backup restore requires --from <snapshot>');
     // Anything that is neither `--apply` nor `--apply=true|false` would fall
