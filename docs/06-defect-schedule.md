@@ -1300,6 +1300,9 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
   - **改法**：`desktop/renderer/dashboard.js` 的 `api()` 抛出前把 `status` 挂到 Error 上；新增 `describeLoadFailure(err)` 按状态分派——400 且错误码为 `unknown_report_kind` 提示“后台服务还是旧版本，不认识这个报表；请点「重启后台服务」”，其它 400 提示“请求被后台服务拒绝”，401/403 提示“凭据失效，请重启后台服务”，status 0（传输失败）才提示“请确认 serve 已启动”，其余带 HTTP 状态码。`refreshView()` 的 catch 改为调用该函数，不再硬编码单一文案。
   - **验收**：`npm test` 830/830（新增 `test/dashboard.test.mjs` 用例，直接执行 `describeLoadFailure` 断言五条分支文案，并断言渲染层调用点已换）；`npm run verify:ui` 82 项全绿。现场复核：`restartServe()` 重启到 PID 4568 后 `weekhours` / `calendar` 均返回 200，`/health` 正常。
   - **顺手修掉的夹具竞态**：UI-65 在库里有数据时会在“强制 `renderEmptyGuide()`”与“读取卡片”之间被自动刷新插队，`refreshView()` 发现库不空就调 `hideGuide()` 把卡片抹掉，断言随机变红。改法是在该检查前后临时关掉自动刷新（`#f-autorefresh`），断完再打开；`scripts/verify-ui.mjs` 只增 5 行。
+- **总览页三行两列重排（0.1.160）**：按阅读顺序把六个面板排成三行——第一行「今日分时总 token」+「模型调用量」，第二行「编辑器积分消耗」+「编辑器分布」，第三行两块固定窗口热力并排；「最近 12 条」仍独占末行。
+  - **改法**：积分面板删掉与条形重复的明细表，单位只写在条形标签里；七天热力的行标签、悬停提示与读数只留周几（七天里每个星期几恰好出现一次，日期是噪声）；日历热力在面板宽度低于 640px 时只画最近 3 个月（13 列）并在副标题注明“窄窗显示最近 3 个月”，`window.resize` 只按缓存报表重画、不重新请求，宽度足够时仍画满 6 个月。
+  - **验收**：`npm test` 831/831（新增一条布局契约）；`npm run verify:ui` 82 项全绿，UI-74 校验三行配对（trend/model 在第 0 行、credit/source 在第 1 行、week/calendar 在第 2 行）、周几行标签、日历可见格数为 91（86 个真实格 + 5 个补位）。
 ### 9.7 本轮护栏、证据与缺口
 
 - **采集只读**：全部验收在临时夹具、临时库与真实库副本上进行，不写、不迁移、不删除任何 WorkBuddy / ZCode / Qoder / CodeBuddy / MiniMax / CodeArts / Miaoshou / dsh / raccoon 源文件。真实源只在 R7 收口时做一次只读对账（记录 mtime 不变）。

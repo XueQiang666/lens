@@ -526,7 +526,11 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 #ov-heatmap-grid .heat-row { min-width: 420px; grid-template-columns: 34px repeat(24, minmax(10px, 1fr)); }
 /* Six months is ~27 week columns: keep cells square-ish and let the wrap
    scroll rather than squeezing the whole panel. */
-#ov-calendar-grid .heat-row { min-width: 660px; grid-template-columns: 34px repeat(var(--heat-cols, 27), minmax(12px, 1fr)); }
+/* The calendar usually sits in half of a panel row: let its columns shrink to
+   9px and wrap into a scroll only when even that is not enough. Below 640px
+   the renderer drops to the last three months instead (see renderCalendarGrid),
+   which is why this rule must not impose a 660px floor. */
+#ov-calendar-grid .heat-row { min-width: 0; grid-template-columns: 34px repeat(var(--heat-cols, 27), minmax(9px, 1fr)); }
 #ov-calendar-grid .hcell { height: 18px; }
 #rhythm-cell, #ov-heatmap-cell, #ov-calendar-cell { margin-top: 8px; font-family: var(--font-data); font-size: 11px; color: var(--cyan-bright); min-height: 15px; }
 

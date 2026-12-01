@@ -356,7 +356,7 @@ test('overview merges daily/hourly trend and fills the lower row with heatmap an
   assert.ok(js.includes('renderWeekHeatGrid(weekhours'), 'overview renders the seven-day heat grid from the fixed window report');
   assert.ok(js.includes('renderCalendarGrid(calendar'), 'overview renders the six-month calendar from the fixed window report');
   assert.ok(js.includes("renderHBarChart($('ov-credit-chart'), creditRows"), 'overview renders credit consumption as a bar chart');
-  assert.ok(js.includes("table($('ov-credit-table')"), 'overview repeats credit totals in a table so units stay readable');
+  assert.ok(!html.includes('id="ov-credit-table"') && !js.includes("table($('ov-credit-table')"), 'the credit panel keeps one bar chart instead of repeating a detail table');
   assert.ok(js.includes("renderHBarChart($('ov-model-chart')"), 'overview model calls use the shared horizontal bar renderer');
   assert.ok(js.includes('const modelRows = [...model.rows].sort'), 'overview models must be sorted by the active metric');
   assert.match(js, /renderHBarChart\(\$\('ov-model-chart'\), topModels, \{[\s\S]*?value: \(r\) => r\[metric\]/, 'overview model calls must follow the requests/token metric switch');
@@ -367,6 +367,18 @@ test('overview merges daily/hourly trend and fills the lower row with heatmap an
   assert.ok(js.includes("renderBarChart($('ov-trend-chart')"), 'merged trend uses the shared ECharts renderer');
   assert.match(js, /api\('\/api\/query\?' \+ q \+ '&rows=1&limit=12'\)/, 'recent requests come from a SQL query scoped by the active filters');
   assert.ok(js.includes('state.recentFromDb'), 'overview keeps the SQL-backed recent list');
+});
+
+test('the seven-day grid labels weekdays and the calendar shrinks to three months', async () => {
+  const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');
+  // Every weekday appears once in a seven-day window, so the row label needs
+  // no date; the calendar still uses full dates in its tooltips.
+  assert.match(js, /rowLabel: \(r\) => \(days\[r\] \? fmtWeekdayOf\(days\[r\]\)/, 'seven-day rows are labelled by weekday only');
+  assert.match(js, /const NARROW_CALENDAR_COLUMNS = 13;/, 'three months is thirteen calendar columns');
+  assert.match(js, /const NARROW_CALENDAR_WIDTH = 640;/, 'the narrow breakpoint is a panel width, not a window width');
+  assert.ok(js.includes('窄窗显示最近 3 个月'), 'the subtitle says when it shows less than six months');
+  assert.ok(js.includes('calendarRepaint'), 'a width change repaints the calendar without a refetch');
+  assert.match(js, /signature: \[totalColumns, firstColumn,/, 'the repaint key carries the visible column slice');
 });
 
 test('overview keeps activity estimates out of request totals and lays out credit units separately', async () => {
@@ -388,7 +400,7 @@ test('overview keeps activity estimates out of request totals and lays out credi
   let hero = null;
   let sourceChartRows = null;
   let trendRows = null;
-  let creditTableRows = null;
+  let creditChartRows = null;
   const reports = {
     source: {
       range: { since: new Date(Date.now() - 60_000).toISOString() },
@@ -432,8 +444,11 @@ test('overview keeps activity estimates out of request totals and lays out credi
     (cur, prev) => prev === 0 ? (cur === 0 ? '' : '较上期 新增') : cur === prev ? '较上期 持平' : `较上期 ${cur > prev ? '▲' : '▼'} ${Math.abs(((cur - prev) / prev) * 100).toFixed(1)}%`,
     () => state.filters.range === 'today' ? '今天' : '近 7 天', (host, cards) => { host.cards = cards; }, (value) => { hero = value; },
     (host, rows) => { if (host.id === 'ov-trend-chart') trendRows = rows; },
-    (host, rows) => { if (host.id === 'ov-source-chart') sourceChartRows = rows; },
-    () => {}, () => {}, (host, _columns, rows) => { if (host.id === 'ov-credit-table') creditTableRows = rows; },
+    (host, rows) => {
+      if (host.id === 'ov-source-chart') sourceChartRows = rows;
+      if (host.id === 'ov-credit-chart') creditChartRows = rows;
+    },
+    () => {}, () => {}, () => {},
     (value) => String(value), () => {}, $, (id) => id, () => {},
     () => {}, async () => {}, () => {},
   );
@@ -442,7 +457,7 @@ test('overview keeps activity estimates out of request totals and lays out credi
   assert.equal(hero.inputTokens, 800);
   assert.equal(hero.outputTokens, 100);
   assert.deepEqual(sourceChartRows.map((row) => row.source), ['qoder']);
-  assert.deepEqual(creditTableRows.map((row) => [row.source, row.unit, row.amount]), [['qoder', 'qoder-credit', 12]], 'credit rows carry their unit instead of one merged total');
+  assert.deepEqual(creditChartRows.map((row) => [row.source, row.unit, row.amount]), [['qoder', 'qoder-credit', 12]], 'credit bars carry their unit instead of one merged total');
   const creditCard = $('ov-cards').cards.find((card) => card.k === '积分合计');
   assert.equal(creditCard.unit, 'qoder-credit');
   assert.equal(creditCard.s, '今天 · 不折算金额');

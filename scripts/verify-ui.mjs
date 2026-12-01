@@ -974,11 +974,18 @@ try {
     const rows = [...document.querySelectorAll('#view-overview .panel-row')];
     const week = document.getElementById('ov-heatmap-grid');
     const cal = document.getElementById('ov-calendar-grid');
+    const rowOf = (id) => rows.findIndex((row) => row.querySelector('#' + id));
     return {
       rows: rows.length,
       creditChart: Boolean(document.getElementById('ov-credit-chart')),
       creditTable: Boolean(document.getElementById('ov-credit-table')),
       calendar: Boolean(cal),
+      trendRow: rowOf('ov-trend-chart'),
+      modelRow: rowOf('ov-model-chart'),
+      creditRow: rowOf('ov-credit-chart'),
+      sourceRow: rowOf('ov-source-chart'),
+      weekRow: rowOf('ov-heatmap-grid'),
+      calendarRow: rowOf('ov-calendar-grid'),
       weekRows: [...week.querySelectorAll('.heat-dow')].map((el) => el.textContent.trim()),
       calendarCells: cal.querySelectorAll('button.hcell').length,
       calendarStops: [...cal.querySelectorAll('button.hcell')].filter((c) => c.tabIndex === 0).length,
@@ -998,12 +1005,17 @@ try {
     const sel = grid.querySelector('button.hcell.sel');
     return { before, after: { row: sel?.dataset.dow, col: sel?.dataset.hour }, readout: document.getElementById('ov-calendar-cell')?.textContent };
   })()`);
-  check('UI-74 the calendar is a six-month grid with one tab stop and a dated readout',
-    panelShape?.rows === 3 && panelShape.creditChart && panelShape.creditTable && panelShape.calendar
-      && panelShape.calendarCells > 100 && panelShape.calendarStops === 1
+  check('UI-74 the three overview rows pair their panels, with both heat grids fixed',
+    panelShape?.rows === 3 && panelShape.creditChart && !panelShape.creditTable && panelShape.calendar
+      && panelShape.trendRow === 0 && panelShape.modelRow === 0
+      && panelShape.creditRow === 1 && panelShape.sourceRow === 1
+      && panelShape.weekRow === 2 && panelShape.calendarRow === 2
+      && panelShape.calendarCells + panelShape.placeholders >= 91
+      && (panelShape.calendarCells + panelShape.placeholders) % 7 === 0
+      && panelShape.calendarStops === 1
       && String(panelShape.weekSub).includes('固定最近 7 天')
       && String(panelShape.calendarSub).includes('固定最近 6 个月')
-      && panelShape.weekRows.every((label) => /\d{2}-\d{2} 周/.test(label))
+      && panelShape.weekRows.every((label) => /^周[一二三四五六日]$/.test(label))
       && Boolean(calendarKeys) && String(calendarKeys.readout).length > 0,
     { panelShape, calendarKeys });
 

@@ -488,9 +488,17 @@ function chartOf(el) {
 }
 
 // Resize every live chart when the window changes; ECharts needs an explicit
-// nudge because the canvas is created at a fixed pixel size.
+// nudge because the canvas is created at a fixed pixel size. The calendar grid
+// also switches between six months and three at a width breakpoint, and CSS
+// cannot repaint a DOM grid by itself.
+let calendarResizeTimer = null;
 window.addEventListener('resize', () => {
   for (const el of chartInstances.keys()) resizeChart(el);
+  if (!calendarRepaint) return;
+  clearTimeout(calendarResizeTimer);
+  calendarResizeTimer = setTimeout(() => {
+    if (calendarRepaint) renderCalendarGrid(calendarRepaint.data, calendarRepaint.options);
+  }, 150);
 });
 
 function baseTooltip() {
@@ -1261,20 +1269,13 @@ async function renderOverview() {
   $('ov-credit-sub').textContent = creditRows.length
     ? `${rangeLabel()} · ${creditUnitCount > 1 ? '按积分单位分列 · 不折算金额' : '不折算金额'}`
     : `${rangeLabel()} · 当前筛选下无积分记录`;
+  // The bar labels already carry the unit, so there is no second table to read.
   renderHBarChart($('ov-credit-chart'), creditRows, {
     label: creditLabel,
     value: (row) => row.amount,
     fmt: (v) => fmtCreditValue(v),
     seriesName: '积分',
     onItem: (row) => openDrill({ source: row.source }, `${esc(srcLabel(row.source))} · 请求明细`),
-  });
-  table($('ov-credit-table'), [
-    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
-    { title: '积分', render: (r) => esc(fmtCreditValue(r.amount)) },
-    { title: '单位', render: (r) => esc(r.unit || '未标注') },
-  ], creditRows, {
-    emptyText: '当前筛选下无积分记录',
-    onRowClick: (row) => openDrill({ source: row.source }, `${esc(srcLabel(row.source))} · 请求明细`),
   });
 
   // Calendar heat: fixed six-month window, always coloured by token volume so
@@ -2267,16 +2268,24 @@ function roleLabel(role) {
 // Weekday and hour labels are formatters, not lookups, because the week grid
 // labels its rows with real dates and the calendar grid labels its columns
 // with month changes — three grids, one painting engine.
+// The seven-day grid says only which weekday a row is: every weekday appears
+// exactly once in a seven-day window, so a date next to it is noise. The
+// calendar still needs full dates, so both formatters stay available.
+function fmtWeekdayOf(day) {
+  if (!day) return '';
+  const parts = String(day).split('-');
+  const utc = new Date(Date.UTC(Number(parts[0]) || 1970, (Number(parts[1]) || 1) - 1, Number(parts[2]) || 1));
+  return DOW_LABELS[(utc.getUTCDay() + 6) % 7];
+}
+
 function fmtDayLabel(day) {
   if (!day) return '';
   const parts = String(day).split('-');
   const month = Number(parts[1]) || 0;
   const date = Number(parts[2]) || 0;
-  const utc = new Date(Date.UTC(Number(parts[0]) || 1970, month - 1, date));
-  const dow = (utc.getUTCDay() + 6) % 7;
   const mm = String(month).padStart(2, '0');
   const dd = String(date).padStart(2, '0');
-  return `${mm}-${dd} ${DOW_LABELS[dow]}`;
+  return `${mm}-${dd} ${fmtWeekdayOf(day)}`;
 }
 
 function fmtHourOf(hour) {
@@ -2497,17 +2506,17 @@ function renderWeekHeatGrid(data, { gridId, subId, peakId, cellId, metric }) {
     cells,
     metric,
     signature: [cells.map((c) => [Number(c?.requests) || 0, Number(c?.total_tokens) || 0, Number(c?.estimated_requests) || 0])],
-    rowLabel: (r) => (days[r] ? fmtDayLabel(days[r]) : DOW_LABELS[r]),
+    rowLabel: (r) => (days[r] ? fmtWeekdayOf(days[r]) : DOW_LABELS[r]),
     headLabel: (c) => (c % 2 === 0 ? fmtHourOf(c) : ''),
     cellTitle: (cell, r, c) => {
-      const day = days[r] ? fmtDayLabel(days[r]) : DOW_LABELS[r];
+      const day = days[r] ? fmtWeekdayOf(days[r]) : DOW_LABELS[r];
       const hour = fmtHourOf(c);
       const req = Number(cell?.requests) || 0;
       const tok = Number(cell?.total_tokens) || 0;
       return `${day} ${hour}:00 · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)}`;
     },
     cellReadout: (cell, r, c) => {
-      const day = days[r] ? fmtDayLabel(days[r]) : DOW_LABELS[r];
+      const day = days[r] ? fmtWeekdayOf(days[r]) : DOW_LABELS[r];
       const hour = fmtHourOf(c);
       const req = Number(cell?.requests) || 0;
       const tok = Number(cell?.total_tokens) || 0;
@@ -2524,7 +2533,7 @@ function renderWeekHeatGrid(data, { gridId, subId, peakId, cellId, metric }) {
   $(subId).textContent = `固定最近 7 天 · ${fmtInt(totalRequests)} 次请求 · ${fmtInt(activeCells)} 个活跃时段`;
   const peak = summary.peak;
   if (peak) {
-    const peakDay = peak.day ? fmtDayLabel(peak.day) : DOW_LABELS[Number(peak.dow) || 0];
+    const peakDay = peak.day ? fmtWeekdayOf(peak.day) : DOW_LABELS[Number(peak.dow) || 0];
     const peakHour = fmtHourOf(peak.hour);
     const peakReq = Number(peak.requests) || 0;
     $(peakId).textContent = `峰值 ${peakDay} ${peakHour}:00 · ${fmtInt(peakReq)} 次`;
@@ -2534,11 +2543,24 @@ function renderWeekHeatGrid(data, { gridId, subId, peakId, cellId, metric }) {
   return painted;
 }
 
-// Fixed window: six local months of calendar, Monday-first columns.
+// Fixed window: six local months of calendar, Monday-first columns. When the
+// panel is too narrow for twenty-seven readable columns we drop to the last
+// three months; the report stays six months, this is a presentation choice.
+const NARROW_CALENDAR_COLUMNS = 13;
+const NARROW_CALENDAR_WIDTH = 640;
+let calendarRepaint = null;
 function renderCalendarGrid(data, { gridId, subId, peakId, cellId, metric }) {
-  const cells = data.rows ?? [];
+  const allCells = data.rows ?? [];
   const rowCount = 7;
-  const colCount = Number(data.columns) || Math.max(1, Math.ceil(cells.length / rowCount));
+  const totalColumns = Number(data.columns) || Math.max(1, Math.ceil(allCells.length / rowCount));
+  const width = $(gridId).clientWidth || 0;
+  const narrow = width > 0 && width < NARROW_CALENDAR_WIDTH && totalColumns > NARROW_CALENDAR_COLUMNS;
+  const colCount = narrow ? NARROW_CALENDAR_COLUMNS : totalColumns;
+  const firstColumn = totalColumns - colCount;
+  const cells = [];
+  for (let r = 0; r < rowCount; r++) {
+    for (let c = 0; c < colCount; c++) cells.push(allCells[r * totalColumns + firstColumn + c] ?? null);
+  }
   const dayOfColumn = [];
   for (let c = 0; c < colCount; c++) {
     let day = null;
@@ -2564,7 +2586,7 @@ function renderCalendarGrid(data, { gridId, subId, peakId, cellId, metric }) {
     colCount,
     cells,
     metric,
-    signature: [cells.map((c) => [Number(c?.requests) || 0, Number(c?.total_tokens) || 0, Number(c?.credits) || 0])],
+    signature: [totalColumns, firstColumn, cells.map((c) => [Number(c?.requests) || 0, Number(c?.total_tokens) || 0, Number(c?.credits) || 0])],
     rowLabel: (r) => DOW_LABELS[r],
     headLabel,
     isPlaceholder: (cell) => !cell || cell.day === null || cell.in_window === false,
@@ -2586,18 +2608,30 @@ function renderCalendarGrid(data, { gridId, subId, peakId, cellId, metric }) {
     },
     idleText: '悬停或点击任意格子，查看当天的请求、token 与积分读数',
   });
-  const summary = data.summary ?? {};
-  const totalRequests = Number(summary.totalRequests) || 0;
-  const activeDays = Number(summary.activeDays) || 0;
-  $(subId).textContent = `固定最近 6 个月 · ${fmtInt(totalRequests)} 次请求 · ${fmtInt(activeDays)} 个活跃日`;
-  const peak = summary.peak;
-  if (peak) {
-    const peakDay = peak.day ? fmtDayLabel(peak.day) : '';
-    const peakReq = Number(peak.requests) || 0;
+  // Totals describe what is on screen: in the narrow layout that is three
+  // months, and quoting the six-month total beside it would not add up.
+  let totalRequests = 0;
+  let activeDays = 0;
+  let peakCell = null;
+  for (const cell of cells) {
+    if (!cell || !cell.day) continue;
+    const req = Number(cell.requests) || 0;
+    totalRequests += req;
+    if (req > 0) activeDays += 1;
+    if (!peakCell || req > (Number(peakCell.requests) || 0)) peakCell = cell;
+  }
+  const windowLabel = narrow ? '固定最近 6 个月 · 窄窗显示最近 3 个月' : '固定最近 6 个月';
+  $(subId).textContent = `${windowLabel} · ${fmtInt(totalRequests)} 次请求 · ${fmtInt(activeDays)} 个活跃日`;
+  if (peakCell && Number(peakCell.requests) > 0) {
+    const peakDay = fmtDayLabel(peakCell.day);
+    const peakReq = Number(peakCell.requests) || 0;
     $(peakId).textContent = `峰值 ${peakDay} · ${fmtInt(peakReq)} 次`;
   } else {
-    $(peakId).textContent = '最近 6 个月没有请求';
+    $(peakId).textContent = narrow ? '最近 3 个月没有请求' : '最近 6 个月没有请求';
   }
+  // The resize handler repaints from this cache when the width crosses the
+  // breakpoint; nothing else about the calendar depends on the viewport.
+  calendarRepaint = { data, options: { gridId, subId, peakId, cellId, metric } };
   return painted;
 }
 
