@@ -1,6 +1,6 @@
 # 缺陷清单与修复排期：全库审计落地（D01 起）
 
-> 状态：D01–D17 已完成（0.1.54–0.1.58，2026-11-21；D17-3 报表拉行重构按“先压测再动”约定缓做），D18–D22 已完成（0.1.96–0.1.99，2026-11-23），D23–D41 已全部完成（0.1.112–0.1.117）。2026-11-26 对 0.1.117 复审新增 D42–D45 修复排期（R6，已完成 0.1.118）。本文按 04 排期卡格式整理为项目缺陷文档，验收标准可独立复算。历史基线数字为 2026-11-21 只读快照（真实库 `~/.lens/lens.db`），会随使用漂移，验收时以同一时刻复算值为准，不硬编码本文数字。版本纪律 patch-only、push 须明确指令。
+> 状态：D01–D17 已完成（0.1.54–0.1.58，2026-11-21；D17-3 报表拉行重构按“先压测再动”约定缓做），D18–D22 已完成（0.1.96–0.1.99，2026-11-23），D23–D41 已全部完成（0.1.112–0.1.117）。2026-11-26 对 0.1.117 复审新增 D42–D45 修复排期（R6，已完成 0.1.118）。**2026-12-01 对 0.1.161 全库复审新增 D117–D174、S24–S28、A16–A22，全部待修/待验证，见第十节。** 本文按 04 排期卡格式整理为项目缺陷文档，验收标准可独立复算。历史基线数字为 2026-11-21 只读快照（真实库 `~/.lens/lens.db`），会随使用漂移，验收时以同一时刻复算值为准，不硬编码本文数字。版本纪律 patch-only、push 须明确指令。
 
 ## 一、总原则
 
@@ -1324,3 +1324,206 @@ P2/P3 共 80 卡，逐卡展开会让本文件失去可读性。以下按批次�
 
 - **仍未覆盖**：真实源 >24 小时连续运行；上述 6 个开发依赖 moderate 的修复决策与复测。短跑、镜像 registry 的 404 或静态断言均不得替代这两项。
 - **D73 空档**：D73 在审查快照中不存在，此处不复用。若后续复审需要新编号，从 D117 起继续。
+
+---
+
+## 十、2026-12-01 全库系统性审查修复排期（D117–D174、S24–S28、A16–A22）
+
+### 10.1 审查基线与使用方式
+
+- 审查基线：`master@f71d419`，`package.json` 版本 `0.1.161`；审查日期 2026-12-01。
+- 覆盖：`src/` 全部 116 个模块、`desktop/` 全部自有代码、`scripts/` 46 个脚本、`test/` 100 个文件、根配置与依赖锁文件，以及未跟踪的 `.scratch/*.mjs`。第三方 vendor、图片与二进制不纳入内部实现审查。
+- 验证基线：`npm test` **831/831 通过**。测试通过不代表本节的异常路径已被覆盖。
+- 编号：缺陷从 D117 续接；疑似风险从 S24 续接，不占 D 编号、不计入承诺工时；架构项从 A16 续接。审查报告中的 C01–C58、S01–S05、A01–A07 分别映射为本节 D117–D174、S24–S28、A16–A22。
+- 状态：除特别标注“已实际复现”外，本节均为当前源码路径已确认、待修复；S24–S28 待验证。**本节没有已修复项，不预占版本号。**
+- 工时：人日为工程估算，按 15% 缓冲；用于排期而非交付承诺。58 个缺陷项原始估算 **22.00 人日，含缓冲约 25.30 人日**（逐项四舍五入为 25.47 人日）；6 个计工时架构项原始估算 **4.75 人日，含缓冲 5.46 人日**；R21 收口验证暂估 1.5 人日。疑似风险验证暂计 1 人日，不计入承诺总量。
+- 执行纪律：每卡先补能复现原缺陷的失败测试，再修根因；整批修完统一跑 `npm test` 与受影响 verify，不逐卡跑全量 gate。提交按文件面串行，禁止 push，除非用户另行明确指令。
+
+### 10.2 分级与泳道
+
+- **P0**：已经可能造成数据丢失、危险误操作或秘密外发的问题，先止血。
+- **P1**：核心数据解释、提交一致性、源停摆与安装可用性问题。
+- **P2**：异常隔离、资源上限、生命周期、性能与发布可复现性。
+- **P3**：低风险一致性与工程卫生。
+- 泳道：数据可信、成本与价值、产品化、安全边界、工程硬化、架构重构。
+
+### 10.3 缺陷总表
+
+| 新编号 | 原报告 | 问题与分类 | 位置 | 触发条件 | 严重度 | 潜在影响 | 泳道 | 批次 | 人日 | 依赖 |
+|---|---|---|---|---|---|---|---|---|---:|---|
+| D117 | C01 | CLI `backup --dry-run` 仍真实备份 | `src/cli.mjs:1095-1137` | backup 普通分支传 `--dry-run` | 高 | 误创建备份并可能执行清理 | 数据可信 | R15/P0 | 0.25 | 无 |
+| D118 | C02 | backup 未知子命令失败开放 | `src/cli.mjs:1100-1137` | `backup restaur ...` | 高 | 误操作成功退出 | 数据可信 | R15/P0 | 0.25 | D117 同文件串行 |
+| D119 | C03 | CodeBuddy 轮转读取失败仍上报，先删后补失败 | `src/adapters/codebuddy.mjs:397-441`；`src/store/ingest.mjs:159-174` | 轮转后读取/锚点/guard 失败，或空文件 | 高 | 旧 usage/credit/activity 永久缺失 | 数据可信 | R15/P0 | 0.5 | 无 |
+| D120 | C04 | parser/audit 升级未与重扫成功绑定 | `workbuddy.mjs:360-364,401-409,522`；`codebuddy.mjs:369,419-424,479`；`miaoshou.mjs:266,295,384`；`dsh.mjs:501,523-566,673` | 升级重扫时至少一文件不可读 | 高 | 版本推进但旧行未补解析 | 数据可信 | R16/P0 | 1.5 | A16 设计先行 |
+| D121 | C05 | 锁文件写入异常永久残留 | `src/store/file-mutex.mjs:3-27` | 创建后、写 PID 前崩溃或写失败 | 中 | ingest/restore 永久 busy | 工程硬化 | R16/P1 | 0.25 | 无 |
+| D122 | C06 | 导出可覆盖已有备份快照 | `src/cli.mjs:583-607,643-673` | `--out` 指向 `dataDir/backups` | 高 | 有效 SQLite 备份被文本替换 | 数据可信 | R15/P0 | 0.25 | 无 |
+| D123 | C07/S01 | 恢复与服务启动竞态 | `src/store/restore.mjs:202-226` | 探测后、替换前并发启动 serve | 高（疑似） | POSIX 运行库与恢复库分叉 | 数据可信 | R16/P1 | 0.5 | A17 |
+| D124 | C08 | 提交后 hook/维度异常回退 cursor | `src/store/ingest.mjs:229-243` | 数据提交后 onCommit/derive/ring 抛错 | 中 | 重复采集、维度永久缺失 | 数据可信 | R16/P1 | 0.75 | A17 |
+| D125 | C09 | 备份同名竞争 | `src/store/backup.mjs:118-124,152-156` | 两进程同秒选同一路径 | 中 | 覆盖或备份失败 | 工程硬化 | R17/P2 | 0.25 | 无 |
+| D126 | C10 | 恢复安全备份无限累积 | `src/store/restore.mjs:215-217`；`src/store/backup.mjs:22,54-78` | 多次恢复 | 中 | 持续占盘且不参与保留策略 | 工程硬化 | R17/P2 | 0.25 | 无 |
+| D127 | C11 | CSV 秒级文件名互相覆盖 | `desktop/main.mjs:708-721` | 同名一秒内重复导出 | 中 | 静默丢失前次导出 | 产品化 | R19/P2 | 0.25 | 无 |
+| D128 | C12 | CodeArts `meta.json` 为 null 导致空引用 | `src/adapters/codearts.mjs:32-43,226-229` | 合法 JSON null | 高 | 整源每轮停摆 | 数据可信 | R16/P1 | 0.25 | 无 |
+| D129 | C13 | Miaoshou 越界时间戳卡死单库 | `src/adapters/miaoshou.mjs:22-25,161-178,324-366` | `occurredAt=1e300` | 高 | 单库永久不前进且不计坏行 | 数据可信 | R16/P1 | 0.25 | 无 |
+| D130 | C14 | serve listen 未处理 error | `src/realtime/server.mjs:738-748` | 端口占用/绑定失败 | 中 | 未处理异常，Promise 可能 pending | 工程硬化 | R18/P2 | 0.25 | 无 |
+| D131 | C15 | 复盘可选技能统计阻断其他源 | `src/recap/store.mjs:261-289,454-456` | 越界 lastUsedAt 或写入失败 | 中 | 小浣熊/DSH 复盘每 tick 停摆 | 数据可信 | R18/P2 | 0.25 | 无 |
+| D132 | C16 | CodeBuddy/DSH 单文件失败不可观测 | `codebuddy.mjs:380-385,419-441,477-493`；`dsh.mjs:561-566` | 可发现但读失败 | 中 | 假健康且无错误归因 | 数据可信 | R18/P2 | 0.5 | A16 |
+| D133 | C17 | SQLite join schema 校验不完整 | `qoder-credits.mjs:30-39,118-136`；`zcode.mjs:71-79,157-159` | 表在但 join 列缺失 | 中 | discover 正常、read 永久失败 | 数据可信 | R18/P2 | 0.25 | 无 |
+| D134 | C18 | NULL 项目键跨路径混滤 | `src/report/context.mjs:173-185` | 多路径记录均为 NULL key | 高 | 项目报表混入其他目录 | 成本与价值 | R16/P1 | 0.5 | 无 |
+| D135 | C19 | 切片后追加积分破坏 limit | `src/report/context.mjs:97-145`；`kinds/grouped.mjs:26-28`；`kinds/session.mjs:25-27` | 纯积分分组或截断分组有积分 | 高 | 超限、乱序、summary 不一致 | 成本与价值 | R16/P1 | 0.5 | 无 |
+| D136 | C20 | grouped limit 未规范化 | `src/report/kinds/grouped.mjs:11,27` | 负数/NaN/小数/超大值 | 中 | 空结果、错误切片、绕过上限 | 产品化 | R17/P2 | 0.25 | 无 |
+| D137 | C21 | 来源 estimatedRatio 分子分母不同范围 | `src/report/kinds/grouped.mjs:31-41` | 来源数超过 limit | 中 | 比例偏低甚至大于 1 | 成本与价值 | R17/P2 | 0.25 | D136 同文件串行 |
+| D138 | C22 | 会话报表忽略 project_path | `src/report/kinds/session.mjs:19-20,34,37-38` | key 为 NULL、path 存在 | 中 | 项目数归零、标签退化 | 成本与价值 | R17/P2 | 0.25 | D134 同批 |
+| D139 | C23 | 报表缺少一致读快照 | `src/report/engine.mjs:30-95,156-224` | 查询期间并发采集 | 中 | 聚合/明细/积分/水印互相矛盾 | 成本与价值 | R17/P2 | 0.75 | 无 |
+| D140 | C24 | 积分导出分页无快照 | `src/credits/ledger.mjs:95-117,136-148`；`src/cli.mjs:676-684` | 导出期间积分变化 | 中 | 漏行、summary/水印错位、重复统计 | 成本与价值 | R17/P2 | 0.5 | D139 |
+| D141 | C25 | catalog/store 允许负价格 | `src/pricing/catalog.mjs:29-35`；`store.mjs:122-127,152-163,191-215` | 目录含有限负数 | 高 | 负成本、错误账单与排序 | 成本与价值 | R16/P1 | 0.25 | 无 |
+| D142 | C26 | 目录播种非原子 | `src/pricing/store.mjs:191-215` | 中途模型写入失败 | 中 | 失败后留下半套价格 | 成本与价值 | R17/P2 | 0.25 | D141 同文件串行 |
+| D143 | C27 | 跨模型重复 alias 未校验 | `catalog.mjs:22-39`；`store.mjs:34-43,69-94` | 两模型共享 alias | 中 | 静默错挂价格 | 成本与价值 | R17/P2 | 0.25 | 无 |
+| D144 | C28 | 价格按字符串比较时间 | `src/pricing/store.mjs:19-31,58-63`；`src/cli.mjs:221` | 偏移不同或非法 fetched-at | 中 | 新价被判旧、溯源失真 | 成本与价值 | R17/P2 | 0.25 | 无 |
+| D145 | C29 | 峰谷 windows/weekdays 未校验 | `catalog.mjs:29-35`；`store.mjs:108-119`；`peak.mjs:53-56` | 非法规则结构 | 中 | 静默错价或报表异常 | 成本与价值 | R17/P2 | 0.25 | 无 |
+| D146 | C30 | 越界子集 token 被钳制后计费 | `src/pricing/peak.mjs:89-116` | cache 或 reasoning 超过父集 | 中 | 金额超过父 token 数且无异常标记 | 成本与价值 | R17/P2 | 0.25 | 无 |
+| D147 | C31 | 告警阈值缺少范围/类型校验 | `src/alerts/rules.mjs:31-48`；`src/config.mjs:167-179` | 负阈值、errorRate>1、字符串预算 | 中 | 不告警、刷屏或冷却失效 | 产品化 | R17/P2 | 0.25 | 无 |
+| D148 | C32 | 周/月报表丢弃无开始时间活动 | `kinds/period.mjs:21-22`；`activity.mjs:111-119` | started_at/day 为 NULL | 中 | 与活动报表 unknown 桶不一致 | 成本与价值 | R17/P2 | 0.25 | 无 |
+| D149 | C33 | Nd 窗口固定减毫秒导致 DST 错位 | `src/time.mjs:74,196-197` | DST 回拨日查 Nd | 中 | 少一个本地日 | 产品化 | R17/P2 | 0.25 | 无 |
+| D150 | C34 | CodeBuddy 空 credit 记真实 0 | `src/adapters/codebuddy.mjs:301,335-336` | credit null/空串 | 中 | 无数据伪装成零消费 | 成本与价值 | R17/P2 | 0.25 | 无 |
+| D151 | C35 | MiniMax 空轮转保留旧行号 | `src/adapters/minimax.mjs:244-284` | 轮转为空/半行后再追加 | 中 | raw_ref 与兜底 ID 错位 | 数据可信 | R18/P2 | 0.25 | A16 |
+| D152 | C36 | DSH 解压输出与帧索引无上限 | `src/adapters/dsh.mjs:61-69,131-156,544-555` | 高压缩比或重复 magic | 高 | collector OOM | 工程硬化 | R18/P1 | 0.5 | 无 |
+| D153 | C37 | 复盘 DSH 解压无输出上限 | `src/recap/expanded-store.mjs:109-124` | 高压缩比帧 | 中 | 常驻复盘 OOM | 工程硬化 | R18/P2 | 0.25 | D152 共用实现 |
+| D154 | C38 | SSE 关闭无强制销毁/超时 | `src/realtime/server.mjs:153-162,750-758` | 客户端不读并填满缓冲区 | 中 | serve 关闭长期等待 | 工程硬化 | R18/P2 | 0.25 | D130 同文件串行 |
+| D155 | C39 | 配置写失败但运行态已改变 | `src/realtime/server.mjs:559-605` | 磁盘满/锁超时/写失败 | 中 | 内存与持久态分叉 | 工程硬化 | R18/P2 | 0.5 | 无 |
+| D156 | C40 | 桌面响应/SSE 缓冲无上限 | `desktop/ipc-bridge.mjs:89-97`；`main.mjs:480-489`；`update-check.mjs:54-60` | 超大本地响应或更新 JSON | 中 | Electron 主进程 OOM | 工程硬化 | R19/P2 | 0.5 | 无 |
+| D157 | C41 | 渲染端刷新无在途去重/过期保护 | `dashboard.js:4336-4362,4803-4816`；`renderer.js:504-518,612-617,830-834` | 慢响应、SSE 密集、快速切换 | 中 | 请求风暴、旧结果覆盖新筛选 | 产品化 | R19/P2 | 0.5 | 无 |
+| D158 | C42 | 隐藏窗口仍持续轮询 | `desktop/main.mjs:286-316,544-548`；`dashboard.js:4803-4816`；`renderer.js:612-617` | 默认只显示悬浮框/隐藏 | 中 | 无谓 CPU 与 IPC 消耗 | 产品化 | R19/P2 | 0.25 | 无 |
+| D159 | C43 | serve-control 探测无超时、失败留孤儿 | `desktop/serve-control.mjs:64-67,176-182,274,310-348` | 健康检查失败或系统探测挂起 | 中高 | 孤儿进程、inFlight 永久不释放 | 工程硬化 | R19/P2 | 0.5 | D130 |
+| D160 | C44 | 桌面重启丢失自定义 db/config | `desktop/main.mjs:65-66,624-635,667-674`；`serve-control.mjs:274,310-314` | 自定义参数启动后桌面重启 | 中高 | 误连默认库，历史看似消失 | 产品化 | R19/P2 | 0.5 | A22 |
+| D161 | C45 | 桌面端口与 realtime.port 分离 | `lens.config.example.json:4-6`；`desktop/settings.mjs:13-42`；`main.mjs:61-62,472,626-635` | 修改配置端口或手动非 8787 启动 | 中 | 连不上或被重启强制改回 | 产品化 | R19/P2 | 0.25 | A22 |
+| D162 | C46 | 凭据跨进程 refresh/revoke 无代际 CAS | `src/accounts/service.mjs:13-29,71-106`；`credential-store.mjs:271-330`；`accounts/store.mjs:68-83` | 两进程操作同账号，尤其同状态 refresh | 高 | 撤销后凭据复活/旧代际覆盖 | 安全边界 | R18/P1 | 1 | 无 |
+| D163 | C47 | 远程 LLM 脱敏遗漏裸秘密 | `src/recap/llm.mjs:71-97`；`accounts/redact.mjs:2-12` | 远程 LLM + PEM/裸 token/api key | 高（条件） | 秘密外发 | 安全边界 | R18/P1 | 0.5 | 无 |
+| D164 | C48 | 远程 LLM 允许明文 HTTP | `src/recap/llm.mjs:13-23` | allowRemote + http 地址 | 中 | 工作内容明文传输 | 安全边界 | R18/P2 | 0.25 | D163 同文件串行 |
+| D165 | C49 | LLM 响应无上限且错误回显未脱敏 | `src/recap/llm.mjs:102-108` | 超大响应或错误体回显请求 | 中 | 内存压力、输入内容写入日志 | 安全边界 | R18/P2 | 0.25 | D163 同文件串行 |
+| D166 | C50 | 复盘查询全量物化、todo 无分页 | `src/recap/query.mjs:64-164`；`realtime/server.mjs:39-97,367-372` | days=3650 或大数据量 | 中 | CPU/内存峰值、SQL 参数超限 | 工程硬化 | R18/P2 | 0.5 | 无 |
+| D167 | C51 | 复盘前缀哈希/DSH 扫描重复 | `src/recap/store.mjs:390-395`；`expanded-store.mjs:109-114,183-192` | 大型活跃会话频繁追加 | 中 | 接近 O(N²)，拖慢 serve | 工程硬化 | R20/P3 | 0.5 | D153 |
+| D168 | C52 | 发布验证绑定开发机与真实库 | `scripts/verify-m10.mjs:14`、`verify-m11.mjs:14`、`verify-m13.mjs:16`、`verify-m19.mjs:12,54-58`、`verify-m26.mjs:15` 等 | 新机器/CI/其他目录 release | 高 | 发布不可复现 | 工程硬化 | R20/P2 | 1 | A21 |
+| D169 | C53 | release gate 漏关键验证 | `package.json:60-69`；`scripts/gate.mjs:66-91` | 执行 release | 中高 | 未审计依赖/UI/安装包/恢复/稳定性 | 工程硬化 | R20/P2 | 0.25 | D168 |
+| D170 | C54 | restore-drill 写真实备份目录 | `scripts/restore-drill.mjs:26-32` | 执行验证脚本 | 中 | 真实数据目录被写入并占盘 | 工程硬化 | R20/P2 | 0.25 | D168 |
+| D171 | C55 | verify:m21 异常残留进程和构建目录 | `scripts/verify-m21.mjs:59-97,133-161,297-299` | 构建/CDP/断言失败或端口占用 | 中 | 孤儿进程、大型临时文件残留 | 工程硬化 | R20/P2 | 0.25 | 无 |
+| D172 | C56 | verify:m18 继承 Electron 环境且无限等待 | `scripts/verify-m18.mjs:245,252-257` | `ELECTRON_RUN_AS_NODE=1` 或子进程无 exit | 中 | 验证失败、清理挂起 | 工程硬化 | R20/P2 | 0.25 | 无 |
+| D173 | C57 | `.scratch` 临时脚本读写真实路径且未忽略 | `.scratch/probe-overview.mjs:19-20,115-117,181`；`.scratch/fix-changelog.mjs:7-18`；`.gitignore:1-23` | 运行临时脚本或误提交 | 中低 | 数据截图入库、CHANGELOG 被改写 | 工程硬化 | R20/P3 | 0.25 | 无 |
+| D174 | C58 | 原子写未 fsync 父目录 | `src/atomic-write.mjs:5-28` | rename 后掉电 | 低 | 已确认配置可能丢失 | 工程硬化 | R20/P3 | 0.25 | 无 |
+
+> 人日核算：D117–D174 原始估算 22.00 人日，逐项 15% 缓冲并四舍五入后合计 25.47 人日（与 10.1 一致）；架构项另计。D123 属条件性高风险，先做最小竞态验证再投入完整修复。
+
+### 10.4 疑似风险与架构债总表
+
+| 编号 | 原报告 | 类别 | 位置 | 触发/场景 | 严重度 | 影响与依据 | 处置 |
+|---|---|---|---|---|---|---|---|
+| S24 | S01 | 跨平台恢复竞态 | `src/store/restore.mjs:202-226` | 探测与替换间并发启动 | 高 | 机制确认，结果依赖 OS rename/open 行为 | 先验证，再并入 D123 |
+| S25 | S02 | SQLite 行数减少误判重建 | `sqlite-source.mjs:38-44`；`zcode.mjs:142-181`；`qoder-credits.mjs:111-152`；`miaoshou.mjs:282-287,389` | 上游 retention 删旧行 | 高 | 可能误删 Lens 归档；上游策略未证实 | 验证上游保留行为，未证实前排 P2 |
+| S26 | S03 | renderer 主进程能力过高 | `desktop/preload.cjs:29-39,51-58`；`main.mjs:599-695` | XSS/供应链篡改 | 高 | 可访问任意更新源、重启 serve、恢复库 | 做威胁建模，不宣称当前有 XSS |
+| S27 | S04 | 模型过滤 SQL 无维度上限 | `src/pricing/model-identity.mjs:53-99` | 单 alias 对应上千维度 | 中 | 可能触发表达式/参数上限 | 压测确定阈值后加限制 |
+| S28 | S05 | 账号 URL 秘密参数覆盖不足 | `src/accounts/http.mjs:8,23-32`；`redact.mjs:4-12` | cookie/code/session 等参数 | 中低 | 当前无实际调用点，属潜在缺陷 | 随账号 HTTP 启用前处理 |
+| A16 | A01 | 文件适配器状态机重复 | 七个适配器 readIncremental | 改轮转/半行/版本契约 | 中 | 已导致 D119/D120/D132/D151 分叉 | R16 先定契约，R18 迁移；1.5 人日 |
+| A17 | A02/A03 | ingest 提交单元与实时服务职责混杂 | `src/store/ingest.mjs`；`src/realtime/server.mjs` | 改提交或关闭顺序 | 中 | 副作用跨越事务边界 | R16 设计，R18 拆分；1.25 人日 |
+| A18 | A04 | 配置层反向依赖适配器 | `src/config.mjs`；`src/adapters/index.mjs` | 新增来源默认路径 | 中 | 配置与注册互相耦合 | R20 抽来源路径注册表；0.5 人日 |
+| A19 | A05 | DSH 解压安全策略重复 | `src/recap/expanded-store.mjs`；`src/adapters/dsh.mjs` | 改解压上限 | 中 | 两入口需同步 | 随 D152/D153 抽受控解压；0.25 人日 |
+| A20 | A06 | 验证脚本与开发环境耦合 | `scripts/verify-*.mjs`；`scripts/gate.mjs` | 换机/CI/并行 | 中 | 门禁不可复现 | 即 D168/A21，不重复计工时 |
+| A21 | A06 | 发布门禁与验证隔离缺失 | `scripts/gate.mjs`；`package.json` | 发布 | 中 | 真实数据被验证触碰、关键验证遗漏 | R20 建隔离矩阵并扩 gate；0.75 人日 |
+| A22 | A07 | 桌面设置与运行配置分裂 | `desktop/settings.mjs`；`serve-control.mjs`；`lens.config.json` | 改端口/db/启动参数 | 中 | 多配置源互相覆盖 | R19 明确单一 source of truth；0.5 人日 |
+
+> A17 的 1.25 人日仅覆盖 ingest 提交协议与 server 生命周期边界设计/拆分，不替代 D124、D130、D154 的缺陷修复；A20 不重复计工时。
+
+### 10.5 批次、依赖与开工顺序
+
+| 批次 | 优先级 | 卡片 | 目标 | 含缓冲人日 | 前置 |
+|---|---|---|---|---:|---|
+| R15 错误操作与轮转止血 | P0 | D117/D118/D119/D122 | 阻止误备份、备份被覆盖、CodeBuddy 只删不补 | 1.45 | 无 |
+| R16 数据契约与高价值正确性 | P0/P1 | D120/D121/D123/D124/D128/D129/D134/D135/D141；A16/A17 设计 | 游标升级、提交、空引用、项目过滤、limit、负价 | 8.66 | R15 先收口；A16/A17 先出契约 |
+| R17 报表快照与计价边界 | P1/P2 | D125/D126/D136/D137/D138/D139/D140/D142–D150 | 一致快照、输入校验、价格与周期口径 | 5.50 | D134/D135/D141 已修 |
+| R18 服务、采集与安全生命周期 | P1/P2 | D130–D133/D151–D155/D162–D166；A19 | 异常隔离、资源上限、凭据与 LLM、SSE | 6.66 | A16/A17；D152 先于 D153 |
+| R19 桌面可靠性与配置收敛 | P2 | D127/D156–D161；A22 | IPC/进程/刷新/端口与启动参数 | 3.77 | A22 先定配置权威源 |
+| R20 发布隔离与工程卫生 | P2/P3 | D167–D174；A18/A21 | 可复现 gate、清理、临时文件卫生 | 4.91 | D168 先于 D169/D170 |
+| R21 收口验证 | 发布前 | 全量回归、真实源只读对账、恢复演练、依赖审计 | 证明整批无回退 | 1.5 | R15–R20 |
+
+**并行规则**：文件面不相交才并行。`cli.mjs`、`codebuddy.mjs`、`server.mjs`、`llm.mjs`、`pricing/store.mjs` 是共享热点，同文件卡必须串行。R16 的契约卡完成后，可按 adapters / reports / realtime / desktop 四组切分，但不得在契约未定时各自解释游标语义。
+
+### 10.6 分批修复范围与验收
+
+#### R15：错误操作与轮转止血
+
+- **D117/D118**：为 backup 建立显式子命令分派；普通 backup 不接受 `--dry-run`，restore 的 dry-run/apply 规则不变；未知 positional 非零退出。修改 `src/cli.mjs`、`src/cli-args.mjs`，测试 `test/cli.test.mjs`/`test/cli-flags.test.mjs`。
+  - 验收：`backup --dry-run` 不生成、不删除任何文件且非零退出；`backup restaur` 非零退出；`backup --list`、`restore --dry-run`、`restore --apply` 原行为不变；全部使用临时目录。
+- **D119**：轮转登记改为“读取、guard 校验、可解析内容均成功”之后才提交；读取失败保留旧 cursor，不返回该文件的 rotatedFiles；空文件也必须明确按成功替换语义处理。修改 `src/adapters/codebuddy.mjs`，测试 `test/codebuddy.test.mjs`/`test/ingest-rotation-credits.test.mjs`。
+  - 验收：注入读取/锚点/guard 失败后，旧 usage/credit/activity 一 row 不少；恢复可读后新内容全量补齐；空轮转按明确契约执行，不出现无补回能力的删除。
+- **D122**：导出保护扩展到 `dataDir/backups` 及备份命名模式；规范化路径后比较，拒绝目录、数据库、配置、备份和源文件。修改 `src/cli.mjs`，测试导出安全现有用例。
+  - 验收：对已有备份 `--out` 非零退出且文件字节不变；普通新路径导出成功；符号链接/相对路径/大小写变体不能绕过。
+
+#### R16：数据契约与高价值正确性
+
+- **D120/A16**：先写游标状态机契约：不可读文件不得推进 parserVersion/auditVersion；pendingRebuild 必须跨 tick 持久；重建只有在本轮实际读取成功的文件集合内 purge。再迁移 WorkBuddy、CodeBuddy、Miaoshou、DSH。测试各 adapter 与 `test/ingest-shared.test.mjs`。
+  - 验收：升级期间一文件坏、一文件好，好文件可推进、坏文件保持旧版本和旧 offset；坏文件恢复后按新版本重扫；整批事件与独立全量解析一致；源 mtime 不变。
+- **D121**：锁创建和 PID 写入作为单一临界区，写失败清理已创建锁；增加 PID 格式/权限校验。测试 `test/file-mutex.test.mjs`。
+  - 验收：模拟写失败后无残留锁；崩溃留下的空/坏 PID 锁可安全恢复；活 PID 锁仍拒绝。
+- **D123/S24**：先验证 Windows 与 POSIX 的 rename/open 行为，再让 serve 探测、数据库替换和写锁遵循同一协调协议；无法原子协调时明确拒绝，而非猜测。测试 `test/restore.test.mjs`。
+  - 验收：并发启动下恢复要么完整成功且 serve 使用新库，要么明确失败并回滚；不存在 serve 继续写旧 inode。
+- **D124/A17**：将数据库提交与实时副作用分离：提交后 hook 失败只记录投递失败，不回退 cursor；维度写入要么并入提交单元，要么具备独立可重试修复。测试 `test/ingest-shared.test.mjs`/`test/collectors.test.mjs`。
+  - 验收：onCommit/ring 抛错后 cursor 不倒退、已提交事件不丢；下轮无重复；维度最终齐全；实时副作用失败可观测。
+- **D128/D129**：sidecar 必须先校验为非 null 对象；时间戳转换统一使用安全 helper，坏值计坏行并隔离，不阻断整源。测试 `test/codearts.test.mjs`/`test/miaoshou.test.mjs`。
+  - 验收：JSON null 与 `1e300` 不再抛出整源异常；坏行计数可见；后续正常行继续入库。
+- **D134/D135**：项目过滤以 `(project_key, project_path)` 联合身份解析，NULL key 不得跨路径合并；积分合并改为“先合并候选集，再统一排序截断”，或明确纯积分行的分页契约。测试 `test/engine.test.mjs`/`test/credits-view.test.mjs`/`test/report-kinds.test.mjs`。
+  - 验收：Alpha 过滤不含 Beta；limit=1 返回 1 行；纯积分行可独立分页且不破坏排序；summary 与返回行范围一致。
+- **D141**：catalog、store、数据库约束三层拒绝负价；seed 整体事务化。测试 `test/pricing.test.mjs`/`test/pricing-config.test.mjs`。
+  - 验收：目录负价、直接 upsert 负价均被拒；已有合法价格不变；seed 中途失败全部回滚。
+
+#### R17：报表快照与计价边界
+
+- **D139/D140**：报表与积分导出建立统一读快照；summary 和水印必须来自同一快照；积分全量导出避免每页重复统计。测试 `test/report.test.mjs`/`test/credit-ledger-api.test.mjs`。
+  - 验收：另一连接在查询间持续写入时，聚合=明细、summary=返回行、水印不越界；积分导出行集与快照复算一致。
+- **D136–D138/D148/D149**：复用统一 limit 规范化；estimatedRatio 分子分母同范围；会话归属回退 project_path；无开始时间活动进入 unknown；Nd 按本地日历日回退。修改 grouped/session/period/time，测试对应报表与 `test/time-range.test.mjs`。
+  - 验收：负数/NaN/超大 limit 行为一致；比例恒在 [0,1]；DST 回拨日 `2d` 精确覆盖两个本地日；周期与活动报表对 unknown 桶一致。
+- **D142–D147**：seed 事务化、alias 唯一性校验、fetched-at 时间解析、峰谷结构校验、token 子集越界显式标记、告警阈值范围校验。测试 pricing/alerts/config。
+  - 验收：半套 seed 不存在；重复 alias 明确拒绝；不同偏移时间按真实先后排序；非法窗口/阈值拒绝；越界 token 不计出“正常完整金额”，必须标记数据异常。
+- **D125/D126/D150**：备份目标排他创建；恢复安全备份纳入独立保留策略；CodeBuddy 空 credit 保持 null。测试 backup/restore/codebuddy。
+  - 验收：同秒并发备份不覆盖；安全备份可列出并可清理；null/空串不写 `credits=0`。
+
+#### R18：服务、采集与安全生命周期
+
+- **D130/D154/D155**：listen 注册 error reject；close 增加超时与强制销毁；配置先持久化再切换运行态或失败补偿。测试 `test/server-guards.test.mjs`/`test/serve-control.test.mjs`/`test/config-concurrency.test.mjs`。
+  - 验收：占用端口立即干净失败；不读 SSE 客户端不阻塞停机；模拟配置写失败后运行态与持久态一致。
+- **D131–D133/D151/D132**：按源隔离可选元数据异常；join schema 完整校验并降级；MiniMax 空轮转重置行号；CodeBuddy/DSH 读失败进入 errors/coverage。测试对应 adapter。
+  - 验收：一个坏 sidecar/skill 不阻断其他源；缺 join 列时状态明确降级且可恢复；空轮转后 raw_ref 正确；假健康归零。
+- **D152/D153/A19**：抽取受控 zstd 解压，限制帧数、单帧输出与累计输出；超限按坏文件隔离并记账。测试 `test/dsh.test.mjs` 与 recap expanded。
+  - 验收：高压缩比/重复 magic 不 OOM；正常多帧行为不变；超限文件不拖垮 collector。
+- **D162**：账号操作引入跨进程代际/CAS，覆盖“凭据已写、DB 更新失败”的补偿窗口。测试 `test/account-service.test.mjs`/`test/credential-store.test.mjs`。
+  - 验收：双进程同账号 refresh/revoke 的所有交错中，最终状态、凭据代际与审计一致；撤销不被旧 refresh 复活。
+- **D163–D165**：扩充裸秘密/PEM 脱敏；远程非回环强制 HTTPS；限制 LLM 响应大小并脱敏错误 detail。测试 `test/account-redact.test.mjs` 与 recap LLM。
+  - 验收：秘密样本全部被替换；远程 HTTP 明确拒绝；超大响应中止；错误日志不含请求片段。
+- **D166**：复盘窗口/条数上限、todo 分页、动态 IN 分批；保持现有 API 兼容或明确版本化。测试 `test/recap-api.test.mjs`/`test/recap.test.mjs`。
+  - 验收：3650 天与大库请求有界；分页无漏重；既有默认窗口结果不变。
+
+#### R19：桌面可靠性与配置收敛
+
+- **D156–D161/A22**：先确定运行配置权威源，再修 IPC URL 规范化、响应上限、刷新去重、可见性暂停、serve 探测超时、孤儿清理、自定义 db/config 持久化与端口同步。测试 `test/desktop.test.mjs`/`test/serve-control.test.mjs`/`test/dock-state.test.mjs`。
+  - 验收：`Program Files`/中文路径 IPC 正常；超大响应被中止；旧筛选响应不覆盖新结果；隐藏窗口无轮询；探测超时可恢复；桌面重启后仍连原库原端口；并发重启最终只有一个 serve。
+
+#### R20：发布隔离与工程卫生
+
+- **D168/A21**：全部 verify 使用临时目录、动态端口、冻结快照和相对入口；真实源验收显式 opt-in；清理放 finally；将依赖审计、UI、安装包、恢复演练纳入分级 gate。测试 gate 脚本自身与一次干净目录演练。
+  - 验收：换工作目录仍可运行；验证不触碰真实 `~/.lens`；失败不留进程/目录；release 门禁覆盖矩阵可见。
+- **D169–D174/A18/A19**：扩展 gate；restore-drill 隔离；m21/m18 清理加固；`.scratch` 忽略与临时脚本清理；原子写补目录 fsync（Windows 用可移植能力探测，失败策略写进 ADR）；抽来源路径注册表与共用解压上限。
+  - 验收：门禁失败可定位；临时脚本不入库；配置写在支持平台达到约定持久性；不支持的平台明确降级，不静默宣称安全。
+
+#### R21：收口验证
+
+1. `npm test` 全量通过，新增回归先红后绿并保留证据。
+2. 运行受影响 verify：采集 m1/m2/m3/m9/m11/m13/m26/m27/m28/codearts/miaoshou/doubaowork/qoder-credits，报表 m7/m8/m14/m16/m17/m19，实时 m5/m15/m18/m20，恢复 m10/restore-drill/concurrency。
+3. 真实源只在只读对账中运行，记录 mtime 不变；真实 CodeBuddy 日志缺失时如实标未覆盖，不用夹具冒充。
+4. 临时库恢复演练、并发抢锁、失败注入、依赖审计各一次；短 soak 不冒充 >24 小时长跑。
+5. 更新 CHANGELOG、本节卡片状态与 `.keep-memory`；每批 patch-only，push 另等明确指令。
+
+### 10.7 风险、回滚与完成定义
+
+- **游标升级**：parserVersion 变化会触发重建，必须先备份临时库并验证 purge 范围；回滚不能只回滚代码而保留已升级 cursor，需保留兼容读取或提供恢复路径。
+- **项目/积分口径**：D134/D135 可能改变历史筛选与行集，验收使用同快照前后对照；口径变化写 CHANGELOG，不静默改历史报表。
+- **读快照**：长事务可能延迟 WAL checkpoint，必须限制窗口和批量；不得以阻塞采集为代价换取一致性。
+- **配置权威收敛**：A22 会改变桌面设置优先级，需保留旧设置迁移和可诊断的冲突提示。
+- **凭据修复**：任何迁移不得输出、记录或备份秘密；以代际号和最终状态对账。
+- **完成定义**：每卡有失败→通过回归、代码位置、验收结果和回滚方式；批次收口后更新状态；未覆盖项显式保留，不以“测试全绿”替代未执行验证。
