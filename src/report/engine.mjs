@@ -81,14 +81,17 @@ export function buildQuery(db, { flags = {}, config }) {
 }
 
 
-export function buildReport(db, { kind = 'source', flags = {}, config }) {
+// `now` is an optional injection point for the fixed-window reports
+// (weekhours/calendar): their window is computed from the clock, so tests pass
+// a frozen instant instead of depending on the day they run.
+export function buildReport(db, { kind = 'source', flags = {}, config, now = undefined }) {
   if (kind === 'activity') return getReportKind(kind).build({ db, flags, config });
   const filterOptions = kind === 'billing' ? { includeTime: false } : undefined;
   const filters = buildFilters(flags, config, db, filterOptions);
   const creditFilter = buildCreditFilter(flags, config, db, filterOptions);
   const handler = getReportKind(kind);
   if (!handler) throw new HttpError(400, 'unknown_report_kind', `unknown report kind: ${kind}`);
-  return handler.build({ db, kind, flags, config, ...filters, creditFilter });
+  return handler.build({ db, kind, flags, config, now, ...filters, creditFilter });
 }
 
 export function listDimensions(db, config = {}) {

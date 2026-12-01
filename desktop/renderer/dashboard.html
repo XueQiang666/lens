@@ -154,16 +154,33 @@
               <div id="ov-source-chart" class="chart"></div>
             </div>
           </div>
+          <!-- 第二行左侧是固定最近 7 天的逐日时段热力：行是具体日期，不再把
+               所有周一叠成一行。窗口不随筛选变化，副标题写明。 -->
           <div class="panel-row">
             <div class="panel grow">
-              <div class="panel-title">周 × 时热力 <span class="panel-sub" id="ov-heatmap-sub"></span></div>
-              <div id="ov-heatmap-grid" class="heat-wrap" role="group" aria-label="周 × 时热力图"></div>
+              <div class="panel-title">最近 7 天 × 时热力 <span class="panel-sub" id="ov-heatmap-sub"></span></div>
+              <div id="ov-heatmap-grid" class="heat-wrap" role="group" aria-label="最近 7 天 × 时热力图"></div>
               <div class="heat-legend"><span>低</span><i aria-hidden="true"></i><span>高</span><span class="panel-sub" id="ov-heatmap-peak"></span></div>
               <div id="ov-heatmap-cell" role="status" aria-live="polite">点击任意格子，查看该时段的请求与 token 读数</div>
             </div>
             <div class="panel side-panel">
               <div class="panel-title">模型调用量 <span class="panel-sub" id="ov-model-sub"></span></div>
               <div id="ov-model-chart" class="chart"></div>
+            </div>
+          </div>
+          <!-- 第三行：左边积分随筛选，右边日历固定最近 6 个月。 -->
+          <div class="panel-row">
+            <div class="panel narrow">
+              <div class="panel-title">编辑器积分消耗 <span class="panel-sub" id="ov-credit-sub"></span></div>
+              <div id="ov-credit-chart" class="chart"></div>
+              <div id="ov-credit-table" class="table-wrap compact"></div>
+              <div class="caliber-note">按积分单位分列，不同单位不折算、不合并；点击条形查看该编辑器的请求明细。</div>
+            </div>
+            <div class="panel grow">
+              <div class="panel-title">日历热力 · 最近 6 个月 <span class="panel-sub" id="ov-calendar-sub"></span></div>
+              <div id="ov-calendar-grid" class="heat-wrap cal-wrap" role="group" aria-label="最近 6 个月日历热力图"></div>
+              <div class="heat-legend"><span>低</span><i aria-hidden="true"></i><span>高</span><span class="panel-sub" id="ov-calendar-peak"></span></div>
+              <div id="ov-calendar-cell" role="status" aria-live="polite">悬停或聚焦任意格子，查看当天的请求与 token 读数</div>
             </div>
           </div>
           <div class="panel">

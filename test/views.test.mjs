@@ -120,3 +120,118 @@ test('agent report groups by role and stays drillable', () => {
     cleanup();
   }
 });
+
+// 2026-12-01T06:00:00Z is 14:00 on 2026-12-01 in Asia/Shanghai. Freezing the
+// clock keeps these fixed-window assertions independent of the day they run.
+const FROZEN_NOW = new Date('2026-12-01T06:00:00.000Z');
+const FIXED = { timezone: TZ };
+
+test('weekhours covers the last 7 local days x 24 hours, zero-filled, fixed window', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = seedDb(dbPath, [
+      // 2026-11-30 23:30 local -> its own day, hour 23 (does not drift to 12-01)
+      { source: 'qoder', event_id: 'w1', ts_utc: '2026-11-30T15:30:00.000Z', input_tokens: 10, output_tokens: 1 },
+      // 2026-12-01 00:10 local -> hour 0 of today
+      { source: 'qoder', event_id: 'w2', ts_utc: '2026-11-30T16:10:00.000Z', input_tokens: 20, output_tokens: 2, token_quality: 'estimated' },
+      // 2026-12-01 09:00 local -> today, hour 9
+      { source: 'zcode', event_id: 'w3', ts_utc: '2026-12-01T01:00:00.000Z', input_tokens: 30, output_tokens: 3 },
+      // 2026-11-25 08:00 local -> the oldest day in the window, hour 8
+      { source: 'zcode', event_id: 'w4', ts_utc: '2026-11-25T00:00:00.000Z', input_tokens: 40, output_tokens: 4 },
+      // 2026-11-24 23:59 local -> one second before the window opens
+      { source: 'zcode', event_id: 'w5', ts_utc: '2026-11-24T15:59:00.000Z', input_tokens: 50, output_tokens: 5 },
+    ]);
+    try {
+      const report = buildReport(db, { kind: 'weekhours', flags: {}, config: FIXED, now: FROZEN_NOW });
+      assert.equal(report.dayCount, 7);
+      assert.equal(report.hourCount, 24);
+      assert.equal(report.rows.length, 168);
+      assert.deepEqual(report.days, ['2026-11-25', '2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01']);
+      const at = (day, hour) => report.rows[report.days.indexOf(day) * 24 + hour];
+      assert.equal(at('2026-11-30', 23).requests, 1, 'a 23:30 local event stays on its own day');
+      assert.equal(at('2026-12-01', 0).requests, 1, '00:10 local is hour 0 of the next day');
+      assert.equal(at('2026-12-01', 0).estimated_requests, 1);
+      assert.equal(at('2026-12-01', 9).requests, 1);
+      assert.equal(at('2026-12-01', 9).total_tokens, 33);
+      assert.equal(at('2026-11-25', 8).requests, 1);
+      assert.equal(report.summary.totalRequests, 4, 'the event before the window is excluded');
+      assert.equal(report.summary.windowDays, 7);
+      assert.equal(report.summary.fixed, true);
+      assert.equal(report.summary.crossSourceTokenSum, null);
+      assert.deepEqual(report.summary.peak, { day: '2026-11-25', hour: 8, requests: 1 });
+      assert.equal(report.rows.filter((cell) => cell.requests === 0).length, 164, 'empty cells are zero-filled');
+
+      // The whole point of the panel: filters must not move it.
+      const filtered = buildReport(db, { kind: 'weekhours', flags: { source: 'nonexistent', range: 'today' }, config: FIXED, now: FROZEN_NOW });
+      assert.equal(filtered.summary.totalRequests, 4);
+      assert.deepEqual(filtered.days, report.days);
+
+      const empty = buildReport(db, { kind: 'weekhours', flags: {}, config: FIXED, now: new Date('2020-01-01T00:00:00.000Z') });
+      assert.equal(empty.rows.length, 168, 'no data still yields a full grid');
+      assert.equal(empty.summary.totalRequests, 0);
+      assert.equal(empty.summary.peak, null);
+    } finally {
+      closeDatabase(db);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('calendar covers six local months Monday-first, pads the window edge, keeps credits per unit', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const db = seedDb(dbPath, [
+      { source: 'qoder', event_id: 'k1', ts_utc: '2026-11-30T15:30:00.000Z', input_tokens: 10, output_tokens: 1, credits: 5, credit_unit: 'qoder-credit' },
+      { source: 'qoder', event_id: 'k2', ts_utc: '2026-11-30T02:00:00.000Z', input_tokens: 20, output_tokens: 2, credits: 7, credit_unit: 'qoder-credit' },
+      { source: 'workbuddy', event_id: 'k3', ts_utc: '2026-12-01T01:00:00.000Z', input_tokens: 30, output_tokens: 3, credits: 2, credit_unit: 'workbuddy-credit' },
+      // 2026-07-01 09:00 local -> the first day of the window
+      { source: 'zcode', event_id: 'k4', ts_utc: '2026-07-01T01:00:00.000Z', input_tokens: 40, output_tokens: 4 },
+      // 2026-06-30 23:59 local -> before the window, must not count
+      { source: 'zcode', event_id: 'k5', ts_utc: '2026-06-30T15:59:00.000Z', input_tokens: 50, output_tokens: 5 },
+    ]);
+    try {
+      const report = buildReport(db, { kind: 'calendar', flags: {}, config: FIXED, now: FROZEN_NOW });
+      assert.equal(report.rowCount, 7);
+      assert.equal(report.startDay, '2026-07-01', 'six calendar months including the current one');
+      assert.equal(report.endDay, '2026-12-01');
+      assert.equal(report.rows.length, report.columns * 7);
+      // July 1st 2026 is a Wednesday, so the grid still opens on Monday June 29.
+      assert.equal(report.days[0], '2026-06-29', 'columns start on Monday');
+      assert.equal(report.days.at(-1), '2026-12-06', 'the last column runs to the Sunday of the current week');
+      const cell = (day) => report.rows.find((row) => row.day === day);
+      assert.equal(cell('2026-11-30').requests, 2, 'both 11-30 events land on the same local day');
+      assert.equal(cell('2026-11-30').total_tokens, 33);
+      assert.equal(cell('2026-11-30').credits, 12);
+      assert.equal(cell('2026-12-01').requests, 1);
+      assert.equal(cell('2026-12-01').credits, 2);
+      assert.equal(cell('2026-07-01').requests, 1);
+      assert.equal(cell('2026-06-30').requests, 0, 'the day before the window is not counted');
+      assert.equal(report.summary.totalRequests, 4, 'the day before the window is excluded');
+      assert.equal(report.summary.windowMonths, 6);
+      assert.equal(report.summary.windowDays, 154, 'Jul 1 through Dec 1 inclusive');
+      assert.equal(report.summary.fixed, true);
+      assert.equal(report.summary.crossSourceTokenSum, null);
+      assert.deepEqual(report.summary.peak, { day: '2026-11-30', requests: 2 });
+      // Two units in one cell must never be added into one number.
+      const mixed = report.rows.find((row) => row.day === '2026-11-30');
+      assert.equal(mixed.credits_by_unit['qoder-credit'], 12);
+
+      const filtered = buildReport(db, { kind: 'calendar', flags: { source: 'nonexistent', range: 'today' }, config: FIXED, now: FROZEN_NOW });
+      assert.equal(filtered.summary.totalRequests, 4, 'filters do not move the calendar');
+      assert.equal(filtered.startDay, report.startDay);
+
+      // The two leading cells (Mon/Tue) belong to the grid but sit before the window:
+      // they are placeholders, not "days with no usage".
+      const leading = report.rows.filter((row) => row.day < report.startDay);
+      assert.equal(leading.length, 2, 'Mon and Tue are placeholders');
+      for (const row of leading) assert.equal(row.in_window, false);
+      for (const row of report.rows.filter((item) => item.day >= report.startDay && item.day <= report.endDay)) assert.equal(row.in_window, true);
+      assert.equal(report.rows.filter((item) => item.in_window).length, report.summary.windowDays);
+    } finally {
+      closeDatabase(db);
+    }
+  } finally {
+    cleanup();
+  }
+});

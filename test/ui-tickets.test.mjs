@@ -118,7 +118,7 @@ test('09 clickable rows are reachable by keyboard and headers are scoped', () =>
 });
 
 test('09 the heatmap is one tab stop with arrow-key movement', () => {
-  assert.match(dashJs, /cell\.tabIndex = i === selected \? 0 : -1/);
+  assert.match(dashJs, /c\.tabIndex = c === target \? 0 : -1/);
   assert.match(dashJs, /function wireHeatKeys/);
   assert.match(dashJs, /case 'ArrowLeft'/);
   assert.match(dashHtml, /id="rhythm-cell" role="status" aria-live="polite"/);

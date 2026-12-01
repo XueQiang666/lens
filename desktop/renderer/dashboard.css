@@ -330,6 +330,9 @@ select:focus-visible, input[type="date"]:focus-visible, input[type="search"]:foc
 .panel::after { bottom: -1px; right: -1px; border-bottom: 1.5px solid var(--cyan); border-right: 1.5px solid var(--cyan); border-bottom-right-radius: 12px; }
 .panel:hover::before, .panel:hover::after { opacity: 1; }
 .panel.grow { flex: 1; min-width: 0; }
+/* Credits panel: a fixed narrow lane so the calendar beside it keeps its
+   ~27 columns readable instead of both halves squeezing. */
+.panel.narrow { flex: 0 0 340px; min-width: 300px; }
 .panel-row { display: flex; gap: 14px; align-items: stretch; }
 .panel-row .panel { flex: 1; min-width: 0; }
 .panel-title {
@@ -501,7 +504,9 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 /* ---------- 周 × 时节奏热力 ---------- */
 
 .heat-wrap { display: flex; flex-direction: column; gap: 3px; overflow-x: auto; padding-bottom: 4px; }
-.heat-row { display: grid; grid-template-columns: 34px repeat(24, minmax(14px, 1fr)); gap: 3px; align-items: center; min-width: 560px; }
+/* Column count is set per grid by JS (--heat-cols): 24 hours, or the number of
+   week columns the six-month calendar spans. */
+.heat-row { display: grid; grid-template-columns: 34px repeat(var(--heat-cols, 24), minmax(14px, 1fr)); gap: 3px; align-items: center; min-width: 560px; }
 .heat-head span { font-family: var(--font-data); font-size: 11px; color: var(--faint); text-align: center; }
 .heat-dow { font-family: var(--font-data); font-size: 11px; color: var(--muted); letter-spacing: 0.06em; }
 .hcell {
@@ -513,11 +518,17 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 .hcell:hover { transform: scale(1.14); border-color: var(--cyan-bright); filter: brightness(1.18); position: relative; z-index: 1; }
 .hcell:focus-visible { outline: 2px solid var(--cyan-bright); outline-offset: 1px; }
 .hcell.sel { border-color: var(--cyan-bright); box-shadow: 0 0 0 2px rgba(var(--interactive-rgb), 0.35), 0 0 12px rgba(var(--interactive-rgb), 0.4) !important; }
+/* Padding days before the window start: a gap, not a zero-usage day. */
+.hcell.placeholder { background: transparent; border-color: transparent; cursor: default; pointer-events: none; }
 .heat-legend { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-family: var(--font-data); font-size: 11px; color: var(--faint); }
 .heat-legend i { flex: 0 0 140px; height: 6px; border-radius: 3px; background: var(--spectrum); }
 .heat-legend .panel-sub { margin-left: auto; }
 #ov-heatmap-grid .heat-row { min-width: 420px; grid-template-columns: 34px repeat(24, minmax(10px, 1fr)); }
-#rhythm-cell, #ov-heatmap-cell { margin-top: 8px; font-family: var(--font-data); font-size: 11px; color: var(--cyan-bright); min-height: 15px; }
+/* Six months is ~27 week columns: keep cells square-ish and let the wrap
+   scroll rather than squeezing the whole panel. */
+#ov-calendar-grid .heat-row { min-width: 660px; grid-template-columns: 34px repeat(var(--heat-cols, 27), minmax(12px, 1fr)); }
+#ov-calendar-grid .hcell { height: 18px; }
+#rhythm-cell, #ov-heatmap-cell, #ov-calendar-cell { margin-top: 8px; font-family: var(--font-data); font-size: 11px; color: var(--cyan-bright); min-height: 15px; }
 
 /* ---------- 构成 / 覆盖三段条 ---------- */
 
@@ -736,6 +747,8 @@ body[data-theme="forest"] .hero-value { filter: drop-shadow(0 0 18px rgba(var(--
   .conn, .clock { display: none; }
   .ghost-btn { padding: 6px 0; text-align: center; }
   .panel-row { flex-direction: column; }
+  /* The narrow credit lane must release its fixed basis when rows stack. */
+  .panel.narrow { flex: 1 1 auto; min-width: 0; }
   .auto-refresh { margin-left: 0; padding-left: 0; border-left: 0; }
   .hero { flex-direction: column; align-items: stretch; gap: 14px; }
   .hero-side { width: auto; min-width: 0; }

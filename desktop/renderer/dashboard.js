@@ -50,7 +50,9 @@ const state = {
   tickToken: null,
   tickSkips: 0,
   dimSig: { source: null, model: null, project: null },
-  rhythmSel: null,
+  // Selected cell per heat grid, keyed by grid id: three grids share one
+  // keyboard contract, so they cannot share one selection slot.
+  heatSel: {},
   colExpanded: new Set(),
   colPending: new Set(),
 };
@@ -1053,13 +1055,16 @@ function setDataThrough(iso) {
 async function renderOverview() {
   const q = filterQuery();
   const trendByHour = state.filters.range === 'today';
-  const [source, daily, latency, model, trendHourly, heatmap, recent, activity] = await Promise.all([
+  // The seven-day and calendar grids carry their own fixed windows, so they
+  // take no filter query: a range chip must not move them.
+  const [source, daily, latency, model, trendHourly, weekhours, calendar, recent, activity] = await Promise.all([
     api(`/api/report?kind=source&${q}`),
     api(`/api/report?kind=daily&${q}&limit=1000`),
     api(`/api/report?kind=latency&${q}`),
     api(`/api/report?kind=model&${q}&limit=1000`),
     trendByHour ? api(`/api/report?kind=hourly&${q}`) : null,
-    api(`/api/report?kind=heatmap&${q}`),
+    api('/api/report?kind=weekhours'),
+    api('/api/report?kind=calendar'),
     // Recent requests come from SQLite, not the in-process ring, so they
     // survive a serve restart (the ring only holds events it has seen). The
     // query carries the active filters: this table is "now", not "ever".
@@ -1203,12 +1208,57 @@ async function renderOverview() {
     seriesName: '编辑器',
     onItem: (row) => openDrill({ source: row.source }, `${esc(srcLabel(row.source))} · 请求明细`),
   });
-  renderHeatmapGrid(heatmap, {
+  renderWeekHeatGrid(weekhours, {
     gridId: 'ov-heatmap-grid',
     subId: 'ov-heatmap-sub',
     peakId: 'ov-heatmap-peak',
     cellId: 'ov-heatmap-cell',
     metric,
+  });
+
+  // Credit panel: one row per source × credit unit. Units are never folded
+  // into one number — Qoder points and CodeBuddy credits are not the same
+  // currency, and the label says so whenever more than one unit is present.
+  const creditRows = [];
+  for (const row of usageRows) {
+    const byUnit = row.credits_by_unit ?? {};
+    const units = Object.keys(byUnit);
+    if (units.length) {
+      for (const unit of units) creditRows.push({ source: row.source, unit, amount: Number(byUnit[unit]) || 0 });
+    } else if (Number(row.credits) > 0) {
+      creditRows.push({ source: row.source, unit: row.credit_unit || '', amount: Number(row.credits) || 0 });
+    }
+  }
+  creditRows.sort((a, b) => b.amount - a.amount);
+  const creditUnitCount = new Set(creditRows.map((row) => row.unit)).size;
+  const creditLabel = (row) => srcLabel(row.source) + (row.unit ? ' · ' + row.unit : '');
+  $('ov-credit-sub').textContent = creditRows.length
+    ? `${rangeLabel()} · ${creditUnitCount > 1 ? '按积分单位分列 · 不折算金额' : '不折算金额'}`
+    : `${rangeLabel()} · 当前筛选下无积分记录`;
+  renderHBarChart($('ov-credit-chart'), creditRows, {
+    label: creditLabel,
+    value: (row) => row.amount,
+    fmt: (v) => fmtCreditValue(v),
+    seriesName: '积分',
+    onItem: (row) => openDrill({ source: row.source }, `${esc(srcLabel(row.source))} · 请求明细`),
+  });
+  table($('ov-credit-table'), [
+    { title: '编辑器', render: (r) => esc(srcLabel(r.source)) },
+    { title: '积分', render: (r) => esc(fmtCreditValue(r.amount)) },
+    { title: '单位', render: (r) => esc(r.unit || '未标注') },
+  ], creditRows, {
+    emptyText: '当前筛选下无积分记录',
+    onRowClick: (row) => openDrill({ source: row.source }, `${esc(srcLabel(row.source))} · 请求明细`),
+  });
+
+  // Calendar heat: fixed six-month window, always coloured by token volume so
+  // the same day never changes meaning when the trend chip moves.
+  renderCalendarGrid(calendar, {
+    gridId: 'ov-calendar-grid',
+    subId: 'ov-calendar-sub',
+    peakId: 'ov-calendar-peak',
+    cellId: 'ov-calendar-cell',
+    metric: 'total_tokens',
   });
 
   const modelRows = [...model.rows].sort((a, b) => (Number(b[metric]) || 0) - (Number(a[metric]) || 0));
@@ -2188,88 +2238,148 @@ function roleLabel(role) {
   return ROLE_LABELS[role] ?? '';
 }
 
+// Weekday and hour labels are formatters, not lookups, because the week grid
+// labels its rows with real dates and the calendar grid labels its columns
+// with month changes — three grids, one painting engine.
+function fmtDayLabel(day) {
+  if (!day) return '';
+  const parts = String(day).split('-');
+  const month = Number(parts[1]) || 0;
+  const date = Number(parts[2]) || 0;
+  const utc = new Date(Date.UTC(Number(parts[0]) || 1970, month - 1, date));
+  const dow = (utc.getUTCDay() + 6) % 7;
+  const mm = String(month).padStart(2, '0');
+  const dd = String(date).padStart(2, '0');
+  return `${mm}-${dd} ${DOW_LABELS[dow]}`;
+}
+
+function fmtHourOf(hour) {
+  return String(hour).padStart(2, '0');
+}
+
+function readoutKey(row, col) {
+  return `${row}:${col}`;
+}
+
 function rhythmReadout(dow, hour, cell) {
   const req = Number(cell?.requests) || 0;
   const tok = Number(cell?.total_tokens) || 0;
   const est = Number(cell?.estimated_requests) || 0;
   const dowLabel = DOW_LABELS[dow];
-  const hourLabel = String(hour).padStart(2, '0');
+  const hourLabel = fmtHourOf(hour);
   return req
     ? `${dowLabel} ${hourLabel}:00–${hourLabel}:59 · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)} · 估算占比 ${pct(req ? est / req : null)}`
     : `${dowLabel} ${hourLabel}:00 · 该时段无请求`;
 }
 
-function selectHeatCell(cell, el, readoutId = 'rhythm-cell') {
-  const dow = Number(el.dataset.dow);
-  const hour = Number(el.dataset.hour);
+function selectHeatCell(el, readoutId, gridId) {
+  const row = Number(el.dataset.dow);
+  const col = Number(el.dataset.hour);
   // Selection lives in state: a grid rebuild must re-apply it, not drop it.
-  state.rhythmSel = { dow, hour };
-  document.querySelectorAll('.hcell.sel').forEach((n) => n.classList.remove('sel'));
-  el.classList.add('sel');
-  $(readoutId).textContent = rhythmReadout(dow, hour, cell);
+  state.heatSel[gridId] = { row, col };
+  const grid = el.closest('.heat-wrap');
   // Roving tabindex: the grid is one tab stop, so only the selected cell may
   // keep tabindex=0 after a move — otherwise Tab would wade through 168 cells.
-  const grid = el.closest('.heat-wrap');
-  if (grid) grid.querySelectorAll('.hcell').forEach((c) => { c.tabIndex = c === el ? 0 : -1; });
+  if (grid) grid.querySelectorAll('button.hcell.sel').forEach((n) => n.classList.remove('sel'));
+  el.classList.add('sel');
+  if (grid) {
+    grid.querySelectorAll('button.hcell').forEach((c) => { c.tabIndex = c === el ? 0 : -1; });
+    const readouts = grid._readouts;
+    const text = readouts ? readouts.get(readoutKey(row, col)) : '';
+    if (text) $(readoutId).textContent = text;
+  }
 }
 
-// Arrow keys walk the grid, Home/End jump to its corners. The readout element
-// is aria-live, so each move is announced without a second widget.
+// Arrow keys walk the grid one cell at a time and skip the calendar's padding
+// cells, Home/End go to the ends of the row. The readout element is aria-live,
+// so each move is announced without a second widget.
+function nextHeatCell(grid, row, col, dRow, dCol) {
+  const rows = Number(grid.dataset.rows) || 7;
+  const cols = Number(grid.dataset.cols) || 24;
+  let r = row;
+  let c = col;
+  for (let step = 0; step < rows * cols; step++) {
+    r = (r + dRow + rows) % rows;
+    c = (c + dCol + cols) % cols;
+    const found = grid.querySelector(`button.hcell[data-dow="${r}"][data-hour="${c}"]`);
+    if (found) return found;
+  }
+  return null;
+}
+
 function wireHeatKeys(grid) {
   if (grid._keyed) return;
   grid._keyed = true;
   grid.addEventListener('keydown', (event) => {
-    const cell = event.target.closest('.hcell');
+    const cell = event.target.closest('button.hcell');
     if (!cell) return;
-    const dow = Number(cell.dataset.dow);
-    const hour = Number(cell.dataset.hour);
-    let nextDow = dow;
-    let nextHour = hour;
+    const row = Number(cell.dataset.dow);
+    const col = Number(cell.dataset.hour);
+    let next = null;
     switch (event.key) {
-      case 'ArrowLeft': nextHour = (hour + 23) % 24; break;
-      case 'ArrowRight': nextHour = (hour + 1) % 24; break;
-      case 'ArrowUp': nextDow = (dow + 6) % 7; break;
-      case 'ArrowDown': nextDow = (dow + 1) % 7; break;
-      case 'Home': nextDow = 0; nextHour = 0; break;
-      case 'End': nextDow = 6; nextHour = 23; break;
+      case 'ArrowLeft': next = nextHeatCell(grid, row, col, 0, -1); break;
+      case 'ArrowRight': next = nextHeatCell(grid, row, col, 0, 1); break;
+      case 'ArrowUp': next = nextHeatCell(grid, row, col, -1, 0); break;
+      case 'ArrowDown': next = nextHeatCell(grid, row, col, 1, 0); break;
+      case 'Home':
+      case 'End': {
+        const inRow = [...grid.querySelectorAll(`button.hcell[data-dow="${row}"]`)];
+        next = event.key === 'Home' ? inRow[0] : inRow[inRow.length - 1];
+        break;
+      }
       default: return;
     }
-    event.preventDefault();
-    const next = grid.querySelector(`.hcell[data-dow="${nextDow}"][data-hour="${nextHour}"]`);
     if (!next) return;
+    event.preventDefault();
     next.focus();
     next.click();
   });
 }
 
-function renderHeatmapGrid(data, { gridId, subId, peakId, cellId, metric }) {
-  const cells = data.rows ?? [];
+// One painting engine for all three grids: they differ in row labels, column
+// count and readout wording, not in how a cell is drawn, focused or announced.
+function paintHeatGrid({
+  gridId, cellId, rowCount, colCount, cells, metric, signature,
+  rowLabel, headLabel, cellTitle, cellReadout, isPlaceholder = null, idleText,
+}) {
   let max = 0;
-  for (const c of cells) max = Math.max(max, Number(c[metric]) || 0);
+  for (const c of cells) max = Math.max(max, Number(c?.[metric]) || 0);
   const grid = $(gridId);
-  const sig = JSON.stringify([metric, rangeLabel(), cells.map((c) => [Number(c?.requests) || 0, Number(c?.total_tokens) || 0, Number(c?.estimated_requests) || 0])]);
+  const sig = JSON.stringify([metric, rowCount, colCount, signature]);
   if (grid._sig === sig) return cells;
   grid._sig = sig;
   grid.dataset.metric = metric;
+  grid.dataset.rows = String(rowCount);
+  grid.dataset.cols = String(colCount);
+  grid.style.setProperty('--heat-cols', String(colCount));
+  grid._readouts = new Map();
   grid.replaceChildren();
   const head = document.createElement('div');
   head.className = 'heat-row heat-head';
   head.appendChild(document.createElement('span'));
-  for (let h = 0; h < 24; h++) {
+  for (let c = 0; c < colCount; c++) {
     const s = document.createElement('span');
-    s.textContent = h % 2 === 0 ? String(h).padStart(2, '0') : '';
+    s.textContent = headLabel(c);
     head.appendChild(s);
   }
   grid.appendChild(head);
-  for (let d = 0; d < 7; d++) {
+  for (let r = 0; r < rowCount; r++) {
     const row = document.createElement('div');
     row.className = 'heat-row';
     const lab = document.createElement('span');
     lab.className = 'heat-dow';
-    lab.textContent = DOW_LABELS[d];
+    lab.textContent = rowLabel(r);
     row.appendChild(lab);
-    for (let h = 0; h < 24; h++) {
-      const cell = cells[d * 24 + h];
+    for (let c = 0; c < colCount; c++) {
+      const cell = cells[r * colCount + c];
+      if (isPlaceholder && isPlaceholder(cell)) {
+        // Padding before the window opens: a gap, not a zero-usage day.
+        const gap = document.createElement('span');
+        gap.className = 'hcell placeholder';
+        gap.setAttribute('aria-hidden', 'true');
+        row.appendChild(gap);
+        continue;
+      }
       const v = Number(cell?.[metric]) || 0;
       const el = document.createElement('button');
       el.type = 'button';
@@ -2283,26 +2393,56 @@ function renderHeatmapGrid(data, { gridId, subId, peakId, cellId, metric }) {
         el.style.background = css;
         el.style.boxShadow = `0 0 ${(6 + t * 10).toFixed(1)}px ${glow}`;
       }
-      const req = Number(cell?.requests) || 0;
-      const tok = Number(cell?.total_tokens) || 0;
-      const dowLabel = DOW_LABELS[d];
-      const hourLabel = String(h).padStart(2, '0');
-      el.title = `${dowLabel} ${hourLabel}:00 · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)}`;
-      el.setAttribute('aria-label', el.title);
-      el.dataset.dow = String(d);
-      el.dataset.hour = String(h);
-      if (state.rhythmSel && state.rhythmSel.dow === d && state.rhythmSel.hour === h) el.classList.add('sel');
-      el.addEventListener('click', () => selectHeatCell(cell, el, cellId));
+      const title = cellTitle(cell, r, c);
+      el.title = title;
+      el.setAttribute('aria-label', title);
+      el.dataset.dow = String(r);
+      el.dataset.hour = String(c);
+      grid._readouts.set(readoutKey(r, c), cellReadout(cell, r, c));
+      el.addEventListener('click', () => selectHeatCell(el, cellId, gridId));
       row.appendChild(el);
     }
     grid.appendChild(row);
   }
-  // One tab stop for the whole grid, landing on the selected cell (or Monday
-  // 00:00 before any selection).
-  const cellsAll = [...grid.querySelectorAll('.hcell')];
-  const selected = state.rhythmSel ? state.rhythmSel.dow * 24 + state.rhythmSel.hour : 0;
-  cellsAll.forEach((cell, i) => { cell.tabIndex = i === selected ? 0 : -1; });
+  // One tab stop for the whole grid, landing on the selected cell (or the
+  // first real cell before any selection).
+  const selected = state.heatSel[gridId];
+  let target = null;
+  if (selected) {
+    const key = 'button.hcell[data-dow="' + selected.row + '"][data-hour="' + selected.col + '"]';
+    target = grid.querySelector(key);
+  }
+  if (!target) target = grid.querySelector('button.hcell');
+  grid.querySelectorAll('button.hcell').forEach((c) => { c.tabIndex = c === target ? 0 : -1; });
+  if (target && selected) target.classList.add('sel');
   wireHeatKeys(grid);
+  const readouts = grid._readouts;
+  const text = selected && readouts ? readouts.get(readoutKey(selected.row, selected.col)) : '';
+  $(cellId).textContent = text || idleText;
+  return cells;
+}
+
+function renderHeatmapGrid(data, { gridId, subId, peakId, cellId, metric }) {
+  const cells = data.rows ?? [];
+  const painted = paintHeatGrid({
+    gridId,
+    cellId,
+    rowCount: 7,
+    colCount: 24,
+    cells,
+    metric,
+    signature: [rangeLabel(), cells.map((c) => [Number(c?.requests) || 0, Number(c?.total_tokens) || 0, Number(c?.estimated_requests) || 0])],
+    rowLabel: (r) => DOW_LABELS[r],
+    headLabel: (c) => (c % 2 === 0 ? fmtHourOf(c) : ''),
+    cellTitle: (cell, r, c) => {
+      const hour = fmtHourOf(c);
+      const req = Number(cell?.requests) || 0;
+      const tok = Number(cell?.total_tokens) || 0;
+      return `${DOW_LABELS[r]} ${hour}:00 · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)}`;
+    },
+    cellReadout: (cell, r, c) => rhythmReadout(r, c, cell),
+    idleText: '点击任意格子，查看该时段的请求与 token 读数',
+  });
   const summary = data.summary ?? {};
   const totalRequests = Number(summary.totalRequests) || 0;
   const activeCells = Number(summary.activeCells) || 0;
@@ -2310,19 +2450,129 @@ function renderHeatmapGrid(data, { gridId, subId, peakId, cellId, metric }) {
   const peak = summary.peak;
   if (peak) {
     const peakDow = DOW_LABELS[peak.dow];
-    const peakHour = String(peak.hour).padStart(2, '0');
+    const peakHour = fmtHourOf(peak.hour);
     const peakReq = Number(peak.requests) || 0;
     $(peakId).textContent = `峰值 ${peakDow} ${peakHour}:00 · ${fmtInt(peakReq)} 次`;
   } else {
     $(peakId).textContent = '当前筛选下无请求';
   }
-  if (state.rhythmSel) {
-    const selCell = cells[state.rhythmSel.dow * 24 + state.rhythmSel.hour];
-    $(cellId).textContent = rhythmReadout(state.rhythmSel.dow, state.rhythmSel.hour, selCell);
+  return painted;
+}
+
+// Fixed window: the last seven local days, whatever the filter bar says.
+function renderWeekHeatGrid(data, { gridId, subId, peakId, cellId, metric }) {
+  const cells = data.rows ?? [];
+  const days = data.days ?? [];
+  const painted = paintHeatGrid({
+    gridId,
+    cellId,
+    rowCount: 7,
+    colCount: 24,
+    cells,
+    metric,
+    signature: [cells.map((c) => [Number(c?.requests) || 0, Number(c?.total_tokens) || 0, Number(c?.estimated_requests) || 0])],
+    rowLabel: (r) => (days[r] ? fmtDayLabel(days[r]) : DOW_LABELS[r]),
+    headLabel: (c) => (c % 2 === 0 ? fmtHourOf(c) : ''),
+    cellTitle: (cell, r, c) => {
+      const day = days[r] ? fmtDayLabel(days[r]) : DOW_LABELS[r];
+      const hour = fmtHourOf(c);
+      const req = Number(cell?.requests) || 0;
+      const tok = Number(cell?.total_tokens) || 0;
+      return `${day} ${hour}:00 · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)}`;
+    },
+    cellReadout: (cell, r, c) => {
+      const day = days[r] ? fmtDayLabel(days[r]) : DOW_LABELS[r];
+      const hour = fmtHourOf(c);
+      const req = Number(cell?.requests) || 0;
+      const tok = Number(cell?.total_tokens) || 0;
+      const est = Number(cell?.estimated_requests) || 0;
+      return req
+        ? `${day} ${hour}:00–${hour}:59 · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)} · 估算占比 ${pct(est / req)}`
+        : `${day} ${hour}:00 · 该时段无请求`;
+    },
+    idleText: '点击任意格子，查看该日该时段的请求与 token 读数',
+  });
+  const summary = data.summary ?? {};
+  const totalRequests = Number(summary.totalRequests) || 0;
+  const activeCells = Number(summary.activeCells) || 0;
+  $(subId).textContent = `固定最近 7 天 · ${fmtInt(totalRequests)} 次请求 · ${fmtInt(activeCells)} 个活跃时段`;
+  const peak = summary.peak;
+  if (peak) {
+    const peakDay = peak.day ? fmtDayLabel(peak.day) : DOW_LABELS[Number(peak.dow) || 0];
+    const peakHour = fmtHourOf(peak.hour);
+    const peakReq = Number(peak.requests) || 0;
+    $(peakId).textContent = `峰值 ${peakDay} ${peakHour}:00 · ${fmtInt(peakReq)} 次`;
   } else {
-    $(cellId).textContent = '点击任意格子，查看该时段的请求与 token 读数';
+    $(peakId).textContent = '最近 7 天没有请求';
   }
-  return cells;
+  return painted;
+}
+
+// Fixed window: six local months of calendar, Monday-first columns.
+function renderCalendarGrid(data, { gridId, subId, peakId, cellId, metric }) {
+  const cells = data.rows ?? [];
+  const rowCount = 7;
+  const colCount = Number(data.columns) || Math.max(1, Math.ceil(cells.length / rowCount));
+  const dayOfColumn = [];
+  for (let c = 0; c < colCount; c++) {
+    let day = null;
+    for (let r = 0; r < rowCount; r++) {
+      const cell = cells[r * colCount + c];
+      if (cell && cell.day) { day = cell.day; break; }
+    }
+    dayOfColumn.push(day);
+  }
+  // A month label sits on the column where that month first appears.
+  const monthOf = (day) => (day ? String(day).slice(0, 7) : '');
+  const headLabel = (c) => {
+    const day = dayOfColumn[c];
+    if (!day) return '';
+    const prev = c > 0 ? dayOfColumn[c - 1] : null;
+    if (prev && monthOf(prev) === monthOf(day)) return '';
+    return `${Number(String(day).slice(5, 7))}月`;
+  };
+  const painted = paintHeatGrid({
+    gridId,
+    cellId,
+    rowCount,
+    colCount,
+    cells,
+    metric,
+    signature: [cells.map((c) => [Number(c?.requests) || 0, Number(c?.total_tokens) || 0, Number(c?.credits) || 0])],
+    rowLabel: (r) => DOW_LABELS[r],
+    headLabel,
+    isPlaceholder: (cell) => !cell || cell.day === null || cell.in_window === false,
+    cellTitle: (cell) => {
+      const day = cell?.day ? fmtDayLabel(cell.day) : '窗口外';
+      const req = Number(cell?.requests) || 0;
+      const tok = Number(cell?.total_tokens) || 0;
+      return `${day} · ${fmtInt(req)} 次请求 · ${fmtTokens(tok)}`;
+    },
+    cellReadout: (cell) => {
+      const day = cell?.day ? fmtDayLabel(cell.day) : '窗口外';
+      const req = Number(cell?.requests) || 0;
+      const tok = Number(cell?.total_tokens) || 0;
+      const inp = Number(cell?.input_tokens) || 0;
+      const out = Number(cell?.output_tokens) || 0;
+      const est = Number(cell?.estimated_requests) || 0;
+      const credit = fmtCreditValue(cell?.credits ?? null, cell?.credits_by_unit ?? {});
+      return `${day} · ${fmtInt(req)} 次请求 · 输入 ${fmtTokens(inp)} / 输出 ${fmtTokens(out)} / 合计 ${fmtTokens(tok)} · 估算占比 ${pct(req ? est / req : null)} · 积分 ${credit}`;
+    },
+    idleText: '悬停或点击任意格子，查看当天的请求、token 与积分读数',
+  });
+  const summary = data.summary ?? {};
+  const totalRequests = Number(summary.totalRequests) || 0;
+  const activeDays = Number(summary.activeDays) || 0;
+  $(subId).textContent = `固定最近 6 个月 · ${fmtInt(totalRequests)} 次请求 · ${fmtInt(activeDays)} 个活跃日`;
+  const peak = summary.peak;
+  if (peak) {
+    const peakDay = peak.day ? fmtDayLabel(peak.day) : '';
+    const peakReq = Number(peak.requests) || 0;
+    $(peakId).textContent = `峰值 ${peakDay} · ${fmtInt(peakReq)} 次`;
+  } else {
+    $(peakId).textContent = '最近 6 个月没有请求';
+  }
+  return painted;
 }
 
 async function renderRhythm() {

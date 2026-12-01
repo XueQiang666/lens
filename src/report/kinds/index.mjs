@@ -1,5 +1,6 @@
 import * as activity from './activity.mjs';
 import * as billing from './billing.mjs';
+import * as calendar from './calendar.mjs';
 import * as composition from './composition.mjs';
 import * as cost from './cost.mjs';
 import * as grouped from './grouped.mjs';
@@ -12,10 +13,12 @@ import * as project from './project.mjs';
 import * as reconcile from './reconcile.mjs';
 import * as session from './session.mjs';
 import * as status from './status.mjs';
+import * as weekhours from './weekhours.mjs';
 
 export const reportKinds = Object.freeze({
   activity,
   billing,
+  calendar,
   composition,
   cost,
   daily: grouped,
@@ -32,6 +35,7 @@ export const reportKinds = Object.freeze({
   reconcile,
   session,
   status,
+  weekhours,
 });
 
 export function getReportKind(kind) {

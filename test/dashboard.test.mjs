@@ -350,8 +350,13 @@ test('overview merges daily/hourly trend and fills the lower row with heatmap an
   const overview = html.slice(html.indexOf('id="view-overview"'), html.indexOf('id="view-time"'));
   assert.match(bar, /id="ov-chart-metric"[\s\S]*?图表口径/, 'chart caliber belongs to the filter bar and names its scope');
   assert.ok(!overview.includes('data-ovmetric'), 'overview no longer carries the caliber switch');
-  assert.ok(js.includes("api(`/api/report?kind=heatmap&${q}`)"), 'overview must load the filtered heatmap');
-  assert.ok(js.includes("renderHeatmapGrid(heatmap"), 'overview must render the shared heatmap grid');
+  assert.ok(js.includes("api('/api/report?kind=weekhours')"), 'the seven-day heat panel loads its own fixed window');
+  assert.ok(js.includes("api('/api/report?kind=calendar')"), 'the calendar panel loads its own fixed window');
+  assert.ok(!js.includes("api(`/api/report?kind=heatmap&${q}`)"), 'the overview no longer reuses the filtered weekday heatmap');
+  assert.ok(js.includes('renderWeekHeatGrid(weekhours'), 'overview renders the seven-day heat grid from the fixed window report');
+  assert.ok(js.includes('renderCalendarGrid(calendar'), 'overview renders the six-month calendar from the fixed window report');
+  assert.ok(js.includes("renderHBarChart($('ov-credit-chart'), creditRows"), 'overview renders credit consumption as a bar chart');
+  assert.ok(js.includes("table($('ov-credit-table')"), 'overview repeats credit totals in a table so units stay readable');
   assert.ok(js.includes("renderHBarChart($('ov-model-chart')"), 'overview model calls use the shared horizontal bar renderer');
   assert.ok(js.includes('const modelRows = [...model.rows].sort'), 'overview models must be sorted by the active metric');
   assert.match(js, /renderHBarChart\(\$\('ov-model-chart'\), topModels, \{[\s\S]*?value: \(r\) => r\[metric\]/, 'overview model calls must follow the requests/token metric switch');
@@ -383,6 +388,7 @@ test('overview keeps activity estimates out of request totals and lays out credi
   let hero = null;
   let sourceChartRows = null;
   let trendRows = null;
+  let creditTableRows = null;
   const reports = {
     source: {
       range: { since: new Date(Date.now() - 60_000).toISOString() },
@@ -397,6 +403,8 @@ test('overview keeps activity estimates out of request totals and lays out credi
     model: { rows: [] },
     hourly: { rows: [] },
     heatmap: { rows: [] },
+    weekhours: { days: [], rows: [], summary: { totalRequests: 0, activeCells: 0 } },
+    calendar: { columns: 0, rows: [], summary: { totalRequests: 0, activeDays: 0 } },
     activity: { byDay: [{ day: '2026-11-27', visible_input_replay_tokens: 90, visible_assistant_output_tokens: 10, visible_total_replay_tokens: 100 }] },
   };
   const api = async (path) => {
@@ -416,8 +424,8 @@ test('overview keeps activity estimates out of request totals and lays out credi
   const runOverview = await new AsyncFunction(
     'state', 'filterQuery', 'api', 'fmtInt', 'fmtTokens', 'fmtMs', 'pct', 'cardDelta',
     'rangeLabel', 'renderCards', 'renderHero', 'renderBarChart', 'renderHBarChart',
-    'renderHeatmapGrid', 'renderRecentRequests', '$', 'srcLabel', 'openDrill',
-    'hideGuide', 'renderEmptyGuide', 'setDataThrough',
+    'renderWeekHeatGrid', 'renderCalendarGrid', 'table', 'esc', 'renderRecentRequests',
+    '$', 'srcLabel', 'openDrill', 'hideGuide', 'renderEmptyGuide', 'setDataThrough',
     `${creditHelpers}\n${renderOverviewSource}\nreturn renderOverview;`,
   )(
     state, filterQuery, api, String, String, String, (n) => `${n}%`,
@@ -425,7 +433,8 @@ test('overview keeps activity estimates out of request totals and lays out credi
     () => state.filters.range === 'today' ? '今天' : '近 7 天', (host, cards) => { host.cards = cards; }, (value) => { hero = value; },
     (host, rows) => { if (host.id === 'ov-trend-chart') trendRows = rows; },
     (host, rows) => { if (host.id === 'ov-source-chart') sourceChartRows = rows; },
-    () => {}, () => {}, $, (id) => id, () => {},
+    () => {}, () => {}, (host, _columns, rows) => { if (host.id === 'ov-credit-table') creditTableRows = rows; },
+    (value) => String(value), () => {}, $, (id) => id, () => {},
     () => {}, async () => {}, () => {},
   );
   await runOverview();
@@ -433,6 +442,7 @@ test('overview keeps activity estimates out of request totals and lays out credi
   assert.equal(hero.inputTokens, 800);
   assert.equal(hero.outputTokens, 100);
   assert.deepEqual(sourceChartRows.map((row) => row.source), ['qoder']);
+  assert.deepEqual(creditTableRows.map((row) => [row.source, row.unit, row.amount]), [['qoder', 'qoder-credit', 12]], 'credit rows carry their unit instead of one merged total');
   const creditCard = $('ov-cards').cards.find((card) => card.k === '积分合计');
   assert.equal(creditCard.unit, 'qoder-credit');
   assert.equal(creditCard.s, '今天 · 不折算金额');

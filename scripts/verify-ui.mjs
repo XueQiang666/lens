@@ -962,6 +962,72 @@ try {
       && String(heatKeys.readout).length > 0,
     heatKeys);
 
+  // ---- ticket 02: two new overview panels, both on fixed windows ----------
+  await evaluate(`document.querySelector('[data-view="overview"]')?.click()`);
+  await waitForValue(async () => (await evaluate(`document.querySelectorAll('#ov-calendar-grid button.hcell').length`)) > 0, 12000);
+  const panelShape = await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('#view-overview .panel-row')];
+    const week = document.getElementById('ov-heatmap-grid');
+    const cal = document.getElementById('ov-calendar-grid');
+    return {
+      rows: rows.length,
+      creditChart: Boolean(document.getElementById('ov-credit-chart')),
+      creditTable: Boolean(document.getElementById('ov-credit-table')),
+      calendar: Boolean(cal),
+      weekRows: [...week.querySelectorAll('.heat-dow')].map((el) => el.textContent.trim()),
+      calendarCells: cal.querySelectorAll('button.hcell').length,
+      calendarStops: [...cal.querySelectorAll('button.hcell')].filter((c) => c.tabIndex === 0).length,
+      placeholders: cal.querySelectorAll('.hcell.placeholder').length,
+      weekSub: document.getElementById('ov-heatmap-sub')?.textContent,
+      calendarSub: document.getElementById('ov-calendar-sub')?.textContent,
+    };
+  })()`);
+  const calendarKeys = await evaluate(`(() => {
+    const grid = document.getElementById('ov-calendar-grid');
+    const first = grid.querySelector('button.hcell');
+    if (!first) return null;
+    first.focus();
+    first.click();
+    const before = { row: first.dataset.dow, col: first.dataset.hour };
+    first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    const sel = grid.querySelector('button.hcell.sel');
+    return { before, after: { row: sel?.dataset.dow, col: sel?.dataset.hour }, readout: document.getElementById('ov-calendar-cell')?.textContent };
+  })()`);
+  check('UI-74 the calendar is a six-month grid with one tab stop and a dated readout',
+    panelShape?.rows === 3 && panelShape.creditChart && panelShape.creditTable && panelShape.calendar
+      && panelShape.calendarCells > 100 && panelShape.calendarStops === 1
+      && String(panelShape.weekSub).includes('固定最近 7 天')
+      && String(panelShape.calendarSub).includes('固定最近 6 个月')
+      && panelShape.weekRows.every((label) => /\d{2}-\d{2} 周/.test(label))
+      && Boolean(calendarKeys) && String(calendarKeys.readout).length > 0,
+    { panelShape, calendarKeys });
+
+  // The range chip must move the credit panel and leave both fixed windows
+  // alone — that is the whole contract of the two new views.
+  await evaluate(`(() => {
+    const range = document.getElementById('f-range');
+    range.value = 'today';
+    range.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  const fixedWindows = await waitForValue(async () => {
+    const value = await evaluate(`({
+      credit: document.getElementById('ov-credit-sub')?.textContent,
+      week: document.getElementById('ov-heatmap-sub')?.textContent,
+      calendar: document.getElementById('ov-calendar-sub')?.textContent,
+    })`);
+    return String(value.credit).includes('今天') ? value : null;
+  }, 12000);
+  check('UI-75 the credit panel follows the range while both fixed windows hold still',
+    Boolean(fixedWindows) && String(fixedWindows.week).includes('固定最近 7 天')
+      && String(fixedWindows.calendar).includes('固定最近 6 个月'),
+    fixedWindows);
+  await evaluate(`(() => {
+    const range = document.getElementById('f-range');
+    range.value = '7d';
+    range.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await wait(600);
+
   const floatType = await fEval(`(() => {
     let min = Infinity;
     const small = [];

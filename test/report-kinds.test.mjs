@@ -9,7 +9,7 @@ import { build as buildHourly } from '../src/report/kinds/hourly.mjs';
 import { insertEvents } from '../src/store/events.mjs';
 
 test('report registry covers every kind and unknown kinds keep their error', () => {
-  assert.deepEqual(Object.keys(reportKinds).sort(), ['activity', 'agent', 'billing', 'composition', 'cost', 'daily', 'heatmap', 'hourly', 'latency', 'matrix', 'model', 'monthly', 'project', 'reconcile', 'session', 'source', 'status', 'weekly'].sort());
+  assert.deepEqual(Object.keys(reportKinds).sort(), ['activity', 'agent', 'billing', 'calendar', 'composition', 'cost', 'daily', 'heatmap', 'hourly', 'latency', 'matrix', 'model', 'monthly', 'project', 'reconcile', 'session', 'source', 'status', 'weekhours', 'weekly'].sort());
   for (const handler of Object.values(reportKinds)) assert.equal(typeof handler.build, 'function');
   assert.equal(getReportKind('missing'), null);
   const db = openDatabase(':memory:');
