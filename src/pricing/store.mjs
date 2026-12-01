@@ -2,6 +2,7 @@
 // alias of that model (adapter raw ids, provider-prefixed names, display names)
 // lives in aliases_json, so matching stays exact instead of fuzzy.
 import { normalizeModelKey } from './model-identity.mjs';
+import { validatePeakRule } from './catalog.mjs';
 
 export function parseAliases(row) {
   if (!row?.aliases_json) return [];
@@ -17,7 +18,13 @@ export function parseAliases(row) {
 // catalog row in the same scope. Version strings remain provenance, not sort
 // keys, so re-fetching the same list still supersedes the previous snapshot.
 export function effectivePrices(db) {
-  const rows = db.prepare('SELECT * FROM model_price ORDER BY fetched_at DESC, id DESC').all();
+  const rows = db.prepare('SELECT * FROM model_price').all();
+  // ISO offsets are not lexicographically ordered ("10:00+08:00" is 02:00Z).
+  const instant = (value) => {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+  };
+  rows.sort((a, b) => instant(b.fetched_at) - instant(a.fetched_at) || Number(b.id) - Number(a.id));
   const byScope = new Map();
   for (const row of rows) {
     const key = JSON.stringify([
@@ -57,8 +64,11 @@ function scopeRank(row) {
 
 function isNewer(candidate, current) {
   if (!current) return true;
-  const fetched = String(candidate.fetched_at ?? '').localeCompare(String(current.fetched_at ?? ''));
-  if (fetched !== 0) return fetched > 0;
+  const candidateMs = Date.parse(candidate.fetched_at);
+  const currentMs = Date.parse(current.fetched_at);
+  const left = Number.isFinite(candidateMs) ? candidateMs : Number.NEGATIVE_INFINITY;
+  const right = Number.isFinite(currentMs) ? currentMs : Number.NEGATIVE_INFINITY;
+  if (left !== right) return left > right;
   return Number(candidate.id) > Number(current.id);
 }
 
@@ -116,6 +126,8 @@ function peakRuleJson(entry) {
     offpeak: entry.offpeak ?? entry,
   };
   if (entry.peakRule?.note) rule.note = entry.peakRule.note;
+  const ruleErrors = validatePeakRule(rule, 'peakRule');
+  if (ruleErrors.length) throw new Error(`invalid peak rule: ${ruleErrors.join('; ')}`);
   return JSON.stringify(rule);
 }
 
@@ -129,6 +141,9 @@ export function upsertPriceRow(db, row) {
   const modelKey = normalizeModelKey(row.modelKey);
   if (!modelKey) throw new Error('modelKey is required');
   if (row.unit !== '1M tokens') throw new Error('unit must be 1M tokens');
+  if (row.fetchedAt !== undefined && row.fetchedAt !== null && Number.isNaN(Date.parse(row.fetchedAt))) {
+    throw new Error('fetchedAt must be a valid ISO timestamp');
+  }
   assertNonNegativePrice(row.input, 'input price');
   assertNonNegativePrice(row.output, 'output price');
   for (const [label, value] of [['cacheRead price', row.cacheRead], ['cacheWrite price', row.cacheWrite], ['reasoning price', row.reasoning]]) {
@@ -201,27 +216,35 @@ export function deleteManualPrice(db, { modelKey, source = '', provider = '', ve
 // stay inspectable until a new version supersedes them.
 export function seedCatalog(db, catalog) {
   const counts = { inserted: 0, updated: 0, skippedManual: 0 };
-  for (const entry of catalog.models) {
-    const base = basePrices(entry);
-    const result = upsertPriceRow(db, {
-      modelKey: entry.key,
-      currency: catalog.currency,
-      unit: catalog.unit,
-      input: base.input,
-      output: base.output,
-      cacheRead: base.cacheRead,
-      cacheWrite: base.cacheWrite,
-      reasoning: base.reasoning,
-      peakRuleJson: peakRuleJson(entry),
-      version: catalog.version,
-      sourceUrl: entry.source ?? catalog.source ?? null,
-      fetchedAt: catalog.fetchedAt,
-      confidence: entry.confidence ?? 'official',
-      note: entry.note ?? null,
-      aliasesJson: JSON.stringify((entry.keys ?? []).filter((key) => key !== entry.key)),
-    });
-    if (result === 'inserted' || result === 'updated') counts[result] += 1;
-    else if (result === 'skipped-manual') counts.skippedManual += 1;
+  const ownsTransaction = !db.isTransaction;
+  if (ownsTransaction) db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const entry of catalog.models) {
+      const base = basePrices(entry);
+      const result = upsertPriceRow(db, {
+        modelKey: entry.key,
+        currency: catalog.currency,
+        unit: catalog.unit,
+        input: base.input,
+        output: base.output,
+        cacheRead: base.cacheRead,
+        cacheWrite: base.cacheWrite,
+        reasoning: base.reasoning,
+        peakRuleJson: peakRuleJson(entry),
+        version: catalog.version,
+        sourceUrl: entry.source ?? catalog.source ?? null,
+        fetchedAt: catalog.fetchedAt,
+        confidence: entry.confidence ?? 'official',
+        note: entry.note ?? null,
+        aliasesJson: JSON.stringify((entry.keys ?? []).filter((key) => key !== entry.key)),
+      });
+      if (result === 'inserted' || result === 'updated') counts[result] += 1;
+      else if (result === 'skipped-manual') counts.skippedManual += 1;
+    }
+    if (ownsTransaction) db.exec('COMMIT');
+  } catch (error) {
+    if (ownsTransaction && db.isTransaction) db.exec('ROLLBACK');
+    throw error;
   }
   return { version: catalog.version, currency: catalog.currency, unit: catalog.unit, models: catalog.models.length, ...counts };
 }

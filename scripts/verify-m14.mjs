@@ -96,9 +96,16 @@ check('M14-6 stop-reason drill returns exactly the max_tokens requests', JSON.st
 
 // M14-7: markdown export keeps semantics and flattens source columns.
 const md = cli(['report', 'status', '--format', 'md']);
-const sourceColumns = report.sources.every((s) => md.includes(`| ${s} |`));
-check('M14-7 md export has semantics column and flattened per-source columns', md.includes('# report status') && md.includes('| semantics |') && sourceColumns && !md.includes('[object Object]'), {
-  hasSemantics: md.includes('| semantics |'), sourceColumns, bytes: md.length,
+const expectedSources = new Set();
+for (const row of report.rows ?? []) {
+  for (const [source, count] of Object.entries(row.bySource ?? {})) {
+    if (count > 0) expectedSources.add(source);
+  }
+}
+const mdSourceName = (source) => source.replace(/[-]/g, '\\-');
+const missingSources = [...expectedSources].filter((s) => !md.includes(`| ${mdSourceName(s)} |`));
+check('M14-7 md export has semantics column and flattened per-source columns', md.includes('# report status') && md.includes('| semantics |') && missingSources.length === 0 && !md.includes('[object Object]'), {
+  hasSemantics: md.includes('| semantics |'), sourceColumns: missingSources.length === 0, missingSources, bytes: md.length,
 });
 
 // M14-8: deterministic output and range filter consistency against the echoed window.

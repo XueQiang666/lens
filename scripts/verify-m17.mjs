@@ -254,7 +254,7 @@ const csvAck = cliJson(['report', 'matrix', '--out', csvPath]);
 const csv = readFileSync(csvPath, 'utf8');
 const csvHeader = csv.split('\n').find((line) => line.startsWith('project_key')) ?? '';
 check('M17-7 md/csv exports carry per-editor columns, cost and the snapshot watermark', md.includes('# report matrix')
-  && md.includes('| project |') && md.includes('estimated_amount') && md.includes('价格版本 2026.09.24')
+  && md.includes('| project |') && md.includes('estimated\\_amount') && md.includes('价格版本 2026.09.24')
   && csv.startsWith('# lens export kind=matrix') && csvHeader.includes('dsh_tokens') && csvHeader.includes('zcode_tokens')
   && csvHeader.includes('estimated_amount') && csvAck.format === 'csv' && csvAck.rows === matrix.rows.length, {
   mdBytes: md.length, csvHeader, csvRows: csvAck.rows,

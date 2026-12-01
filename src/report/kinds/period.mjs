@@ -19,8 +19,9 @@ export function build(ctx) {
          FROM credit_event ${creditFilter.clause} GROUP BY ts_local_day, credit_unit`).all(...creditFilter.params);
   const buckets = new Map();
   for (const day of [...daily, ...activityDaily, ...creditDaily]) {
-    if (!day.ts_local_day) continue;
-    const key = kind === 'weekly' ? weekStart(day.ts_local_day) : monthKey(day.ts_local_day);
+    const key = day.ts_local_day
+      ? (kind === 'weekly' ? weekStart(day.ts_local_day) : monthKey(day.ts_local_day))
+      : 'unknown';
     const bucket = buckets.get(key) ?? { period: key, requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, credits: 0, credits_by_unit: Object.create(null), activity_sessions: 0, activity_only: false, records_total: 0 };
     if (day.activity_only) {
       bucket.activity_only = true;

@@ -1,6 +1,6 @@
 import { buildActivityAggregates } from '../activity.mjs';
 import { addCreditTotals, flagString } from '../context.mjs';
-import { ratio } from '../stats.mjs';
+import { normalizeLimit, ratio } from '../stats.mjs';
 
 const GROUPS = { daily: 'ts_local_day', source: 'source', model: 'model_display, model_raw', agent: 'agent_role' };
 const CREDIT_KEYS = { daily: ['ts_local_day'], source: ['source'], model: ['model_display', 'model_raw'], agent: ['agent_role'] };
@@ -8,7 +8,7 @@ const CREDIT_KEYS = { daily: ['ts_local_day'], source: ['source'], model: ['mode
 export function build(ctx) {
   const { db, kind, range, clause, params, flags, config } = ctx;
   const groupBy = GROUPS[kind];
-  const limit = Number(flagString(flags, 'limit') ?? 50);
+  const limit = normalizeLimit(flagString(flags, 'limit'), 50);
   const usageRows = db.prepare(`SELECT ${groupBy},
               COUNT(*) AS requests,
               COALESCE(SUM(input_tokens), 0) AS input_tokens,
@@ -19,7 +19,8 @@ export function build(ctx) {
               COALESCE(SUM(credits), 0) AS credits,
               AVG(ttft_ms) AS avg_ttft_ms,
               AVG(duration_ms) AS avg_duration_ms,
-              AVG(output_tps) AS avg_output_tps
+              AVG(output_tps) AS avg_output_tps,
+              SUM(CASE WHEN token_quality = 'estimated' THEN 1 ELSE 0 END) AS estimated_requests
        FROM usage_event ${clause}
        GROUP BY ${groupBy}
        ORDER BY total_tokens DESC`).all(...params);
@@ -29,13 +30,12 @@ export function build(ctx) {
   addCreditTotals(db, rows, { flags, config, groupBy, keyFields: CREDIT_KEYS[kind], limit, sort: sortRows });
   let summary = null;
   if (kind === 'source') {
-    const qualityBySource = db.prepare(`SELECT source, token_quality, COUNT(*) AS c FROM usage_event ${clause} GROUP BY source, token_quality`).all(...params);
     for (const row of rows) {
-      const estimated = qualityBySource.filter((quality) => quality.source === row.source && quality.token_quality === 'estimated').reduce((a, quality) => a + quality.c, 0);
-      row.estimated_ratio = row.activity_only ? 1 : ratio(estimated, row.requests);
+      row.estimated_requests ??= 0;
+      row.estimated_ratio = row.activity_only ? 1 : ratio(row.estimated_requests, row.requests);
     }
     const totalRequests = rows.reduce((a, row) => a + row.requests, 0);
-    const estimatedRequests = qualityBySource.filter((quality) => quality.token_quality === 'estimated').reduce((a, quality) => a + quality.c, 0);
+    const estimatedRequests = rows.reduce((a, row) => a + row.estimated_requests, 0);
     summary = {
       totalRequests,
       estimatedRequests,

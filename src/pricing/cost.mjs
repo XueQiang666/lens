@@ -27,10 +27,11 @@ export function costForBucket({ price, bucket, timestamp = null, dow = null, hou
     ? (holiday.isHoliday ? 'offpeak' : periodFor(rule, context.dow, context.hour, { makeupWorkday: holiday.isMakeupWorkday }))
     : 'flat';
   const prices = unitPricesFor(price, period);
-  const { amount, missing } = bucketCost(bucket, prices);
+  const { amount, missing, invalidSubsets } = bucketCost(bucket, prices);
   return {
     amount,
     missing,
+    invalidSubsets,
     period,
     prices,
     rule,

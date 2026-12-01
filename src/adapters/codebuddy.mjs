@@ -298,7 +298,8 @@ export function normalizeCodeBuddy(raw, { timezone = 'Asia/Shanghai', source = '
   const cacheRead = toInt(usage.cacheTokens);
   const cacheWrite = toInt(usage.cachedWriteTokens);
   const reasoning = toInt(usage.thinkingTokens);
-  const credit = Number(usage.credit);
+  const hasCredit = usage.credit !== null && usage.credit !== undefined && usage.credit !== '';
+  const credit = hasCredit ? Number(usage.credit) : NaN;
   // Project rule: total is always input + output; the source total is only an
   // audit aid and is deliberately not stored.
   const totalTokens = inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null;

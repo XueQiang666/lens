@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
-import { listBackups, parseRetention, pruneBackups, runBackup } from '../src/store/backup.mjs';
+import { listBackups, parseRetention, pruneBackups, runBackup, SAFETY_BACKUP_PATTERN } from '../src/store/backup.mjs';
 import { makeTempHome, runCli } from './helpers.mjs';
 
 function seed(dbPath, count = 5) {
@@ -361,6 +361,22 @@ test('D122 report export refuses to overwrite an existing backup snapshot', () =
     assert.notEqual(exported.status, 0, 'an export must not replace a backup snapshot');
     assert.match(`${exported.stderr}${exported.stdout}`, /拒绝导出|受保护/);
     assert.deepEqual(readFileSync(snapshot), before, 'the snapshot bytes must be unchanged');
+  } finally {
+    cleanup();
+  }
+});
+
+test('D126 pre-restore safety snapshots have their own bounded retention', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const backupsDir = join(dir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    for (let i = 1; i <= 9; i += 1) {
+      writeFileSync(join(backupsDir, `lens-pre-restore-2026-11-0${i}-000000.db`), 'safety', 'utf8');
+    }
+    const removed = pruneBackups({ backupsDir, keep: 7, pattern: SAFETY_BACKUP_PATTERN });
+    assert.equal(removed.length, 2);
+    assert.equal(listBackups({ backupsDir, pattern: SAFETY_BACKUP_PATTERN }).length, 7);
   } finally {
     cleanup();
   }

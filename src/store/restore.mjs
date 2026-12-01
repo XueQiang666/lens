@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { closeDatabase, openDatabase, validateDatabase } from '../db/index.mjs';
 import { CURRENT_SCHEMA_VERSION } from '../db/migrations.mjs';
 import { readServeAuth } from '../realtime/auth-token.mjs';
-import { runBackup } from './backup.mjs';
+import { pruneBackups, runBackup, SAFETY_BACKUP_PATTERN, SAFETY_KEEP } from './backup.mjs';
 import { allowedRestoreSnapshot } from './restore-policy.mjs';
 import { acquireFileMutex } from './file-mutex.mjs';
 import { assertTableName } from './sql-identifiers.mjs';
@@ -228,6 +228,9 @@ export async function restoreBackup({
     lock = acquireWriteLock(dbPath);
     if (current) {
       safetyBackup = runBackup({ dbPath, backupsDir: safetyDir, keep: null, prefix: 'lens-pre-restore', countQuery: 'usage_event' }).path;
+      // Safety snapshots are full database copies. Give them their own bounded
+      // retention instead of accumulating one per restore forever (D126).
+      pruneBackups({ backupsDir: safetyDir, keep: SAFETY_KEEP, pattern: SAFETY_BACKUP_PATTERN });
     }
     copyFileSync(backupPath, temp);
     syncFile(temp);

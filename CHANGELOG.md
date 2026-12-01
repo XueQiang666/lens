@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.164 — 2026-12-01
+
+R17 报表快照与计价边界批：读事务、limit/项目归属、备份竞争、价格结构与告警输入校验。
+
+- **D139 / D140**：新增 `withReadSnapshot()`。`buildReport/buildQuery/buildDigest` 与积分分页导出全程共用一个读事务，summary、明细、积分和水印不再来自不同快照；嵌套报表加入外层事务。积分全量导出在同一事务内生成 exportMeta。
+- **D125 / D126**：备份发布从 `existsSync + rename` 改为原子硬链接，同秒并发不再互相覆盖；恢复前安全快照使用独立 `SAFETY_BACKUP_PATTERN` 与 7 份保留策略。
+- **D136 / D137 / D138**：grouped limit 统一走 `normalizeLimit`；来源估算率只用返回行计算；会话报表在 key 缺失时回退 project_path 并输出归一化键与标签。
+- **D142–D146**：catalog 播种事务化；跨模型 alias 冲突拒绝；价格按时间戳而非字符串比较并校验 fetched-at；峰谷 windows/weekdays 结构校验；cache/reasoning 超出父集时钳制计费并返回 `invalidSubsets`。
+- **D147 / D148 / D149 / D150**：告警阈值与日预算范围校验；周/月报表保留未开始活动到 `unknown` 桶；Nd 按本地日历日回退修复 DST 错位；CodeBuddy 空 credit 保持 null。
+- **验证**：`npm test` 857/857；`verify:m7` 8/8、`verify:m10` 7/7、`verify:m14` 8/8、`verify:m16` 8/8、`verify:m17` 10/10。同步修正 m14/m16/m17 对 Markdown 下划线/连字符转义的过期断言。
+- **未覆盖**：`verify:m19` 在活跃 collector 下仍出现导出后新增 source（12 vs 11）与 generated 漂移 1.3s；该脚本未冻结活库，属已知验证缺口，保留待 R20 隔离改造。
+
 ## 0.1.163 — 2026-12-01
 
 R16 数据契约批：schema v22、四适配器升级重扫契约、提交后副作用隔离、恢复生命周期锁与报表/定价边界。

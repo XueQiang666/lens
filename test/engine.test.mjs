@@ -454,6 +454,59 @@ test('engine status report honors filters and stop-reason drill-down', () => {
   }
 });
 
+test('D136/D137 grouped limits are normalized and estimatedRatio uses the returned rows only', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = seedDb(dbPath, [
+    { source: 'alpha', event_id: 'a1', ts_utc: '2026-11-18T01:00:00.000Z', input_tokens: 1, output_tokens: 0, token_quality: 'estimated', timing_quality: 'approx' },
+    ...Array.from({ length: 9 }, (_, i) => ({ source: 'beta', event_id: `b${i}`, ts_utc: `2026-11-18T02:0${i}:00.000Z`, input_tokens: 100, output_tokens: 0, token_quality: 'estimated', timing_quality: 'approx' })),
+  ]);
+  try {
+    const limited = buildReport(db, { kind: 'source', flags: { limit: '1' }, config: { timezone: TZ } });
+    assert.equal(limited.rows.length, 1);
+    assert.equal(limited.summary.totalRequests, 9);
+    assert.equal(limited.summary.estimatedRequests, 9);
+    assert.equal(limited.summary.estimatedRatio, 1);
+    assert.equal(buildReport(db, { kind: 'source', flags: { limit: '-1' }, config: { timezone: TZ } }).rows.length, 1);
+    assert.equal(buildReport(db, { kind: 'source', flags: { limit: 'abc' }, config: { timezone: TZ } }).rows.length, 2);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D138 session labels use project_path when project_key is missing', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = seedDb(dbPath, [{
+    source: 'zcode', event_id: 'p1', session_id: 's1', project_key: null, project_path: 'D:\\Alpha',
+    ts_utc: '2026-11-18T01:00:00.000Z', input_tokens: 1, output_tokens: 1,
+  }]);
+  try {
+    const report = buildReport(db, { kind: 'session', flags: {}, config: { timezone: TZ } });
+    assert.equal(report.rows[0].project_count, 1);
+    assert.equal(report.rows[0].project_key, 'd-alpha');
+    assert.equal(report.rows[0].label, 'd-alpha');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('D148 weekly/monthly reports keep undated activity in an unknown bucket', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = seedDb(dbPath, []);
+  try {
+    db.prepare(`INSERT INTO activity_session
+      (source, session_id, agent_id, started_at, started_local_day, records_total, visible_total_replay_tokens, estimate_method, raw_ref, ingested_at, updated_at)
+      VALUES ('doubaowork', 's-unknown', 'main', NULL, NULL, 2, 30, 'test', 'x:1', '2026-11-18T00:00:00.000Z', '2026-11-18T00:00:00.000Z')`).run();
+    const weekly = buildReport(db, { kind: 'weekly', flags: {}, config: { timezone: TZ } });
+    assert.deepEqual(weekly.rows.map((row) => row.period), ['unknown']);
+    assert.equal(weekly.rows[0].total_tokens, 30);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('engine digest respects local-week boundaries and carries the export watermark', () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = seedDb(dbPath, [

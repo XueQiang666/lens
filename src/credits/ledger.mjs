@@ -1,6 +1,7 @@
 import { buildFilters } from '../report/engine.mjs';
 import { addCreditUnit, creditView } from '../report/credits.mjs';
 import { schemaVersion } from '../db/index.mjs';
+import { withReadSnapshot } from '../report/snapshot.mjs';
 import { localDayKey } from '../time.mjs';
 
 const DEFAULT_LIMIT = 100;
@@ -93,6 +94,10 @@ function ledgerStats(db, filter, config) {
 }
 
 export function queryCreditLedger(db, { flags = {}, config = {} } = {}) {
+  return withReadSnapshot(db, () => queryCreditLedgerUnlocked(db, { flags, config }));
+}
+
+function queryCreditLedgerUnlocked(db, { flags = {}, config = {} } = {}) {
   const filter = creditFilter(flags, config, db);
   const { summary, dataThrough, sources } = ledgerStats(db, filter, config);
   const result = {
@@ -134,18 +139,25 @@ export function queryCreditLedger(db, { flags = {}, config = {} } = {}) {
 }
 
 export function queryCreditLedgerAll(db, { flags = {}, config = {} } = {}) {
-  const first = queryCreditLedger(db, { flags: { ...flags, rows: true, limit: '10000' }, config });
-  const rows = [...(first.rows ?? [])];
-  let page = first.page;
-  const seenCursors = new Set();
-  while (page?.next_cursor) {
-    if (seenCursors.has(page.next_cursor)) throw new Error('credit ledger cursor repeated');
-    seenCursors.add(page.next_cursor);
-    const next = queryCreditLedger(db, { flags: { ...flags, rows: true, limit: '10000', cursor: page.next_cursor }, config });
-    rows.push(...(next.rows ?? []));
-    page = next.page;
-  }
-  return { ...first, rows, page: { limit: 10000, has_more: false, next_cursor: null } };
+  return withReadSnapshot(db, () => {
+    const first = queryCreditLedger(db, { flags: { ...flags, rows: true, limit: '10000' }, config });
+    const rows = [...(first.rows ?? [])];
+    let page = first.page;
+    const seenCursors = new Set();
+    while (page?.next_cursor) {
+      if (seenCursors.has(page.next_cursor)) throw new Error('credit ledger cursor repeated');
+      seenCursors.add(page.next_cursor);
+      const next = queryCreditLedger(db, { flags: { ...flags, rows: true, limit: '10000', cursor: page.next_cursor }, config });
+      rows.push(...(next.rows ?? []));
+      page = next.page;
+    }
+    return {
+      ...first,
+      rows,
+      page: { limit: 10000, has_more: false, next_cursor: null },
+      exportMeta: buildCreditExportMeta(db, { flags, config }),
+    };
+  });
 }
 
 export function buildCreditExportMeta(db, { flags = {}, config = {} } = {}) {

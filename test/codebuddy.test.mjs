@@ -439,6 +439,17 @@ test('codebuddy keeps fake workspaces out of the project dimension', () => {
   assert.equal(projectKeyFromLogName('2026-11-20/some.log'), 'some');
 });
 
+test('D150 a missing CodeBuddy credit stays null instead of becoming a zero charge', () => {
+  for (const credit of [null, undefined, '']) {
+    const event = normalizeCodeBuddy({
+      relPath: REL, messageId: `msg-${String(credit)}`, endedAt: '2026-11-20T04:52:29.342Z',
+      usage: { inputTokens: 10, outputTokens: 2, credit },
+    });
+    assert.equal(event.credits, null, `credit ${String(credit)} is absence, not zero`);
+    assert.equal(event.credit_unit, null);
+  }
+});
+
 test('codebuddy parser never carries prompt text out of the log line', () => {
   const text = `${[
     modelLine('2026/11/20 12:52:14.382'),

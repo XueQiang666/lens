@@ -12,6 +12,7 @@ import { addCreditUnit, creditView, safeCreditUnitLabel } from './credits.mjs';
 import { normalizeProjectKey } from './project-key.mjs';
 import { addCreditTotals, buildCreditFilter, buildFilters, flagString } from './context.mjs';
 import { getReportKind } from './kinds/index.mjs';
+import { withReadSnapshot } from './snapshot.mjs';
 import { HttpError } from '../http-error.mjs';
 
 export { buildFilters };
@@ -28,6 +29,10 @@ const SORTABLE_COLUMNS = new Set([
 const MAX_QUERY_ROWS = 10000;
 
 export function buildQuery(db, { flags = {}, config }) {
+  return withReadSnapshot(db, () => buildQueryUnlocked(db, { flags, config }));
+}
+
+function buildQueryUnlocked(db, { flags, config }) {
   const { clause, params, range } = buildFilters(flags, config, db);
   // Free-text filter over the identifying columns the drill shows. The table
   // holds identifiers only — message bodies are never stored — so a LIKE over
@@ -85,6 +90,10 @@ export function buildQuery(db, { flags = {}, config }) {
 // (weekhours/calendar): their window is computed from the clock, so tests pass
 // a frozen instant instead of depending on the day they run.
 export function buildReport(db, { kind = 'source', flags = {}, config, now = undefined }) {
+  return withReadSnapshot(db, () => buildReportUnlocked(db, { kind, flags, config, now }));
+}
+
+function buildReportUnlocked(db, { kind = 'source', flags = {}, config, now = undefined }) {
   if (kind === 'activity') return getReportKind(kind).build({ db, flags, config });
   const filterOptions = kind === 'billing' ? { includeTime: false } : undefined;
   const filters = buildFilters(flags, config, db, filterOptions);
@@ -228,6 +237,10 @@ export function buildExportMeta(db, { kind = 'source', flags = {}, config }) {
 // and credits plus the top projects. Tokens and credits never cross-sum into
 // a single global number — the caliber discipline travels with the digest.
 export function buildDigest(db, { flags = {}, config }) {
+  return withReadSnapshot(db, () => buildDigestUnlocked(db, { flags, config }));
+}
+
+function buildDigestUnlocked(db, { flags = {}, config }) {
   const day = flagString(flags, 'week') ?? localDayKey(new Date().toISOString(), config.timezone);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) {
     throw new Error(`Invalid week value: ${day}`);

@@ -52,7 +52,7 @@ export function localDayKey(iso, timezone = 'Asia/Shanghai') {
   return formatter.format(date);
 }
 
-export function parseRange({ range = 'all', since = null, until = null, timezone = 'Asia/Shanghai' } = {}) {
+export function parseRange({ range = 'all', since = null, until = null, timezone = 'Asia/Shanghai', now = null } = {}) {
   try {
     if (since !== null || until !== null) {
       const sinceIso = since === null ? null : parseWall(since, timezone, 'start');
@@ -62,7 +62,9 @@ export function parseRange({ range = 'all', since = null, until = null, timezone
       }
       return { label: 'custom', since: sinceIso, until: untilIso };
     }
-    if (range === 'today') return { label: 'today', since: startOfLocalDay(new Date(), timezone), until: null };
+    const current = now === null ? new Date() : new Date(now);
+    if (Number.isNaN(current.getTime())) throw new RangeInputError(`invalid now value: ${String(now)}`);
+    if (range === 'today') return { label: 'today', since: startOfLocalDay(current, timezone), until: null };
     if (range === 'all') return { label: 'all', since: null, until: null };
     if (typeof range !== 'string') throw new RangeInputError('invalid range: expected a string');
     const nd = /^([1-9]\d*)d$/.exec(range);
@@ -71,7 +73,7 @@ export function parseRange({ range = 'all', since = null, until = null, timezone
       if (!Number.isSafeInteger(days) || days > MAX_RANGE_DAYS) {
         throw new RangeInputError(`invalid range: ${range} (Nd must be an integer 1..${MAX_RANGE_DAYS})`);
       }
-      return { label: `${days}d`, since: startOfLocalDay(shiftDays(new Date(), -(days - 1)), timezone), until: null };
+      return { label: `${days}d`, since: startOfLocalDay(shiftDays(current, -(days - 1), timezone), timezone), until: null };
     }
     throw new RangeInputError(`invalid range: ${range} (expected today|all|Nd with N an integer 1..${MAX_RANGE_DAYS}, or since/until)`);
   } catch (error) {
@@ -193,8 +195,14 @@ function localOffsetMs(date, timezone) {
   return asUtc - date.getTime();
 }
 
-function shiftDays(date, days) {
-  return new Date(date.getTime() + days * 24 * 60 * 60 * 1000);
+function shiftDays(date, days, timezone) {
+  // "N local days" is a calendar subtraction, not N x 24h: on a DST fall-back
+  // day the fixed-millisecond form lands on the same local day (D149). Noon UTC
+  // of the target date is unambiguous in every supported zone.
+  const key = localDayKey(date.toISOString(), timezone);
+  if (!key) return new Date(date.getTime() + days * 24 * 60 * 60 * 1000);
+  const [year, month, day] = key.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days, 12));
 }
 
 export function wallTimeToUtc(parts, timezone = 'Asia/Shanghai') {

@@ -688,7 +688,7 @@ function outputReport(data, flags, db, config) {
   if (out) {
     const format = flagString(flags, 'format') ?? (out.toLowerCase().endsWith('.csv') ? 'csv' : 'md');
     const meta = data.kind === 'credits'
-      ? buildCreditExportMeta(db, { flags, config })
+      ? (data.exportMeta ?? buildCreditExportMeta(db, { flags, config }))
       : buildExportMeta(db, { kind: data.kind, flags, config });
     const text = format === 'csv'
       ? `${watermarkComments(meta)}\n${serializeCsv(data)}`

@@ -67,6 +67,13 @@ test('D83 local-day starts converge across spring and fall DST transitions', () 
   assert.equal(shanghai.until, '2026-11-18T15:59:59.999Z');
 });
 
+test('D149 Nd walks local calendar days across a DST fall-back', () => {
+  const range = parseRange({
+    range: '2d', timezone: 'America/New_York', now: '2026-11-01T23:30:00-05:00',
+  });
+  assert.equal(range.since, '2026-10-31T04:00:00.000Z', 'the window starts at local Oct 31, not a fixed 48-hour subtraction');
+});
+
 test('D36 CLI rejects invalid range input with a non-zero exit and range error', () => {
   const { dbPath, env, cleanup } = makeTempHome();
   try {

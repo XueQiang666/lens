@@ -10,7 +10,7 @@
 // (notes, exports, snapshots of other tools) are never touched.
 
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { DatabaseSync } from 'node:sqlite';
@@ -20,6 +20,8 @@ import { assertTableName } from './sql-identifiers.mjs';
 // an extra -N suffix, so the pattern must accept it or those snapshots would be
 // invisible to listing and retention (and accumulate forever).
 export const BACKUP_PATTERN = /^lens-(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.db$/;
+export const SAFETY_BACKUP_PATTERN = /^lens-pre-restore-(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.db$/;
+export const SAFETY_KEEP = 7;
 export const DEFAULT_KEEP = 7;
 
 function pad(n) {
@@ -115,13 +117,7 @@ export function runBackup({ dbPath, backupsDir, keep = null, now = new Date(), p
   }
   mkdirSync(backupsDir, { recursive: true });
 
-  // Never clobber an existing snapshot (two backups within one second).
-  let target = join(backupsDir, snapshotName(now, prefix));
-  let attempt = 1;
-  while (existsSync(target)) {
-    attempt += 1;
-    target = join(backupsDir, snapshotName(now, prefix).replace('.db', `-${attempt}.db`));
-  }
+  let target = null;
   const temp = join(backupsDir, `.${snapshotName(now, prefix)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
 
   const db = new DatabaseSync(dbPath);
@@ -153,7 +149,21 @@ export function runBackup({ dbPath, backupsDir, keep = null, now = new Date(), p
     if (integrity !== 'ok') throw new Error(`backup integrity check failed: ${integrity}`);
     const fd = openSync(temp, 'r+');
     try { fsyncSync(fd); } finally { closeSync(fd); }
-    renameSync(temp, target);
+    // Publish with an atomic hard link: existsSync + rename let two processes
+    // pick the same name and silently overwrite each other (D125).
+    for (let attempt = 1; !target; attempt += 1) {
+      const candidate = join(backupsDir, attempt === 1
+        ? snapshotName(now, prefix)
+        : snapshotName(now, prefix).replace('.db', `-${attempt}.db`));
+      try {
+        linkSync(temp, candidate);
+        target = candidate;
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+      }
+      if (attempt > 1000) throw new Error('unable to allocate a unique backup name');
+    }
+    unlinkSync(temp);
   } catch (error) {
     if (existsSync(temp)) unlinkSync(temp);
     throw error;

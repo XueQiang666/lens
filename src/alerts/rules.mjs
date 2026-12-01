@@ -30,11 +30,27 @@ export function assertAlertWindow(value, label) {
 
 export function alertThresholds(config) {
   const user = config?.alerts ?? {};
-  return {
+  const thresholds = {
     ...ALERT_DEFAULTS,
     ...user,
     dailyTokenBudget: { ...(user.dailyTokenBudget ?? {}) },
   };
+  for (const [key, label] of [
+    ['requestTokens', 'requestTokens'], ['ttftMs', 'ttftMs'], ['cooldownMinutes', 'cooldownMinutes'],
+  ]) {
+    if (!Number.isFinite(thresholds[key]) || thresholds[key] < 0) {
+      throw new Error(`${label} must be a non-negative number`);
+    }
+  }
+  if (!Number.isFinite(thresholds.errorRate) || thresholds.errorRate < 0 || thresholds.errorRate > 1) {
+    throw new Error('errorRate must be a number between 0 and 1');
+  }
+  assertAlertWindow(thresholds.errorRateWindow, 'errorRateWindow');
+  assertAlertWindow(thresholds.errorRateMinSample, 'errorRateMinSample');
+  for (const [source, budget] of Object.entries(thresholds.dailyTokenBudget)) {
+    if (!Number.isFinite(budget) || budget < 0) throw new Error(`dailyTokenBudget.${source} must be a non-negative number`);
+  }
+  return thresholds;
 }
 
 export function evaluateAlerts(db, { config, newEvents = [], now = new Date().toISOString() }) {

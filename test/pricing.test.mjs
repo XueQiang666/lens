@@ -87,6 +87,50 @@ test('D141 negative prices are rejected by catalog, store and the database guard
   }
 });
 
+test('D142-D146 pricing boundaries reject ambiguity, bad time/peak rules and over-subset tokens', () => {
+  const home = makeTempHome();
+  const db = openDatabase(home.dbPath);
+  try {
+    const base = structuredClone(loadCatalog());
+    const duplicate = structuredClone(base);
+    duplicate.models[1].keys = [...duplicate.models[1].keys, duplicate.models[0].keys[0]];
+    assert.throws(() => validateCatalog(duplicate), /alias/i);
+
+    const badPeak = structuredClone(base);
+    badPeak.models[0].peakRule = { ...badPeak.models[0].peakRule, windows: '09:00-12:00' };
+    assert.throws(() => validateCatalog(badPeak), /windows/i);
+
+    const partial = {
+      currency: 'CNY', unit: '1M tokens', version: 'atomic', fetchedAt: '2026-12-01T00:00:00.000Z',
+      models: [
+        { key: 'ok-model', keys: ['ok-model'], input: 1, output: 1 },
+        { key: '', keys: ['broken'], input: 1, output: 1 },
+      ],
+    };
+    assert.throws(() => seedCatalog(db, partial), /modelKey/);
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM model_price').get().c, 0, 'a failed seed leaves no half catalog');
+
+    const price = (version, fetchedAt) => ({
+      modelKey: 'dated', currency: 'CNY', unit: '1M tokens', input: 1, output: 1,
+      version, fetchedAt,
+    });
+    upsertPriceRow(db, price('old-offset', '2026-11-20T10:00:00+08:00'));
+    upsertPriceRow(db, price('new-utc', '2026-11-20T03:00:00Z'));
+    const effective = [...effectivePrices(db).values()].find((row) => row.model_key === 'dated');
+    assert.equal(effective.version, 'new-utc', 'offsets must compare as instants, not strings');
+
+    const cost = bucketCost(
+      { inputTokens: 10, cacheReadTokens: 20, outputTokens: 10, reasoningTokens: 20 },
+      { input: 1, cacheRead: 2, output: 1, reasoning: 3 },
+    );
+    assert.deepEqual(cost.invalidSubsets, ['cacheRead', 'reasoning']);
+    assert.ok(Math.abs(cost.amount - 0.00005) < 1e-12, JSON.stringify(cost));
+  } finally {
+    closeDatabase(db);
+    home.cleanup();
+  }
+});
+
 test('seeding is idempotent and keeps the price version on every row', () => {
   const { db, catalog, cleanup } = seededDb();
   try {

@@ -92,8 +92,18 @@ export function bucketCost({ inputTokens = 0, cacheReadTokens = 0, cacheWriteTok
   const cacheWrite = Number(cacheWriteTokens) || 0;
   const output = Number(outputTokens) || 0;
   const reasoning = Number(reasoningTokens) || 0;
-  const freshInput = Math.max(0, input - cacheRead - cacheWrite);
-  const freshOutput = Math.max(0, output - reasoning);
+  // Subsets can exceed their parent after a bad adapter or manual import. Clamp
+  // what is billed to the parent and report the violation; silently clamping the
+  // fresh remainder alone still charged more tokens than the request contained (D146).
+  const invalidSubsets = [];
+  const billedCacheRead = Math.min(cacheRead, input);
+  if (billedCacheRead !== cacheRead) invalidSubsets.push('cacheRead');
+  const billedCacheWrite = Math.min(cacheWrite, Math.max(0, input - billedCacheRead));
+  if (billedCacheWrite !== cacheWrite) invalidSubsets.push('cacheWrite');
+  const billedReasoning = Math.min(reasoning, output);
+  if (billedReasoning !== reasoning) invalidSubsets.push('reasoning');
+  const freshInput = Math.max(0, input - billedCacheRead - billedCacheWrite);
+  const freshOutput = Math.max(0, output - billedReasoning);
   const perMillion = 1e6;
   const missing = [];
   const charge = (tokens, price, label) => {
@@ -109,9 +119,9 @@ export function bucketCost({ inputTokens = 0, cacheReadTokens = 0, cacheWriteTok
   const reasoningRate = Number.isFinite(prices.reasoning) ? prices.reasoning : prices.output;
   const amount =
     charge(freshInput, prices.input, 'input') +
-    charge(cacheRead, cacheReadRate, 'cacheRead') +
-    charge(cacheWrite, cacheWriteRate, 'cacheWrite') +
+    charge(billedCacheRead, cacheReadRate, 'cacheRead') +
+    charge(billedCacheWrite, cacheWriteRate, 'cacheWrite') +
     charge(freshOutput, prices.output, 'output') +
-    charge(reasoning, reasoningRate, 'reasoning');
-  return { amount, missing };
+    charge(billedReasoning, reasoningRate, 'reasoning');
+  return { amount, missing, invalidSubsets };
 }

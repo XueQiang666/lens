@@ -42,6 +42,16 @@ function withDb(fn, events = []) {
   }
 }
 
+test('D147 alert thresholds reject out-of-range values instead of silently disabling rules', () => {
+  for (const alerts of [
+    { requestTokens: -1 }, { ttftMs: -1 }, { errorRate: 2 }, { errorRate: -0.1 },
+    { cooldownMinutes: -1 }, { errorRateWindow: 0 }, { errorRateMinSample: 1.5 },
+    { dailyTokenBudget: { fixture: -1 } },
+  ]) {
+    assert.throws(() => alertThresholds({ alerts }), /positive|non-negative|between 0 and 1/i, JSON.stringify(alerts));
+  }
+});
+
 test('alert defaults are evidence-based and config merges over them', () => {
   assert.equal(ALERT_DEFAULTS.requestTokens, 100000);
   assert.equal(ALERT_DEFAULTS.ttftMs, 30000);
