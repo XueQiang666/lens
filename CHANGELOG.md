@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.168 — 2026-12-01
+
+审查收尾批：D167 前缀哈希检查点、S25–S28 风险收敛。
+
+- **D167**：raccoon 前缀哈希改为检查点：≤1MiB 文件每次精确校验，大文件最多每 4MiB/5 分钟重算一次；head+anchor 仍每 tick 校验。DSH 沿用帧边界续扫。
+- **S25**：SQLite 上游 retention 导致行数下降不再触发整源重建；只有文件身份、changeCounter 回退、schema cookie 变化或 watermark 回退才重建。
+- **S26**：float 窗口的 preload 不再暴露 restart/stop serve、restore、CSV export、update 设置等高危 IPC；dashboard 保留既有能力。
+- **S27**：模型过滤维度超过 2000 时明确报错，拒绝构造病态 OR 表达式。
+- **S28**：账号 URL 秘密参数覆盖 cookie/session/session_id/code/auth/jwt 等。
+- **验证**：`npm test` 871/871；S25 新增 retention 回归，S28 扩展参数回归；相关文件诊断 0。
+
 ## 0.1.167 — 2026-12-01
 
 R20 发布隔离与工程卫生批：验证脚本可移植、恢复演练隔离、gate 扩面、依赖 critical 清零。

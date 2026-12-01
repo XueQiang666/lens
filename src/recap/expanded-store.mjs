@@ -39,8 +39,16 @@ function sameEntry(a, b) {
   if (!a || !b) return a === b;
   return a.offset === b.offset && a.frames === b.frames && a.sessionId === b.sessionId
     && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.identity === b.identity
-    && a.head === b.head && a.anchor === b.anchor && a.prefixHash === b.prefixHash;
+    && a.head === b.head && a.anchor === b.anchor && a.prefixHash === b.prefixHash
+    && a.prefixHashOffset === b.prefixHashOffset && a.prefixCheckedAt === b.prefixCheckedAt;
 }
+
+// Full SHA-256 over the consumed prefix is O(file) and used to run after every
+// append. Small files keep exact checks; large files refresh the checkpoint at
+// most every 4 MiB / 5 minutes, while head+anchor still guard every tick (D167).
+const PREFIX_EXACT_BYTES = 1024 * 1024;
+const PREFIX_RECHECK_BYTES = 4 * 1024 * 1024;
+const PREFIX_RECHECK_MS = 5 * 60 * 1000;
 
 function applyFacts(db, { source, sessionId, displaySessionId, relPath, facts, reset, timezone }) {
   const existing = reset ? null : db.prepare('SELECT * FROM recap_session WHERE source = ? AND session_id = ?').get(source, sessionId);
@@ -174,7 +182,7 @@ async function collectSource(db, { source, sourceConfig, timezone, rescan, stats
       rebuild = await readBoundaryAnchor(file.path, prev.offset) !== prev.anchor;
     }
     if (!rebuild && source === 'raccoon' && prev?.prefixHash && prev.offset > 0 && file.size !== prev.size) {
-      rebuild = await readPrefixDigest(file.path, prev.offset) !== prev.prefixHash;
+      rebuild = await readPrefixDigest(file.path, prev.prefixHashOffset ?? prev.offset) !== prev.prefixHash;
     }
     // Compare against the recorded snapshot size, not the read offset: a file
     // whose tail holds no complete record leaves the offset behind the size (the
@@ -202,9 +210,23 @@ async function collectSource(db, { source, sourceConfig, timezone, rescan, stats
         text = snapshot.buffer.subarray(0, consumed).toString('utf8');
         const nextOffset = offset + consumed;
         const anchor = consumed ? await readBoundaryAnchor(file.path, nextOffset) : prev?.anchor ?? null;
-        const prefixHash = consumed ? await readPrefixDigest(file.path, nextOffset) : prev?.prefixHash ?? null;
+        const now = Date.now();
+        const previousHashOffset = prev?.prefixHashOffset ?? 0;
+        const rehash = consumed > 0 && (!prev?.prefixHash
+          || nextOffset <= PREFIX_EXACT_BYTES
+          || nextOffset - previousHashOffset >= PREFIX_RECHECK_BYTES
+          || now - (prev.prefixCheckedAt ?? 0) >= PREFIX_RECHECK_MS);
+        const prefixHash = rehash
+          ? await readPrefixDigest(file.path, nextOffset)
+          : (prev?.prefixHash ?? null);
+        const prefixHashOffset = rehash ? nextOffset : (prev?.prefixHashOffset ?? 0);
+        const prefixCheckedAt = rehash ? now : (prev?.prefixCheckedAt ?? 0);
         assertFileSnapshot(file, snapshot);
-        next = { offset: nextOffset, size: snapshot.stat.size, mtimeMs: snapshot.stat.mtimeMs, ctimeMs: snapshot.stat.ctimeMs, identity: snapshot.identity, head: snapshot.head, anchor, prefixHash };
+        next = {
+          offset: nextOffset, size: snapshot.stat.size, mtimeMs: snapshot.stat.mtimeMs,
+          ctimeMs: snapshot.stat.ctimeMs, identity: snapshot.identity, head: snapshot.head,
+          anchor, prefixHash, prefixHashOffset, prefixCheckedAt,
+        };
       }
       // D72: a file whose new bytes hold no complete record still has to move
       // the cursor. Without this the entry kept its old offset/size, the

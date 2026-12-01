@@ -42,6 +42,9 @@ test('account HTTP client rejects cookie headers, secret query parameters and un
   const client = createAccountHttpClient({ allowedOrigins: [ORIGIN], fetchImpl: async () => jsonResponse({ ok: true }) });
   await assert.rejects(() => client.requestJson({ url: `${ORIGIN}/v1/quota`, headers: { Cookie: 'session=secret' } }), /unsupported account API header/);
   await assert.rejects(() => client.requestJson({ url: `${ORIGIN}/v1/quota?access_token=secret` }), /secret query parameter/);
+  for (const key of ['cookie', 'session', 'session_id', 'code', 'auth', 'jwt']) {
+    await assert.rejects(() => client.requestJson({ url: `${ORIGIN}/v1/quota?${key}=secret` }), /secret query parameter/, key);
+  }
   await assert.rejects(() => client.requestJson({ url: `${ORIGIN}/v1/quota`, method: 'DELETE' }), /unsupported account API method/);
 });
 

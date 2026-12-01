@@ -77,6 +77,27 @@ test('D47 an upstream SQLite upgrade no longer looks like a schema change', () =
   }
 });
 
+test('S25 upstream retention that removes old rows is not mistaken for a rebuild', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const dbPath = join(dir, 'source.sqlite');
+    makeSourceDb(dbPath);
+    const identity = readSqliteIdentity(dbPath);
+    assert.equal(
+      sqliteSourceRebuilt(identity, identity, { watermark: 100, rowCount: 1, maxUpdatedAt: 200 }),
+      false,
+      'a smaller retained row set with a forward watermark is normal retention',
+    );
+    assert.equal(
+      sqliteSourceRebuilt(identity, identity, { watermark: 200, rowCount: 1, maxUpdatedAt: 100 }),
+      true,
+      'a backward watermark still proves the source was replaced',
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 test('D47 a real schema change still triggers a rebuild', () => {
   const { dir, cleanup } = makeTempHome();
   try {

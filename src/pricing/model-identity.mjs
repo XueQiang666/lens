@@ -50,6 +50,11 @@ function specificity(rule) {
   return (rule.source ? 8 : 0) + (rule.provider ? 4 : 0) + (rule.raw ? 2 : 0) + (rule.display ? 1 : 0);
 }
 
+// SQLite expression/parameter limits are far above this; 2000 dimensions is
+// already an implausible alias fan-out. Fail loudly instead of building a
+// pathological OR tree (S27).
+const MAX_MODEL_FILTER_DIMENSIONS = 2000;
+
 export function buildModelFilter(config, selected, { source = null, provider = null, db = null } = {}) {
   const wanted = normalizeModelKey(selected);
   const rules = modelIdentityRules(config);
@@ -95,6 +100,9 @@ export function buildModelFilter(config, selected, { source = null, provider = n
       seen.add(key);
       parts.push(`(${conditions.join(' AND ')})`);
       params.push(...values);
+    }
+    if (parts.length > MAX_MODEL_FILTER_DIMENSIONS) {
+      throw new Error(`model filter matches ${parts.length} dimensions; refusing to build a pathological predicate`);
     }
     return { sql: parts.length ? `(${parts.join(' OR ')})` : '0', params };
   }

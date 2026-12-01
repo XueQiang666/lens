@@ -5,7 +5,11 @@ const DEFAULT_MAX_REDIRECTS = 3;
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const ALLOWED_METHODS = new Set(['GET', 'POST']);
 const ALLOWED_HEADERS = new Set(['authorization', 'content-type', 'accept', 'if-none-match', 'user-agent']);
-const SECRET_QUERY_KEYS = new Set(['authorization', 'token', 'access_token', 'refresh_token', 'password', 'secret', 'api_key', 'api-key']);
+const SECRET_QUERY_KEYS = new Set([
+  'authorization', 'auth', 'token', 'access_token', 'refresh_token', 'password',
+  'passwd', 'secret', 'api_key', 'api-key', 'cookie', 'session', 'sessionid',
+  'session_id', 'code', 'credential', 'jwt',
+]);
 const SAFE_ERROR_CODE = /^(?:invalid_account_api_url|secret_query_parameter|unsupported_account_api_(?:method|header)|request_body_too_large|response_too_large|invalid_redirect|cross_origin_redirect|too_many_redirects|http_[0-9]{3}|invalid_json)$/;
 
 function accountHttpError(code, message) {

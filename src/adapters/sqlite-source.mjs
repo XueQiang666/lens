@@ -40,7 +40,9 @@ export function sqliteSourceRebuilt(previous, current, { watermark = 0, rowCount
   if (previous.file !== current.file) return true;
   if (previous.changeCounter !== null && current.changeCounter !== null && current.changeCounter < previous.changeCounter) return true;
   if (previous.schemaCookie !== null && current.schemaCookie !== null && previous.schemaCookie !== current.schemaCookie) return true;
-  if (Number(previous.rowCount) > 0 && Number(rowCount) < Number(previous.rowCount)) return true;
+  // Row-count decline alone is not a rebuild: upstream retention legitimately
+  // deletes old rows while the watermark keeps moving forward. Identity,
+  // change-counter regression and watermark regression remain the real signals.
   return Number(watermark) > 0 && Number(maxUpdatedAt) < Number(watermark);
 }
 
