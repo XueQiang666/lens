@@ -75,7 +75,10 @@ function selectSql(hasSession) {
 }
 
 function hasSessionTable(db) {
-  return Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session'").get());
+  if (!db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session'").get()) return false;
+  const columns = new Set(db.prepare('PRAGMA table_info(session)').all().map((row) => row.name));
+  // The table existing is not enough: the join needs all three columns (D133).
+  return ['id', 'project_id', 'directory'].every((column) => columns.has(column));
 }
 
 export const zcodeAdapter = defineAdapter({

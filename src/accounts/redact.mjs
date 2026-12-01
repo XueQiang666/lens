@@ -6,6 +6,10 @@ const SENSITIVE_QUERY_KEY = String.raw`[A-Za-z0-9_-]*(?:authorization|token|pass
 export function redactAccountText(value) {
   if (typeof value === 'string') {
     return value
+      .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, `[redacted private key]`)
+      .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, REDACTED)
+      .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, REDACTED)
+      .replace(/\bAKIA[0-9A-Z]{16}\b/g, REDACTED)
       .replace(/\bBearer\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;]+)/gi, `Bearer ${REDACTED}`)
       .replace(new RegExp(`(["']?${SENSITIVE_TEXT_KEY}["']?\\s*[:=]\\s*)("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;]+)`, 'gi'), `$1${REDACTED}`)
       .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, `$1${REDACTED}@`)

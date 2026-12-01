@@ -309,7 +309,14 @@ export async function collectRecap({
       lastError: null, migration: null,
       expandedSources: await collectExpandedRecap(db, { sources, timezone, rescan }),
     };
-    stats.skills = collectSkills(db, skillUsagePath, now);
+    try {
+      stats.skills = collectSkills(db, skillUsagePath, now);
+    } catch (error) {
+      stats.skills = 0;
+      stats.skillError = String(error?.message ?? error);
+      stats.errors += 1;
+      stats.lastError ??= `skills: ${stats.skillError}`;
+    }
     if (stats.expandedSources.lastError) stats.lastError = stats.expandedSources.lastError;
     return stats;
   }
@@ -451,7 +458,16 @@ export async function collectRecap({
     }
   }
 
-  stats.skills = collectSkills(db, skillUsagePath, now);
+  try {
+    stats.skills = collectSkills(db, skillUsagePath, now);
+  } catch (error) {
+    // Skill usage is optional metadata. A bad lastUsedAt used to throw here and
+    // prevent every expanded source in the same tick (D131).
+    stats.skills = 0;
+    stats.skillError = String(error?.message ?? error);
+    stats.errors += 1;
+    stats.lastError ??= `skills: ${stats.skillError}`;
+  }
   stats.expandedSources = await collectExpandedRecap(db, { sources, timezone, rescan });
   if (stats.expandedSources.lastError) stats.lastError = stats.expandedSources.lastError;
   return stats;

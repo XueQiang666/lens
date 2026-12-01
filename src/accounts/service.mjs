@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { acquireFileMutex } from '../store/file-mutex.mjs';
 import { nextAccountStatus } from './authorization.mjs';
 import { redactAccountText } from './redact.mjs';
 import { getAccount, listAccounts, recordAccountAudit, updateAccountStatus } from './store.mjs';
@@ -10,9 +15,10 @@ function safeFailure(error, fallback = 'account_operation_failed') {
   return wrapped;
 }
 
-export function createAccountService({ db, credentialStore }) {
+export function createAccountService({ db, credentialStore, lockDir = null }) {
   if (!db || !credentialStore) throw new Error('account service requires db and credentialStore');
   const queues = new Map();
+  if (lockDir) mkdirSync(lockDir, { recursive: true });
   const requireAccount = (accountId) => {
     const account = getAccount(db, accountId);
     if (!account) throw new HttpError(404, 'account_not_found', 'account not found');
@@ -20,7 +26,24 @@ export function createAccountService({ db, credentialStore }) {
   };
   const serialize = (accountId, operation) => {
     const previous = queues.get(accountId) ?? Promise.resolve();
-    const run = previous.then(operation, operation);
+    // The in-process queue cannot coordinate two CLI/serve processes. Both
+    // derive the same lock path and take turns across the credential write and
+    // status CAS, so an older refresh cannot land after a newer one (D162).
+    const guarded = async () => {
+      if (!lockDir) return operation();
+      const lockPath = join(lockDir, `account-${createHash('sha256').update(accountId).digest('hex').slice(0, 32)}.lock`);
+      let release = null;
+      for (let attempt = 0; !release; attempt += 1) {
+        try {
+          release = acquireFileMutex(lockPath, { code: 'account_operation_busy', message: 'another process is changing this account' });
+        } catch (error) {
+          if (error?.code !== 'account_operation_busy' || attempt >= 100) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
+      try { return await operation(); } finally { release(); }
+    };
+    const run = previous.then(guarded, guarded);
     const tail = run.then(() => undefined, () => undefined);
     queues.set(accountId, tail);
     tail.then(() => {

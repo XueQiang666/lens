@@ -40,6 +40,34 @@ test('account service authorizes, refreshes and revokes without returning secret
   }
 });
 
+test('D162 two service instances serialize account refresh across processes', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  const values = new Map();
+  const store = {
+    async set(ref, secret) {
+      if (secret === 'OLD_SECRET') await new Promise((resolve) => setTimeout(resolve, 40));
+      values.set(ref, secret);
+    },
+    async get(ref) { return values.get(ref) ?? null; },
+    async delete(ref) { values.delete(ref); },
+  };
+  try {
+    const account = createAccount(db, { source: 'qoder', alias: 'Qoder A', now: '2026-11-27T10:00:00.000Z' });
+    const first = createAccountService({ db, credentialStore: store, lockDir: dbPath.slice(0, -3) + '-locks' });
+    const second = createAccountService({ db, credentialStore: store, lockDir: dbPath.slice(0, -3) + '-locks' });
+    await first.authorize(account.account_id, 'BASE');
+    const older = first.refresh(account.account_id, 'OLD_SECRET');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const newer = second.refresh(account.account_id, 'NEW_SECRET');
+    await Promise.all([older, newer]);
+    assert.equal(values.get(account.credential_ref), 'NEW_SECRET', 'the later process must win, not the slower write');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('account service rejects invalid refresh before writing a credential', async () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);

@@ -269,6 +269,7 @@ test('D119 a rotation that cannot be read keeps the old cursor and reports no ro
 
     assert.deepEqual(failed.rotatedFiles, [], 'an unreadable replacement must not authorize deleting old rows');
     assert.deepEqual(failed.cursor.files[REL], previous, 'the old cursor must survive a failed rotation read');
+    assert.equal(failed.errors.length, 1, 'the source must not report a false healthy state');
   } finally {
     cleanup();
   }

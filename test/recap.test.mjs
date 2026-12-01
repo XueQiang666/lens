@@ -61,6 +61,32 @@ function makeFixture() {
   return root;
 }
 
+test('D164 remote LLM endpoints require HTTPS', () => {
+  assert.throws(() => resolveLlmDestination('http://llm.example.com:11434', { allowRemote: true }), /https/i);
+  assert.equal(resolveLlmDestination('https://llm.example.com', { allowRemote: true }).origin, 'https://llm.example.com');
+  assert.equal(resolveLlmDestination('http://127.0.0.1:11434').loopback, true);
+});
+
+test('D165 LLM responses are size-bounded and error bodies are redacted', async () => {
+  const big = {
+    ok: true,
+    headers: { get: () => String(1024 * 1024) },
+    body: { getReader: () => ({ read: async () => ({ done: false, value: new Uint8Array(1024 * 1024) }) }), cancel: async () => {} },
+  };
+  await assert.rejects(
+    () => polish({ system: 's', prompt: 'p', fetchImpl: async () => big, maxResponseBytes: 1024, destination: resolveLlmDestination('http://127.0.0.1:1') }),
+    /size limit/i,
+  );
+  const failed = {
+    ok: false, status: 500, headers: { get: () => null },
+    body: null, text: async () => 'Authorization: Bearer supersecret sk-abcdefghijklmnop1234',
+  };
+  await assert.rejects(
+    () => polish({ system: 's', prompt: 'p', fetchImpl: async () => failed, destination: resolveLlmDestination('http://127.0.0.1:1') }),
+    (error) => /ollama HTTP 500/.test(error.message) && !/supersecret|sk-abcdefghijklmnop/.test(error.message),
+  );
+});
+
 test('isInjectedText keeps real input that quotes attachments or skills', () => {
   assert.equal(isInjectedText('<system-reminder>x</system-reminder>'), true);
   assert.equal(isInjectedText('Base directory for this skill: C:\\x'), true);

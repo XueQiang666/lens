@@ -14,6 +14,40 @@ import { queryRecap, recapDayKeys } from '../src/recap/query.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
+test('D131 a bad optional skill file cannot stop expanded recap collection', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'lens-r18-'));
+  const db = openDatabase(path.join(root, 'lens.db'));
+  try {
+    const projectsDir = path.join(root, 'projects');
+    mkdirSync(projectsDir);
+    const skillPath = path.join(root, 'skill-usage.json');
+    writeFileSync(skillPath, JSON.stringify({ broken: { lastUsedAt: 1e300, usageCount: 1 } }));
+    const stats = await collectRecap({
+      db, projectsDir, skillUsagePath: skillPath, now: NOW, sources: {}, timezone: 'Asia/Shanghai',
+    });
+    assert.equal(stats.skills, 0);
+    assert.match(stats.skillError, /Invalid time value/);
+    assert.ok(stats.expandedSources, 'expanded sources still ran');
+  } finally {
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('D166 recap query chunks large key sets instead of exceeding SQLite variables', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'lens-r18-'));
+  const db = openDatabase(path.join(root, 'lens.db'));
+  try {
+    const keys = Array.from({ length: 1200 }, (_, i) => `2000-01-${String((i % 28) + 1).padStart(2, '0')}`);
+    const result = queryRecap(db, { days: 7, timezone: 'Asia/Shanghai', dayKeys: keys });
+    assert.deepEqual(result.sessions, []);
+    assert.deepEqual(result.truncated, { dayRows: false, messages: false, todos: false });
+  } finally {
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 const NOW = Date.parse('2026-11-20T12:00:00.000Z');
 const HOUR = 3600000;
 

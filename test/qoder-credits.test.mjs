@@ -48,6 +48,29 @@ function sourceDatabase(dbPath) {
   db.close();
 }
 
+test('D133 a missing or partial chat_sessions table degrades attribution instead of failing every read', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  try {
+    const source = new DatabaseSync(dbPath);
+    source.exec(`CREATE TABLE chat_session_messages (
+      session_id TEXT NOT NULL, message_id TEXT NOT NULL, turn_id TEXT,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, turn_credits REAL, payload_json TEXT NOT NULL
+    )`);
+    source.prepare('INSERT INTO chat_session_messages VALUES (?,?,?,?,?,?,?)')
+      .run('s1', 'm1', 't1', CREATED_AT, 1000, 2, 'body');
+    source.close();
+
+    const discovery = await qoderCreditsAdapter.discover({ dbPath });
+    assert.equal(discovery.available, true);
+    const result = await qoderCreditsAdapter.readIncremental({}, { dbPath }, discovery);
+    assert.equal(result.creditEvents.length, 1);
+    assert.equal(result.creditEvents[0].cwd, null);
+    assert.equal(result.creditEvents[0].sessionModel, null);
+  } finally {
+    cleanup();
+  }
+});
+
 test('qoder-credits reads real turn credits without request tokens or message bodies', async () => {
   const { dir, dbPath, cleanup } = makeTempHome();
   try {

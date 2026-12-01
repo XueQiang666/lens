@@ -152,11 +152,11 @@ export function createClientSet({ maxBufferBytes = MAX_CLIENT_BUFFER_BYTES } = {
     },
     endAll() {
       for (const res of clients) {
-        try {
-          res.end();
-        } catch {
-          // A half-closed socket is already gone; nothing to flush.
-        }
+        try { res.end(); } catch { /* already gone */ }
+        // A reader that stopped draining never finishes the graceful end, and
+        // server.close() then waits forever. Destroy after end; the ring already
+        // gives reconnecting clients Last-Event-ID replay (D154).
+        try { res.destroy(); } catch { /* already gone */ }
       }
       clients.clear();
     },
@@ -561,8 +561,10 @@ export function createRealtimeServer({
       const source = typeof payload.source === 'string' ? payload.source : null;
       if (!source || !getAdapter(source)) return sendJson(res, { error: 'unknown collector' }, 404);
       if (typeof payload.enabled !== 'boolean') return sendJson(res, { error: 'enabled must be a boolean' }, 400);
-      config.sources[source] = { ...(config.sources?.[source] ?? {}), enabled: payload.enabled };
+      // Persist first: mutating the in-memory config before a failed write made
+      // the UI report success until the next restart reverted it (D155).
       const path = saveSourceEnabled(configPath, source, payload.enabled);
+      config.sources[source] = { ...(config.sources?.[source] ?? {}), enabled: payload.enabled };
       return sendJson(res, { ok: true, source, enabled: payload.enabled, configPath: path, ...buildCollectors(db, { config, collector }) });
     });
   }
@@ -574,9 +576,9 @@ export function createRealtimeServer({
     readBody(req, res, (payload) => {
       const idleIntervalMs = Number(payload.idleIntervalMs);
       if (!IDLE_CHOICES.has(idleIntervalMs)) return sendJson(res, { error: 'unsupported idleIntervalMs' }, 400);
+      const path = saveRealtimeConfig(configPath, { idleIntervalMs });
       config.realtime = { ...(config.realtime ?? {}), idleIntervalMs };
       collector?.setIntervals?.({ idleIntervalMs });
-      const path = saveRealtimeConfig(configPath, { idleIntervalMs });
       return sendJson(res, { ok: true, idleIntervalMs, configPath: path });
     });
   }
@@ -584,8 +586,8 @@ export function createRealtimeServer({
   function handleBackupToggle(req, res) {
     readBody(req, res, async (payload) => {
       if (typeof payload.enabled !== 'boolean') return sendJson(res, { error: 'enabled must be a boolean' }, 400);
-      config.backup = { ...(config.backup ?? {}), enabled: payload.enabled };
       const path = saveBackupConfig(configPath, { enabled: payload.enabled });
+      config.backup = { ...(config.backup ?? {}), enabled: payload.enabled };
       const snapshot = payload.enabled && backupRunNow ? await backupRunNow() : null;
       riskCache.at = 0;
       return sendJson(res, { ok: true, enabled: payload.enabled, configPath: path, snapshot, backup: backupStatus ? backupStatus() : null });
@@ -598,8 +600,8 @@ export function createRealtimeServer({
   function handleAlertMute(req, res) {
     readBody(req, res, (payload) => {
       if (typeof payload.muted !== 'boolean') return sendJson(res, { error: 'muted must be a boolean' }, 400);
-      config.alerts = { ...(config.alerts ?? {}), muted: payload.muted };
       const path = saveAlertsConfig(configPath, { muted: payload.muted });
+      config.alerts = { ...(config.alerts ?? {}), muted: payload.muted };
       broadcastMute(payload.muted);
       return sendJson(res, { ok: true, muted: payload.muted, configPath: path });
     });
@@ -736,15 +738,29 @@ export function createRealtimeServer({
     broadcastAlert,
     broadcastMute,
     listen() {
-      return new Promise((resolve) => {
-        server.listen(port, '127.0.0.1', () => {
+      return new Promise((resolve, reject) => {
+        const onError = (error) => {
+          server.off('listening', onListening);
+          reject(error);
+        };
+        const onListening = () => {
+          server.off('error', onError);
           heartbeat = setInterval(() => {
             // The same guarded send drops sockets that died since the last
             // frame instead of writing a ping into a closed stream (D68).
             clients.send(': ping\n\n');
           }, 15000);
           resolve(server.address().port);
-        });
+        };
+        server.once('error', onError);
+        server.once('listening', onListening);
+        try {
+          server.listen(port, '127.0.0.1');
+        } catch (error) {
+          server.off('error', onError);
+          server.off('listening', onListening);
+          reject(error);
+        }
       });
     },
     close() {

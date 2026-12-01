@@ -275,7 +275,8 @@ export const minimaxAdapter = defineAdapter({
       if (rotated) rotatedFiles.push(file.relPath);
       if (consumable === '') {
         nextFiles[file.relPath] = {
-          ...(prev ?? { lines: 0, sessionId }), offset: nextOffset, size: snapshot.stat.size, mtimeMs: snapshot.stat.mtimeMs,
+          ...(prev ?? { lines: 0, sessionId }), lines: rotated ? 0 : (prev?.lines ?? 0),
+          offset: nextOffset, size: snapshot.stat.size, mtimeMs: snapshot.stat.mtimeMs,
           identity: snapshot.identity, head: snapshot.head, anchor, sessionId,
         };
         continue;

@@ -36,7 +36,24 @@ function openSource(dbPath) {
     db.close();
     throw new Error(`chat_session_messages missing columns: ${missing.join(', ')}`);
   }
-  return db;
+  const sessionColumns = new Set(db.prepare('PRAGMA table_info(chat_sessions)').all().map((row) => row.name));
+  // Attribution is optional. Discovery used to accept a missing/partial
+  // chat_sessions table, then every read failed on the join (D133).
+  const hasSessions = ['session_id', 'cwd', 'model'].every((column) => sessionColumns.has(column));
+  return { db, hasSessions };
+}
+
+function turnSql(hasSessions, since) {
+  const attribution = hasSessions ? 's.cwd AS cwd, s.model AS sessionModel' : 'NULL AS cwd, NULL AS sessionModel';
+  const join = hasSessions ? 'LEFT JOIN chat_sessions s ON s.session_id = m.session_id' : '';
+  const where = since === null ? '' : ' AND m.updated_at >= ?';
+  return `SELECT m.session_id AS sessionId, m.turn_id AS turnId, m.message_id AS messageId,
+                 m.created_at AS createdAt, m.updated_at AS updatedAt, m.turn_credits AS credits,
+                 ${attribution}
+            FROM chat_session_messages m
+            ${join}
+           WHERE m.turn_credits IS NOT NULL AND m.turn_id IS NOT NULL${where}
+           ORDER BY m.updated_at`;
 }
 
 function normalizeTurn(raw) {
@@ -87,7 +104,7 @@ export const qoderCreditsAdapter = defineAdapter({
     try {
       const stat = await fs.stat(dbPath);
       if (!stat.isFile()) return { available: false, reason: 'dbPath is not a file', dbPath };
-      const db = openSource(dbPath);
+      const { db } = openSource(dbPath);
       db.close();
       return { available: true, dbPath };
     } catch (error) {
@@ -102,7 +119,7 @@ export const qoderCreditsAdapter = defineAdapter({
   async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
     const dbPath = discovery.dbPath || sourceConfig.dbPath || defaultQoderCreditsDbPath();
     const before = readSqliteIdentity(dbPath);
-    const db = openSource(dbPath);
+    const { db, hasSessions } = openSource(dbPath);
     try {
       const identity = readSqliteIdentity(dbPath);
       if (identity.file !== before.file) throw new Error('qoder-credits source database changed before read');
@@ -116,24 +133,8 @@ export const qoderCreditsAdapter = defineAdapter({
       });
       const since = !rebuild && previous > 0 ? Math.max(0, previous - OVERLAP_MS) : null;
       const rows = since === null
-        ? db.prepare(
-            `SELECT m.session_id AS sessionId, m.turn_id AS turnId, m.message_id AS messageId,
-                    m.created_at AS createdAt, m.updated_at AS updatedAt, m.turn_credits AS credits,
-                    s.cwd AS cwd, s.model AS sessionModel
-               FROM chat_session_messages m
-               LEFT JOIN chat_sessions s ON s.session_id = m.session_id
-              WHERE m.turn_credits IS NOT NULL AND m.turn_id IS NOT NULL
-              ORDER BY m.updated_at`,
-          ).all()
-        : db.prepare(
-            `SELECT m.session_id AS sessionId, m.turn_id AS turnId, m.message_id AS messageId,
-                    m.created_at AS createdAt, m.updated_at AS updatedAt, m.turn_credits AS credits,
-                    s.cwd AS cwd, s.model AS sessionModel
-               FROM chat_session_messages m
-               LEFT JOIN chat_sessions s ON s.session_id = m.session_id
-              WHERE m.turn_credits IS NOT NULL AND m.turn_id IS NOT NULL AND m.updated_at >= ?
-              ORDER BY m.updated_at`,
-          ).all(since);
+        ? db.prepare(turnSql(hasSessions, null)).all()
+        : db.prepare(turnSql(hasSessions, since)).all(since);
       const after = readSqliteIdentity(dbPath);
       if (after.file !== identity.file || after.schemaCookie !== identity.schemaCookie
         || after.changeCounter !== identity.changeCounter || after.size !== identity.size) {

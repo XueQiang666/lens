@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { test } from 'node:test';
 
-import { createRealtimeServer } from '../src/realtime/server.mjs';
+import { createClientSet, createRealtimeServer } from '../src/realtime/server.mjs';
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { TEST_AUTH_TOKEN, authHeaders, makeTempHome } from './helpers.mjs';
@@ -67,6 +68,36 @@ async function withServer(fn, overrides = {}) {
     cleanup();
   }
 }
+
+test('D130 listen rejects when the port is already owned instead of hanging', async () => {
+  const blocker = net.createServer();
+  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+  const port = blocker.address().port;
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, db, config: { timezone: 'Asia/Shanghai', sources: {}, alerts: {} }, ring: new RingBuffer(10), port });
+  try {
+    await assert.rejects(server.listen(), /EADDRINUSE|address already in use/i);
+  } finally {
+    await server.close();
+    closeDatabase(db);
+    blocker.close();
+    cleanup();
+  }
+});
+
+test('D154 endAll destroys stalled SSE clients so close cannot wait forever', () => {
+  const clients = createClientSet();
+  const res = {
+    destroyed: false, writableEnded: false, writableLength: 0, ended: false,
+    on() {}, end() { this.ended = true; }, destroy() { this.destroyed = true; },
+  };
+  clients.add(res);
+  clients.endAll();
+  assert.equal(res.ended, true);
+  assert.equal(res.destroyed, true);
+  assert.equal(clients.size, 0);
+});
 
 test('D17-2 /health exposes a bootId that changes across server instances', async () => {
   await withServer(async (port) => {

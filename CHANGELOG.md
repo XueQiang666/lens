@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.165 — 2026-12-01
+
+R18 服务、采集与安全生命周期批：启动/停机可终止、源级异常可观测、解压与查询有界、LLM/凭据边界收紧。
+
+- **D130 / D154**：`listen()` 注册 error 事件并 reject（端口占用不再悬挂）；SSE `endAll()` 在优雅 end 后 destroy，停止读取的客户端不再阻塞 `server.close()`。
+- **D132 / D133**：CodeBuddy 与 DSH 的读取/锚点/解码失败写入 `errors`，不再假健康；Qoder credits 在 `chat_sessions` 缺失或缺列时降级为无项目归属，ZCode 的 session 表必须含 join 所需列才启用归属。
+- **D151**：MiniMax 空轮转把逻辑行号重置为 0。
+- **D152 / D153 / A19**：zstd 帧数上限 100000、累计解出上限 256MiB，DSH 与复盘共用同一受控解码；超限按单文件错误隔离。
+- **D155**：collector/interval/backup/mute 全部改为“先持久化、后改运行态”，写盘失败不再留下内存与磁盘分叉。
+- **D162**：账号服务可选 `lockDir`，跨进程通过同一账号文件锁串行 refresh/revoke（含重试），旧写入不能覆盖新代际。
+- **D163–D165**：脱敏覆盖 PEM 私钥、sk-/ghp_/AKIA 裸 token；远程 LLM 强制 HTTPS；响应流式读取限 2MiB，错误体先限长再脱敏。
+- **D166**：复盘查询按 500 分块绑定 IN 参数；dayRows 50000、消息 20000、todo 500 上限，返回 `truncated` 标记。
+- **验证**：`npm test` 868/868；`verify:m5` 6/6、`verify:m11` 14/14、`verify:m15` 8/8、`verify:qoder-credits` 8/8、`verify:accounts` 8/8。
+- **未覆盖**：`verify:m19` 活库冻结缺口继续保留，待 R20 处理。
+
 ## 0.1.164 — 2026-12-01
 
 R17 报表快照与计价边界批：读事务、limit/项目归属、备份竞争、价格结构与告警输入校验。

@@ -57,12 +57,16 @@ const STEP_SCOPED_TYPES = new Set([
   'tool/result',
 ]);
 
+export const MAX_ZSTD_FRAMES = 100000;
+export const MAX_ZSTD_DECODED_BYTES = 256 * 1024 * 1024;
+
 // Byte offsets of every zstd frame start in a buffer.
-export function splitFrames(buffer, from = 0) {
+export function splitFrames(buffer, from = 0, { maxFrames = MAX_ZSTD_FRAMES } = {}) {
   const starts = [];
   let i = buffer.indexOf(FRAME_MAGIC, from);
   while (i !== -1) {
     starts.push(i);
+    if (starts.length > maxFrames) throw new Error(`zstd frame limit exceeded (${maxFrames})`);
     i = buffer.indexOf(FRAME_MAGIC, i + 4);
   }
   return starts;
@@ -128,10 +132,11 @@ export function frameLength(buffer, from) {
 // the offsets array, not a count): the cursor must resume after the last good
 // frame even when a bad frame sits in the middle, never re-decoding good frames
 // nor skipping a torn one whose completed content arrives in a later read.
-export function decodeFrames(buffer, { onBadFrame = null, starts = null } = {}) {
+export function decodeFrames(buffer, { onBadFrame = null, starts = null, maxDecodedBytes = MAX_ZSTD_DECODED_BYTES } = {}) {
   assertZstdAvailable();
   const offsets = starts ?? splitFrames(buffer);
   let text = '';
+  let decodedBytes = 0;
   let decoded = 0;
   let nextIndex = 0;
   for (let n = 0; n < offsets.length; n += 1) {
@@ -146,10 +151,17 @@ export function decodeFrames(buffer, { onBadFrame = null, starts = null } = {}) 
     }
     try {
       const out = zlib.zstdDecompressSync(buffer.subarray(from, from + size));
+      decodedBytes += out.length;
+      if (decodedBytes > maxDecodedBytes) {
+        throw new Error(`zstd decoded size limit exceeded (${maxDecodedBytes} bytes)`);
+      }
       text += out.toString('utf8');
       decoded += 1;
       nextIndex = n + 1;
-    } catch {
+    } catch (error) {
+      // A real decoder error is one bad frame; a size-limit breach must abort
+      // the file instead of being swallowed as a bad frame (D152).
+      if (/limit exceeded/.test(String(error?.message))) throw error;
       onBadFrame?.();
     }
   }
@@ -523,7 +535,8 @@ export const dshAdapter = defineChunkedAdapter({
       if (!rotated && prev?.anchor && (prev.anchorOffset ?? prev.size) > 0) {
         try {
           rotated = await readBoundaryAnchor(file.path, prev.anchorOffset ?? prev.size) !== prev.anchor;
-        } catch {
+        } catch (error) {
+          errors.push(`${file.relPath}: ${error?.message ?? error}`);
           unreadable.add(file.relPath);
           if (prev && !staleParser) nextFiles[file.relPath] = { ...prev };
           continue;
@@ -558,7 +571,8 @@ export const dshAdapter = defineChunkedAdapter({
           continue;
         }
         bytesRead += snapshot.bytesRead;
-      } catch {
+      } catch (error) {
+        errors.push(`${file.relPath}: ${error?.message ?? error}`);
         unreadable.add(file.relPath);
         // Incremental runs keep the old cursor so the tail is retried next
         // round; a rebuild must not, or the purged rows would never come back.
@@ -567,25 +581,33 @@ export const dshAdapter = defineChunkedAdapter({
       }
       const buffer = snapshot.buffer;
 
-      const offsets = splitFrames(buffer);
+      let offsets;
       let text = '';
       let resumeIndex = 0;
-      if (rotated || staleParser || !prev) {
-        const result = decodeFrames(buffer, { onBadFrame: () => { badFrames += 1; } });
-        text = result.text;
-        resumeIndex = result.nextIndex;
-      } else {
-        // Only decode frames that appeared after the last GOOD frame. The
-        // cursor stores an offsets index (not a good-frame count), so a torn
-        // tail stays in the resume window and a mid-file bad frame never makes
-        // the next read re-decode already-consumed good frames.
-        const startIndex = Math.min(prev.frames ?? 0, offsets.length);
-        const result = decodeFrames(buffer, {
-          starts: offsets.slice(startIndex),
-          onBadFrame: () => { badFrames += 1; },
-        });
-        text = result.text;
-        resumeIndex = startIndex + result.nextIndex;
+      try {
+        offsets = splitFrames(buffer);
+        if (rotated || staleParser || !prev) {
+          const result = decodeFrames(buffer, { onBadFrame: () => { badFrames += 1; } });
+          text = result.text;
+          resumeIndex = result.nextIndex;
+        } else {
+          // Only decode frames that appeared after the last GOOD frame. The
+          // cursor stores an offsets index (not a good-frame count), so a torn
+          // tail stays in the resume window and a mid-file bad frame never makes
+          // the next read re-decode already-consumed good frames.
+          const startIndex = Math.min(prev.frames ?? 0, offsets.length);
+          const result = decodeFrames(buffer, {
+            starts: offsets.slice(startIndex),
+            onBadFrame: () => { badFrames += 1; },
+          });
+          text = result.text;
+          resumeIndex = startIndex + result.nextIndex;
+        }
+      } catch (error) {
+        errors.push(`${file.relPath}: ${error?.message ?? error}`);
+        unreadable.add(file.relPath);
+        if (prev && !rotated && !staleParser) nextFiles[file.relPath] = { ...prev };
+        continue;
       }
 
       // A whole-file decode that yields nothing from a non-empty file means

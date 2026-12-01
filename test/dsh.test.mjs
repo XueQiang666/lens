@@ -447,11 +447,18 @@ test('D120 a failed DSH upgrade decode keeps the old parser version pending', as
 
     const result = await dshAdapter.readIncremental({ files: {}, parserVersion: 1 }, config, discovery);
     assert.equal(result.cursor.parserVersion, 1, 'a failed file must not let the upgrade commit');
+    assert.equal(result.errors.length, 1, 'a failed file must be observable');
     assert.equal(result.rebuild, true);
     assert.deepEqual(result.scannedFiles, []);
   } finally {
     cleanup();
   }
+});
+
+test('D152 zstd frame count and decoded size are bounded', () => {
+  const buf = zstdFrames([jsonl(sampleSession()), jsonl(sampleSession()), jsonl(sampleSession())]);
+  assert.throws(() => splitFrames(buf, 0, { maxFrames: 2 }), /frame limit/i);
+  assert.throws(() => decodeFrames(buf, { maxDecodedBytes: 16 }), /decoded size limit/i);
 });
 
 test('dsh reports a truncated session as rotated and rebuilds it', async () => {

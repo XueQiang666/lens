@@ -57,6 +57,20 @@ function setupSession(dir, lines, { sibilingManifest = false } = {}) {
   return { sessionsDir, full };
 }
 
+test('D151 an empty rotation resets the logical line counter', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir, full } = setupSession(dir, [record(), record({ messageId: 'msg-2', timestamp: 1788318820436 })]);
+    const first = await minimaxAdapter.readIncremental({}, { sessionsDir, timezone: 'Asia/Shanghai' }, await minimaxAdapter.discover({ sessionsDir, timezone: 'Asia/Shanghai' }));
+    assert.ok(first.cursor.files[REL].lines > 0);
+    truncateSync(full, 0);
+    const rotated = await minimaxAdapter.readIncremental(first.cursor, { sessionsDir, timezone: 'Asia/Shanghai' }, await minimaxAdapter.discover({ sessionsDir, timezone: 'Asia/Shanghai' }));
+    assert.equal(rotated.cursor.files[REL].lines, 0);
+  } finally {
+    cleanup();
+  }
+});
+
 test('minimax session id decodes from the directory name', () => {
   assert.equal(sessionIdFromDirName(`session_${SESSION_B64}`), SESSION_ID);
   assert.equal(sessionIdFromDirName('session_not-base64!!'), null);

@@ -19,6 +19,7 @@ export function resolveLlmDestination(baseUrl = DEFAULT_OLLAMA_URL, { allowRemot
   const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   const loopback = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
   if (!loopback && !allowRemote) throw new Error('remote Ollama endpoints require recap.allowRemote=true or --allow-remote-llm');
+  if (!loopback && parsed.protocol !== 'https:') throw new Error('remote Ollama endpoints must use https');
   return { endpoint: `${parsed.toString().replace(/\/+$/, '')}/api/generate`, origin: parsed.origin, loopback };
 }
 
@@ -68,6 +69,35 @@ export function buildPolishPrompt({ skeletonMd, messages }) {
   return { system, user, promptChars: system.length + user.length };
 }
 
+export const MAX_LLM_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+async function readLimitedResponse(response, maxBytes) {
+  const declared = Number(response.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) throw new Error('ollama response exceeded the size limit');
+  if (!response.body?.getReader) {
+    // Test doubles and older fetch polyfills may expose only text() or json().
+    const text = typeof response.text === 'function'
+      ? await response.text()
+      : JSON.stringify(await response.json());
+    if (Buffer.byteLength(text) > maxBytes) throw new Error('ollama response exceeded the size limit');
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error('ollama response exceeded the size limit');
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export async function polish({
   model = DEFAULT_RECAP_MODEL,
   baseUrl = DEFAULT_OLLAMA_URL,
@@ -75,6 +105,7 @@ export async function polish({
   prompt,
   fetchImpl = fetch,
   timeoutMs = 600000,
+  maxResponseBytes = MAX_LLM_RESPONSE_BYTES,
   destination = resolveLlmDestination(baseUrl),
 }) {
   const startedAt = Date.now();
@@ -100,10 +131,13 @@ export async function polish({
     throw new Error(`ollama request failed (${cause}) at ${destination.origin}`);
   }
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(`ollama HTTP ${response.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`);
+    const detail = await readLimitedResponse(response, maxResponseBytes).catch(() => '');
+    const safe = redactAccountText(detail).slice(0, 200);
+    throw new Error(`ollama HTTP ${response.status}${safe ? `: ${safe}` : ''}`);
   }
-  const data = await response.json();
+  const raw = await readLimitedResponse(response, maxResponseBytes);
+  let data;
+  try { data = JSON.parse(raw); } catch { throw new Error('ollama returned invalid JSON'); }
   const text = String(data.response ?? '').trim();
   if (!text) throw new Error('ollama returned an empty response');
   return {

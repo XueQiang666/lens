@@ -13,6 +13,23 @@ test('account redaction removes bearer values, key-value secrets and URL credent
   assert.equal(output.includes('xyz'), false);
 });
 
+test('D163 redaction covers bare provider tokens and PEM private keys', () => {
+  const input = [
+    'key sk-abcdefghijklmnop1234567890',
+    'github ghp_abcdefghijklmnopqrstuvwxyz1234567890',
+    'aws AKIAABCDEFGHIJKLMNOP',
+    '-----BEGIN RSA PRIVATE KEY-----',
+    'MIIEowIBAAKCAQEA1234',
+    '-----END RSA PRIVATE KEY-----',
+  ].join('\n');
+  const output = redactAccountText(input);
+  assert.ok(!output.includes('sk-abcdefghijklmnop'));
+  assert.ok(!output.includes('ghp_abcdefghijklmnop'));
+  assert.ok(!output.includes('AKIAABCDEFGHIJKLMNOP'));
+  assert.ok(!output.includes('MIIEowIBAAKCAQEA1234'));
+  assert.match(output, /\[redacted private key\]/);
+});
+
 test('account redaction covers secret key variants and prefixed object keys', () => {
   const input = 'secret_key=TEST_SECRET_CANARY_A private_key=TEST_SECRET_CANARY_B x-api-token=TEST_SECRET_CANARY_C session_token=TEST_SECRET_CANARY_D';
   const output = redactAccountText(input);

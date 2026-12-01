@@ -370,6 +370,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
     const rescan = (cursor?.parserVersion ?? 0) < PARSER_VERSION;
     let upgradeIncomplete = false;
     let bytesRead = 0;
+    const errors = [];
     let badLines = 0;
     let stepStarts = 0;
     let stepEnds = 0;
@@ -382,8 +383,9 @@ export const codebuddyAdapter = defineChunkedAdapter({
       if (!rotated && prev?.anchor && prev.offset > 0) {
         try {
           rotated = await readBoundaryAnchor(file.path, prev.offset) !== prev.anchor;
-        } catch {
+        } catch (error) {
           if (rescan) upgradeIncomplete = true;
+          errors.push(`${file.relPath}: ${error?.message ?? error}`);
           nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: 0, mtimeMs: 0, lines: 0 };
           continue;
         }
@@ -424,8 +426,9 @@ export const codebuddyAdapter = defineChunkedAdapter({
       let snapshot;
       try {
         snapshot = await readFileSnapshot(file, offset);
-      } catch {
+      } catch (error) {
         if (rescan) upgradeIncomplete = true;
+        errors.push(`${file.relPath}: ${error?.message ?? error}`);
         nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: 0, mtimeMs: 0, lines: 0 };
         continue;
       }
@@ -442,8 +445,9 @@ export const codebuddyAdapter = defineChunkedAdapter({
         anchor = await readLineAnchor(file.path, nextOffset, { fallback: rotated ? null : (prev?.anchor ?? null) });
         assertFileSnapshot(file, snapshot);
         snapshots.push({ file, snapshot });
-      } catch {
+      } catch (error) {
         if (rescan) upgradeIncomplete = true;
+        errors.push(`${file.relPath}: ${error?.message ?? error}`);
         nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: 0, mtimeMs: 0, lines: 0 };
         continue;
       }
@@ -489,6 +493,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
     const upgradeComplete = !rescan || !upgradeIncomplete;
     return {
       events,
+      errors,
       cursor: { files: nextFiles, parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, upgradeComplete) },
       guard: createSnapshotGuard(snapshots),
       filesScanned: files.length,

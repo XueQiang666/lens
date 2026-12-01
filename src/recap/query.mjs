@@ -58,6 +58,20 @@ function safeParse(text) {
   }
 }
 
+export const RECAP_MAX_DAY_ROWS = 50000;
+export const RECAP_MAX_TODOS = 500;
+export const RECAP_MAX_MESSAGES = 20000;
+const RECAP_IN_CHUNK = 500;
+
+function selectByKeys(db, sqlPrefix, keys, sqlSuffix = '') {
+  const rows = [];
+  for (let offset = 0; offset < keys.length; offset += RECAP_IN_CHUNK) {
+    const chunk = keys.slice(offset, offset + RECAP_IN_CHUNK);
+    rows.push(...db.prepare(`${sqlPrefix} (${chunk.map(() => '?').join(',')})${sqlSuffix}`).all(...chunk));
+  }
+  return rows;
+}
+
 // Reads the window back out of recap_*. Sessions carry counts only (no
 // bodies); `human` is a placeholder array so aggregate/summarize can run
 // unchanged against on-the-fly extraction.
@@ -66,17 +80,20 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
   const keys = dayKeys ?? recapDayKeys(days, timezone, now);
   if (!Array.isArray(keys) || keys.length < 1 || keys.length > RECAP_MAX_DAYS) throw new Error('invalid recap day keys');
   const { sinceIso, untilIso } = boundsOf(keys, timezone);
-  const placeholders = keys.map(() => '?').join(',');
   const ambiguousIds = new Set(db.prepare('SELECT session_id, meta_json FROM recap_session WHERE source = ?').all('qoder')
     .filter((row) => safeParse(row.meta_json).legacyAmbiguous).map((row) => row.session_id));
-  const dayRows = db.prepare(`SELECT * FROM recap_day WHERE day_key IN (${placeholders})`).all(...keys)
+  const truncated = { dayRows: false, messages: false, todos: false };
+  let dayRows = selectByKeys(db, 'SELECT * FROM recap_day WHERE day_key IN', keys)
     .filter((row) => !ambiguousIds.has(row.session_id));
+  if (dayRows.length > RECAP_MAX_DAY_ROWS) {
+    dayRows = dayRows.slice(0, RECAP_MAX_DAY_ROWS);
+    truncated.dayRows = true;
+  }
 
   const sessionIds = [...new Set(dayRows.map((row) => row.session_id))];
   const metaById = new Map();
   if (sessionIds.length) {
-    const metaPlaceholders = sessionIds.map(() => '?').join(',');
-    for (const row of db.prepare(`SELECT * FROM recap_session WHERE session_id IN (${metaPlaceholders})`).all(...sessionIds)) {
+    for (const row of selectByKeys(db, 'SELECT * FROM recap_session WHERE session_id IN', sessionIds)) {
       metaById.set(row.session_id, row);
     }
   }
@@ -110,15 +127,19 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
   };
 
   const activeDays = new Set();
+  let messagePlaceholders = 0;
   for (const row of dayRows) {
     const session = ensure(row.session_id);
     if (session.project === '未归属' && row.project_key) session.project = row.project_key;
     activeDays.add(row.day_key);
     session.tools += row.tools ?? 0;
     const anchor = row.first_ts ? Date.parse(row.first_ts) : Date.parse(sinceIso);
-    for (let index = 0; index < (row.messages ?? 0); index += 1) {
+    const messages = Math.min(row.messages ?? 0, Math.max(0, RECAP_MAX_MESSAGES - messagePlaceholders));
+    if (messages < (row.messages ?? 0)) truncated.messages = true;
+    for (let index = 0; index < messages; index += 1) {
       session.human.push({ ts: anchor, text: '', clean: false });
     }
+    messagePlaceholders += messages;
     for (const [key, value] of Object.entries(safeParse(row.tool_json))) {
       session.toolNames[key] = (session.toolNames[key] ?? 0) + value;
     }
@@ -130,10 +151,12 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
   }
 
   const todoColumns = new Set(db.prepare('PRAGMA table_info(recap_todo)').all().map((column) => column.name));
-  const todos = db.prepare(
+  const todoRows = db.prepare(
     `SELECT id, ts_utc, project_key, session_id, source, quote, ${todoColumns.has('text_hash') ? 'text_hash' : 'NULL AS text_hash'} FROM recap_todo
-      WHERE ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc`,
-  ).all(sinceIso, untilIso).filter((row) => !ambiguousIds.has(row.session_id)).map((row) => ({
+      WHERE ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc LIMIT ?`,
+  ).all(sinceIso, untilIso, RECAP_MAX_TODOS + 1).filter((row) => !ambiguousIds.has(row.session_id));
+  if (todoRows.length > RECAP_MAX_TODOS) truncated.todos = true;
+  const todos = todoRows.slice(0, RECAP_MAX_TODOS).map((row) => ({
     ts: Date.parse(row.ts_utc),
     project: row.project_key ?? normalizeProjectKey(null, metaById.get(row.session_id)?.project_path) ?? '未归属',
     sessionId: row.session_id,
@@ -161,5 +184,6 @@ export function queryRecap(db, { days, timezone = 'Asia/Shanghai', now = new Dat
     untilIso,
     sinceMs: Date.parse(sinceIso),
     untilMs: Date.parse(untilIso),
+    truncated,
   };
 }
