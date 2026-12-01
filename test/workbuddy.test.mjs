@@ -221,6 +221,51 @@ test('workbuddy stale cursor without auditVersion rescans to build coverage audi
   }
 });
 
+test('workbuddy stale parserVersion rescans and recovers lines the old grammar dropped', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const logsDir = join(dir, 'logs');
+    const full = join(logsDir, '2026-12-01/single-digit-day__abc.log');
+    mkdirSync(dirname(full), { recursive: true });
+    // Written on the 1st: the pre-0.1.154 grammar (\d{2} month/day) could not
+    // parse this prefix, so the line normalized to ts_utc=null and the store
+    // rejected it — while the cursor still advanced past it.
+    writeFileSync(full, `${logLine('2026/12/1 08:10:19.081', 'qua.end:', endPayload('m1'))}\n`, 'utf8');
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const discovery = await workbuddyAdapter.discover(sourceConfig);
+
+    // A cursor that already consumed the whole file but predates the grammar
+    // fix: offset === size, audit v2, no parserVersion.
+    const first = await workbuddyAdapter.readIncremental({}, sourceConfig, discovery);
+    const consumed = { ...first.cursor };
+    delete consumed.parserVersion;
+    const size = statSync(full).size;
+    consumed.files = Object.fromEntries(
+      Object.entries(first.cursor.files).map(([relPath, state]) => [relPath, { ...state, offset: size }]),
+    );
+
+    const repaired = await workbuddyAdapter.readIncremental(consumed, sourceConfig, discovery);
+    assert.equal(repaired.events.length, 1, 'the skipped line is re-read');
+    assert.equal(repaired.cursor.parserVersion, 2);
+
+    const db = openDatabase(dbPath);
+    try {
+      const inserted = insertEvents(db, repaired.events.map((raw) => workbuddyAdapter.normalize(raw, sourceConfig)));
+      assert.equal(inserted.inserted, 1, 'the hole is filled');
+      assert.equal(db.prepare("SELECT COUNT(*) c FROM usage_event WHERE source='workbuddy'").get().c, 1);
+    } finally {
+      closeDatabase(db);
+    }
+
+    // With the version stamped, the same unchanged file is skipped again.
+    const again = await workbuddyAdapter.readIncremental(repaired.cursor, sourceConfig, await workbuddyAdapter.discover(sourceConfig));
+    assert.equal(again.events.length, 0, 'a current cursor does not rescan');
+    assert.equal(again.bytesRead, 0);
+  } finally {
+    cleanup();
+  }
+});
+
 test('workbuddy normalize maps metrics and derives rate', () => {
   const raw = {
     payload: endPayload('m1'),

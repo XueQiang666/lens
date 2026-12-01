@@ -44,6 +44,14 @@ import { wallTimeToUtc } from '../time.mjs';
 // Same prefix shape as WorkBuddy logs: month/day are unpadded on single-digit
 // days, so \d{1,2} instead of \d{2}.
 const PREFIX_RE = /^\[(\d{4})\/(\d{1,2})\/(\d{1,2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})\]/;
+// Bump whenever a change to the line grammar makes the parser ACCEPT lines the
+// previous version REJECTED. The cursor advances past consumed lines regardless,
+// so a rejected line is skipped forever unless a rescan re-reads it. v2 =
+// PREFIX_RE accepts unpadded month/day: a step end on the 1st-9th used to yield
+// tsUtc=null, normalize to ts_utc=null, get rejected by the store, and be lost
+// while the cursor moved on. A cursor without this version forces one full
+// rescan; re-emitted rows dedup on event_id, so the pass only fills holes.
+const PARSER_VERSION = 2;
 const AGENT_RE = /\[BaseAgent:([\w.\-]+)\]/;
 const STEP_END_RE = /notifyStepEnd, step: (\d+), requestId: ([\w-]+), messageId: ([\w-]+), usage: (\{[^}]*\})/;
 const STEP_START_RE = /notifyStepStart, step: (\d+), requestId: ([\w-]+), messageId: ([\w-]+)/;
@@ -356,6 +364,9 @@ export const codebuddyAdapter = defineChunkedAdapter({
     const events = [];
     const rotatedFiles = [];
     const snapshots = [];
+    // A grammar change that widened what the parser accepts must re-read the
+    // files once: lines the old parser rejected were skipped by the cursor.
+    const rescan = (cursor?.parserVersion ?? 0) < PARSER_VERSION;
     let bytesRead = 0;
     let badLines = 0;
     let stepStarts = 0;
@@ -374,14 +385,16 @@ export const codebuddyAdapter = defineChunkedAdapter({
           continue;
         }
       }
-      const unchanged = hasFileTracking(prev) && !rotated && prev.head === file.head && prev.identity === file.identity
+      const unchanged = !rescan && hasFileTracking(prev) && !rotated && prev.head === file.head && prev.identity === file.identity
         && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size;
       if (unchanged) {
         nextFiles[file.relPath] = { ...prev };
         continue;
       }
 
-      const offset = rotated ? 0 : (prev?.offset ?? 0);
+      // One-time grammar upgrade: re-read from the top. Rows already in the
+      // store dedup on event_id, so only the holes are filled.
+      const offset = rotated || rescan ? 0 : (prev?.offset ?? 0);
       if (rotated) rotatedFiles.push(file.relPath);
 
       const length = file.size - offset;
@@ -429,7 +442,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
       }
       if (consumable === '') {
         nextFiles[file.relPath] = {
-          ...(rotated ? { lines: 0 } : (prev ?? { lines: 0 })),
+          ...(rotated || rescan ? { lines: 0 } : (prev ?? { lines: 0 })),
           offset: nextOffset,
           size: snapshot.stat.size,
           mtimeMs: snapshot.stat.mtimeMs,
@@ -440,7 +453,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
         continue;
       }
 
-      const baseState = rotated ? {} : (prev ?? {});
+      const baseState = rotated || rescan ? {} : (prev ?? {});
       const parsed = parseCodeBuddyLines(consumable, baseState, { timezone });
       badLines += parsed.badLines;
       stepStarts += parsed.coverage.stepStarts;
@@ -463,7 +476,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
 
     return {
       events,
-      cursor: { files: nextFiles },
+      cursor: { files: nextFiles, parserVersion: PARSER_VERSION },
       guard: createSnapshotGuard(snapshots),
       filesScanned: files.length,
       bytesRead,

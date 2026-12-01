@@ -22,6 +22,15 @@ const PID_RE = /\[pid=(\d+)\]/;
 // includes per line, D13); v1 array cursors are upgraded in place on load, no
 // rescan needed — the id content is identical.
 const AUDIT_VERSION = 2;
+// Bump whenever a change to the line grammar makes the parser ACCEPT lines the
+// previous version REJECTED. The cursor advances past consumed lines no matter
+// what the parser did with them, so a rejected line is skipped forever unless a
+// rescan re-reads it. v2 = PREFIX_RE accepts unpadded month/day ("2026/12/1"):
+// every line written on the 1st-9th used to parse to tsUtc=null, get rejected by
+// normalizeEvent, and be lost while the cursor moved on. A v1 (or absent)
+// parserVersion forces exactly one full rescan; the re-emitted rows dedup on
+// event_id, so the pass only fills holes.
+const PARSER_VERSION = 2;
 
 async function walkLogs(rootDir) {
   return walkFiles(rootDir, { match: (name) => name.toLowerCase().endsWith('.log') });
@@ -271,6 +280,10 @@ export const workbuddyAdapter = defineChunkedAdapter({
     // Only a pre-audit cursor (version 0) forces a rescan; a v1 array audit is
     // upgraded in place by cloneAudit, no rescan needed (D13).
     const staleAudit = (cursor?.auditVersion ?? 0) < 1;
+    // A grammar change that widened what the parser accepts must re-read the
+    // files once: lines the old parser rejected were skipped by the cursor.
+    const staleParser = (cursor?.parserVersion ?? 0) < PARSER_VERSION;
+    const rescan = staleAudit || staleParser;
 
     for (const file of files) {
       if (unreadable.has(file.relPath)) {
@@ -279,7 +292,7 @@ export const workbuddyAdapter = defineChunkedAdapter({
       }
       const prev = prevFiles[file.relPath];
       const rotated = replacementSet.has(file.relPath);
-      const unchanged = !staleAudit && hasFileTracking(prev) && !rotated && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size
+      const unchanged = !rescan && hasFileTracking(prev) && !rotated && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.offset === file.size
         && prev.identity === file.identity && prev.head === file.head;
 
       if (unchanged) {
@@ -298,7 +311,10 @@ export const workbuddyAdapter = defineChunkedAdapter({
         offset = 0;
         lineBase = 0;
         audit = emptyAudit();
-      } else if (staleAudit) {
+      } else if (rescan) {
+        // One-time grammar upgrade: re-read the file from the top. Rows already
+        // in the store dedup on event_id (INSERT OR IGNORE); only the holes the
+        // old parser left are filled, so this is a repair pass, not a rebuild.
         offset = 0;
         lineBase = 0;
         audit = emptyAudit();
@@ -407,7 +423,7 @@ export const workbuddyAdapter = defineChunkedAdapter({
 
     return {
       events,
-      cursor: { files: nextFiles, rotatedMissingIds: [...rotatedMissingIds], auditVersion: AUDIT_VERSION },
+      cursor: { files: nextFiles, rotatedMissingIds: [...rotatedMissingIds], auditVersion: AUDIT_VERSION, parserVersion: PARSER_VERSION },
       filesScanned: files.length,
       bytesRead,
       badLines,

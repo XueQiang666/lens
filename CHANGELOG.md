@@ -1,6 +1,14 @@
 # Changelog
 
-# Changelog
+## 0.1.154 — 2026-12-01
+
+修复 0.1.152 放宽日期前缀后“历史已丢弃行仍补不回来”的问题：解析器版本进入游标，语法放宽时自动重扫一次。
+
+- **遗留缺口**：0.1.152/0.1.153 修好了单数字月日（`[2026/12/1 08:10:19.081]`）的解析，但游标里没有“解析器版本”概念。旧版本已经跳过的行，游标 offset 已推进到文件尾，新进程读到 unchanged 直接跳过，于是这些行永久缺失——本机 2026-12-01 的 WorkBuddy 用量在界面上一直是 0，而日志里当天有 521 条 `qua.end`（1.29 亿 tokens）。
+- **修复**：workbuddy（含 workbuddy-intl）与 codebuddy 适配器新增 `PARSER_VERSION`，随游标持久化。读到旧版本（或无该字段）的游标时，对该源的全部文件做一次全量重扫：offset 归零、行号与 audit 重置，随后写回 `parserVersion: 2`。重扫不是 rebuild——已入库的行按 `event_id` 走 `INSERT OR IGNORE` 去重，只有旧解析器漏掉的行会被补进来，重复计数为 0。
+- **触发条件写进注释**：只有当语法变更使解析器“接受旧版本拒绝的行”时才 bump 版本；纯增量字段变化不需要。
+- **CodeBuddy 同步**：`codebuddy.mjs` 的 `rescan` 同样让 offset、行号基线、sibling 状态（requests/conversations/agentModels/steps/finishes）回到空，避免用旧状态解析整份文件。
+- 验证：`npm test` 820/820；新增两条回归分别覆盖 WorkBuddy 与 CodeBuddy 的“旧游标 offset 已到文件尾 + 无 parserVersion → 重扫补回被丢弃行 → 再跑一次不重扫”。
 
 ## 0.1.153 — 2026-12-01
 

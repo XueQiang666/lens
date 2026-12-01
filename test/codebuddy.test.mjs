@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
@@ -106,6 +106,36 @@ test('codebuddy accepts unpadded month/day in the log prefix', async () => {
     assert.equal(result.events.length, 1);
     assert.equal(result.events[0].endedAt, '2026-12-01T04:52:29.342Z');
     assert.equal(result.events[0].durationMs, 14580, 'step window still resolves');
+  } finally {
+    cleanup();
+  }
+});
+
+test('codebuddy stale parserVersion rescans and recovers lines the old grammar dropped', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { logsDir, full } = setupLog(dir, basicLines().map((line) => line.replaceAll('2026/11/20', '2026/12/1')));
+    const sourceConfig = { logsDir, timezone: 'Asia/Shanghai' };
+    const first = await codebuddyAdapter.readIncremental({}, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+    assert.equal(first.events.length, 1);
+
+    // Cursor already consumed the file, but it predates the grammar fix, so the
+    // unpadded prefix used to be skipped and the step was lost.
+    const consumed = { ...first.cursor };
+    delete consumed.parserVersion;
+    const size = statSync(full).size;
+    consumed.files = Object.fromEntries(
+      Object.entries(first.cursor.files).map(([relPath, state]) => [relPath, { ...state, offset: size }]),
+    );
+
+    const repaired = await codebuddyAdapter.readIncremental(consumed, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+    assert.equal(repaired.events.length, 1, 'the skipped step is re-read');
+    assert.equal(repaired.events[0].messageId, MSG1);
+    assert.equal(repaired.cursor.parserVersion, 2);
+
+    const again = await codebuddyAdapter.readIncremental(repaired.cursor, sourceConfig, await codebuddyAdapter.discover(sourceConfig));
+    assert.equal(again.events.length, 0, 'a current cursor does not rescan');
+    assert.equal(again.bytesRead, 0);
   } finally {
     cleanup();
   }
