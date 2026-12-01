@@ -27,8 +27,13 @@ const entries = Object.entries(vulnerabilities).map(([name, value]) => ({
   range: value.range,
   fixAvailable: value.fixAvailable,
 }));
+// npm exits non-zero for moderate advisories too. The release gate blocks
+// high/critical; moderate transitive build-tool advisories are recorded but do
+// not stop a patch release.
+const blocking = Number(summary.critical ?? 0) + Number(summary.high ?? 0);
 const output = {
-  ok: result.status === 0 && Boolean(report) && !result.error,
+  ok: Boolean(report) && !result.error && blocking === 0,
+  blocking,
   status: result.status,
   registry,
   error: result.error?.message ?? null,

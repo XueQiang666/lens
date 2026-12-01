@@ -22,6 +22,13 @@ export function writeAtomic(file, text, {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
       }
     }
+    // Make the rename durable too. Opening a directory is not portable
+    // (Windows rejects it), so this is best-effort with the file fsync above
+    // still guaranteeing complete content (D174).
+    try {
+      const dirFd = openSync(dirname(file), 'r');
+      try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+    } catch { /* platform does not expose directory fsync */ }
   } catch (error) {
     try { if (existsSync(tmp)) unlinkImpl(tmp); } catch { /* preserve the original write failure */ }
     throw error;

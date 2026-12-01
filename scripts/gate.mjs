@@ -63,11 +63,14 @@ export function checkReleaseConsistency({ root = ROOT, defaultSources = null, sc
   return checks;
 }
 
-const FAST_SKIP = new Set(['verify:m20']);
+// --fast is a smoke gate: it skips the long Electron perf run and the packaged
+// install/matrix checks that require a release build. The full gate runs them.
+const FAST_SKIP = new Set(['verify:m20', 'verify:m18']);
 const VERIFY_SCRIPTS = [
-  'verify:m10', 'verify:m44', 'verify:m45', 'verify:m46', 'verify:m9', 'verify:m11', 'verify:m20',
-  'verify:m27', 'verify:m28', 'verify:m38', 'verify:m39', 'verify:m47',
-  'verify:qoder-v01', 'verify:qoder-credits',
+  'verify:m10', 'verify:m14', 'verify:m16', 'verify:m17', 'verify:restore-drill',
+  'verify:dependencies', 'verify:m44', 'verify:m45', 'verify:m46', 'verify:m9',
+  'verify:m11', 'verify:m20', 'verify:m27', 'verify:m28', 'verify:m38',
+  'verify:m39', 'verify:m47', 'verify:m19', 'verify:qoder-v01', 'verify:qoder-credits', 'verify:m18',
 ];
 
 export function runGate({ root = ROOT, fast = false, runner = null, defaultSources = null, schemaVersion = CURRENT_SCHEMA_VERSION } = {}) {

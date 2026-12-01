@@ -1,0 +1,35 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+import { defaultDoubaoWorkSessionsDir } from './doubaowork.mjs';
+import { defaultMiaoshouDbDir } from './miaoshou.mjs';
+
+function expand(value) {
+  return value.startsWith('~') ? join(homedir(), value.slice(1)) : value;
+}
+
+// Source defaults live in the adapter layer, not in config.mjs. The config
+// module now asks this registry for a shape instead of importing each concrete
+// adapter (D18/A18).
+export function defaultSourcesConfig() {
+  const base = process.env.LOCALAPPDATA;
+  return {
+    fixture: { enabled: false },
+    workbuddy: { enabled: true, logsDir: expand('~/.workbuddy/logs') },
+    'workbuddy-intl': { enabled: true, logsDir: expand('~/.workbuddy-ai/logs') },
+    zcode: { enabled: true, dbPath: expand('~/.zcode/cli/db/db.sqlite') },
+    qoder: { enabled: true, projectsDir: expand('~/.qoder-cn/projects') },
+    'qoder-credits': { enabled: true, dbPath: null },
+    'qoder-desktop': { enabled: true, projectsDir: expand('~/.qoder/projects') },
+    raccoon: { enabled: true, sessionsDir: expand('~/.office-raccoon/agent/sessions') },
+    dsh: { enabled: true, sessionsDir: expand('~/.dsh/sessions') },
+    codebuddy: {
+      enabled: true,
+      logsDir: base ? join(base, 'CodeBuddyExtension', 'Logs', 'CodeBuddyIDE') : null,
+    },
+    minimax: { enabled: true, sessionsDir: expand('~/.minimax/v2/sessions') },
+    codearts: { enabled: true, sessionsDir: expand('~/.codearts/kernel/sessions') },
+    miaoshou: { enabled: true, dbDir: defaultMiaoshouDbDir() },
+    doubaowork: { enabled: false, sessionsDir: defaultDoubaoWorkSessionsDir() },
+  };
+}

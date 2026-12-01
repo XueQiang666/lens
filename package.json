@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.166",
+  "version": "0.1.167",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -105,6 +105,9 @@
       "createDesktopShortcut": true,
       "shortcutName": "Lens"
     }
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2"
   },
   "devDependencies": {
     "electron": "^45.3.4",

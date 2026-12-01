@@ -294,9 +294,15 @@ check('M21-8 network policy holds: renderers clean, one main-process call site, 
   && persisted.updateCheck === false && persisted.updateCheckUrl === ''
   && /更新检查默认关|默认关闭/.test(changelog), { renderersClean, persisted, hits: feedHits });
 
+function cleanup() {
+  for (const child of children) killTree(child.pid);
+  try { feed?.close(); } catch { /* already closed */ }
+  try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* locked */ }
+}
+process.on('exit', cleanup);
 for (const child of children) killTree(child.pid);
 await new Promise((resolve) => feed.close(resolve));
-rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+cleanup();
 
 const failed = results.filter((row) => !row.pass);
 process.stdout.write(`${JSON.stringify({ ok: failed.length === 0, results }, null, 2)}\n`);

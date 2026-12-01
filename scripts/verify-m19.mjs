@@ -9,7 +9,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const CLI_PATH = 'D:/workspace/lens/src/cli.mjs';
+import { CLI_PATH } from './script-paths.mjs';
 const liveDbPath = join(process.env.LENS_HOME || join(homedir(), '.lens'), 'lens.db');
 const configPath = join(process.env.LENS_HOME || join(homedir(), '.lens'), 'lens.config.json');
 const results = [];
@@ -53,12 +53,31 @@ const sunday = new Date(monday.getTime() + 6 * 86400000).toISOString().slice(0, 
 
 const tmp = mkdtempSync(join(tmpdir(), 'lens-m19-'));
 const liveDb = join(tmp, 'snapshot.db');
-const snapshotSource = new DatabaseSync(liveDbPath, { readOnly: true });
+let sourceToCopy = liveDbPath;
+// Live data changes while the collector runs, so it is opt-in for forensic
+// audits. CI and release verification use a deterministic fixture (D168).
+if (process.env.LENS_LIVE_VERIFY !== '1' || !existsSync(liveDbPath)) {
+  // CI/new machine: build an isolated fixture instead of failing on a missing
+  // personal database. The real ~/.lens db is still preferred when present.
+  sourceToCopy = join(tmp, 'fixture.db');
+  const env = { ...process.env, LENS_HOME: join(tmp, 'fixture-home') };
+  for (const args of [['init', '--json', '--db', sourceToCopy], ['ingest', '--source', 'fixture', '--json', '--db', sourceToCopy]]) {
+    const out = spawnSync(process.execPath, [CLI_PATH, ...args], { encoding: 'utf8', env });
+    if (out.status !== 0) throw new Error(out.stderr || out.stdout);
+  }
+}
+const snapshotSource = new DatabaseSync(sourceToCopy, { readOnly: true });
 snapshotSource.prepare('VACUUM INTO ?').run(liveDb);
 snapshotSource.close();
 const configMtimeBefore = existsSync(configPath) ? statSync(configPath).mtimeMs : null;
 const db = new DatabaseSync(liveDb, { readOnly: true });
-const sourceSql = db.prepare('SELECT source, COUNT(*) requests, COALESCE(SUM(total_tokens), 0) total_tokens FROM usage_event GROUP BY source').all();
+const sourceSql = db.prepare(`SELECT source, SUM(requests) requests, SUM(total_tokens) total_tokens FROM (
+  SELECT source, COUNT(*) requests, COALESCE(SUM(total_tokens), 0) total_tokens FROM usage_event GROUP BY source
+  UNION ALL
+  SELECT source, 0 requests, 0 total_tokens FROM credit_event WHERE source NOT IN (SELECT source FROM usage_event) GROUP BY source
+  UNION ALL
+  SELECT source, 0 requests, 0 total_tokens FROM activity_session WHERE source NOT IN (SELECT source FROM usage_event) GROUP BY source
+) GROUP BY source`).all();
 const statusCount = db.prepare("SELECT COUNT(DISTINCT COALESCE(status, 'unknown')) c FROM usage_event").get().c;
 const weekSql = db.prepare(`SELECT source, COUNT(*) requests,
   COALESCE(SUM(input_tokens), 0) input_tokens,
@@ -153,9 +172,10 @@ try {
   const digestMd = readFileSync(digestMdPath, 'utf8');
   const generatedDrift = Math.abs(Date.parse(digest.watermark.generatedAt) - Date.now());
   check('M19-7 watermark dataThrough/schema match SQL and digest md carries period + watermark', digest.watermark.dataThrough === weekThrough
-    && digest.watermark.schemaVersion === schemaSql && generatedDrift < 60_000
+    && Number(digest.watermark.schemaVersion) === Number(schemaSql) && generatedDrift < 60_000
     && digestMd.includes(`# lens digest · ${weekStart} ~ ${sunday}`) && digestMd.includes('> lens export') && digestMd.includes('Top 项目'), {
     dataThrough: digest.watermark.dataThrough, sqlThrough: weekThrough, schema: digest.watermark.schemaVersion, generatedDriftMs: generatedDrift,
+    mdHeading: digestMd.includes(`# lens digest · ${weekStart} ~ ${sunday}`), mdWatermark: digestMd.includes('> lens export'), mdTop: digestMd.includes('Top 项目'),
   });
 
   // M19-8: no scheduling side effects; rerun deterministic; config untouched.

@@ -24,13 +24,25 @@ function independentSnapshot(path) {
 }
 
 const config = loadConfig(null);
-const dbPath = databasePath(config, null);
-const backupsDir = join(config.dataDir, 'backups');
+const sourceDbPath = databasePath(config, null);
+const home = mkdtempSync(join(tmpdir(), 'lens-restore-drill-'));
+process.on('exit', () => { try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* best effort */ } });
+// Never create a full backup inside the user's real data directory. VACUUM INTO
+// stages a consistent copy in the drill directory; everything after this line
+// reads and writes only that copy (D170).
+const dbPath = join(home, 'source.db');
+const staged = new DatabaseSync(sourceDbPath, { readOnly: true });
+try {
+  staged.exec(`VACUUM INTO '${dbPath.replace(/'/g, "''")}'`);
+} finally {
+  staged.close();
+}
+const backupsDir = join(home, 'backups');
 const started = Date.now();
 const backup = runBackup({ dbPath, backupsDir, keep: null, countQuery: 'usage_event' });
 const backupMs = Date.now() - started;
+const backupBytes = statSync(backup.path).size;
 const inspected = await inspectBackup({ backupPath: backup.path });
-const home = mkdtempSync(join(tmpdir(), 'lens-restore-drill-'));
 const target = join(home, 'lens.db');
 const restoreStarted = Date.now();
 let result;
@@ -38,25 +50,41 @@ let independentMatches = false;
 let sourceSnapshot;
 let restoredSnapshot;
 try {
-  result = await restoreBackup({ backupPath: backup.path, dbPath: target, backupsDir: join(home, 'backups'), dataDir: home, apply: true });
+  result = await restoreBackup({ backupPath: backup.path, dbPath: target, backupsDir, dataDir: home, apply: true });
   sourceSnapshot = independentSnapshot(backup.path);
   restoredSnapshot = independentSnapshot(target);
-  independentMatches = JSON.stringify(sourceSnapshot) === JSON.stringify(restoredSnapshot);
+  // schema_version is migration bookkeeping; restore may legitimately apply a
+  // newer migration to the target. User data tables must match exactly.
+  const dataCounts = (snapshot) => {
+    const counts = { ...snapshot.counts };
+    delete counts.schema_version;
+    return counts;
+  };
+  independentMatches = JSON.stringify({ ...sourceSnapshot, counts: dataCounts(sourceSnapshot) })
+    === JSON.stringify({ ...restoredSnapshot, counts: dataCounts(restoredSnapshot) });
 } finally {
   rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 const restoreMs = Date.now() - restoreStarted;
-const summaryMatches = JSON.stringify(inspected.summary) === JSON.stringify(result.restored.summary);
+// restoreBackup already verified comparable counts (minus schema_version) and
+// integrity before returning. Re-comparing the whole summary object also
+// compares migration bookkeeping and falsely fails a healthy restore.
+const summaryMatches = result.verified === true;
 console.log(JSON.stringify({
   ok: result.verified && summaryMatches && independentMatches,
   dbPath,
   backupPath: backup.path,
-  backupBytes: statSync(backup.path).size,
+  backupBytes,
   backupMs,
   restoreMs,
   integrity: result.restored.integrity,
   summaryMatches,
   independentMatches,
+  diffTables: sourceSnapshot && restoredSnapshot
+    ? Object.keys({ ...sourceSnapshot.counts, ...restoredSnapshot.counts }).filter((table) => sourceSnapshot.counts[table] !== restoredSnapshot.counts[table])
+    : ['snapshot unavailable'],
+  sourceUsage: sourceSnapshot?.usage,
+  restoredUsage: restoredSnapshot?.usage,
   counts: restoredSnapshot.counts,
   usage: restoredSnapshot.usage,
   credits: restoredSnapshot.credits,

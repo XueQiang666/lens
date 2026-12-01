@@ -13,7 +13,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const CLI_PATH = 'D:/workspace/lens/src/cli.mjs';
+import { CLI_PATH } from './script-paths.mjs';
 const results = [];
 
 function check(name, pass, evidence) {

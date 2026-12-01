@@ -242,7 +242,11 @@ try {
   // M18-8: real windows — alerts view, mute switch and float badge via CDP.
   writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port: serve.port }), 'utf8');
   let electronOut = '';
-  electron = spawn(electronPath, ['.', '--remote-debugging-port=9223'], { cwd: projectRoot, env: { ...process.env, LENS_HOME: home } });
+  const electronEnv = { ...process.env, LENS_HOME: home };
+  // A host shell may carry ELECTRON_RUN_AS_NODE=1, which turns Electron into a
+  // plain Node process and never shows a window (D172).
+  delete electronEnv.ELECTRON_RUN_AS_NODE;
+  electron = spawn(electronPath, ['.', '--remote-debugging-port=9223'], { cwd: projectRoot, env: electronEnv });
   electron.stdout.on('data', (c) => { electronOut += c; });
   electron.stderr.on('data', (c) => { electronOut += c; });
   const ready = await waitFor(() => electronOut.includes('desktop-ready'), 30000);

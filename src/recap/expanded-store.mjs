@@ -109,18 +109,33 @@ function applyFacts(db, { source, sessionId, displaySessionId, relPath, facts, r
 async function readDsh(file, prev, rebuild) {
   const snapshot = await readFileSnapshot(file, 0);
   const buffer = snapshot.buffer;
-  const offsets = splitFrames(buffer);
-  const start = rebuild || !prev ? 0 : Math.min(prev.frames ?? 0, offsets.length);
-  const result = decodeFrames(buffer, { starts: offsets.slice(start) });
-  const frames = start + result.nextIndex;
+  // Resume the magic scan at the first frame not fully consumed last tick.
+  // Rescanning the whole 9 MB session on every append made long sessions
+  // quadratic (D167); a torn tail keeps its own start so it is retried.
+  const resumeByte = !rebuild && prev && Number.isFinite(prev.resumeByte) && prev.resumeByte <= buffer.length
+    ? prev.resumeByte
+    : 0;
+  const offsets = splitFrames(buffer, resumeByte);
+  const result = decodeFrames(buffer, { starts: offsets });
+  const frames = (rebuild || !prev ? 0 : (prev.frames ?? 0)) + result.nextIndex;
+  const consumedIndex = result.nextIndex;
+  const resumeNext = offsets[consumedIndex] ?? buffer.length;
   let anchor = null;
   let prefixHash = null;
-  if (frames > 0) {
-    const boundary = offsets[frames - 1];
+  if (consumedIndex > 0) {
+    const boundary = offsets[consumedIndex - 1];
     const size = buffer.length - boundary;
     anchor = `${boundary}:${size}`;
   }
-  return { text: result.text, frames, anchor, prefixHash, badFrames: offsets.length - result.decoded - start, snapshot };
+  return {
+    text: result.text,
+    frames,
+    resumeByte: resumeNext,
+    anchor,
+    prefixHash,
+    badFrames: offsets.length - result.decoded,
+    snapshot,
+  };
 }
 
 async function collectSource(db, { source, sourceConfig, timezone, rescan, stats }) {
@@ -177,7 +192,7 @@ async function collectSource(db, { source, sourceConfig, timezone, rescan, stats
       if (source === 'dsh') {
         const decoded = await readDsh(file, prev, rebuild);
         text = decoded.text;
-        next = { offset: file.size, frames: decoded.frames, size: decoded.snapshot.stat.size, mtimeMs: decoded.snapshot.stat.mtimeMs, ctimeMs: decoded.snapshot.stat.ctimeMs, identity: decoded.snapshot.identity, head: decoded.snapshot.head, anchor: decoded.anchor, prefixHash: decoded.prefixHash };
+        next = { offset: file.size, frames: decoded.frames, resumeByte: decoded.resumeByte, size: decoded.snapshot.stat.size, mtimeMs: decoded.snapshot.stat.mtimeMs, ctimeMs: decoded.snapshot.stat.ctimeMs, identity: decoded.snapshot.identity, head: decoded.snapshot.head, anchor: decoded.anchor, prefixHash: decoded.prefixHash };
         sourceStats.badFrames += decoded.badFrames;
       } else {
         const offset = rebuild ? 0 : (prev?.offset ?? 0);

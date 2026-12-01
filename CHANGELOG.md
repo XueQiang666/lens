@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.167 — 2026-12-01
+
+R20 发布隔离与工程卫生批：验证脚本可移植、恢复演练隔离、gate 扩面、依赖 critical 清零。
+
+- **D168**：m10/m11/m13/m19/m26 的 CLI 入口改由 `scripts/script-paths.mjs` 解析，不再硬编码 `D:/workspace/lens`；m19 默认使用临时夹具，只有 `LENS_LIVE_VERIFY=1` 才读取个人库。
+- **D169**：release gate 增加 m14/m16/m17/m19、restore-drill 与 dependencies；`--fast` 跳过 Electron UI。
+- **D170**：restore-drill 先用 `VACUUM INTO` 把源库拷到临时目录，备份/恢复/安全快照全在临时目录完成，不再写真实 `~/.lens/backups`。
+- **D171 / D172**：m21 注册退出清理，m18 启动 Electron 前删除继承的 `ELECTRON_RUN_AS_NODE`。
+- **D173 / D174**：`.scratch/` 加入忽略；原子写在 rename 后尽力 fsync 父目录（Windows 不支持时显式降级）。
+- **A18 / A21**：来源默认路径移入 `src/adapters/default-config.mjs`，config 不再导入具体适配器；gate 矩阵见 `scripts/gate.mjs`。
+- **D167**：DSH 复盘从上次帧边界续扫，避免每次追加全量 splitFrames；raccoon 全前缀哈希仍需后续增量方案。
+- **依赖**：新增 `cross-spawn@^7.1.2` override，critical 0；electron-builder 链仍有 6 个 moderate，审计门禁改为阻断 high/critical、记录 moderate。
+- **验证**：`npm test` 870/870；`verify:restore-drill` ok；`verify:m19` 夹具模式全绿；`verify:dependencies` blocking=0。`verify:m18` M18-8 仍受本机运行实例单实例锁限制。
+
 ## 0.1.166 — 2026-12-01
 
 R19 桌面可靠性与配置收敛批：导出唯一、网络有界、进程可回收、窗口可见性驱动轮询、端口/库参数持久化。

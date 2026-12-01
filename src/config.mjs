@@ -3,8 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { defaultMiaoshouDbDir } from './adapters/miaoshou.mjs';
-import { defaultDoubaoWorkSessionsDir } from './adapters/doubaowork.mjs';
+import { defaultSourcesConfig } from './adapters/default-config.mjs';
 import { writeAtomic } from './atomic-write.mjs';
 
 const PATH_KEYS = new Set([
@@ -22,15 +21,6 @@ function expand(value) {
   if (typeof value !== 'string') return value;
   if (value.startsWith('~')) return join(homedir(), value.slice(1));
   return value;
-}
-
-// CodeBuddy IDE keeps its extension logs under LOCALAPPDATA on Windows; other
-// platforms have no such root, so the source simply stays unavailable until a
-// logsDir is configured rather than probing a wrong path.
-function codebuddyLogsDir() {
-  const base = process.env.LOCALAPPDATA;
-  if (!base) return null;
-  return join(base, 'CodeBuddyExtension', 'Logs', 'CodeBuddyIDE');
 }
 
 export function defaultConfig() {
@@ -51,24 +41,7 @@ export function defaultConfig() {
       allowRemote: false,
       skillUsagePath: expand('~/.qoder-cn/skill-usage.json'),
     },
-    sources: {
-      fixture: { enabled: false },
-      // Domestic build: the install this machine uses day to day.
-      workbuddy: { enabled: true, logsDir: expand('~/.workbuddy/logs') },
-      // International build: separate product data root, kept as its own source.
-      'workbuddy-intl': { enabled: true, logsDir: expand('~/.workbuddy-ai/logs') },
-      zcode: { enabled: true, dbPath: expand('~/.zcode/cli/db/db.sqlite') },
-      qoder: { enabled: true, projectsDir: expand('~/.qoder-cn/projects') },
-      'qoder-credits': { enabled: true, dbPath: null },
-      'qoder-desktop': { enabled: true, projectsDir: expand('~/.qoder/projects') },
-      raccoon: { enabled: true, sessionsDir: expand('~/.office-raccoon/agent/sessions') },
-      dsh: { enabled: true, sessionsDir: expand('~/.dsh/sessions') },
-      codebuddy: { enabled: true, logsDir: codebuddyLogsDir() },
-      minimax: { enabled: true, sessionsDir: expand('~/.minimax/v2/sessions') },
-      codearts: { enabled: true, sessionsDir: expand('~/.codearts/kernel/sessions') },
-      miaoshou: { enabled: true, dbDir: defaultMiaoshouDbDir() },
-      doubaowork: { enabled: false, sessionsDir: defaultDoubaoWorkSessionsDir() },
-    },
+    sources: defaultSourcesConfig(),
   };
 }
 

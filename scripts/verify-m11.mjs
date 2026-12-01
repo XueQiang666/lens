@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import zlib from 'node:zlib';
 
-const CLI_PATH = 'D:/workspace/lens/src/cli.mjs';
+import { CLI_PATH } from './script-paths.mjs';
 const results = [];
 
 function check(name, pass, evidence) {
