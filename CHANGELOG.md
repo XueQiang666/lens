@@ -4,7 +4,7 @@
 
 总览页从“两行 + 最近 12 条”改成三行两列：新增“编辑器积分消耗”与“日历热力 · 最近 6 个月”，原“周 × 时热力”改为固定最近 7 天。两个新面板都不随筛选条变动。
 
-- **固定窗口**：新增 `src/report/fixed-window.mjs`。七天窗口是今天本地日往前推 6 天的 00:00 至此刻（168 格），日历窗口是今天所在月往前推 5 个月的 1 号 00:00 起（约 27 列）。窗口起始日之前的格子渲染成不可聚焦的占位格，不是“零用量的日子”。
+- **固定窗口**：新增 `src/report/fixed-window.mjs`。七天窗口是今天本地日往前推 6 天的 00:00 至此刻（168 格），日历窗口是今天所在月往前推 5 个月的 1 号 00:00 起（23–27 列，取决于今天在月中的位置）。窗口起始日之前的格子渲染成不可聚焦的占位格，不是“零用量的日子”。
 - **报表层**：新增 `weekhours` 与 `calendar` 两个 kind（`src/report/kinds/weekhours.mjs`、`src/report/kinds/calendar.mjs`），注册进 `reportKinds` 冻结表后自动经 `/api/report?kind=` 暴露。两者只读 `config.timezone`，不读任何筛选 flag——切筛选时它们不动是设计意图。`buildReport()` 增加 `now` 注入点，测试可冻结时钟。
 - **积分口径**：日历合并 `credit_event` 时沿用 hourly 的去重键 `(source, session_id, turn_id)`，避免与 `usage_event` 已计积分重复；单位经 `creditView()` 分列，多单位时不给合并总数。积分面板按“编辑器 × 单位”展开成行，多于一个单位时副标题写明“按积分单位分列 · 不折算金额”，条形与表格都可钻取到该编辑器的请求明细。
 - **渲染层**：`renderHeatmapGrid` 抽成通用引擎 `paintHeatGrid()`，三块热力共用一套绘制、聚焦与读数口径，行标签、列数、标题与读数文案由调用方传入。选中态从单一 `state.rhythmSel` 改成按网格 id 分槽的 `state.heatSel[gridId]`；键盘契约保持一格 tab stop、方向键按行/列环绕、Home/End 到行首行尾，日历的占位格是 `span` 不是 `button`，方向键会跳过。日历固定按总 token 上色，不随“图表口径”切换。
