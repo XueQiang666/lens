@@ -4,8 +4,8 @@ import path from 'node:path';
 import { defineChunkedAdapter, nextUpgradeVersion } from './base.mjs';
 import { toInt } from './util.mjs';
 import { walkFiles } from './walk.mjs';
-import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
-import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
+import { readLineTail } from './file-incremental/tail.mjs';
+import { createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor } from './file-state.mjs';
 import { wallTimeToUtc } from '../time.mjs';
 
 const END_MARKER = 'qua.end:';
@@ -398,31 +398,17 @@ export const workbuddyAdapter = defineChunkedAdapter({
         audit = emptyAudit();
       }
 
-      let snapshot;
+      let tail;
       try {
-        snapshot = await readFileSnapshot(file, offset);
-      } catch (error) {
-        errors.push(`${file.relPath}: ${error?.message ?? error}`);
-        nextFiles[file.relPath] = prev
-          ? { ...prev }
-          : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0, audit: serializeAudit(emptyAudit()) };
-        continue;
-      }
-      bytesRead += snapshot.bytesRead;
-      const chunkText = snapshot.buffer.toString('utf8');
-      const prefix = linePrefix(chunkText);
-      const consumable = prefix.text;
-      const nextOffset = nextLineOffset(offset, prefix);
-      let anchor;
-      try {
-        anchor = await readLineAnchor(file.path, nextOffset, { fallback: rotated ? null : (prev?.anchor ?? null) });
-        assertFileSnapshot(file, snapshot);
-        snapshots.push({ file, snapshot });
+        tail = await readLineTail(file, offset, { fallbackAnchor: rotated ? null : (prev?.anchor ?? null) });
       } catch (error) {
         errors.push(`${file.relPath}: ${error?.message ?? error}`);
         nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0, audit: serializeAudit(emptyAudit()) };
         continue;
       }
+      const { snapshot, consumable, nextOffset, anchor } = tail;
+      bytesRead += tail.bytesRead;
+      snapshots.push({ file, snapshot });
       if (rotated) {
         for (const id of lostStartIds) rotatedMissingIds.add(id);
         rotatedFiles.push(file.relPath);
