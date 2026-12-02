@@ -7,6 +7,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import electronPath from 'electron';
 
+import { readServeAuth } from '../src/realtime/auth-token.mjs';
+
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = join(projectRoot, 'src', 'cli.mjs');
 const results = [];
@@ -30,13 +32,16 @@ function killTree(pid) {
   else process.kill(pid, 'SIGTERM');
 }
 
-function getJson(port, path) {
+// SEC-02: anonymous /health only returns `{ ok: true }`, so the feed count needs
+// the boot token from the local credential file.
+function getJson(port, path, token) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path }, (res) => {
+    const request = http.get({ host: '127.0.0.1', port, path, headers: { Authorization: `Bearer ${token}` } }, (res) => {
       let body = '';
       res.on('data', (chunk) => (body += chunk));
       res.on('end', () => resolve(JSON.parse(body)));
-    }).on('error', reject);
+    });
+    request.on('error', reject);
   });
 }
 
@@ -59,6 +64,7 @@ try {
   serve.stdout.on('data', (chunk) => (serveOut += chunk.toString('utf8')));
   const serveReady = await waitFor(() => /port: \d+/.test(serveOut), 15000);
   const port = serveReady ? Number(serveOut.match(/port: (\d+)/)[1]) : 0;
+  const token = port > 0 ? readServeAuth(home, { port })?.token ?? null : null;
   writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port }), 'utf8');
 
   child = spawn(electronPath, ['.'], { cwd: projectRoot, env });
@@ -82,13 +88,13 @@ try {
   // This catches the preload ESM class of bugs that window-property checks miss.
   const connected = port > 0 && await waitFor(async () => {
     try {
-      const h = await getJson(port, '/health');
+      const h = await getJson(port, '/health', token);
       return h.clients === 1;
     } catch {
       return false;
     }
   }, 20000);
-  const health = port > 0 ? await getJson(port, '/health').catch(() => null) : null;
+  const health = port > 0 ? await getJson(port, '/health', token).catch(() => null) : null;
   const noPreloadError = !/Cannot use import statement|window\.lens|getPort/.test(stderr);
   check('M6-6 shell holds one live feed (main-process SSE, no preload errors)', connected && noPreloadError, { port, clients: health?.clients, noPreloadError, stderrTail: stderr.slice(-300) });
 } finally {

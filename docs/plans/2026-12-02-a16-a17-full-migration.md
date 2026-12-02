@@ -462,7 +462,8 @@ Run: `npm test`
 
 ```bash
 git add src/adapters test/adapter-architecture.test.mjs
-git commit -m "refactor: enforce shared adapter file contract"`
+git commit -m "refactor: enforce shared adapter file contract"
+```
 
 **落地结果：** 五条规则，每条都对应一次真实发生过的问题：
 
@@ -473,7 +474,6 @@ git commit -m "refactor: enforce shared adapter file contract"`
 5. 存了版本字段却不 import 读侧，就是 qoder-credits 那个 bug 的签名。
 
 五条各自变异验证过：往 codebuddy 塞一个别名裸读、往 codebuddy 塞一个内联 `linePrefix`、给无断言文件塞 `snapshots.push`、手写 `(cursor?.parserVersion ?? 0) < 2`、只写 `parserVersion: 1` —— 每次恰好红一条，其余四条保持绿。
-```
 
 ---
 

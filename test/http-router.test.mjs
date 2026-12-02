@@ -81,6 +81,31 @@ test('a query string makes /health non-public, which is the behaviour we already
   assert.equal((await call(router, fakeReq({ url: '/health?probe=1', auth: true }))).status, 200);
 });
 
+test('ARCH-01 the route table is the only source of the public surface', async () => {
+  const { router } = makeRouter({
+    extraRoutes: [{ method: 'GET', path: '/open', public: true, handler: (_req, res) => { res.writeHead(200); res.end('open'); } }],
+  });
+  assert.equal((await call(router, fakeReq({ url: '/open' }))).status, 200, 'a route marked public is reachable without a token');
+  assert.equal((await call(router, fakeReq({ url: '/events' }))).status, 401, 'a route without the flag still requires one');
+});
+
+test('ARCH-01 the per-route body cap reaches the handler', async () => {
+  const seen = [];
+  const { router } = makeRouter({
+    extraRoutes: [{
+      method: 'POST',
+      path: '/api/capped',
+      bodyBytes: 1234,
+      handler: (_req, res, _url, context) => { seen.push(context.bodyBytes); res.writeHead(200); res.end('ok'); },
+    }],
+  });
+  const res = await call(router, fakeReq({
+    url: '/api/capped', method: 'POST', auth: true, headers: { 'content-type': 'application/json' },
+  }));
+  assert.equal(res.status, 200);
+  assert.deepEqual(seen, [1234], 'the handler reads the cap from the route, not a second copy');
+});
+
 test('a POST under /api requires JSON before the handler sees it', async () => {
   const { router, calls } = makeRouter();
   const noType = await call(router, fakeReq({ url: '/api/things', method: 'POST', auth: true }));

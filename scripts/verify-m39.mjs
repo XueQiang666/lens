@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { readServeAuth } from '../src/realtime/auth-token.mjs';
+
 const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const checks = [];
 function check(name, ok, detail = '') {
@@ -31,7 +33,10 @@ async function bootServe(home, { config }) {
     const match = stdout.match(/"port":\s*(\d+)/);
     if (match) port = Number(match[1]);
   }
-  return { child, port };
+  // SEC-02: serve publishes the boot token to the local credential file rather
+  // than stdout, and /health now needs it to answer with details.
+  const token = port === null ? null : readServeAuth(home, { port })?.token ?? null;
+  return { child, port, token };
 }
 
 function spawnSyncBoot(args, home) {
@@ -46,8 +51,12 @@ async function shutdown(child) {
   await new Promise((resolve) => setTimeout(resolve, 800));
 }
 
-async function fetchHealth(port) {
-  const response = await fetch(`http://127.0.0.1:${port}/health`);
+// SEC-02: an anonymous /health only returns `{ ok: true }`, so the acceptance
+// script authenticates like every other local client.
+async function fetchHealth(port, token) {
+  const response = await fetch(`http://127.0.0.1:${port}/health`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
   return response.json();
 }
 
@@ -56,7 +65,7 @@ try {
   const homeA = mkdtempSync(join(tmpdir(), 'lens-m39-a-'));
   const serveA = await bootServe(homeA, { config: null });
   await new Promise((resolve) => setTimeout(resolve, 12000)); // 等 10s 启动 tick 过去
-  const healthA = serveA.port ? await fetchHealth(serveA.port) : null;
+  const healthA = serveA.port ? await fetchHealth(serveA.port, serveA.token) : null;
   check('C1 default-off: /health reports disabled and no backups dir exists',
     healthA?.backup?.enabled === false && !existsSync(join(homeA, 'backups')),
     `enabled=${healthA?.backup?.enabled} dir=${existsSync(join(homeA, 'backups'))}`);
@@ -73,7 +82,7 @@ try {
   writeFileSync(join(backupsDir, 'notes.txt'), 'not a snapshot');
   const serveB = await bootServe(homeB, { config: { backup: { enabled: true, intervalHours: 24, keep: 2 } } });
   await new Promise((resolve) => setTimeout(resolve, 12000)); // 等 10s 启动补跑
-  const healthB = serveB.port ? await fetchHealth(serveB.port) : null;
+  const healthB = serveB.port ? await fetchHealth(serveB.port, serveB.token) : null;
   check('C2 /health.backup carries enabled + cadence + keep + lastRunAt',
     healthB?.backup?.enabled === true && healthB.backup.intervalHours === 24 && healthB.backup.keep === 2 && Boolean(healthB.backup.lastRunAt),
     JSON.stringify(healthB?.backup ?? null));

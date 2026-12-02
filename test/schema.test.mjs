@@ -626,6 +626,10 @@ test('migration v24 clears fake dsh ttft and leaves other sources alone', () => 
 
     const first = v24.up(db);
     assert.equal(first.ttft_ms, 1);
+    assert.equal(first.ttft_backup, 1, 'the cleared value is archived first');
+    const archived = db.prepare('SELECT event_id, ttft_ms FROM migration_backup_dsh_ttft ORDER BY event_id').all()
+      .map((row) => ({ event_id: row.event_id, ttft_ms: row.ttft_ms }));
+    assert.deepEqual(archived, [{ event_id: 'd1', ttft_ms: 5000 }], 'DATA-03: the only copy is kept in an archive table');
 
     const rows = db.prepare('SELECT event_id, ttft_ms, duration_ms, output_tps FROM usage_event ORDER BY event_id').all();
     const byId = Object.fromEntries(rows.map((r) => [r.event_id, r]));
@@ -636,6 +640,8 @@ test('migration v24 clears fake dsh ttft and leaves other sources alone', () => 
 
     const again = v24.up(db);
     assert.equal(again.ttft_ms, 0, 'clear is idempotent');
+    assert.equal(again.ttft_backup, 0, 'the archive does not grow on a re-run');
+    assert.equal(db.prepare('SELECT COUNT(*) AS c FROM migration_backup_dsh_ttft').get().c, 1);
   } finally {
     closeDatabase(db);
     cleanup();

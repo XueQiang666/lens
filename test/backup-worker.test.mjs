@@ -155,7 +155,9 @@ test('D26 backup worker: invalid keep skips backup, preserves snapshots and expo
     });
     try {
       const port = await server.listen();
-      const response = await fetch(`http://127.0.0.1:${port}/health`);
+      const response = await fetch(`http://127.0.0.1:${port}/health`, {
+        headers: { Authorization: `Bearer ${server.authToken}` },
+      });
       assert.equal(response.status, 200);
       const health = await response.json();
       assert.match(health.backup.error, /backup\.keep.*safe integer/i);

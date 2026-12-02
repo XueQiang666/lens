@@ -36,12 +36,14 @@ export function requireJson(req, res) {
   return true;
 }
 
-// The two endpoints reachable without a token. Matched on the raw URL rather
-// than the parsed path because that is what shipped: `/health?x=1` has always
-// required a token, and making it public here would silently change the auth
-// surface of `/report?range=today` too.
-function isPublicUrl(url) {
-  return url === '/health' || url === '/report';
+// The public set is read from the route table, which is the only place a route
+// is declared. It used to be a hardcoded pair here, so marking a new route
+// `public: true` had no effect and the two lists could drift silently
+// (ARCH-01). Matching stays on the raw URL, query included: that is the
+// surface we already shipped, and widening it to `/report?range=today` would
+// change the auth boundary without anyone asking.
+function publicUrlsOf(routes) {
+  return new Set(routes.filter((route) => route.public).map((route) => route.path));
 }
 
 /**
@@ -58,14 +60,18 @@ export function createHttpRouter({
   isTrustedSource = trustedLoopbackSource,
   isAuthenticated = credentialScope,
 }) {
+  const publicUrls = publicUrlsOf(routes);
   return async function handleRequest(req, res) {
     try {
       if (!isTrustedSource(req, getPort())) return sendJson(res, { error: 'untrusted origin' }, 403);
-      const publicUrl = isPublicUrl(req.url);
+      const publicUrl = publicUrls.has(req.url);
+      // Resolve the credential even on a public URL: `/health` answers in
+      // detail only for the master scope (SEC-02), so the handler needs to know
+      // who is asking, not just whether the route is open.
+      const scope = isAuthenticated(req, authToken, reportToken);
       // `master` (boot token, Bearer) reaches everything; `report` (the cookie
       // handed to the generated page) is read-only. Every mutation on this
       // surface is a POST, so the method is the whole rule.
-      const scope = publicUrl ? null : isAuthenticated(req, authToken, reportToken);
       if (!publicUrl && !scope) return sendJson(res, { error: 'unauthorized' }, 401);
       if (scope === 'report' && req.method !== 'GET') return sendJson(res, { error: 'insufficient_scope' }, 403);
       let url;
@@ -75,6 +81,9 @@ export function createHttpRouter({
         return sendJson(res, { error: 'invalid_url' }, 400);
       }
       const route = routes.find((entry) => entry.path === url.pathname && (entry.method === '*' || entry.method === req.method));
+      // The per-route body cap lives in the same table as the route itself
+      // (ARCH-01). Handlers no longer hardcode their own copy.
+      const context = { scope, bodyBytes: route?.bodyBytes ?? 4096 };
       if (url.pathname.startsWith('/api/')) {
         // The read side is GET-only and the write side is JSON-only; both are
         // checked before dispatch so a handler never has to defend itself.
@@ -85,11 +94,11 @@ export function createHttpRouter({
           return sendJson(res, { error: 'method not allowed' }, 405);
         }
         if (!route) return sendJson(res, { error: 'not found' }, 404);
-        return await route.handler(req, res, url);
+        return await route.handler(req, res, url, context);
       }
       // An optional route with no handler is a surface this build does not
       // offer (usage-only server without MCP), not a routing failure.
-      if (route && (!route.optional || route.handler)) return await route.handler(req, res, url);
+      if (route && (!route.optional || route.handler)) return await route.handler(req, res, url, context);
       return sendJson(res, { error: 'not found' }, 404);
     } catch (error) {
       // Mid-stream the status line is already on the wire; the only honest

@@ -33,6 +33,26 @@ test('file snapshot allows append-only activity but rejects replacement before c
   }
 });
 
+test('ARCH-03 whole-file cursors detect a changed head that grew and a truncation', () => {
+  // dsh-style cursor: identity/head/size/anchor but no line offset.
+  const before = { identity: 'id', head: 'head-a', size: 4096, mtimeMs: 1, anchor: 'anchor-a' };
+  assert.equal(
+    isReplacement(before, { identity: 'id', head: 'head-b', size: 8192, mtimeMs: 2 }),
+    true,
+    'a rewritten head on a larger file is a new incarnation, not an append',
+  );
+  assert.equal(
+    isReplacement(before, { identity: 'id', head: 'head-a', size: 1024, mtimeMs: 2 }),
+    true,
+    'a file that shrank below the tracked size is a replacement even without an offset',
+  );
+  assert.equal(
+    isReplacement(before, { identity: 'id', head: 'head-a', size: 4096, mtimeMs: 2 }),
+    false,
+    'the same size and head is not a replacement',
+  );
+});
+
 test('D50 a read spanning several chunks returns every byte unchanged', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lens-file-state-'));
   try {

@@ -125,7 +125,9 @@ test('serve wires automatic recap capture into the live API', async () => {
       const data = await response.json();
       return data.totals?.human === 2;
     });
-    const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    const health = await (await fetch(`http://127.0.0.1:${port}/health`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })).json();
     assert.equal(health.recapCollector.lastError, null);
     assert.ok(health.recapCollector.runs >= 2);
   } finally {

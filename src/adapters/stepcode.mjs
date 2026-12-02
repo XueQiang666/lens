@@ -34,15 +34,21 @@
 
 import path from 'node:path';
 
-import { defineAdapter } from './base.mjs';
+import { defineAdapter, needsParserUpgrade, nextUpgradeVersion } from './base.mjs';
 import { toToken } from './util.mjs';
 import { walkFiles } from './walk.mjs';
-import { readLineTail } from './file-incremental/tail.mjs';
-import { createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor } from './file-state.mjs';
+import { scanLineFiles } from './file-incremental/scan-line-files.mjs';
 import { projectKeyFromPath } from '../report/project-key.mjs';
 import { normalizeEpochMs, toIsoFromMs } from '../time.mjs';
 
 const SOURCE = 'stepcode';
+
+// ARCH-02: the cursor carries a grammar version like every other source that
+// can reshape history. Without it a parser fix (status mapping, cache caliber)
+// would leave old rows in the old shape forever, because nothing told the
+// adapter to re-read the files. Version 1 is the first contract, so a cursor
+// without the field is treated as current rather than stale.
+const PARSER_VERSION = 1;
 
 // Session files are `<ISO timestamp>_<uuid>.jsonl`; the header is preferred,
 // this keeps a truncated or header-less file from landing in the wrong session.
@@ -224,106 +230,45 @@ export const stepcodeAdapter = defineAdapter({
 
   async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
     const files = discovery.files ?? (await walkSessions(sourceConfig.sessionsDir));
-    const prevFiles = cursor?.files ?? {};
-    const nextFiles = {};
-    const events = [];
-    const rotatedFiles = [];
-    const errors = [];
-    const snapshots = [];
-    let bytesRead = 0;
-    let badLines = 0;
-    let skipped = 0;
-    let assistantMessages = 0;
-    let missingUsage = 0;
-
-    for (const file of files) {
-      const prev = prevFiles[file.relPath];
-      let rotated = isReplacement(prev, file);
-      if (!rotated && prev?.anchor && prev.offset > 0) {
-        try {
-          rotated = await readBoundaryAnchor(file.path, prev.offset) !== prev.anchor;
-        } catch (error) {
-          errors.push(`${file.relPath}: ${error?.message ?? error}`);
-          nextFiles[file.relPath] = { ...prev };
-          continue;
-        }
-      }
-      const unchanged = hasFileTracking(prev) && !rotated && prev.head === file.head && prev.identity === file.identity
-        && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.ctimeMs === file.ctimeMs && prev.offset === file.size;
-      if (unchanged) {
-        nextFiles[file.relPath] = { ...prev };
-        continue;
-      }
-      const offset = rotated ? 0 : (prev?.offset ?? 0);
-      const baseState = rotated ? { lines: 0, sessionId: null, cwd: null } : (prev ?? { lines: 0 });
-      let tail;
-      try {
-        tail = await readLineTail(file, offset, { fallbackAnchor: rotated ? null : (prev?.anchor ?? null) });
-      } catch (error) {
-        errors.push(`${file.relPath}: ${error?.message ?? error}`);
-        nextFiles[file.relPath] = prev ? { ...prev } : { ...baseState, offset: 0, size: file.size, mtimeMs: file.mtimeMs, ctimeMs: file.ctimeMs, identity: file.identity, head: file.head, anchor: null };
-        continue;
-      }
-      const { snapshot, consumable, nextOffset, anchor } = tail;
-      bytesRead += tail.bytesRead;
-      snapshots.push({ file, snapshot });
-      if (rotated) rotatedFiles.push(file.relPath);
-      if (!consumable) {
-        nextFiles[file.relPath] = {
-          ...baseState, offset: nextOffset, size: snapshot.stat.size, mtimeMs: snapshot.stat.mtimeMs, ctimeMs: snapshot.stat.ctimeMs,
-          identity: snapshot.identity, head: snapshot.head, anchor,
-        };
-        continue;
-      }
-
-      const parsed = parseStepCodeLines(consumable, { lineNo: rotated ? 0 : (prev?.lines ?? 0) });
-      badLines += parsed.badLines;
-      skipped += parsed.skipped;
-      assistantMessages += parsed.assistantMessages;
-      missingUsage += parsed.missingUsage;
-      // A rotation reads from offset 0, so the session header — the only source
-      // of `cwd` — is inside this chunk. Discarding it here used to leave the
-      // cursor's `cwd` null and, because every later append reuses the cursor
-      // identity, the whole file lost its project for good (DATA-01). When the
-      // header is genuinely gone (truncated head) the filename still carries the
-      // session id, and `cwd` stays null rather than guessing.
-      const identity = !rotated && prev?.sessionId
-        ? { sessionId: prev.sessionId, cwd: prev.cwd ?? null }
-        : {
-          sessionId: parsed.session?.sessionId
-            ?? sessionIdFromFileName(path.basename(file.relPath))
-            ?? file.relPath,
-          cwd: parsed.session?.cwd ?? null,
-        };
-      for (const event of parsed.events) events.push({ ...event, ...identity, relPath: file.relPath });
-      nextFiles[file.relPath] = {
-        offset: nextOffset,
-        size: snapshot.stat.size,
-        mtimeMs: snapshot.stat.mtimeMs,
-        ctimeMs: snapshot.stat.ctimeMs,
-        identity: snapshot.identity,
-        head: snapshot.head,
-        anchor,
-        lines: parsed.lineNo,
-        ...identity,
-      };
-    }
-
+    const staleParser = needsParserUpgrade(cursor?.parserVersion, PARSER_VERSION, 1);
+    // Shared per-file loop (ARCH-03): rotation, rewind, tail cut, error cursor
+    // and identity reuse all live in one place now, so a fix cannot land in
+    // only one adapter's copy.
+    const scan = await scanLineFiles(files, cursor?.files ?? {}, {
+      staleParser,
+      parse: (text, { lineNo }) => parseStepCodeLines(text, { lineNo }),
+      readIdentity: (parsed, { file }) => ({
+        sessionId: parsed.session?.sessionId
+          ?? sessionIdFromFileName(path.basename(file.relPath))
+          ?? file.relPath,
+        cwd: parsed.session?.cwd ?? null,
+      }),
+    });
+    // A version upgrade is only complete when every file was re-read. A file
+    // that failed — or a session directory that is momentarily empty — keeps
+    // the old version, so the next tick retries the rebuild instead of
+    // silently mixing two grammars in one cursor (ARCH-02).
+    const upgradeComplete = !staleParser || (files.length > 0 && scan.unreadable.size === 0);
+    const rebuild = staleParser && files.length > 0;
     return {
-      events,
-      cursor: { files: nextFiles },
+      events: scan.events,
+      cursor: { files: scan.nextFiles, parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, upgradeComplete, 1) },
       filesScanned: files.length,
-      bytesRead,
-      badLines,
-      errors,
-      guard: createSnapshotGuard(snapshots),
-      rotatedFiles,
+      bytesRead: scan.bytesRead,
+      badLines: scan.badLines,
+      errors: scan.errors,
+      guard: scan.guard,
+      rotatedFiles: scan.rotatedFiles,
+      // Re-read rows replace the old shape for every file that could be read;
+      // an unreadable file stays out of the purge so its history survives.
+      rebuild,
+      scannedFiles: rebuild ? files.map((file) => file.relPath).filter((relPath) => !scan.unreadable.has(relPath)) : undefined,
       coverage: {
         sessions: files.length,
-        assistantMessages,
-        requests: events.length,
-        missingUsage,
-        skipped,
+        assistantMessages: scan.assistantMessages,
+        requests: scan.events.length,
+        missingUsage: scan.missingUsage,
+        skipped: scan.skipped,
       },
     };
   },

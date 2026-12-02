@@ -65,7 +65,9 @@ export function createWriteHandlers({
     });
   }
 
-  function handleModelMappings(req, res) {
+  // ARCH-01: the cap belongs to the route (`bodyBytes` in the route table),
+  // not to a second copy here. The router hands it down with the request.
+  function handleModelMappings(req, res, _url, context = {}) {
     readBody(req, res, (payload) => {
       try {
         const mappings = normalizeMappings(payload.mappings);
@@ -75,7 +77,7 @@ export function createWriteHandlers({
       } catch (error) {
         return sendError(res, 400, 'invalid_model_mapping', error);
       }
-    }, 64 * 1024);
+    }, context.bodyBytes ?? 4096);
   }
 
   function priceNumber(value, label, required = false) {

@@ -199,7 +199,7 @@ const SOURCES = [
     id: 'stepcode',
     adapter: stepcodeAdapter,
     rotation: 'purge',
-    parserVersion: null,
+    parserVersion: { key: 'parserVersion', previous: 0, current: 1 },
     create(dir) {
       const rel = `--C--w--/2026-12-02T06-28-23-722Z_${SC_SESSION}.jsonl`;
       const file = join(dir, 'sessions', rel);

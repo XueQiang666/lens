@@ -87,7 +87,13 @@ function scanSource(rootDir) {
       if (!Number.isFinite(input) || !Number.isFinite(output)) continue;
       const cacheRead = Number(usage.cacheRead) || 0;
       const cacheWrite = Number(usage.cacheWrite) || 0;
-      const reasoning = Number(usage.reasoning) || 0;
+      // A provider error (429) can be logged with a usage block that omits
+      // `reasoning` entirely. Coercing that to 0 would assert "recorded zero",
+      // while the store keeps NULL for "not reported" (same caliber as
+      // codearts). Replay the absence instead of inventing a value.
+      const reasoning = usage.reasoning === undefined || usage.reasoning === null || !Number.isFinite(Number(usage.reasoning))
+        ? null
+        : Number(usage.reasoning);
       if (Number(usage.totalTokens) !== input + output + cacheRead + cacheWrite) sourceTotalMismatch += 1;
       const eventId = typeof message.responseId === 'string' && message.responseId
         ? message.responseId
@@ -111,7 +117,7 @@ function scanSource(rootDir) {
       const sum = sessions.get(sessionId) ?? { input: 0, output: 0, reasoning: 0 };
       sum.input += row.input;
       sum.output += row.output;
-      sum.reasoning += row.reasoning;
+      sum.reasoning += row.reasoning ?? 0;
       sessions.set(sessionId, sum);
     }
   }

@@ -94,7 +94,12 @@ export function isReplacement(prev, file) {
   if (prev.identity && file.identity && prev.identity !== file.identity) return true;
   if (prev.head !== null && prev.head !== undefined && file.head !== null && file.head !== undefined && prev.head !== file.head
     && (file.size === prev.size || (prev.size >= HEAD_BYTES && file.size >= HEAD_BYTES))) return true;
-  if (file.size < prev.offset) return true;
+  // Cursors from whole-file decoders (dsh) carry no line offset; the last size
+  // is the only watermark they track, so it stands in for `offset` here. A
+  // file that shrank below it — including one truncated to zero — is a new
+  // incarnation even when its head still matches (ARCH-03).
+  const consumed = Number.isFinite(prev.offset) ? prev.offset : prev.size;
+  if (Number.isFinite(consumed) && file.size < consumed) return true;
   return prev.anchor === undefined && (file.size !== prev.size || file.mtimeMs !== prev.mtimeMs);
 }
 

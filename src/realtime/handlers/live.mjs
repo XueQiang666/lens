@@ -36,7 +36,12 @@ export function createLiveHandlers({
     res.write('retry: 2000\n\n');
     const lastId = req.headers['last-event-id'];
     if (lastId !== undefined) {
-      for (const item of ring.since(lastId).slice(-replayLimit)) res.write(sseFrame(item));
+      const { items, gap } = ring.replay(lastId, replayLimit);
+      // DATA-02: a capped or evicted replay is not the whole delta. Say so
+      // before the suffix, so the client can re-sync from /snapshot instead of
+      // silently showing a lower total until the next full refresh.
+      if (gap) res.write(`event: gap\ndata: ${JSON.stringify(gap)}\n\n`);
+      for (const item of items) res.write(sseFrame(item));
     }
     // The hub registers the close/error listeners that drop this client, so a
     // dead socket cannot linger in the broadcast set (D68).
@@ -63,7 +68,13 @@ export function createLiveHandlers({
     return sendJson(res, live.snapshot(ring));
   }
 
-  function handleHealth(req, res) {
+  // SEC-02: /health is public, and its detailed body names configured sources,
+  // backup state, collector errors and process identity — enough for another
+  // local user to infer what this account runs. Anonymous callers get liveness
+  // only; the master token gets the full view. The read-only report cookie does
+  // not qualify, because that cookie is minted by the public /report page.
+  function handleHealth(req, res, _url, context = {}) {
+    if (context.scope !== 'master') return sendJson(res, { ok: true });
     const now = Date.now();
     return sendJson(res, {
       ok: true,

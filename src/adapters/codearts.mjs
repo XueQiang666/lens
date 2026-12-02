@@ -4,10 +4,9 @@ import path from 'node:path';
 import { defineAdapter } from './base.mjs';
 import { toToken } from './util.mjs';
 import { walkFiles } from './walk.mjs';
-import { readLineTail } from './file-incremental/tail.mjs';
+import { scanLineFiles } from './file-incremental/scan-line-files.mjs';
 import { projectKeyFromPath } from '../report/project-key.mjs';
 import { wallTimeToUtc } from '../time.mjs';
-import { createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor } from './file-state.mjs';
 
 function toIso(value, timezone) {
   if (typeof value !== 'string' || !value) return null;
@@ -160,95 +159,27 @@ export const codeartsAdapter = defineAdapter({
 
   async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
     const files = discovery.files ?? (await walkHistory(sourceConfig.sessionsDir));
-    const prevFiles = cursor?.files ?? {};
-    const nextFiles = {};
-    const events = [];
-    const rotatedFiles = [];
-    const errors = [];
-    const snapshots = [];
-    let bytesRead = 0;
-    let badLines = 0;
-    let skipped = 0;
-    let assistantMessages = 0;
-    let missingUsage = 0;
-
-    for (const file of files) {
-      const prev = prevFiles[file.relPath];
-      let rotated = isReplacement(prev, file);
-      if (!rotated && prev?.anchor && prev.offset > 0) {
-        try {
-          rotated = await readBoundaryAnchor(file.path, prev.offset) !== prev.anchor;
-        } catch (error) {
-          errors.push(`${file.relPath}: ${error?.message ?? error}`);
-          nextFiles[file.relPath] = { ...prev };
-          continue;
-        }
-      }
-      const unchanged = hasFileTracking(prev) && !rotated && prev.head === file.head && prev.identity === file.identity
-        && prev.size === file.size && prev.mtimeMs === file.mtimeMs && prev.ctimeMs === file.ctimeMs && prev.offset === file.size;
-      if (unchanged) {
-        nextFiles[file.relPath] = { ...prev };
-        continue;
-      }
-      const offset = rotated ? 0 : (prev?.offset ?? 0);
-      const baseState = rotated ? { lines: 0, sessionId: null, cwd: null } : (prev ?? { lines: 0 });
-      let tail;
-      try {
-        tail = await readLineTail(file, offset, { fallbackAnchor: rotated ? null : (prev?.anchor ?? null) });
-      } catch (error) {
-        errors.push(`${file.relPath}: ${error?.message ?? error}`);
-        nextFiles[file.relPath] = prev ? { ...prev } : { ...baseState, offset: 0, size: file.size, mtimeMs: file.mtimeMs, ctimeMs: file.ctimeMs, identity: file.identity, head: file.head, anchor: null };
-        continue;
-      }
-      const { snapshot, consumable, nextOffset, anchor } = tail;
-      bytesRead += tail.bytesRead;
-      snapshots.push({ file, snapshot });
-      if (rotated) rotatedFiles.push(file.relPath);
-      if (!consumable) {
-        nextFiles[file.relPath] = {
-          ...baseState, offset: nextOffset, size: snapshot.stat.size, mtimeMs: snapshot.stat.mtimeMs, ctimeMs: snapshot.stat.ctimeMs,
-          identity: snapshot.identity, head: snapshot.head, anchor,
-        };
-        continue;
-      }
-
-      const identity = !rotated && prev?.sessionId
-        ? { sessionId: prev.sessionId, cwd: prev.cwd ?? null }
-        : await readSessionMeta(file);
-      const parsed = parseCodeArtsLines(consumable, { lineNo: rotated ? 0 : (prev?.lines ?? 0), timezone: sourceConfig.timezone || 'Asia/Shanghai' });
-      badLines += parsed.badLines;
-      skipped += parsed.skipped;
-      assistantMessages += parsed.assistantMessages;
-      missingUsage += parsed.missingUsage;
-      for (const event of parsed.events) events.push({ ...event, ...identity, relPath: file.relPath });
-      nextFiles[file.relPath] = {
-        offset: nextOffset,
-        size: snapshot.stat.size,
-        mtimeMs: snapshot.stat.mtimeMs,
-        ctimeMs: snapshot.stat.ctimeMs,
-        identity: snapshot.identity,
-        head: snapshot.head,
-        anchor,
-        lines: parsed.lineNo,
-        ...identity,
-      };
-    }
-
+    // Same per-file loop as every other line-oriented source (ARCH-03). Only
+    // parsing and the session identity differ, and they are injected.
+    const scan = await scanLineFiles(files, cursor?.files ?? {}, {
+      parse: (text, { lineNo }) => parseCodeArtsLines(text, { lineNo, timezone: sourceConfig.timezone || 'Asia/Shanghai' }),
+      readIdentity: (_parsed, { file }) => readSessionMeta(file),
+    });
     return {
-      events,
-      cursor: { files: nextFiles },
+      events: scan.events,
+      cursor: { files: scan.nextFiles },
       filesScanned: files.length,
-      bytesRead,
-      badLines,
-      errors,
-      guard: createSnapshotGuard(snapshots),
-      rotatedFiles,
+      bytesRead: scan.bytesRead,
+      badLines: scan.badLines,
+      errors: scan.errors,
+      guard: scan.guard,
+      rotatedFiles: scan.rotatedFiles,
       coverage: {
         sessions: files.length,
-        assistantMessages,
-        requests: events.length,
-        missingUsage,
-        skipped,
+        assistantMessages: scan.assistantMessages,
+        requests: scan.events.length,
+        missingUsage: scan.missingUsage,
+        skipped: scan.skipped,
       },
     };
   },

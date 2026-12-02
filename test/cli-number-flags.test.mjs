@@ -6,6 +6,7 @@ import { test } from 'node:test';
 
 import { DEFAULT_RING_CAPACITY, MAX_RING_CAPACITY, RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { MAX_POLL_INTERVAL_MS, MIN_POLL_INTERVAL_MS, createCollector } from '../src/realtime/collector.mjs';
+import { readServeAuth } from '../src/realtime/auth-token.mjs';
 import { makeTempHome, runCli, stopCollector } from './helpers.mjs';
 
 // D52: a NaN capacity used to make `items.length > NaN` always false, so the
@@ -101,13 +102,18 @@ test('D52 serve rejects unparseable interval and buffer flags without a NaN time
       if (match) port = Number(match[1]);
     }
     assert.ok(port, `serve did not start (stderr: ${stderr})`);
+    const token = readServeAuth(dir, { port })?.token;
+    assert.ok(token, 'serve publishes its boot token to the local credential file');
     assert.match(stderr, /--interval expects a number, got "abc"; using 1000/);
     assert.match(stderr, /--idle-interval expects a number, got "abc"; using 5000/);
     assert.match(stderr, /--buffer expects a number, got "abc"; using 500/);
     assert.doesNotMatch(stderr, /TimeoutNaNWarning/);
-    const health = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json());
-    const collectors = JSON.stringify(health.collectors ?? health);
-    assert.doesNotMatch(collectors, /"activeIntervalMs":\s*1[,}]/, 'the collector must not poll every millisecond');
+    // SEC-02: /health no longer answers in detail without the token, so read the
+    // collector status where it actually lives.
+    const collectors = await fetch(`http://127.0.0.1:${port}/api/collectors`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then((r) => r.json());
+    assert.equal(collectors.summary.collector.activeIntervalMs, 1000, 'the collector must not poll every millisecond');
   } finally {
     if (child.exitCode === null) {
       const exited = new Promise((resolve) => child.once('exit', resolve));

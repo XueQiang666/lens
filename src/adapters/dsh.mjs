@@ -21,7 +21,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 import { defineChunkedAdapter, needsParserUpgrade, nextUpgradeVersion } from './base.mjs';
-import { MAX_SNAPSHOT_BYTES, assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
+import { MAX_SNAPSHOT_BYTES, assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
 import { toInt } from './util.mjs';
 import { projectKeyFromPath } from '../report/project-key.mjs';
 import { toIsoFromMs } from '../time.mjs';
@@ -599,9 +599,11 @@ export const dshAdapter = defineChunkedAdapter({
 
     for (const file of files) {
       const prev = prevFiles[file.relPath];
-      let rotated = prev !== undefined && (file.size === 0 || file.size < prev.size
-        || (prev.identity && file.identity && prev.identity !== file.identity)
-        || (prev.size === file.size && prev.head && file.head && prev.head !== file.head));
+      // One rotation rule for every source (ARCH-03). The inline copy here was
+      // narrower: it required an equal size for a changed head and never saw a
+      // truncation because dsh cursors have no line offset. `isReplacement`
+      // now falls back to the tracked size, so both cases are covered.
+      let rotated = isReplacement(prev, file);
       if (!rotated && prev?.anchor && (prev.anchorOffset ?? prev.size) > 0) {
         try {
           rotated = await readBoundaryAnchor(file.path, prev.anchorOffset ?? prev.size) !== prev.anchor;
@@ -767,7 +769,10 @@ export const dshAdapter = defineChunkedAdapter({
     const upgradeComplete = !staleParser || unreadable.size === 0;
     return {
       events,
-      cursor: { files: nextFiles, parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, upgradeComplete) },
+      // ARCH-04: the read side treats a missing version as floor 1, so the
+      // write side must record the same floor. Writing 0 made the same cursor
+      // mean two different things depending on which side read it.
+      cursor: { files: nextFiles, parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, upgradeComplete, 1) },
       filesScanned: files.length,
       bytesRead,
       badLines,

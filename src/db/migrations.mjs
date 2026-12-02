@@ -773,13 +773,38 @@ END;
     name: 'clear-dsh-fake-ttft',
     // Parser v6 and older copied the whole step window into ttft_ms, so every
     // dsh row had ttft equal to duration. Those rows have no stream anchor to
-    // recover from inside the database; clear the fake value now and let the
-    // parserVersion 7 rebuild re-read the files for the real split.
+    // recover from inside the database, so the value is cleared and the current
+    // PARSER_VERSION rebuild re-reads the files for the real split.
+    //
+    // DATA-03: the old value is copied to an archive table first. The rebuild
+    // only happens for a source that is configured and readable; a user who
+    // stopped using dsh, or whose session directory is gone, would otherwise
+    // lose the only copy of that history permanently. The copy is additive and
+    // never read by the app — it exists so the clear can be undone by hand.
     up(db) {
+      db.exec(`
+CREATE TABLE IF NOT EXISTS migration_backup_dsh_ttft (
+  event_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  ts_utc TEXT,
+  ttft_ms INTEGER,
+  saved_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_migration_backup_dsh_ttft_event
+  ON migration_backup_dsh_ttft(event_id);
+`);
+      const saved = db
+        .prepare(
+          `INSERT OR IGNORE INTO migration_backup_dsh_ttft (event_id, source, ts_utc, ttft_ms, saved_at)
+           SELECT event_id, source, ts_utc, ttft_ms, ?
+             FROM usage_event
+            WHERE source = 'dsh' AND ttft_ms IS NOT NULL`,
+        )
+        .run(new Date().toISOString());
       const cleared = db
         .prepare(`UPDATE usage_event SET ttft_ms = NULL WHERE source = 'dsh' AND ttft_ms IS NOT NULL`)
         .run();
-      return { ttft_ms: Number(cleared.changes) };
+      return { ttft_ms: Number(cleared.changes), ttft_backup: Number(saved.changes) };
     },
   },
 ];

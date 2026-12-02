@@ -50,6 +50,32 @@ export class RingBuffer {
     return this.items.filter((item) => item.seq > from);
   }
 
+  /**
+   * The frames a reconnecting client should receive, plus an explicit gap when
+   * this ring cannot bring it up to date by itself (DATA-02). Two things can
+   * lose frames: the ring already evicted entries past the client's id, or the
+   * replay cap drops the oldest pending ones. Either way the caller must say so
+   * instead of silently replaying a suffix the client will mistake for the
+   * whole delta.
+   */
+  replay(lastSeq, limit = Infinity) {
+    const pending = this.since(lastSeq);
+    const capped = Number.isFinite(limit) && limit >= 0 ? pending.slice(-limit) : pending;
+    const from = Number(lastSeq);
+    const evicted = this.hasGapSince(lastSeq);
+    const dropped = pending.length - capped.length;
+    const gap = evicted || dropped > 0
+      ? {
+          requested: Number.isFinite(from) ? from : null,
+          firstSeq: capped[0]?.seq ?? null,
+          lastSeq: this.seq,
+          dropped,
+          evicted,
+        }
+      : null;
+    return { items: capped, gap };
+  }
+
   recent(limit = 50) {
     return this.items.slice(-limit);
   }

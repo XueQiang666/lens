@@ -4,11 +4,11 @@ import { linePrefix, nextLineOffset, readLineAnchor } from '../line-source.mjs';
 /**
  * Read one file's unread tail and stop at the last complete line.
  *
- * This is the only part of the six line-oriented adapters that was duplicated
- * verbatim: read a snapshot, cut it at the last newline, derive the boundary
- * anchor, and re-assert the snapshot because the anchor read re-opens the file.
- * What comes after — parsing, identity, rotation policy — genuinely differs per
- * source, so it stays there.
+ * This helper owns the part that must not be duplicated: read a snapshot, cut
+ * it at the last newline, derive the boundary anchor, and re-assert the
+ * snapshot because the anchor read re-opens the file. The per-file order around
+ * it — rotation, unchanged, rewind, error cursor — lives in
+ * `scan-line-files.mjs`; only parsing and identity are injected per source.
  *
  * Returns the snapshot rather than hiding it: every caller records it in its own
  * snapshot guard and later re-validates the whole run before commit.

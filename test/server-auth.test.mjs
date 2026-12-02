@@ -127,6 +127,62 @@ test('D35 report page issues a read-only credential, never the boot token', asyn
   });
 });
 
+test('SEC-02 /health answers anonymously with liveness only', async () => {
+  await withServer(async ({ base }) => {
+    const anonymous = await (await fetch(`${base}/health`)).json();
+    assert.deepEqual(anonymous, { ok: true }, 'an unknown caller learns nothing but "up"');
+
+    const cookie = (await fetch(`${base}/report`)).headers.get('set-cookie').split(';')[0];
+    const viaReport = await (await fetch(`${base}/health`, { headers: { Cookie: cookie } })).json();
+    assert.deepEqual(viaReport, { ok: true }, 'the public page credential does not unlock the process view');
+
+    const detailed = await (await fetch(`${base}/health`, { headers: headers() })).json();
+    assert.equal(detailed.ok, true);
+    assert.ok('service' in detailed && 'sourceStale' in detailed, 'the boot token still sees the full view');
+  });
+});
+
+test('DATA-02 the live stream announces a truncated replay before sending it', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  const ring = new RingBuffer(3);
+  for (let i = 1; i <= 5; i += 1) ring.push({ event_id: `e${i}` });
+  const server = createRealtimeServer({
+    dbPath, db, authToken: TOKEN, ring, port: 0, replayLimit: 2,
+    config: { timezone: 'Asia/Shanghai', sources: {}, alerts: {} },
+  });
+  const port = await server.listen();
+  try {
+    const text = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('no replay received')), 2000);
+      const req = http.get({
+        host: '127.0.0.1', port, path: '/events',
+        headers: { ...headers(TOKEN), 'Last-Event-ID': '0' },
+      }, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+          if (body.includes('event: usage')) {
+            clearTimeout(timer);
+            req.destroy();
+            res.destroy();
+            resolve(body);
+          }
+        });
+      });
+      req.on('error', (error) => { clearTimeout(timer); reject(error); });
+    });
+    assert.match(text, /event: gap/);
+    assert.match(text, /"firstSeq":4/, 'seq 3 is evicted and seq 4 is the first frame inside the replay cap');
+    assert.match(text, /id: 4\nevent: usage/);
+  } finally {
+    await server.close();
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('D35 a restarted server invalidates the previous boot token', async () => {
   await withServer(async ({ base }) => {
     assert.equal((await fetch(`${base}/api/query`, { headers: headers('old-token') })).status, 401);

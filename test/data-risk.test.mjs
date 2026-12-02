@@ -7,6 +7,7 @@ import { test } from 'node:test';
 
 import { loadConfig } from '../src/config.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { readServeAuth } from '../src/realtime/auth-token.mjs';
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { buildCollectors } from '../src/realtime/collectors.mjs';
 import { buildDataRisk, buildSourceStale } from '../src/realtime/data-risk.mjs';
@@ -18,12 +19,12 @@ import { TEST_AUTH_TOKEN, authHeaders, makeTempHome, CLI_PATH } from './helpers.
 const NOW = Date.parse('2026-11-27T12:00:00.000Z');
 const DAY = 86400000;
 
-function request(port, path, { method = 'GET', body = null } = {}) {
+function request(port, path, { method = 'GET', body = null, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
     const data = body === null ? null : JSON.stringify(body);
     const req = http.request({
       host: '127.0.0.1', port, path, method,
-      headers: { ...authHeaders(), ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) },
+      headers: { ...authHeaders(), ...headers, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) },
     }, (res) => {
       let text = '';
       res.on('data', (chunk) => { text += chunk; });
@@ -125,7 +126,11 @@ test('serve resolves implicit config paths before deciding first-run risk', asyn
       if (match) port = Number(match[1]);
     }
     assert.ok(port, 'serve did not start');
-    const health = JSON.parse((await request(port, '/health')).body);
+    // SEC-02: /health only answers in detail for the boot token. This test is
+    // about the resolved config path, so read the credential serve published.
+    const token = readServeAuth(dir, { port })?.token;
+    assert.ok(token, 'serve publishes its boot token to the local credential file');
+    const health = JSON.parse((await request(port, '/health', { headers: { Authorization: `Bearer ${token}` } })).body);
     assert.equal(health.dataRisk.firstRun, false);
   } finally {
     if (child.exitCode === null) {

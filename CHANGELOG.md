@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.178 — 2026-12-02
+
+审查批次 3：结构性遗留收口——路由与健康检查的单一事实源、Step Code 的版本契约与共享骨架、SSE 缺口信号、v24 迁移可回档，以及计划文档围栏。
+
+- **ARCH-01 路由表成为唯一事实源**：公开路由从 `routes` 的 `public` 字段推导（仍是原始 URL 精确匹配，不放开 `/health?x=1`）；`bodyBytes` 由分派层随请求下传，`handleModelMappings` 不再硬编码 64 KiB。
+- **ARCH-02 Step Code 补 `parserVersion`**：`PARSER_VERSION = 1`，读侧 `needsParserUpgrade(..., 1)`、写侧 `nextUpgradeVersion(..., 1)`；版本升级时全量重读并 purge 可读文件，任一文件读失败则保留旧版本待下轮重试。
+- **ARCH-03 抽 `scanLineFiles` 薄骨架**：轮转判定、未变更跳过、回退、tail 截断、失败文件保留旧 cursor、身份复用收敛到 `src/adapters/file-incremental/scan-line-files.mjs`，codearts 与 stepcode 改为注入 `parse` / `readIdentity`；`isReplacement` 对无 offset 的整文件 cursor 改用追踪 size，dsh 改用统一判定。
+- **ARCH-04 dsh 写侧补 `floor=1`**：与读侧一致；v24 注释改为当前 `PARSER_VERSION`。
+- **DATA-02 SSE 重放缺口可见**：`RingBuffer.replay()` 同时处理 ring 淘汰与 `replayLimit` 截断，先发 `event: gap`（requested / firstSeq / lastSeq / dropped / evicted）再重放，客户端可据此走全量刷新。
+- **DATA-03 v24 清理前先归档**：`migration_backup_dsh_ttft` 保存被清空的 dsh ttft（唯一索引 + `INSERT OR IGNORE`），迁移本身仍不可重放，但未升级的库可手工回填。
+- **SEC-02 `/health` 未认证只回 `{ ok: true }`**：详情（源、备份、进程、缓存）仅 boot token 可见；只读报表 cookie 不解锁该视图。
+- **DOC-01**：修复计划文档 Task 8 的围栏错位，「落地结果」不再渲染成 shell。
+- **RELEASE-01 发布基线与依赖补齐**：README「当前发布」与积分路线图的代码/库基线自 0.1.175 起未随 schema v22–v24 同步，`gate` 的一致性检查因此必定失败；本轮更新为 0.1.178 / schema v24。`overrides.tar` 提到 `^8.0.5`，清掉 tar 7.x 上不再回补的 1 个 high（symlink 逃逸系列），打包链使用的 `tar.extract({ file, cwd, strip, filter })` 已按同签名冒烟验证。
+- **验收面随 SEC-02 校准**：`verify:stepcode` 的独立回放把源里缺失的 `reasoning` 记为 0（存储层是 NULL「未报告」），429 限流记录触发 SC-2 误报，回放改为同样保留缺失；`verify:m39` 匿名读 `/health` 取不到 backup 块、`verify:m6` 的 `clients` 断言同样落空，两者改为从 `serve-auth.json` 读 boot token。
+- **验证**：`npm test` 1037（1035 pass / 2 skip）；`npm run gate:fast` 37 项全绿（`test` + 19 个 verify，m18/m20 按 fast 跳过，389s）；`verify:stepcode` 10/10（真源 3 文件 / 3 会话 / 433 请求）。
+
 ## 0.1.177 — 2026-12-02
 
 审查批次 2：失败路径不再互相牵连——投递、重定价、审计写和采集循环各自隔离。

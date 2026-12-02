@@ -59,6 +59,25 @@ test('D16 RingBuffer treats a Last-Event-ID ahead of this boot as a stale pre-re
   assert.deepEqual(ring.since(2), [], 'an up-to-date id replays nothing');
 });
 
+test('DATA-02 replay marks an incomplete delta instead of silently truncating it', () => {
+  const evicted = new RingBuffer(5);
+  for (let i = 1; i <= 7; i += 1) evicted.push({ event_id: `e${i}` });
+  const behind = evicted.replay(0, 50);
+  assert.equal(behind.gap?.evicted, true, 'frames past the requested id are no longer in the ring');
+  assert.equal(behind.gap.firstSeq, 3);
+  assert.equal(behind.gap.requested, 0);
+
+  const capped = new RingBuffer(10);
+  for (let i = 1; i <= 5; i += 1) capped.push({ event_id: `e${i}` });
+  const truncated = capped.replay(0, 2);
+  assert.deepEqual(truncated.items.map((item) => item.event.event_id), ['e4', 'e5'], 'the cap keeps the newest frames');
+  assert.equal(truncated.gap?.dropped, 3, 'the dropped head is reported as a gap');
+  assert.equal(truncated.gap?.evicted, false);
+
+  assert.equal(capped.replay(4, 50).gap, null, 'an up-to-date client needs no marker');
+  assert.deepEqual(capped.replay(4, 50).items.map((item) => item.event.event_id), ['e5']);
+});
+
 test('aggregate reads today totals, active sessions and last request from SQLite', () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);
@@ -111,7 +130,9 @@ test('collector ingests incrementally, pushes new events and isolates a failing 
     assert.equal(pushed[0].event.event_id, 'm1');
 
     writeFileSync(full, `${logLine('2026/11/18 21:20:00.000', 'm2')}\n`, { flag: 'a' });
-    await waitFor(() => pushed.length === 2);
+    // The full suite runs many files in parallel; 5s is tight for a 40ms tick
+    // plus a fsync and the shared DB. The assertion itself stays exact.
+    await waitFor(() => pushed.length === 2, 10000);
     assert.equal(pushed.length, 2);
     assert.equal(pushed[1].event.event_id, 'm2');
     await stopCollector(collector);
