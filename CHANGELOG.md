@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.169 — 2026-12-02
+
+A17a 批：ingest 提交单元。purge、行、维度、cursor 收进同一个事务，提交后副作用改为可重试发布。
+
+- **A17a-1 失败证据**：新增 `test/ingest-transaction.test.mjs`，用 SQLite trigger 固定“行已提交、cursor 未提交”的现状；维度失败、cursor 写失败、rebuild purge 三条边界各有断言。
+- **A17a-2 `commitIngestBatch`**：新增 `src/store/ingest/commit.mjs`。rebuild / rotation purge 只实现一次；`insertEvents`、`upsertCreditEvents`、`upsertActivitySessions` 以 `transaction: false` 加入同一事务；维度与 cursor 在事务内落盘；`deriveDimensions` 由调用方注入，store 层不反向依赖报表层。
+- **A17a-3 cursor 同事务**：`ingest.mjs` 不再单独调用 `saveSourceState`。失败路径回滚后用旧 cursor 记错误；适配器上报的降级（D39/D63）在事务内写入，`last_ok_at` 不因部分成功前进。
+- **A17a-4 publish 分离**：新增 `src/store/ingest/publish.mjs`。`onCommit → ring → onEvent` 在提交后执行，失败按阶段记账（`onCommit`/`ring`/`onEvent`）并二次写已提交 cursor，不回退（D124）。
+- **验证**：`npm test` 882/882；新增 11 条事务边界回归。既有 D25/D124/D39/D63 语义保持不变。
+
 ## 0.1.168 — 2026-12-01
 
 审查收尾批：D167 前缀哈希检查点、S25–S28 风险收敛。
