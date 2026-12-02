@@ -617,6 +617,43 @@ npm run verify:dependencies
 - 大文件 raccoon 前缀哈希仍遵守 ≤1MiB 精确、较大文件检查点策略。
 - 事务内不得出现 `await` 文件 IO。
 
+### 4.4 验收记录（2026-12-02，0.1.173）
+
+**4.1 必跑**
+
+| 命令 | 结果 |
+|---|---|
+| `npm test` | 991 项，989 pass / 2 skip / 0 fail |
+| `node --test ingest-transaction adapter-contract file-incremental-tail` | 83 项，81 pass / 2 skip |
+| `verify:m5` | 7/7 |
+| `verify:m11` | 14/14 |
+| `verify:m15` | 8/8 |
+| `verify:m18` | 7/8，M18-8 见下 |
+| `verify:m26` | 4 项失败，见下 |
+| `verify:qoder-credits` | 8/8 |
+| `verify:restore-drill` | `ok: true` |
+| `verify:dependencies` | **阻塞**：1 high + 6 moderate，见下 |
+
+**三项非绿，逐条说明（不伪造通过）**
+
+1. **`verify:m18` M18-8**（Electron 告警视图 + 静音开关 + 浮动徽标）：`ready: false`、`fetch failed`，Electron 输出 `Unable to move the cache: 拒绝访问。 (0x5)`。本机 Electron 缓存目录被占用，属于 4.2 已预告的"本机单实例锁"情形，按约定记录 `electronOutput` 不改判。其余 7 项（阈值、SSE 告警、冷却去重、错误率、静音持久化、告警历史、CLI 参数校验）全绿。
+2. **`verify:m26`**：M26-1/2/5/6 失败。该脚本读的是本机**正在写入**的真实 WorkBuddy 日志（`~/.workbuddy/logs`），并把它与同一时刻的独立行扫描对比。连跑两次：第一次 `countProblems` 有 1 条（lens 576 / 独立 575），第二次为空；两次的计数本身也从 576 漂到 579，`M26-6` 的 `changed` 从 5 变 2。结论：**这是活日志漂移，不是缺陷**，该脚本在本机活跃时无法作为稳定门禁。
+3. **`verify:dependencies`**：`tar <=7.5.24` 为 high（transitive，经 `electron-builder` 链），另有 6 个 moderate 同链。修复需要 `electron-builder` 跨大版本升级（25.1.0），属构建工具链决策，本次不动。该问题与 A16/A17b 无关：`package.json` 在迁移区间只改了版本号。
+
+**4.2 断言**
+
+- 测试数：起点 882 → 收口 991，只增不减。
+- 每个迁移适配器的普通/半行/轮转/不可读场景：`adapter-contract.test.mjs` 逐源覆盖，2 处 skip 是 minimax/codearts 无 `parserVersion`，已注明原因。
+- ingest 失败注入四项齐全：insert（`A17a-3 an insert failure keeps the previous cursor`）、derive（`A17a-1 a dimension failure…`）、cursor 写入（`A17a-3 a cursor write failure…`）、publish（`A17a-1 post-commit hook failure keeps the committed cursor`）。
+- publish 失败后下一轮只 duplicate：同一用例断言 `rowsNew === 0 && rowsDup === 1`。
+- 读失败不出现"源健康但 cursor 不前进"：`an unreadable file is one scoped error and keeps its cursor` 同时断言 `errors.length > 0` 与 offset 不变。
+- 真实源 mtime：`M26-6` 在本机活跃时必然报 changed，按第 2 条处理。
+
+**4.3 性能**
+
+- 10 MiB 会话 ingest 计时（同一脚本、同一机器，各 3 轮取中位数，减去空跑以剔除进程启动）：基线 `69a800f`（A16 之前）**1132 ms**，HEAD **1186 ms**，**+4.8%**，在 20% 阈值内；两者样本区间重叠（HEAD 1136–1264 / 基线 1130–1176），差异在噪声量级。
+- 前缀摘要与事务代码在迁移区间零改动（`git diff 69a800f..HEAD -- src/adapters/file-state.mjs src/recap/store.mjs src/store/` 为空），故"≤1MiB 精确 + 检查点"与"事务内无 `await` 文件 IO"按构造成立；`commitIngestBatch` 是同步函数，全文件 `await` 计数为 0。
+
 ---
 
 ## 5. 风险与回滚
