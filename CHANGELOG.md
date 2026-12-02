@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.174 — 2026-12-02
+
+Step Code 适配器：把 Step Code 的会话 JSONL 纳入账本，token 为服务端真实计数。
+
+- **数据源**：`~/.stepcode/agent/sessions/<工作区目录>/<时间戳>_<会话>.jsonl`，首位是会话头（`id`/`cwd`），其后每条 `type:"message"` 的 assistant `message.usage` 是一次模型调用；只消费完整行，半行留到下轮，文件缩短/替换按轮转重扫（`src/adapters/stepcode.mjs`，`source=stepcode`）。
+- **口径**：`input` **不含缓存**，实测 11/11 条满足 `totalTokens = input + output + cacheRead + cacheWrite`；入库折算 `input_tokens = input + cacheRead + cacheWrite`，缓存读写各留一列，`total = input + output` 与源 totalTokens 一致；`reasoning` 是 `output` 子集，不重复计；`cost` 全为 0 是未计价占位，`credits` 留空。
+- **时序**：记录级 `timestamp` 是完成时间（消息内 `timestamp` 是请求开始时间）；没有时长与首字，`duration_ms`/`ttft_ms`/`output_tps` 留空、`timing_quality=unknown`。
+- **维度**：会话头 `cwd` 提供工作区，`project_key` 由其派生；`session_id` 优先取头部 `id`，缺失回退文件名 `<时间戳>_<uuid>.jsonl`；`event_id` 优先 `responseId`（内嵌会话 id），缺失时用 `session:id`，避免跨会话短 id 冲突。
+- **停止原因**：沿用共享词表（`toolUse → tool_use`、`stop → end_turn`）；`aborted/cancelled` 记 `cancelled`，`error/failed` 记 `error`。
+- **验证**：`npm test` 1016（1013 pass / 3 skip）；新增 `verify:stepcode` 10 项——真实会话逐条对账、口径与子集不变量、只读 mtime、增量/半行/隐私/轮转。
+
 ## 0.1.173 — 2026-12-02
 
 A17b 收口批：实时服务拆分完成。`server.mjs` 从 790 行降到 215 行，四块各自独立，门面只做组装。

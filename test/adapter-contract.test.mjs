@@ -24,6 +24,7 @@ import { doubaoWorkAdapter } from '../src/adapters/doubaowork.mjs';
 import { minimaxAdapter } from '../src/adapters/minimax.mjs';
 import { qoderAdapter } from '../src/adapters/qoder.mjs';
 import { raccoonAdapter } from '../src/adapters/raccoon.mjs';
+import { stepcodeAdapter } from '../src/adapters/stepcode.mjs';
 import { workbuddyAdapter } from '../src/adapters/workbuddy.mjs';
 
 const write = (path, text) => {
@@ -69,6 +70,25 @@ const CA = (n) => ({
   finish_reason: 'stop',
   synthetic: false,
   agent: 'CLI Agent',
+});
+const SC_SESSION = '01a23570-a22a-7dac-9d5c-9757efe91ad7';
+const SC_HEADER = (cwd = 'C:\\w') => ({ type: 'session', version: 3, id: SC_SESSION, timestamp: '2026-12-02T06:28:23.722Z', cwd });
+const SC = (n) => ({
+  type: 'message',
+  id: `c55cd3f${n}`,
+  parentId: 'p',
+  timestamp: `2026-12-02T06:28:${20 + n}.488Z`,
+  message: {
+    role: 'assistant',
+    content: [{ type: 'text', text: 'x' }],
+    api: 'openai-completions',
+    provider: 'step-api',
+    model: 'step-5',
+    usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: 110, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: 'toolUse',
+    timestamp: 1796192904011 + n * 1000,
+    responseId: `resp-${n}`,
+  },
 });
 const QD = (n) => [
   { type: 'user', uuid: `u${n}`, promptId: `p${n}`, timestamp: '2026-11-18T10:00:00.000Z', message: { content: 'hello' } },
@@ -172,6 +192,26 @@ const SOURCES = [
         half: () => JSON.stringify(CA(4)),
         sameSize: () => jsonl([{ ...CA(1), id: 'msg-X' }, CA(2)]),
         bigger: () => jsonl([{ ...CA(1), id: 'msg-Y' }, CA(2), CA(5)]),
+      };
+    },
+  },
+  {
+    id: 'stepcode',
+    adapter: stepcodeAdapter,
+    rotation: 'purge',
+    parserVersion: null,
+    create(dir) {
+      const rel = `--C--w--/2026-12-02T06-28-23-722Z_${SC_SESSION}.jsonl`;
+      const file = join(dir, 'sessions', rel);
+      return {
+        config: { sessionsDir: join(dir, 'sessions') },
+        rel,
+        file,
+        initial: () => jsonl([SC_HEADER(), SC(1), SC(2)]),
+        next: () => `${JSON.stringify(SC(3))}\n`,
+        half: () => JSON.stringify(SC(4)),
+        sameSize: () => jsonl([SC_HEADER('C:\\x'), SC(1), SC(2)]),
+        bigger: () => jsonl([SC_HEADER('C:\\workspace-long'), SC(1), SC(2), SC(5)]),
       };
     },
   },

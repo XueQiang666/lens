@@ -31,5 +31,6 @@ export function defaultSourcesConfig() {
     codearts: { enabled: true, sessionsDir: expand('~/.codearts/kernel/sessions') },
     miaoshou: { enabled: true, dbDir: defaultMiaoshouDbDir() },
     doubaowork: { enabled: false, sessionsDir: defaultDoubaoWorkSessionsDir() },
+    stepcode: { enabled: true, sessionsDir: expand('~/.stepcode/agent/sessions') },
   };
 }
