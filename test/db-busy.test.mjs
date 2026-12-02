@@ -11,6 +11,55 @@ import { makeTempHome } from './helpers.mjs';
 
 const DB_INDEX = fileURLToPath(new URL('../src/db/index.mjs', import.meta.url));
 
+// The holder reports when it actually committed, not when it was asked to. The
+// old assertions bounded the waiter's total wait by wall clock, which silently
+// measured the holder's timer scheduling too: under load the 600ms release slips
+// and the waiter is blamed for a delay it did not cause.
+function watchHolder(holder) {
+  const state = { held: false, committedAt: null };
+  holder.stdout.on('data', (chunk) => {
+    const text = String(chunk);
+    if (text.includes('held')) state.held = true;
+    const stamp = /committed (\d+)/.exec(text);
+    if (stamp) state.committedAt = Number(stamp[1]);
+  });
+  return state;
+}
+
+// The holder can exit while we are polling for its commit message; attaching an
+// `exit` listener after that leaves the promise pending forever.
+function waitForExit(holder) {
+  if (holder.exitCode !== null || holder.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => holder.once('exit', resolve));
+}
+
+async function waitForHold(holder, state) {
+  const deadline = Date.now() + 10000;
+  while (!state.held && Date.now() < deadline) {
+    if (holder.exitCode !== null) throw new Error(`holder exited early: ${holder.exitCode}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  if (!state.held) throw new Error('holder never signalled');
+}
+
+// What the waiter owes: it unblocked promptly once the writer committed, rather
+// than sitting out its own busy_timeout. Anything larger means the lock was not
+// actually handed over in time.
+//
+// `finishedAt` is taken before waiting for the holder's message: the pipe
+// delivers it only when the event loop turns, and that delay must not be
+// counted against the waiter.
+async function assertReleasedPromptly(state) {
+  const finishedAt = Date.now();
+  const deadline = finishedAt + 3000;
+  while (state.committedAt === null && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.notEqual(state.committedAt, null, 'the holder must report its commit time');
+  const afterCommit = finishedAt - state.committedAt;
+  assert.ok(afterCommit < 2000, `the waiter only unblocked ${afterCommit}ms after the holder committed`);
+}
+
 // D11: a writer connection must wait for a competing writer instead of
 // throwing SQLITE_BUSY immediately. A child process holds a write transaction
 // for ~600ms; the parent's insert must land inside the busy_timeout window.
@@ -25,14 +74,11 @@ test('D11 a second writer waits out a held transaction instead of failing with S
     db.exec('BEGIN IMMEDIATE');
     db.prepare("INSERT INTO usage_event(source,event_id,ts_utc,ingested_at) VALUES('hold','h1','2026-11-21T00:00:00.000Z','2026-11-21T00:00:00.000Z')").run();
     console.log('held');
-    setTimeout(() => { db.exec('COMMIT'); db.close(); }, 600);
+    setTimeout(() => { console.log('committed ' + Date.now()); db.exec('COMMIT'); db.close(); }, 600);
   `, dbPath], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const holderState = watchHolder(holder);
   try {
-    await new Promise((resolve, reject) => {
-      holder.stdout.on('data', (chunk) => { if (String(chunk).includes('held')) resolve(); });
-      holder.on('exit', (code) => reject(new Error(`holder exited early: ${code}`)));
-      setTimeout(() => reject(new Error('holder never signalled')), 5000);
-    });
+    await waitForHold(holder, holderState);
     const started = Date.now();
     const db = openDatabase(dbPath);
     try {
@@ -40,11 +86,11 @@ test('D11 a second writer waits out a held transaction instead of failing with S
       const waited = Date.now() - started;
       assert.equal(result.inserted, 1, 'the waiting writer must succeed, not throw SQLITE_BUSY');
       assert.ok(waited >= 300, `expected to actually wait for the holder, waited ${waited}ms`);
-      assert.ok(waited < 5000, 'must finish inside the busy_timeout window');
+      await assertReleasedPromptly(holderState);
     } finally {
       closeDatabase(db);
     }
-    await new Promise((resolve) => holder.on('exit', resolve));
+    await waitForExit(holder);
   } finally {
     holder.kill();
     cleanup();
@@ -108,17 +154,9 @@ function holdWriteTransaction(dbPath, statements) {
     db.exec('BEGIN IMMEDIATE');
     ${statements}
     console.log('held');
-    setTimeout(() => { db.exec('COMMIT'); db.close(); }, 600);
+    setTimeout(() => { console.log('committed ' + Date.now()); db.exec('COMMIT'); db.close(); }, 600);
   `, dbPath], { stdio: ['ignore', 'pipe', 'inherit'] });
   return holder;
-}
-
-async function waitForHold(holder) {
-  await new Promise((resolve, reject) => {
-    holder.stdout.on('data', (chunk) => { if (String(chunk).includes('held')) resolve(); });
-    holder.on('exit', (code) => reject(new Error(`holder exited early: ${code}`)));
-    setTimeout(() => reject(new Error('holder never signalled')), 5000);
-  });
 }
 
 test('D54 an activity upsert that reads before writing waits out a competing writer', async () => {
@@ -132,8 +170,9 @@ test('D54 an activity upsert that reads before writing waits out a competing wri
   const holder = holdWriteTransaction(dbPath, `
     db.prepare("INSERT INTO usage_event(source,event_id,ts_utc,ingested_at) VALUES('hold','h1','2026-11-21T00:00:00.000Z','2026-11-21T00:00:00.000Z')").run();
   `);
+  const holderState = watchHolder(holder);
   try {
-    await waitForHold(holder);
+    await waitForHold(holder, holderState);
     const started = Date.now();
     const db = openDatabase(dbPath);
     try {
@@ -149,13 +188,13 @@ test('D54 an activity upsert that reads before writing waits out a competing wri
       assert.equal(result.inserted, 1, 'the new row must insert');
       assert.equal(result.bad.length, 0, `no row may be silently dropped, got ${JSON.stringify(result.bad)}`);
       assert.ok(waited >= 300, `expected to block on the write lock for the holder, waited ${waited}ms`);
-      assert.ok(waited < 5000, 'must finish inside the busy_timeout window');
+      await assertReleasedPromptly(holderState);
       assert.equal(db.prepare('SELECT COUNT(*) AS c FROM activity_session').get().c, 2);
       assert.equal(db.prepare('SELECT visible_assistant_output_tokens AS v FROM activity_session WHERE session_id = ?').get('session-1').v, 25);
     } finally {
       closeDatabase(db);
     }
-    await new Promise((resolve) => holder.on('exit', resolve));
+    await waitForExit(holder);
   } finally {
     holder.kill();
     cleanup();
@@ -173,8 +212,9 @@ test('D54 a credit upsert that reads before writing waits out a competing writer
   const holder = holdWriteTransaction(dbPath, `
     db.prepare("INSERT INTO usage_event(source,event_id,ts_utc,ingested_at) VALUES('hold','h2','2026-11-21T00:00:00.000Z','2026-11-21T00:00:00.000Z')").run();
   `);
+  const holderState = watchHolder(holder);
   try {
-    await waitForHold(holder);
+    await waitForHold(holder, holderState);
     const started = Date.now();
     const db = openDatabase(dbPath);
     try {
@@ -187,13 +227,13 @@ test('D54 a credit upsert that reads before writing waits out a competing writer
       assert.equal(result.inserted, 1);
       assert.equal(result.bad.length, 0);
       assert.ok(waited >= 300, `expected to block on the write lock for the holder, waited ${waited}ms`);
-      assert.ok(waited < 5000, 'must finish inside the busy_timeout window');
+      await assertReleasedPromptly(holderState);
       assert.equal(db.prepare('SELECT COUNT(*) AS c FROM credit_event').get().c, 2);
       assert.equal(db.prepare("SELECT credits AS c FROM credit_event WHERE event_id = 'turn-1'").get().c, 9);
     } finally {
       closeDatabase(db);
     }
-    await new Promise((resolve) => holder.on('exit', resolve));
+    await waitForExit(holder);
   } finally {
     holder.kill();
     cleanup();
