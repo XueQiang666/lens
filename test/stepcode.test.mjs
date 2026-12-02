@@ -254,6 +254,37 @@ test('D34 stepcode detects an equal-size same-path replacement', async () => {
   }
 });
 
+// DATA-01: a rotation re-reads from zero, so the header is in hand and must be
+// used. Losing it here is not a one-off: the cursor keeps the identity, so every
+// later append would inherit the null workspace.
+test('DATA-01 stepcode rotation restores the workspace from the re-read header', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const { sessionsDir, full } = setupSession(dir, [header(), record()]);
+    const config = { sessionsDir };
+    const first = await stepcodeAdapter.readIncremental({}, config, await stepcodeAdapter.discover(config));
+    const projectKey = stepcodeAdapter.normalize(first.events[0]).project_key;
+    assert.ok(projectKey, 'the first read derives a project from the header');
+
+    writeFileSync(full, `${header()}\n${record({ responseId: 'resp-rotated' })}\n`, 'utf8');
+    const rotated = await stepcodeAdapter.readIncremental(first.cursor, config, await stepcodeAdapter.discover(config));
+    assert.deepEqual(rotated.rotatedFiles, [REL]);
+    assert.equal(rotated.events[0].messageId, 'resp-rotated');
+    assert.equal(rotated.events[0].cwd, CWD);
+    assert.equal(rotated.events[0].sessionId, SESSION_ID);
+    assert.equal(stepcodeAdapter.normalize(rotated.events[0]).project_key, projectKey);
+    assert.equal(rotated.cursor.files[REL].cwd, CWD, 'the cursor keeps the recovered workspace');
+
+    writeFileSync(full, `${record({ id: 'c2', responseId: 'resp-after' })}\n`, { flag: 'a' });
+    const appended = await stepcodeAdapter.readIncremental(rotated.cursor, config, await stepcodeAdapter.discover(config));
+    assert.equal(appended.events.length, 1);
+    assert.equal(appended.events[0].cwd, CWD, 'an append after rotation does not drop the workspace');
+    assert.equal(stepcodeAdapter.normalize(appended.events[0]).project_key, projectKey);
+  } finally {
+    cleanup();
+  }
+});
+
 test('stepcode falls back to the file name when the header is missing', async () => {
   const { dir, cleanup } = makeTempHome();
   try {

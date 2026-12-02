@@ -35,8 +35,6 @@ td .ok { color:var(--green); }
 .error { color:var(--amber); }
 .ops-head { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:0 0 12px; }
 .ops-head h2 { margin:0; }
-.ops-controls { display:flex; align-items:center; gap:8px; margin-left:auto; font-size:12px; color:var(--muted); }
-.ops-controls select { padding:4px 7px; font-size:12px; }
 .st { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; border:1px solid var(--line); color:var(--muted); }
 .st-ok { color:var(--green); border-color:rgba(99,211,166,.45); }
 .st-error { color:#f28b82; border-color:rgba(242,139,130,.45); }
@@ -83,18 +81,6 @@ const SCRIPT = `
     return fetch(path, { cache: 'no-store' }).then(function (res) {
       if (!res.ok) throw new Error('HTTP ' + res.status);
       return res.json();
-    });
-  }
-  function post(path, body) {
-    return fetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    }).then(function (res) {
-      return res.json().then(function (data) {
-        if (!res.ok) throw new Error(data && data.error ? data.error : 'HTTP ' + res.status);
-        return data;
-      });
     });
   }
   function fmtAgo(iso) {
@@ -184,16 +170,6 @@ const SCRIPT = `
     cpuEl.textContent = pct == null ? '采样中…' : pct.toFixed(2) + '%';
     cpuEl.className = 'v' + (pct == null ? '' : pct >= 10 ? ' hot-v' : pct >= 2 ? ' warn-v' : '');
     $('c-rss').textContent = perf && perf.rss_bytes ? (perf.rss_bytes / 1048576).toFixed(1) + ' MB' : '—';
-    var select = $('collector-idle');
-    if (select && document.activeElement !== select) {
-      if (![...select.options].some(function (option) { return Number(option.value) === idle; })) {
-        var extra = document.createElement('option');
-        extra.value = String(idle);
-        extra.textContent = (idle / 1000) + ' 秒';
-        select.appendChild(extra);
-      }
-      select.value = String(idle);
-    }
     table($('t-collector'), ['采集器', '状态', '上一轮', '在库请求', '最近事件', '完整度', '最近错误'], (data.collectors || []).map(function (row) {
       var run = row.lastRun || {};
       var delta = run.finishedAt
@@ -223,15 +199,6 @@ const SCRIPT = `
       setStatus('加载失败：' + err.message, true);
     });
   }
-  $('collector-idle').addEventListener('change', function (event) {
-    var select = event.target;
-    var idleIntervalMs = Number(select.value);
-    select.disabled = true;
-    post('/api/collectors/interval', { idleIntervalMs: idleIntervalMs })
-      .then(function () { load(); })
-      .catch(function (err) { setStatus('保存失败：' + err.message, true); })
-      .then(function () { select.disabled = false; });
-  });
   $('reload').addEventListener('click', load);
   $('range').addEventListener('change', load);
   setInterval(function () { if ($('auto').checked) load(); }, 5000);
@@ -267,15 +234,6 @@ export function renderReportPage() {
   <section>
     <div class="ops-head">
       <h2>采集器</h2>
-      <div class="ops-controls">
-        <label for="collector-idle">空闲采集</label>
-        <select id="collector-idle" title="没有新数据时的轮询间隔；改完立即生效并写入配置">
-          <option value="1000">1 秒</option>
-          <option value="2000">2 秒</option>
-          <option value="5000">5 秒</option>
-          <option value="10000">10 秒</option>
-        </select>
-      </div>
     </div>
     <div class="cards">
       <div class="card"><div class="k">采集轮次</div><div class="v" id="c-ticks">—</div></div>
@@ -285,7 +243,7 @@ export function renderReportPage() {
       <div class="card"><div class="k">内存</div><div class="v" id="c-rss">—</div></div>
     </div>
     <div class="wrap"><table id="t-collector"></table></div>
-    <p class="note">CPU 为最近一个刷新周期的单核占用；调整空闲间隔后等一个周期即可看到变化。7 源实测：1 秒档约 12%，2 秒档约 7%，5 秒档约 6%（随源数据量与系统负载波动）。</p>
+    <p class="note">CPU 为最近一个刷新周期的单核占用。7 源实测：1 秒档约 12%，2 秒档约 7%，5 秒档约 6%（随源数据量与系统负载波动）。</p>
   </section>
   <section class="cards">
     <div class="card"><div class="k">请求</div><div class="v" id="c-requests">—</div></div>

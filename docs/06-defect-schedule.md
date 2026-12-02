@@ -1171,11 +1171,12 @@ D42/D43 共享迁移与 `src/store/state.mjs`，必须串行；D44 与 D45 文�
 
 #### S01：`/report` 免鉴权下发凭据 cookie，且缺 `frame-ancestors`
 
-- 状态：已修（0.1.150，头加固部分）。泳道：安全边界；严重度：High；依赖：无。
+- 状态：已修（0.1.150，头加固部分；0.1.176，凭据部分收口）。泳道：安全边界；严重度：High；依赖：无。
 - 现状：`src/realtime/server.mjs:566` 的 `publicRoute = req.url === '/health' || req.url === '/report'` 让 `/report` 免鉴权，`:576` 直接 `Set-Cookie: lens_auth=${bootToken}`，`:573` 的 CSP 无 `frame-ancestors`，全文件也无 `X-Frame-Options`。任意网页可 iframe 嵌入后发起同源 POST（重载、改采集间隔、关备份、吊销账户），`SameSite=Strict` 与 `sec-fetch-site` 对 iframe 内的同源请求都不拦。
 - 范围：CSP 加 `frame-ancestors 'none'`，响应头加 `X-Frame-Options: DENY`。更彻底的做法是 `/report` 不下发 cookie，改成页面加载时用一次性 code 换 cookie——本卡先做头加固，换 code 方案若采纳另开卡。
 - 验收标准：1. `/report` 响应含 `frame-ancestors 'none'` 与 `X-Frame-Options: DENY`；2. 其他路由的 CSP 不被削弱；3. 真实浏览器 iframe 嵌入被拒（记录 CDP 证据）；4. `/health` 行为不变。
 - 验收证据（0.1.150）：`test/report-page.test.mjs` 断言两个防嵌入头；`test/dns-rebinding.test.mjs` 在真实 Electron/CDP 中加载 file 父页与 `/report` iframe，帧树中没有 `/report` 子帧，原 DNS 重绑定 403 断言仍通过。按本卡范围只做头加固，一次性 code 换 cookie 未纳入。
+- 后续（0.1.176，审查 SEC-01）：按本卡“另开卡”的约定收掉凭据部分——`/report` 改发只读的 `lens_report`（每 boot 内存随机值，与 boot token 不互认），非 GET 一律 403 `insufficient_scope`，报表页随之移除空闲间隔写控件；boot token 不再进入浏览器，也无法从匿名端点领取。威胁模型与取舍见 `docs/plans/2026-12-02-sec-01-report-token.md`；回归在 `test/server-auth.test.mjs`（D35）与 `test/report-page.test.mjs`。一次性 code 换 cookie 仍未做，如需“打开报表也要凭据”另开卡。
 
 #### S02：请求体按字符数限长，逐块 `toString` 破坏多字节
 

@@ -12,7 +12,7 @@ export function createLiveHandlers({
   ring,
   hub,
   bootId,
-  bootToken,
+  reportToken,
   live,
   version,
   results,
@@ -51,7 +51,9 @@ export function createLiveHandlers({
       'X-Frame-Options': 'DENY',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
-      'Set-Cookie': `lens_auth=${bootToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600`,
+      // Read-only credential: the page may query reports, never mutate. Kept
+      // apart from the boot token so an anonymous GET cannot mint write access.
+      'Set-Cookie': `lens_report=${reportToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600`,
     });
     res.end(renderReportPage());
   }

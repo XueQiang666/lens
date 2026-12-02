@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { closeDatabase, openDatabase } from '../db/index.mjs';
 import { createDataVersion, createResultCache } from './cache.mjs';
 import { createConfigMutations } from './config-mutations.mjs';
-import { createBootToken } from './http-auth.mjs';
+import { createBootToken, createReportToken } from './http-auth.mjs';
 import { createHttpRouter } from './http-router.mjs';
 import { createLifecycle } from './lifecycle.mjs';
 import { createSnapshotState } from './snapshot-state.mjs';
@@ -89,6 +89,9 @@ export function createRealtimeServer({
   // to 0) from a quiet stream, instead of mis-skipping refreshes for ~30s.
   const bootId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const bootToken = authToken ?? createBootToken();
+  // Per-boot, in-memory only: the report page's read-only credential. Never
+  // persisted, never equal to the boot token (SEC-01).
+  const reportToken = createReportToken();
 
   // Other-process writes (CLI ingest, price set) show up in PRAGMA
   // data_version; reload the in-memory snapshot when that happens.
@@ -145,7 +148,7 @@ export function createRealtimeServer({
     ring,
     hub,
     bootId,
-    bootToken,
+    reportToken,
     live,
     version,
     results,
@@ -182,6 +185,7 @@ export function createRealtimeServer({
   const handleRequest = createHttpRouter({
     routes,
     authToken: bootToken,
+    reportToken,
     getPort: () => server.address()?.port ?? port,
   });
   const server = http.createServer(handleRequest);

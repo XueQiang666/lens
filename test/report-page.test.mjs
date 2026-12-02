@@ -33,12 +33,15 @@ test('serve exposes a self-contained read-only report page', async () => {
     assert.match(res.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
     assert.equal(res.headers.get('x-frame-options'), 'DENY');
     const html = await res.text();
-    for (const id of ['range', 'auto', 'collector-idle', 'c-cpu', 't-collector', 't-source', 't-model', 't-project', 't-cost']) {
+    for (const id of ['range', 'auto', 'c-cpu', 't-collector', 't-source', 't-model', 't-project', 't-cost']) {
       assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
     }
     assert.ok(html.includes('/api/collectors'), 'collector cards read the live collector status');
     assert.ok(html.includes('/api/perf'), 'CPU and memory read the perf endpoint');
-    assert.ok(html.includes('/api/collectors/interval'), 'the page can hot-swap the idle cadence');
+    // SEC-01: the page carries a read-only credential, so it must not offer a
+    // write. The idle cadence moved back to the desktop view / API.
+    assert.ok(!html.includes('/api/collectors/interval'), 'the page is read-only: the idle cadence control lives in the app');
+    assert.ok(!/method:\s*'POST'/.test(html), 'the generated page must not issue writes');
     assert.ok(html.includes('/api/report?kind=source'), 'source table reads the shared report API');
     assert.ok(html.includes('/api/report?kind=cost'), 'cost table reads the shared report API');
     assert.ok(html.includes('function esc('), 'dynamic strings are escaped before rendering');

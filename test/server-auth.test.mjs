@@ -89,19 +89,39 @@ test('D35 malicious Host, cross-origin Origin and cross-site POST are rejected b
   });
 });
 
-test('D35 report page issues an HttpOnly cookie and never embeds the token', async () => {
+test('D35 report page issues a read-only credential, never the boot token', async () => {
   await withServer(async ({ base, server }) => {
     const response = await fetch(`${base}/report`);
     assert.equal(response.status, 200);
     const cookie = response.headers.get('set-cookie') ?? '';
-    assert.match(cookie, /lens_auth=/);
+    assert.match(cookie, /lens_report=/);
     assert.match(cookie, /HttpOnly/i);
     assert.match(cookie, /SameSite=Strict/i);
+    const value = cookie.split(';')[0].slice('lens_report='.length);
+    assert.notEqual(value, TOKEN, 'an anonymous page must not receive the boot token');
     const html = await response.text();
     assert.equal(html.includes(TOKEN), false);
     assert.equal(response.url.includes(TOKEN), false);
-    const authorized = await fetch(`${base}/api/query`, { headers: { Cookie: cookie.split(';')[0] } });
-    assert.equal(authorized.status, 200);
+    assert.equal(html.includes('/api/collectors/interval'), false, 'the page is read-only; the write control moved to the app');
+
+    const cookieHeader = { Cookie: `lens_report=${value}` };
+    assert.equal((await fetch(`${base}/api/query`, { headers: cookieHeader })).status, 200);
+    assert.equal((await fetch(`${base}/api/report?kind=source`, { headers: cookieHeader })).status, 200);
+    for (const path of ['/api/collectors/interval', '/api/alerts/mute', '/api/prices', '/api/collectors']) {
+      const write = await fetch(`${base}${path}`, {
+        method: 'POST',
+        headers: { ...cookieHeader, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(write.status, 403, `${path} must refuse the report credential`);
+      assert.equal((await write.json()).error, 'insufficient_scope');
+    }
+
+    // Two credentials, two slots: neither is accepted in the other's place.
+    assert.equal((await fetch(`${base}/api/query`, { headers: { Authorization: `Bearer ${value}` } })).status, 401);
+    assert.equal((await fetch(`${base}/api/query`, { headers: { Cookie: `lens_report=${TOKEN}` } })).status, 401);
+    assert.equal((await fetch(`${base}/api/query`, { headers: headers() })).status, 200);
+
     assert.equal(JSON.stringify(await (await fetch(`${base}/health`)).json()).includes(TOKEN), false);
     assert.equal(server.authToken, TOKEN);
   });

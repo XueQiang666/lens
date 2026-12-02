@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.176 — 2026-12-02
+
+审查批次 1：Step Code 轮转不再丢项目归属，`/report` 不再把主凭据交给浏览器。
+
+- **DATA-01 Step Code 轮转丢项目**：`readIncremental` 在轮转分支显式丢弃了刚解析出的会话头（`cwd: rotated ? null : …`），而轮转正是从 offset 0 重读、头就在这一块里；游标又按 `prev.sessionId` 复用身份，于是该文件之后每次追加都落成 `project_key = null`，且不可自愈。现在轮转直接用重读到的 `session` 恢复 `sessionId`/`cwd`；只有头部真的缺失（截断）时才回退文件名，并且不猜工作区（`src/adapters/stepcode.mjs`）。
+- **SEC-01 报表页凭据降权**：`/report` 匿名可开，却把 boot token 当 cookie 下发，等于任何能连 loopback 的客户端都能领到可写凭据（含 `POST /api/collectors/interval` 改配置）。现在每个 boot 另生成一枚只存在内存的 `lens_report`：cookie 只读（非 GET 一律 403 `insufficient_scope`），两种凭据不互认（cookie 不能当 Bearer，boot token 不能当 cookie）。报表页随之移除“空闲采集”下拉，该旋钮仍在桌面端与 API（`src/realtime/http-auth.mjs`、`http-router.mjs`、`handlers/live.mjs`、`report-page.mjs`）。
+- **验证**：`npm test` 1024（1021 pass / 3 skip）；两条新增/改写的回归先红后绿——DATA-01 还原旧表达式即在 `cwd` 断言处失败，SEC-01 断言 cookie 值 ≠ boot token、四类写接口 403、两凭据不互认、页面不含写调用。
+
 ## 0.1.175 — 2026-12-02
 
 响应速率补齐：dsh / CodeBuddy / 小浣熊的 `output_tps` 落入账本，历史一次性迁移回填；dsh 的 `ttft` 不再等于整段耗时。

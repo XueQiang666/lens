@@ -1,6 +1,6 @@
 import { HttpError } from '../http-error.mjs';
 import { RangeInputError } from '../time.mjs';
-import { requestAuthenticated, trustedLoopbackSource } from './http-auth.mjs';
+import { credentialScope, trustedLoopbackSource } from './http-auth.mjs';
 
 // HTTP plumbing for the realtime server: how a response is shaped, what counts
 // as a client error, and which request reaches which handler. Nothing here
@@ -53,14 +53,21 @@ function isPublicUrl(url) {
 export function createHttpRouter({
   routes,
   authToken,
+  reportToken = null,
   getPort,
   isTrustedSource = trustedLoopbackSource,
-  isAuthenticated = requestAuthenticated,
+  isAuthenticated = credentialScope,
 }) {
   return async function handleRequest(req, res) {
     try {
       if (!isTrustedSource(req, getPort())) return sendJson(res, { error: 'untrusted origin' }, 403);
-      if (!isPublicUrl(req.url) && !isAuthenticated(req, authToken)) return sendJson(res, { error: 'unauthorized' }, 401);
+      const publicUrl = isPublicUrl(req.url);
+      // `master` (boot token, Bearer) reaches everything; `report` (the cookie
+      // handed to the generated page) is read-only. Every mutation on this
+      // surface is a POST, so the method is the whole rule.
+      const scope = publicUrl ? null : isAuthenticated(req, authToken, reportToken);
+      if (!publicUrl && !scope) return sendJson(res, { error: 'unauthorized' }, 401);
+      if (scope === 'report' && req.method !== 'GET') return sendJson(res, { error: 'insufficient_scope' }, 403);
       let url;
       try {
         url = new URL(req.url, 'http://127.0.0.1');

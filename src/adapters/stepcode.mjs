@@ -281,13 +281,19 @@ export const stepcodeAdapter = defineAdapter({
       skipped += parsed.skipped;
       assistantMessages += parsed.assistantMessages;
       missingUsage += parsed.missingUsage;
+      // A rotation reads from offset 0, so the session header — the only source
+      // of `cwd` — is inside this chunk. Discarding it here used to leave the
+      // cursor's `cwd` null and, because every later append reuses the cursor
+      // identity, the whole file lost its project for good (DATA-01). When the
+      // header is genuinely gone (truncated head) the filename still carries the
+      // session id, and `cwd` stays null rather than guessing.
       const identity = !rotated && prev?.sessionId
         ? { sessionId: prev.sessionId, cwd: prev.cwd ?? null }
         : {
-          sessionId: (rotated ? null : parsed.session?.sessionId)
+          sessionId: parsed.session?.sessionId
             ?? sessionIdFromFileName(path.basename(file.relPath))
             ?? file.relPath,
-          cwd: rotated ? null : (parsed.session?.cwd ?? null),
+          cwd: parsed.session?.cwd ?? null,
         };
       for (const event of parsed.events) events.push({ ...event, ...identity, relPath: file.relPath });
       nextFiles[file.relPath] = {
