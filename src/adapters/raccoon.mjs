@@ -18,9 +18,9 @@ import path from 'node:path';
 
 import { defineChunkedAdapter } from './base.mjs';
 import { toInt } from './util.mjs';
-import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
+import { readLineTail } from './file-incremental/tail.mjs';
 import { projectKeyFromPath } from '../report/project-key.mjs';
-import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
+import { createSnapshotGuard, hasFileTracking, inspectFile, isReplacement, readBoundaryAnchor } from './file-state.mjs';
 import { toIsoFromMs } from '../time.mjs';
 
 // v2 adds a per-step message ordinal to event ids: a step can carry several
@@ -472,9 +472,9 @@ export const raccoonAdapter = defineChunkedAdapter({
         continue;
       }
 
-      let snapshot;
+      let tail;
       try {
-        snapshot = await readFileSnapshot(file, offset);
+        tail = await readLineTail(file, offset, { fallbackAnchor: prev?.anchor ?? null });
       } catch (error) {
         errors.push(`${file.relPath}: ${error?.message ?? error}`);
         unreadable.add(file.relPath);
@@ -482,24 +482,8 @@ export const raccoonAdapter = defineChunkedAdapter({
         else nextFiles[file.relPath] = { offset: 0, size: file.size, mtimeMs: file.mtimeMs };
         continue;
       }
-      bytesRead += snapshot.bytesRead;
-      const text = snapshot.buffer.toString('utf8');
-
-      // Only consume complete lines; a partially written trailing line stays
-      // for the next tick (the app appends while we read).
-      const prefix = linePrefix(text);
-      const consumable = prefix.text;
-      const nextOffset = nextLineOffset(offset, prefix);
-      let anchor;
-      try {
-        anchor = await readLineAnchor(file.path, nextOffset, { fallback: prev?.anchor ?? null });
-        assertFileSnapshot(file, snapshot);
-      } catch (error) {
-        errors.push(`${file.relPath}: ${error?.message ?? error}`);
-        unreadable.add(file.relPath);
-        if (prev) nextFiles[file.relPath] = { ...prev };
-        continue;
-      }
+      const { snapshot, consumable, nextOffset, anchor } = tail;
+      bytesRead += tail.bytesRead;
       snapshots.push({ file, snapshot });
       if (consumable === '') {
         nextFiles[file.relPath] = {
