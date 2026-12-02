@@ -13,6 +13,10 @@ import { linePrefix, nextLineOffset, readLineAnchor } from '../line-source.mjs';
  * Returns the snapshot rather than hiding it: every caller records it in its own
  * snapshot guard and later re-validates the whole run before commit.
  *
+ * The cut is taken on the raw buffer, not on a decoded string: a newline byte
+ * cannot occur inside a UTF-8 multibyte sequence, so the last newline is also a
+ * safe byte boundary for the next read even if the producer is mid-character.
+ *
  * Throws instead of returning a partial result. A caller that cannot read a file
  * must record a per-file error and keep the previous cursor; handing back half a
  * tail would silently commit a cursor past bytes nobody parsed.

@@ -13,8 +13,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { defineChunkedAdapter } from './base.mjs';
-import { assertFileSnapshot, createSnapshotGuard, inspectFile, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
-import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
+import { readLineTail } from './file-incremental/tail.mjs';
+import { createSnapshotGuard, inspectFile, isReplacement, readBoundaryAnchor } from './file-state.mjs';
 import { estimateTokens, extractText } from '../qoder/estimate.mjs';
 
 const SOURCE = 'doubaowork';
@@ -382,37 +382,20 @@ export const doubaoWorkAdapter = defineChunkedAdapter({
       }
 
       const offset = reset ? 0 : prev.offset;
-      let snapshot;
+      let tail;
       try {
-        snapshot = await readFileSnapshot(file, offset);
+        tail = await readLineTail(file, offset, { allowZeroAnchor: true });
       } catch (error) {
         errors.push(`${file.relPath}: ${error?.message ?? error}`);
         unreadableFiles += 1;
         if (prev) nextFiles[file.relPath] = prev;
         continue;
       }
-      bytesRead += snapshot.bytesRead;
-
-      // A newline byte cannot occur inside a UTF-8 multibyte sequence, so the
-      // last complete line is also a safe byte boundary for the next read.
-      const prefix = linePrefix(snapshot.buffer);
-      const completeBytes = prefix.bytes;
-      const completeText = prefix.text;
-      const nextOffset = nextLineOffset(offset, prefix);
+      const { snapshot, consumable, nextOffset, anchor } = tail;
+      bytesRead += tail.bytesRead;
+      snapshots.push({ file, snapshot });
       const aggregate = reset ? emptyAggregate() : restoreAggregate(prev.aggregate);
-      badLines += parseCompleteLines(completeText, aggregate);
-
-      let anchor;
-      try {
-        anchor = await readLineAnchor(file.path, nextOffset, { allowZero: true });
-        assertFileSnapshot(file, snapshot);
-        snapshots.push({ file, snapshot });
-      } catch (error) {
-        errors.push(`${file.relPath}: ${error?.message ?? error}`);
-        unreadableFiles += 1;
-        if (prev) nextFiles[file.relPath] = prev;
-        continue;
-      }
+      badLines += parseCompleteLines(consumable, aggregate);
 
       const state = {
         offset: nextOffset,
@@ -420,7 +403,7 @@ export const doubaoWorkAdapter = defineChunkedAdapter({
         mtimeMs: snapshot.stat.mtimeMs,
         // Numeric byte count only. The partial body remains in the read-only
         // source file and is re-read together with the next append.
-        partial: snapshot.buffer.length - completeBytes,
+        partial: snapshot.buffer.length - (nextOffset - offset),
         aggregate,
         identity: snapshot.identity,
         head: snapshot.head,
