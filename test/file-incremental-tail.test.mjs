@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, promises as fsp, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -74,6 +74,27 @@ test('readLineTail throws instead of returning a partial result when the file wa
     // Same size, different head: the descriptor from discovery is now stale.
     writeFileSync(path, 'cccc\ndddd\n', 'utf8');
     await assert.rejects(() => readLineTail(file, 0), /changed|identity/i);
+  });
+});
+
+// The snapshot guard inside readFileSnapshot only covers the read itself. The
+// anchor read opens the file a second time, so the tail helper has to re-assert
+// afterwards; this shrinks the file during that second open to prove it does.
+// Without the re-assert the helper would hand back a cursor past EOF.
+test('readLineTail re-asserts the snapshot after the anchor read', async () => {
+  await withFile('aaaa\nbbbb\n', async (path, file) => {
+    const realOpen = fsp.open;
+    let opens = 0;
+    fsp.open = async (...args) => {
+      opens += 1;
+      if (opens === 2) writeFileSync(path, 'aa', 'utf8');
+      return realOpen.apply(fsp, args);
+    };
+    try {
+      await assert.rejects(() => readLineTail(file, 0), /changed/i);
+    } finally {
+      fsp.open = realOpen;
+    }
   });
 });
 
