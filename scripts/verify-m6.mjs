@@ -67,7 +67,18 @@ try {
   const token = port > 0 ? readServeAuth(home, { port })?.token ?? null : null;
   writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port }), 'utf8');
 
-  child = spawn(electronPath, ['.'], { cwd: projectRoot, env });
+  // The WorkBuddy host exports ELECTRON_RUN_AS_NODE=1 for its own utility
+  // process, and every child inherits it. Under that flag Electron runs as
+  // plain Node: `electron` resolves to the npm package's path shim, so
+  // `import { BrowserWindow } from 'electron'` dies with "does not provide an
+  // export named 'BrowserWindow'" before the app ever starts. Strip it for the
+  // GUI launch only; the CLI children below genuinely want plain Node.
+  const electronEnv = { ...env };
+  delete electronEnv.ELECTRON_RUN_AS_NODE;
+  // An isolated profile: the default userData dir belongs to the user's running
+  // Lens window, whose single-instance lock would make this launch exit 0
+  // before printing `desktop-ready` (and whose cache files we must not touch).
+  child = spawn(electronPath, ['.', `--user-data-dir=${join(home, 'electron-profile')}`], { cwd: projectRoot, env: electronEnv });
   child.stdout.on('data', (chunk) => (stdout += chunk.toString('utf8')));
   child.stderr.on('data', (chunk) => (stderr += chunk.toString('utf8')));
   const ready = await waitFor(() => stdout.includes('desktop-ready'), 30000);

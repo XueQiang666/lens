@@ -192,7 +192,13 @@ try {
   writeFileSync(settingsFile, JSON.stringify({ autostart: false, clickThrough: true, port }), 'utf8');
   let electronOut = '';
   let electronErr = '';
-  electron = spawn(electronPath, ['.'], { cwd: projectRoot, env: { ...process.env, LENS_HOME: home } });
+  // Same host trap as verify-m6: an inherited ELECTRON_RUN_AS_NODE=1 turns the
+  // GUI launch into plain Node, where `import { BrowserWindow } from 'electron'`
+  // has no named exports. The isolated profile keeps the single-instance lock
+  // and cache away from the user's running Lens window.
+  const electronEnv = { ...process.env, LENS_HOME: home };
+  delete electronEnv.ELECTRON_RUN_AS_NODE;
+  electron = spawn(electronPath, ['.', `--user-data-dir=${join(home, 'electron-profile')}`], { cwd: projectRoot, env: electronEnv });
   electron.stdout.on('data', (chunk) => (electronOut += chunk.toString('utf8')));
   electron.stderr.on('data', (chunk) => (electronErr += chunk.toString('utf8')));
   const ready = await waitFor(() => electronOut.includes('desktop-ready'), 30000);
