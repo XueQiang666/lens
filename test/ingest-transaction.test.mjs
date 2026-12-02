@@ -15,7 +15,7 @@ import { test } from 'node:test';
 
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
-import { ingestSource } from '../src/store/ingest.mjs';
+import { ingestSource, deriveDimensions } from '../src/store/ingest.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 // Minimal file-shaped adapter: one event, one cursor, no discovery work. Only
@@ -43,6 +43,89 @@ function singleEventAdapter(id, { event = {}, ...result } = {}) {
       };
     },
     normalize(raw) { return raw; },
+  };
+}
+
+// --- A17a-2: the commit unit itself -----------------------------------------
+
+// Records every SQL statement the batch issues, without faking a database.
+// Statement order is the contract: purge → rows → dimensions → cursor.
+function spyDatabase(db) {
+  const calls = [];
+  const proxy = new Proxy(db, {
+    get(target, prop) {
+      const value = target[prop];
+      if (prop === 'exec' || prop === 'prepare') {
+        return (sql) => {
+          calls.push(String(sql));
+          return value.call(target, sql);
+        };
+      }
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { db: proxy, calls };
+}
+
+const STAGES = [
+  ['begin', /^BEGIN/],
+  ['rollback', /^ROLLBACK/],
+  ['commit', /^COMMIT/],
+  ['purge-events', /^DELETE FROM usage_event/],
+  ['purge-credits', /^DELETE FROM credit_event/],
+  ['purge-activity', /^DELETE FROM activity_session/],
+  ['insert-events', /^INSERT OR IGNORE INTO usage_event/],
+  ['insert-credits', /^INSERT OR IGNORE INTO credit_event/],
+  ['insert-activity', /^INSERT OR IGNORE INTO activity_session/],
+  ['derive-session', /^INSERT INTO session\b/],
+  ['derive-project', /^INSERT INTO project\b/],
+  ['save-cursor', /^INSERT INTO source_state\b/],
+];
+
+const stagesOf = (calls) => calls
+  .map((sql) => STAGES.find(([, pattern]) => pattern.test(sql))?.[0] ?? null)
+  .filter(Boolean);
+
+function makeBundle(source, { rebuild = false, rotatedFiles = [], scannedFiles = undefined } = {}) {
+  const events = [{
+    source,
+    event_id: 'e1',
+    session_id: 's1',
+    project_key: 'p1',
+    project_path: '/tmp/p1',
+    ts_utc: '2026-12-02T01:00:00.000Z',
+    input_tokens: 10,
+    output_tokens: 5,
+  }];
+  const creditEvents = [{
+    source,
+    event_id: 'c1',
+    session_id: 's1',
+    project_key: 'p1',
+    ts_utc: '2026-12-02T01:00:00.000Z',
+    credits: 3,
+    credit_unit: 'points',
+  }];
+  const activity = [{
+    source,
+    session_id: 's1',
+    agent_id: 'a1',
+    raw_ref: 'session.log:1',
+    started_at: '2026-12-02T01:00:00.000Z',
+    estimate_method: 'chars/4',
+  }];
+  return {
+    source,
+    creditSource: source,
+    rebuild,
+    scannedFiles,
+    rotatedFiles,
+    events,
+    creditEvents,
+    activity,
+    allNormalizedRows: [...events, ...creditEvents],
+    nextCursor: { offset: 10 },
+    coverage: { total: 10 },
   };
 }
 
@@ -120,6 +203,90 @@ test('A17a-1 rebuild purge and insert roll back together', async () => {
     assert.equal(run.rowsRemoved, 0, 'a rolled-back purge is not reported as removed');
     assert.deepEqual(eventIds(db), ['old'], 'the purged rows come back with the rollback');
     assert.equal(cursorOf(db, 'a17a-rebuild'), null, 'the cursor does not advance past a failed rebuild');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('A17a-2 commitIngestBatch runs purge, rows, dimensions and cursor in one transaction', async () => {
+  const { commitIngestBatch } = await import('../src/store/ingest/commit.mjs');
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const { db: spy, calls } = spyDatabase(db);
+    const bundle = makeBundle('a17a-commit', { rebuild: true, scannedFiles: ['session.log'] });
+
+    const result = commitIngestBatch(spy, bundle, { deriveDimensions });
+
+    assert.deepEqual(stagesOf(calls), [
+      'begin',
+      'purge-events',
+      'purge-credits',
+      'purge-activity',
+      'insert-events',
+      'insert-credits',
+      'insert-activity',
+      'derive-session',
+      'derive-project',
+      'save-cursor',
+      'commit',
+    ], 'purge → rows → dimensions → cursor, wrapped in exactly one transaction');
+    assert.equal(result.inserted.inserted, 1);
+    assert.equal(result.credits.inserted, 1);
+    assert.equal(result.activityResult.inserted, 1);
+    assert.equal(result.removed, 0);
+    assert.deepEqual(result.committedCursor, { offset: 10 });
+    assert.equal(rowCount(db, 'usage_event'), 1);
+    assert.equal(rowCount(db, 'session'), 1);
+    assert.deepEqual(JSON.parse(cursorOf(db, 'a17a-commit')), { offset: 10 });
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('A17a-2 a failed step rolls the batch back exactly once', async () => {
+  const { commitIngestBatch } = await import('../src/store/ingest/commit.mjs');
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    db.exec("CREATE TRIGGER fail_session BEFORE INSERT ON session BEGIN SELECT RAISE(ABORT, 'boom'); END");
+    const { db: spy, calls } = spyDatabase(db);
+
+    assert.throws(
+      () => commitIngestBatch(spy, makeBundle('a17a-rollback'), { deriveDimensions }),
+      /boom/,
+    );
+
+    const stages = stagesOf(calls);
+    assert.equal(stages.filter((stage) => stage === 'rollback').length, 1, 'exactly one rollback');
+    assert.equal(stages.filter((stage) => stage === 'commit').length, 0, 'never commits a failed batch');
+    assert.equal(rowCount(db, 'usage_event'), 0, 'rows written before the failure are gone');
+    assert.equal(rowCount(db, 'credit_event'), 0);
+    assert.equal(rowCount(db, 'activity_session'), 0);
+    assert.equal(cursorOf(db, 'a17a-rollback'), null, 'the cursor never advances past a failed batch');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('A17a-2 rotated files purge only their own raw_ref prefixes', async () => {
+  const { commitIngestBatch } = await import('../src/store/ingest/commit.mjs');
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    insertEvents(db, [
+      { source: 'a17a-rotate', event_id: 'keep', raw_ref: 'other.log:1', ts_utc: '2026-12-02T00:00:00.000Z', input_tokens: 1, output_tokens: 1 },
+      { source: 'a17a-rotate', event_id: 'drop', raw_ref: 'session.log:1', ts_utc: '2026-12-02T00:01:00.000Z', input_tokens: 1, output_tokens: 1 },
+    ]);
+    const bundle = makeBundle('a17a-rotate', { rotatedFiles: ['session.log'] });
+
+    const result = commitIngestBatch(db, bundle, { deriveDimensions });
+
+    assert.equal(result.removed, 1, 'only the rotated prefix is purged');
+    assert.deepEqual(eventIds(db), ['e1', 'keep'], 'the rotated row is replaced, the untouched one stays');
   } finally {
     closeDatabase(db);
     cleanup();
