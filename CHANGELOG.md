@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.173 — 2026-12-02
+
+A17b 收口批：实时服务拆分完成。`server.mjs` 从 790 行降到 215 行，四块各自独立，门面只做组装。
+
+- **A17b-1 SSE hub**：`sse-hub.mjs` 接管帧格式、客户端集合、1 MiB 写缓冲上限与 15s ping。这三样都是协议面不是调参，各自一条用例钉住。`server.mjs` 790 → 719。
+- **A17b-2 HTTP router**：`http-router.mjs` 接管分派层——可信来源、token、方法、JSON 类型四道检查。九条用例里有两条是**记录已发布行为**而非背书：`/health?probe=1` 仍需 token（公开 URL 按原始字符串比对，改成解析后的 pathname 会顺带把 `/report?range=today` 也公开）；未知 `/api` 路径的 POST 回 405 而非 404。`server.mjs` 719 → 669。
+- **A17b-3 配置写与生命周期**：`config-mutations.mjs` 把五处写 `config.json` 的 handler 收敛到一个 `commit(save, apply)`——先落盘、再改运行态，顺序不再由每个 handler 各自记得（D155）。`lifecycle.mjs` 接管 listen/close，`close()` 加了记忆化：信号关停与启动失败两条路径都会 await 它，第二次 `server.close()` 会报 `ERR_SERVER_NOT_RUNNING`，而收尾钩子会对已关闭的库再跑一次。`server.mjs` 669 → 642。
+- **A17b-4 门面收口**：handler 按"读什么"分家——`handlers/read-api.mjs`（读 SQLite 的 GET /api/*）、`handlers/writes.mjs`（改状态）、`handlers/live.mjs`（读内存）、`handlers/recap-report.mjs`（纯聚合）。`server.mjs` 642 → 215。
+- **计划与现实不符两处，按现实改**：① 计划写"collector/recap 的 start/stop/tick 移入 lifecycle"，但 `server.mjs` 从来没有这些——它们在 `cli.mjs` 的 `commandServe` 里，server 只拿注入的实例读 `status`；硬搬会把 CLI 的关停顺序拆到两个文件。② 总行数不是净减：642 → 794（五份文件），多出的 152 行全是模块头。这一步买的是"打开门面能一眼看完整个服务面"，按净减行数考核应当撤销。
+- **架构守护**：`test/realtime-architecture.test.mjs` 四条——门面不得自行分派路由、不得查库、不得声明 `handle*`、handler 不得自带监听器或反向构造 server。把一段 handler 贴回门面，前三条同时变红。
+- **验证**：`npm test` 991（989 pass / 2 skip）；`verify:m5` 7/7、`verify:m15` 8/8；新增用例逐条变异验证过（先 apply 后 save、漏 `off('listening')`、去掉 close 记忆化、把销毁流挪进关闭回调，各红一条）。
+
 ## 0.1.172 — 2026-12-02
 
 A16 收口批：版本契约统一 + 架构守护。A16 四个任务全部完成，起点 882 测试，收口 963。
