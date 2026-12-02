@@ -26,7 +26,8 @@ import { listTodoAudit, TODO_STATUSES, transitionRecapTodo } from '../recap/todo
 import { queryCreditLedger, CreditLedgerInputError } from '../credits/ledger.mjs';
 import { aggregateProjects, attachUsage, rankFiles, summarize, summarizeSources } from '../recap/aggregate.mjs';
 import { RangeInputError, localDayKey } from '../time.mjs';
-import { createBootToken, requestAuthenticated, trustedLoopbackSource } from './http-auth.mjs';
+import { createBootToken } from './http-auth.mjs';
+import { createHttpRouter, errorCode, sendError, sendJson } from './http-router.mjs';
 import { readBody as readRequestBody } from './body.mjs';
 import { createRoutes } from './server/routes/index.mjs';
 import { HttpError } from '../http-error.mjs';
@@ -198,24 +199,6 @@ export function createRealtimeServer({
     hub.add(res);
   }
 
-  function sendJson(res, data, status = 200) {
-    res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(data));
-  }
-
-  function errorCode(error, fallback) {
-    if (error instanceof HttpError) return error.code;
-    if (error instanceof SyntaxError) return 'invalid_json';
-    if (error instanceof RangeInputError) return 'invalid_range';
-    if (typeof error?.code === 'string' && /^[a-z0-9_.:-]{1,120}$/.test(error.code)) return error.code;
-    return fallback;
-  }
-
-  function sendError(res, status, code, error = null) {
-    if (error && status >= 500) console.error(`[lens serve] request failed: ${String(error?.message ?? error)}`);
-    return sendJson(res, { error: code }, status);
-  }
-
   // Read-only analysis API shared with the CLI engine. Query params use the
   // same flag names as the CLI (source/model/range/since/until/quality/...).
   function apiFlags(url) {
@@ -360,15 +343,6 @@ export function createRealtimeServer({
         sendError(res, error instanceof HttpError ? error.status : 500, errorCode(error, 'internal_error'), error);
       }
     }).catch((error) => sendError(res, error instanceof HttpError ? error.status : 500, errorCode(error, 'internal_error'), error));
-  }
-
-  function requireJson(req, res) {
-    const contentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-    if (contentType !== 'application/json') {
-      sendError(res, 415, 'invalid_content_type');
-      return false;
-    }
-    return true;
   }
 
   function mappingText(value, label, required = false) {
@@ -635,37 +609,13 @@ export function createRealtimeServer({
     accountRevoke: handleAccountRevoke,
   });
 
-  const server = http.createServer(async (req, res) => {
-    try {
-      const actualPort = server.address()?.port ?? port;
-      if (!trustedLoopbackSource(req, actualPort)) return sendJson(res, { error: 'untrusted origin' }, 403);
-      const publicRoute = req.url === '/health' || req.url === '/report';
-      if (!publicRoute && !requestAuthenticated(req, bootToken)) return sendJson(res, { error: 'unauthorized' }, 401);
-      let url;
-      try {
-        url = new URL(req.url, 'http://127.0.0.1');
-      } catch {
-        return sendJson(res, { error: 'invalid_url' }, 400);
-      }
-      const route = routes.find((entry) => entry.path === url.pathname && (entry.method === '*' || entry.method === req.method));
-      if (url.pathname.startsWith('/api/')) {
-        if (req.method === 'POST') {
-          if (!requireJson(req, res)) return;
-          if (!route) return sendJson(res, { error: 'method_not_allowed' }, 405);
-        } else if (req.method !== 'GET') {
-          return sendJson(res, { error: 'method not allowed' }, 405);
-        }
-        if (!route) return sendJson(res, { error: 'not found' }, 404);
-        return await route.handler(req, res, url);
-      }
-      if (route && (!route.optional || route.handler)) return await route.handler(req, res, url);
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'not found' }));
-    } catch (error) {
-      if (res.headersSent) return res.destroy();
-      return sendError(res, error instanceof HttpError ? error.status : 500, errorCode(error, 'internal_error'), error);
-    }
+  // getPort is a thunk: with port 0 the real one only exists after listen().
+  const handleRequest = createHttpRouter({
+    routes,
+    authToken: bootToken,
+    getPort: () => server.address()?.port ?? port,
   });
+  const server = http.createServer(handleRequest);
 
   return {
     broadcast,
