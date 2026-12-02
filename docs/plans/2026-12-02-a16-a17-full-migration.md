@@ -796,3 +796,79 @@ npm run verify:dependencies
 | **合计** | **16–23** | 每个 Task 独立 commit |
 
 建议先做 Task 1–4，完成后再评估 A16 的抽象是否成立；不要在 A17a 未稳定时开始批量迁移适配器。
+
+---
+
+## 7. A16 抽象评估（2026-12-02，A17a 之后）
+
+> **结论先行：单个 `runner.mjs` 不成立；共享原语层成立。** 建议把 Task 6 换成 6a/6b 两个小抽取，取消 Task 7–13 的逐适配器迁移。本节只记录评估，Task 5–15 的改写待拍板。
+
+### 7.1 现状：9 个文件源，三种读法
+
+| 形状 | 源 | 读单位 | 轮转后的动作 | 游标里的源级派生状态 |
+|---|---|---|---|---|
+| A 行尾增量 + 逐文件替换 | codebuddy / workbuddy / workbuddy-intl / minimax / codearts | 行 | 只清该文件的 raw_ref 前缀 | 无 |
+| B 行尾增量 + 整源重建 | raccoon / qoder / qoder-desktop / doubaowork | 行 | 清所有 scannedFiles，全部从 0 重放 | 有（sums/calibration/aggregate/session 树） |
+| C 整文件帧解码 | dsh | zstd 帧 | 整源重建 | 有（frames 索引 + parseState） |
+
+SQLite 源（zcode / qoder-credits / miaoshou）按 0.2 不进入本抽象。
+
+### 7.2 量化
+
+- 7 个实现的 `readIncremental` 合计 **1,117 行**；跨 ≥5 个适配器**逐字相同**的行只有 **47 行（4%）**。
+- 五段骨架（轮转判定 → unchanged → 读尾+快照 → parse → 写游标）人人都有，但每段的变量名、错误恢复策略、per-file state 形状都不同。
+- 其中真正通用且零分歧的只有"读尾 + 定锚 + 快照复核 + 错误记账"，约 25–30 行/适配器，合计约 200 行。
+- 适配器测试 143 条（不含 dsh），全部压在行为上；任何骨架重写都要用它们做安全网。
+
+### 7.3 为什么单个 runner 不成立
+
+要把 A/B 两族塞进同一个 `runFileBatch`，至少需要 8 个策略钩子：
+
+1. `resolveFileIdentity` —— minimax（目录名/manifest）、codearts（meta.json）、raccoon（session 头）、doubaowork（assignment）、codebuddy（无）
+2. `fingerprintFields` —— codearts 的 unchanged 比 ctimeMs，raccoon 不比 offset
+3. `rotationPolicy` —— `purge-file`（A 族）vs `rebuild-source`（B 族）
+4. `partialLinePolicy` —— 留尾重试（5 个行读源）/ `size:-1` 哨兵（raccoon）/ `partial` 字节数（doubaowork）
+5. `preScan` —— workbuddy/minimax/raccoon 的轮转预扫、doubaowork 的 metadata 预扫
+6. `sourceAggregate` —— qoder 的 sums/calibration、doubaowork 的 aggregate
+7. `rebuildTriggers` —— parserVersion / auditVersion / pendingRebuild / forceRebuild 四种
+8. `outputs` —— creditEvents / activity / recalibrate / calibration / scannedFiles
+
+第 5 节自己写的护栏是"runner 不出现超过 3 个 adapter 特判"。8 > 3，按计划自己的标准就该判不成立。
+
+B 族的整源重建不是历史包袱，是必需的：它们的游标带源级派生值（qoder 的校准分档、doubaowork 的会话聚合、raccoon/dsh 的 session 树），任何一个文件轮转都会让整源派生值失效，逐文件替换救不回来。
+
+### 7.4 仍然成立的抽象
+
+共享原语层已经成立，而且已经在用（R16/A03/A04 的成果）：`walkFiles`、`inspectFile`、`readFileSnapshot`、`assertFileSnapshot`、`createSnapshotGuard`、`linePrefix`、`nextLineOffset`、`readLineAnchor`、`isReplacement`、`hasFileTracking`、`nextUpgradeVersion`。
+
+真正还没抽的只剩一段：**读尾 + 定锚 + 快照复核 + 错误记账**。7 个行读适配器逐字重复，只有两个参数不同（轮转时 `fallbackAnchor` 是否置空、`allowZeroAnchor`）。
+
+```js
+// src/adapters/file-incremental/tail.mjs
+export async function readLineTail(file, offset, {
+  fallbackAnchor = null,
+  allowZeroAnchor = false,
+} = {}) { /* ... */ }
+// → { snapshot, consumable, nextOffset, anchor, bytesRead }
+// 失败即抛错，调用方统一转成 errors.push(`${relPath}: ${msg}`) 并保留 prev
+```
+
+7/7 覆盖，0 个特判，预计减 150–200 行。
+
+### 7.5 对计划的修订建议
+
+| 原任务 | 建议 | 理由 |
+|---|---|---|
+| Task 5 契约矩阵 | **保留，改口径** | 行为矩阵是任何重构的安全网。但 9 场景 × 9 源有 3 处不适用：minimax/codearts 没有 parserVersion；raccoon/qoder/doubaowork 的"轮转"表现为 rebuild 而非逐文件 purge。改为"通用场景 + 每源声明期望"，不适用处显式 skip 并注明原因 |
+| Task 6 runner/decide/cursor | **替换为 6a `readLineTail`（必做）+ 6b `planFileScan`（可选）** | 6a 零特判；6b 要 fingerprint/rotationPolicy 两个钩子，等 6a 落地且契约矩阵全绿后再评估 |
+| Task 7–10（A 族迁移） | **取消** | 6a 之后剩下的差异只有 parse 与 identity，属正常分工；再抽就要引入钩子 |
+| Task 11–13（B 族迁移） | **取消** | 整源重建是架构必需，不是重复 |
+| Task 14（SQLite/DSH 收口） | **保留但缩到版本契约** | `nextUpgradeVersion` 已统一；DSH 的帧解码不进入行读抽象 |
+| Task 15 架构守护 | **保留，改断言对象** | 断言"文件适配器必须走 readFileSnapshot + assertFileSnapshot，禁止自己 fs.readFile 会话日志；版本字段必须走 nextUpgradeVersion"，而不是断言 nextFiles 归属 |
+
+人力：A16 从 8–12 人日降到 **2–3 人日**（6a 半天 + 契约矩阵 1 天 + 守护 0.5 天）。
+
+### 7.6 待拍板
+
+1. 是否接受"取消统一 runner、只抽 `readLineTail`"这一改口径？
+2. Task 5 契约矩阵现在做，还是先做 6a 再补？
