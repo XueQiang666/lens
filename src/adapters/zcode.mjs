@@ -1,11 +1,17 @@
 import { existsSync } from 'node:fs';
 
-import { defineAdapter } from './base.mjs';
+import { defineAdapter, needsParserUpgrade } from './base.mjs';
 import { toInt } from './util.mjs';
 import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS, readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-source.mjs';
 import { toIsoFromMs } from '../time.mjs';
 
 const SOURCE_LABEL = 'zcode';
+// Bump when normalizeZCode changes which rows or values this source emits: the
+// watermark alone cannot notice that, so every existing cursor has to re-read.
+// A cursor written before the field existed is assumed to be at 1 — adopting the
+// field is not a parser change, so it must not trigger a rescan.
+const PARSER_VERSION = 1;
+const PARSER_VERSION_FLOOR = 1;
 
 function openReadOnly(dbPath) {
   return openReadOnlySource(dbPath, { label: SOURCE_LABEL });
@@ -144,7 +150,11 @@ export const zcodeAdapter = defineAdapter({
       // new db's full content. UNIQUE(source,event_id) dedups any overlap.
       const stats = db.prepare('SELECT COUNT(*) AS rowCount, MAX(completed_at) AS maxCompletedAt FROM model_usage').get();
       const prevIdentity = cursor?.sourceIdentity ?? null;
-      if (sqliteSourceRebuilt(prevIdentity, identity, {
+      // A parser upgrade and an external rebuild both invalidate the watermark,
+      // so they share one branch. The version gate is what catches a change in
+      // how rows are normalized — identity cannot see that.
+      const staleParser = needsParserUpgrade(cursor?.parserVersion, PARSER_VERSION, PARSER_VERSION_FLOOR);
+      if (staleParser || sqliteSourceRebuilt(prevIdentity, identity, {
         watermark,
         rowCount: stats.rowCount,
         maxUpdatedAt: stats.maxCompletedAt ?? 0,
@@ -175,6 +185,10 @@ export const zcodeAdapter = defineAdapter({
         cursor: {
           completedAtWatermark: maxCompleted || null,
           sourceIdentity: { ...after, rowCount: stats.rowCount },
+          // Written directly, not through nextUpgradeVersion: this read is one
+          // transaction, so there is no partial state to carry the old version
+          // forward — a failure throws and no cursor is written at all.
+          parserVersion: PARSER_VERSION,
         },
         rowsScanned,
         bytesRead: 0,

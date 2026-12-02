@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 
-import { defineAdapter } from './base.mjs';
+import { defineAdapter, needsParserUpgrade, nextUpgradeVersion } from './base.mjs';
 import { scanSessionFiles } from '../qoder/scan.mjs';
 import { initialFileState, parseSessionChunk } from '../qoder/parse.mjs';
 import { resolveModelName } from '../qoder/models.mjs';
@@ -147,7 +147,7 @@ export function createQoderAdapter({ id, provider, label, parserVersion = 3 }) {
       const prevFiles = cursor?.files ?? {};
       const prevSums = cursor?.sums ?? {};
       const prevCalibration = cursor?.calibration ?? {};
-      const staleParser = (cursor?.parserVersion ?? 1) < parserVersion;
+      const staleParser = needsParserUpgrade(cursor?.parserVersion, parserVersion, 1);
       const pendingRebuild = cursor?.pendingRebuild === true;
 
       const rotatedFiles = [];
@@ -314,7 +314,7 @@ export function createQoderAdapter({ id, provider, label, parserVersion = 3 }) {
           files: nextFiles,
           sums,
           calibration,
-          parserVersion: staleParser && (unreadable.size > 0 || files.length === 0) ? (cursor.parserVersion ?? 1) : parserVersion,
+          parserVersion: nextUpgradeVersion(cursor?.parserVersion, parserVersion, !(staleParser && (unreadable.size > 0 || files.length === 0)), 1),
           pendingRebuild: unreadable.size > 0 || (pendingRebuild && files.length === 0),
         },
         filesScanned: files.length,

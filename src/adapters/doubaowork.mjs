@@ -12,7 +12,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { defineChunkedAdapter } from './base.mjs';
+import { defineChunkedAdapter, needsParserUpgrade, nextUpgradeVersion } from './base.mjs';
 import { readLineTail } from './file-incremental/tail.mjs';
 import { createSnapshotGuard, inspectFile, isReplacement, readBoundaryAnchor } from './file-state.mjs';
 import { estimateTokens, extractText } from '../qoder/estimate.mjs';
@@ -324,7 +324,8 @@ export const doubaoWorkAdapter = defineChunkedAdapter({
     const errors = [...(discovery.errors ?? []), ...walked.errors];
     const prevFiles = cursor?.files && typeof cursor.files === 'object' ? cursor.files : {};
     const hasCursor = Object.keys(prevFiles).length > 0;
-    const staleParser = (hasCursor && cursor?.parserVersion !== PARSER_VERSION) || cursor?.pendingRebuild === true;
+    const staleParser = cursor?.pendingRebuild === true
+      || (hasCursor && needsParserUpgrade(cursor?.parserVersion, PARSER_VERSION, 0));
     const rebuild = staleParser || sourceConfig.forceRebuild === true;
     const nextFiles = {};
     const activity = [];
@@ -439,7 +440,7 @@ export const doubaoWorkAdapter = defineChunkedAdapter({
       activity,
       cursor: {
         files: nextFiles,
-        parserVersion: pendingRebuild ? (cursor?.parserVersion ?? 0) : PARSER_VERSION,
+        parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, !pendingRebuild, 0),
         pendingRebuild,
       },
       filesScanned: files.length,

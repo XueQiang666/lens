@@ -1,13 +1,18 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defineAdapter } from './base.mjs';
+import { defineAdapter, needsParserUpgrade } from './base.mjs';
 import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS, readSqliteIdentity, sqliteSourceRebuilt } from './sqlite-source.mjs';
 import { normalizeEpochMs, toIsoFromMs } from '../time.mjs';
 
 const APP_ID = 'com.qodercn.app.stable';
 const OVERLAP_MS = 1000;
 const SOURCE_LABEL = 'qoder-credits';
+// Bump when normalizeTurn changes which turns or credit values this source
+// emits. The cursor used to carry a hard-coded 1 that nothing ever read, so a
+// parser change silently kept every historical row on the old shape.
+const PARSER_VERSION = 1;
+const PARSER_VERSION_FLOOR = 1;
 
 export function defaultQoderCreditsDbPath() {
   if (process.platform === 'win32' && process.env.APPDATA) {
@@ -126,7 +131,8 @@ export const qoderCreditsAdapter = defineAdapter({
       db.exec('BEGIN');
       const previous = Number(cursor?.lastUpdatedAt) || 0;
       const stats = db.prepare('SELECT COUNT(*) AS rowCount, MAX(updated_at) AS maxUpdatedAt FROM chat_session_messages').get();
-      const rebuild = sqliteSourceRebuilt(cursor?.sourceIdentity, identity, {
+      const staleParser = needsParserUpgrade(cursor?.parserVersion, PARSER_VERSION, PARSER_VERSION_FLOOR);
+      const rebuild = staleParser || sqliteSourceRebuilt(cursor?.sourceIdentity, identity, {
         watermark: previous,
         rowCount: stats.rowCount,
         maxUpdatedAt: stats.maxUpdatedAt ?? 0,
@@ -145,7 +151,7 @@ export const qoderCreditsAdapter = defineAdapter({
       const maxUpdatedAt = rebuild ? rowMax : Math.max(previous, rowMax);
       const result = {
         creditEvents: rows,
-        cursor: { lastUpdatedAt: maxUpdatedAt, sourceIdentity: { ...after, rowCount: stats.rowCount }, parserVersion: 1 },
+        cursor: { lastUpdatedAt: maxUpdatedAt, sourceIdentity: { ...after, rowCount: stats.rowCount }, parserVersion: PARSER_VERSION },
         filesScanned: 1,
         bytesRead: 0,
         badLines: rows.length - validCount,

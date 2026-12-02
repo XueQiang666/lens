@@ -61,9 +61,26 @@ export function defaultCrossChunkEventKey(event) {
 // version so the next tick retries the whole upgrade. Advancing it anyway makes
 // the offset look current and permanently skips the lines only the new parser
 // accepts (D120).
-export function nextUpgradeVersion(previous, current, complete) {
+//
+// `floor` is the version a cursor without the field is assumed to be at. It is a
+// per-source fact, not a policy: a source that made every pre-versioning cursor
+// rescan uses 0, while a source that introduced the field without a migration
+// uses 1 (its first version). Getting this wrong either skips history or pays
+// for a rescan that no parser change justifies.
+export function nextUpgradeVersion(previous, current, complete, floor = 0) {
   if (complete) return current;
-  return Number.isInteger(previous) && previous >= 0 ? previous : 0;
+  return Number.isInteger(previous) && previous >= 0 ? previous : floor;
+}
+
+// The read side of the same contract. Every source used to spell this out
+// differently — `(cursor?.parserVersion ?? 0) < V`, `?? 1 < V`, `!== V`,
+// `hasCursor && !== V` — which meant the same cursor shape was stale in one
+// adapter and current in another. A downgrade (cursor newer than the code) is
+// deliberately not an upgrade: re-reading under an older grammar would rewrite
+// history with worse data.
+export function needsParserUpgrade(previous, current, floor = 0) {
+  const known = Number.isInteger(previous) && previous >= 0 ? previous : floor;
+  return known < current;
 }
 
 export function parseState(value) {

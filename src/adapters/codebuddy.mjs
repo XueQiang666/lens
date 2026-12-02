@@ -34,7 +34,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-import { defineChunkedAdapter, nextUpgradeVersion } from './base.mjs';
+import { defineChunkedAdapter, needsParserUpgrade, nextUpgradeVersion } from './base.mjs';
 import { toInt } from './util.mjs';
 import { walkFiles } from './walk.mjs';
 import { readLineTail } from './file-incremental/tail.mjs';
@@ -367,7 +367,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
     const snapshots = [];
     // A grammar change that widened what the parser accepts must re-read the
     // files once: lines the old parser rejected were skipped by the cursor.
-    const rescan = (cursor?.parserVersion ?? 0) < PARSER_VERSION;
+    const rescan = needsParserUpgrade(cursor?.parserVersion, PARSER_VERSION, 0);
     let upgradeIncomplete = false;
     let bytesRead = 0;
     const errors = [];

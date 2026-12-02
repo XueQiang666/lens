@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { defineAdapter, nextUpgradeVersion } from './base.mjs';
+import { defineAdapter, needsParserUpgrade, nextUpgradeVersion } from './base.mjs';
 import { toToken } from './util.mjs';
 import { projectKeyFromPath } from '../report/project-key.mjs';
 import { openReadOnlySource, describeBusyFailure, SOURCE_BUSY_TIMEOUT_MS, readSqliteIdentity } from './sqlite-source.mjs';
@@ -272,7 +272,7 @@ export const miaoshouAdapter = defineAdapter({
     }
     const databases = Number.isInteger(discovery.databases) ? discovery.databases : files.length + errors.length;
     const prevFiles = cursor?.files ?? {};
-    const staleParser = cursor?.parserVersion !== undefined && cursor.parserVersion !== PARSER_VERSION;
+    const staleParser = needsParserUpgrade(cursor?.parserVersion, PARSER_VERSION, 1);
     const nextFiles = {};
     const states = [];
     for (const file of files) {

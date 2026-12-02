@@ -16,7 +16,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { defineChunkedAdapter } from './base.mjs';
+import { defineChunkedAdapter, needsParserUpgrade, nextUpgradeVersion } from './base.mjs';
 import { toInt } from './util.mjs';
 import { readLineTail } from './file-incremental/tail.mjs';
 import { projectKeyFromPath } from '../report/project-key.mjs';
@@ -425,7 +425,7 @@ export const raccoonAdapter = defineChunkedAdapter({
     // v2: event ids carry a per-step message ordinal (several real calls can
     // share turn:step without modelRound); older cursors force a full rebuild
     // so history is re-emitted under the new keys.
-    const staleParser = (cursor?.parserVersion ?? 1) < PARSER_VERSION;
+    const staleParser = needsParserUpgrade(cursor?.parserVersion, PARSER_VERSION, 1);
     const nextFiles = {};
     const events = [];
     const rotatedSet = new Set();
@@ -534,7 +534,7 @@ export const raccoonAdapter = defineChunkedAdapter({
 
     return {
       events,
-      cursor: { files: nextFiles, parserVersion: staleParser && (unreadable.size > 0 || files.length === 0) ? (cursor.parserVersion ?? 1) : PARSER_VERSION },
+      cursor: { files: nextFiles, parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, !(staleParser && (unreadable.size > 0 || files.length === 0)), 1) },
       guard: createSnapshotGuard(snapshots),
       filesScanned: files.length,
       bytesRead,
