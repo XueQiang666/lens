@@ -334,6 +334,54 @@ test('A17a-3 a successful batch commits rows and cursor together', async () => {
   }
 });
 
+test('A17a-4 publish runs after the commit in onCommit → ring → onEvent order', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const order = [];
+    const adapter = singleEventAdapter('a17a-order');
+
+    const { run } = await ingestSource(db, adapter, {}, {
+      hooks: {
+        onCommit: () => order.push('onCommit'),
+        ring: { push: () => { order.push('ring'); return order.length; } },
+        onEvent: () => order.push('onEvent'),
+      },
+    });
+
+    assert.equal(run.error, null);
+    assert.deepEqual(order, ['onCommit', 'ring', 'onEvent']);
+    assert.equal(rowCount(db, 'usage_event'), 1);
+    assert.deepEqual(JSON.parse(cursorOf(db, 'a17a-order')), { offset: 10 });
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('A17a-4 a ring failure is reported by stage and keeps the committed batch', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const adapter = singleEventAdapter('a17a-ring');
+
+    const { run } = await ingestSource(db, adapter, {}, {
+      hooks: { ring: { push() { throw new Error('ring is full'); } } },
+    });
+
+    assert.match(String(run.error ?? ''), /ring: ring is full/);
+    assert.equal(rowCount(db, 'usage_event'), 1, 'a delivery failure never rewinds the rows');
+    assert.deepEqual(JSON.parse(cursorOf(db, 'a17a-ring')), { offset: 10 }, 'nor the cursor');
+
+    const second = await ingestSource(db, adapter, {}, {});
+    assert.equal(second.run.rowsNew, 0, 'the next tick does not re-read the committed bytes');
+    assert.equal(second.run.rowsDup, 1);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('A17a-2 rotated files purge only their own raw_ref prefixes', async () => {
   const { commitIngestBatch } = await import('../src/store/ingest/commit.mjs');
   const { dbPath, cleanup } = makeTempHome();

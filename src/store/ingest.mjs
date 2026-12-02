@@ -12,6 +12,7 @@ import { loadSourceState, recordIngestRun, saveSourceState } from './state.mjs';
 import { upsertCalibration } from './calibration.mjs';
 import { acquireFileMutex } from './file-mutex.mjs';
 import { commitIngestBatch } from './ingest/commit.mjs';
+import { publishIngestBatch } from './ingest/publish.mjs';
 
 // Session/project dimension upserts from normalized events. Single copy shared
 // by the CLI and the collector (D09). Both callers pass the INSERTED rows only:
@@ -168,7 +169,6 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
     }, { timezone, deriveDimensions });
 
     const { inserted, credits, activityResult } = batch;
-    let changedCredits = [];
     run.rowsRemoved += batch.removed;
     if (result?.rebuild) run.rebuild = true;
     run.rowsNew = inserted.inserted;
@@ -196,7 +196,6 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
       run.rowsUpdated += credits.updated;
       run.rowsDup += credits.duplicates;
       run.rowsBad += credits.bad.length;
-      changedCredits = credits.changedEvents;
     }
     run.filesScanned = Number(result?.filesScanned ?? 0);
     run.bytesRead = Number(result?.bytesRead ?? 0);
@@ -212,28 +211,14 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
     // The rows and the cursor are committed at this point. Realtime delivery is
     // a retriable side effect, not part of that commit: letting it throw reached
     // the catch below and rewound the cursor even though the rows were durable
-    // (D124). Record the failure and keep the committed cursor.
-    const postCommitFailures = [];
-    const recordPostCommitFailure = (stage, error) => {
-      const reason = `${stage}: ${error?.message ?? error}`;
-      postCommitFailures.push({ stage, reason });
-    };
-    if (hooks.onCommit && (inserted.inserted > 0 || changedCredits.length > 0 || (activityResult?.changedRows?.length ?? 0) > 0 || reset || run.calibrationWritten > 0 || run.rowsRepriced > 0)) {
-      try {
-        hooks.onCommit({ events: inserted.insertedEvents, creditEvents: changedCredits, activityEvents: activityResult?.changedRows ?? [], reset });
-      } catch (error) {
-        recordPostCommitFailure('onCommit', error);
-      }
-    }
-    for (const row of inserted.insertedEvents) {
-      try {
-        const seq = hooks.ring ? hooks.ring.push(row) : null;
-        hooks.onEvent?.({ seq, event: row });
-      } catch (error) {
-        recordPostCommitFailure('onEvent', error);
-        break;
-      }
-    }
+    // (D124). Report the failure by stage and keep the committed cursor.
+    const postCommitFailures = publishIngestBatch(hooks, {
+      inserted,
+      credits,
+      activityResult,
+      calibrationWritten: run.calibrationWritten,
+      rowsRepriced: run.rowsRepriced,
+    }, { reset });
     if (postCommitFailures.length) {
       run.errors.push(...postCommitFailures);
       run.error = run.errors.map((error) => (typeof error === 'string' ? error : `${error.file ? `${error.file}: ` : ''}${error.reason}`)).join('; ');
