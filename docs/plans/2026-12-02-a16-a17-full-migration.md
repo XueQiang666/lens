@@ -37,14 +37,12 @@
 ### 0.3 依赖顺序
 
 ```text
-A17a-1 失败注入基线
-  → A17a-2 commitBatch
-  → A17a-3 cursor 同事务
-  → A17a-4 publish 分离
-  → A16-1 契约矩阵
-  → A16-2 runner
-  → A16-3..9 逐适配器迁移
-  → A16-10 SQLite/DSH 契约收口
+A17a-1..4 提交单元（已完成，0.1.169）
+  → A16-5 契约矩阵
+  → A16-6a readLineTail（逐适配器替换，矩阵即验收）
+  → A16-6b planFileScan（暂缓）
+  → A16-7 SQLite/DSH 版本契约
+  → A16-8 架构守护
   → A17b-1..4 实时服务拆分
   → 总验收
 ```
@@ -279,50 +277,58 @@ git commit -m "refactor: isolate post-commit ingest publishing"
 
 ---
 
-## 2. A16：文件适配器状态机
+## 2. A16：文件适配器契约与共享原语
+
+> 本节按第 7 节的评估结论改写：**取消统一 runner**，只抽真正零分歧的通用段；契约矩阵先行，作为后续任何改动的安全网。
 
 ### Task 5：建立适配器契约矩阵
 
 **Files:**
 - Create: `test/adapter-contract.test.mjs`
-- Read: `src/adapters/file-state.mjs`
-- Read: `src/adapters/base.mjs`
+- Read: `src/adapters/file-state.mjs`、`src/adapters/line-source.mjs`
 
-**Step 1: 先写矩阵测试**
+**目标：** 把 9 个文件源在 9 种情况下的可观察行为固定下来。矩阵只断言行为（行数、cursor offset、替换是否被上报、版本字段），不断言实现形状，所以它既能守住现在的循环，也能验收将来抽出的 `readLineTail`。
 
-参数化列出文件适配器：
+**Step 1: 声明每个源的期望，而不是假设**
 
 ```js
-const FILE_ADAPTERS = [
-  'codebuddy', 'workbuddy', 'workbuddy-intl', 'minimax',
-  'codearts', 'raccoon', 'qoder', 'qoder-desktop', 'doubaowork',
+const SOURCES = [
+  {
+    id: 'raccoon',
+    adapter: raccoonAdapter,
+    rotation: 'rebuild',                                             // 'purge' | 'rebuild'
+    parserVersion: { key: 'parserVersion', previous: 1, current: 3 }, // 或 null
+    create(dir) { /* → { config, rel, file, initial, next, half, sameSize, bigger } */ },
+  },
+  // ...
 ];
 ```
 
-每个适配器必须通过 9 个场景：
+- `rotation`：被替换的文件如何上报。`purge` = 逐文件进 `rotatedFiles`；`rebuild` = 整源重读。两者都合法，**非法的是两者都不报**。
+- `parserVersion`：`null` 表示该源没有语法版本契约（minimax、codearts）。对应场景显式 `skip` 并写明原因，不允许静默通过。
 
-1. first read
-2. unchanged
-3. append complete line
-4. append half line
-5. truncate to empty
-6. same-size rewrite
-7. larger rewrite with changed head
-8. unreadable file
-9. parserVersion upgrade with one unreadable file
+**Step 2: 九个场景**
 
-断言统一字段：`events`、`creditEvents`、`errors`、`rotatedFiles`、`cursor.files[rel].offset`、版本字段。
+1. 首读：产出行，cursor 停在 EOF，`guard.validate` 存在，版本推进到当前值
+2. 未变更：零新增行，offset 不动，不触发 rebuild
+3. 追加一条完整记录：恰好 1 行，offset 前进
+4. 追加半行（无结尾换行）：零新增行，offset 不动
+5. 截断到空：上报替换，offset 归零
+6. 同尺寸改写：上报替换，offset 不回退到旧值
+7. 变大且头部变化：上报替换
+8. 单文件不可读：只记一条带文件名的错误，该文件保留旧 offset 供下轮重试
+9. 语法版本升级 + 一个文件不可读：版本不推进
 
-**Step 2: 允许按适配器暂时 `skip`**
+**Step 3: 验证矩阵有牙**
 
-迁移前尚未具备统一契约的用 `test.skip('A16 ...')` 标记，迁移一个打开一个。禁止全量 skip 后忘记开启。
+临时把 `linePrefix` 改成吞掉半行，跑矩阵，确认半行场景变红后再改回。矩阵不是摆设，它必须能抓到它声称要抓的东西。
 
-**Step 3: 运行**
+**Step 4: 运行**
 
 Run: `node --test test/adapter-contract.test.mjs`
-Expected: 至少一个未迁移适配器失败或 skip，测试文件本身可运行。
+Expected: 61 pass / 2 skip（minimax、codearts 无版本契约）。
 
-**Step 4: Commit**
+**Step 5: Commit**
 
 ```bash
 git add test/adapter-contract.test.mjs
@@ -331,301 +337,94 @@ git commit -m "test: define file adapter contract matrix"
 
 ---
 
-### Task 6：实现 runner 与 cursor 合并
+### Task 6a：抽 `readLineTail`
 
 **Files:**
-- Create: `src/adapters/file-incremental/decide.mjs`
-- Create: `src/adapters/file-incremental/cursor.mjs`
-- Create: `src/adapters/file-incremental/runner.mjs`
-- Test: `test/file-incremental-runner.test.mjs`
+- Create: `src/adapters/file-incremental/tail.mjs`
+- Modify: 7 个行读适配器
+- Test: `test/adapter-contract.test.mjs`（Task 5 的矩阵即验收）
 
-**Step 1: 写单元测试**
+**为什么只抽这一段：** 7 个适配器在"读尾 + 定锚 + 快照复核 + 错误记账"上逐字重复，只有两个参数不同（轮转时 `fallbackAnchor` 是否置空、`allowZeroAnchor`）。再往上抽就会碰到 parse / identity / 轮转策略，那是正常分工，不是重复。
 
-`decide.mjs`：
+**Step 1: 先写失败测试**
 
-- 无 prev → first
-- offset==size 且指纹相同 → unchanged
-- size>offset → append
-- size<offset / identity 变化 / head 变化规则 → rotation
-- parserVersion 老 → rescan
+`test/file-incremental-tail.test.mjs`：
 
-`cursor.mjs`：
+- 正常读：返回 `{ snapshot, consumable, nextOffset, anchor, bytesRead }`，`nextOffset` 只停在最后一个完整行
+- 半行：`consumable` 为空、`nextOffset` 等于入参 offset
+- 读失败：抛错，由调用方转成 per-file error
+- 读取期间文件变化：抛 `file changed`，不返回部分结果
+- `allowZeroAnchor`：offset 为 0 时是否计算锚
 
-- 成功 append 才更新 offset
-- 成功 rotation 才进入 rotatedFiles
-- 失败保持旧 entry
-- rescan 未完成时版本不推进
-
-`runner.mjs`：
-
-- 文件读取失败不进入 rotatedFiles
-- 零字节 rotation 进入 rotatedFiles
-- snapshot guard 失败不推进
-- bytesRead/errors 聚合正确
-
-**Step 2: 运行失败**
-
-Run: `node --test test/file-incremental-runner.test.mjs`
-Expected: FAIL，模块不存在。
-
-**Step 3: 写最小实现**
-
-runner 接收：
+**Step 2: 实现**
 
 ```js
-export async function runFileBatch({
-  files,
-  cursor,
-  parserVersion,
-  auditVersion = null,
-  rescan = false,
-  inspect,
-  readFile,        // adapter hook
-  parse,           // adapter hook
-  finalize,        // adapter hook，可选 credit/audit
-  now = Date.now(),
-}) { ... }
+// src/adapters/file-incremental/tail.mjs
+export async function readLineTail(file, offset, {
+  fallbackAnchor = null,
+  allowZeroAnchor = false,
+} = {}) {
+  // readFileSnapshot → linePrefix → nextLineOffset → readLineAnchor → assertFileSnapshot
+  // 任何一步失败都抛出，不做部分返回
+}
 ```
 
-强制不变量：
+**Step 3: 逐适配器替换，每换一个跑一次矩阵**
 
-- 只有 `readFileSnapshot + assertFileSnapshot + parse` 都成功后才写 `nextFiles`
-- `rotatedFiles` 只在成功读取后 push
-- 读取失败保留 prev，并写 `errors`
-- 版本只在 `rescanComplete` 时推进
+顺序：codebuddy → workbuddy → minimax → codearts → doubaowork → raccoon → qoder。
+每个适配器一次 commit，矩阵全绿才算换完。
 
-**Step 4: 运行通过**
+**Step 4: 全量回归**
 
-Run: `node --test test/file-incremental-runner.test.mjs`
-Expected: PASS。
+Run: `npm test`
+Expected: 全绿，测试数不少于迁移前基线。
 
 **Step 5: Commit**
 
-```bash
-git add src/adapters/file-incremental test/file-incremental-runner.test.mjs
-git commit -m "feat: add file incremental runner"
-```
+每个适配器一条：`refactor(<id>): read file tail through the shared helper`
 
 ---
 
-### Task 7：迁移 CodeBuddy
+### Task 6b：抽 `planFileScan`（暂缓）
 
-**Files:**
-- Modify: `src/adapters/codebuddy.mjs`
-- Modify: `test/codebuddy.test.mjs`
-- Modify: `test/adapter-contract.test.mjs`
+**只在 Task 6a 落地且矩阵全绿后评估。**
 
-**Step 1: 打开契约测试**
-
-移除 codebuddy 的 skip，运行：
-
-`node --test test/adapter-contract.test.mjs test/codebuddy.test.mjs`
-Expected: 新 runner 路径失败。
-
-**Step 2: 用 runner 替换手写循环**
-
-保留 CodeBuddy 独有的：
-
-- conversation/model 解析
-- subagent 推断
-- parserVersion=当前值
-- credit/activity 归一化
-
-删除手写的 unchanged/rotation/nextFiles/rotatedFiles 逻辑。
-
-**Step 3: 运行**
-
-Run: `node --test test/codebuddy.test.mjs test/adapter-contract.test.mjs test/ingest-shared.test.mjs`
-Expected: PASS。
-
-**Step 4: 验证真实源只读**
-
-Run: `npm run verify:m27`
-Expected: 通过；若本机日志缺失，记录 unavailable，不伪造通过。
-
-**Step 5: Commit**
-
-```bash
-git add src/adapters/codebuddy.mjs test/codebuddy.test.mjs test/adapter-contract.test.mjs
-git commit -m "refactor(codebuddy): use shared file incremental runner"
-```
+可抽的是"轮转判定 + unchanged 判定 + 错误记账"的预扫。它需要两个钩子：`fingerprintFields`（codearts 比 ctimeMs、raccoon 不比 offset）与 `rotationPolicy`（`purge` vs `rebuild`）。两个钩子仍在 3 个护栏以内，但收益约 120 行、风险是 7 个适配器与 143 条既有测试。**先不做**，等第二个真实需求出现再动。
 
 ---
 
-### Task 8：迁移 WorkBuddy 与 WorkBuddy Intl
+### Task 7：收口 SQLite 源与 DSH 的版本契约
 
 **Files:**
-- Modify: `src/adapters/workbuddy.mjs`
-- Test: `test/workbuddy.test.mjs`
-- Test: `test/adapter-contract.test.mjs`
-
-**Step 1: 打开 WorkBuddy 契约测试**
-
-Run: `node --test test/adapter-contract.test.mjs`
-Expected: workbuddy 失败。
-
-**Step 2: 接入 runner**
-
-保留：
-
-- `qua.end` 解析
-- coverage/audit 逻辑
-- creditEvents
-- 两个 adapter 共用 parser
-
-runner 负责：
-
-- rotatedFiles
-- parserVersion/auditVersion 联合推进
-- 不可读文件保留
-- errors 聚合
-
-**Step 3: 运行**
-
-Run: `node --test test/workbuddy.test.mjs test/adapter-contract.test.mjs`
-Expected: PASS。
-
-**Step 4: 真实源只读验证**
-
-Run: `npm run verify:m26`
-Expected: 记录真实日志基线；历史 end-only 漂移不得强行改成通过。
-
-**Step 5: Commit**
-
-```bash
-git add src/adapters/workbuddy.mjs test/workbuddy.test.mjs test/adapter-contract.test.mjs
-git commit -m "refactor(workbuddy): use shared file incremental runner"
-```
-
----
-
-### Task 9：迁移 MiniMax
-
-**Files:**
-- Modify: `src/adapters/minimax.mjs`
-- Test: `test/minimax.test.mjs`
-- Test: `test/adapter-contract.test.mjs`
+- Modify: `src/adapters/zcode.mjs`、`qoder-credits.mjs`、`miaoshou.mjs`、`dsh.mjs`
+- Test: `test/sqlite-state.test.mjs`、`test/dsh.test.mjs`
 
 **Steps:**
 
-1. 打开契约测试，确认失败。
-2. 保留 sessionId 目录解码、manifest 兜底、空轮转行号重置。
-3. runner 接管 offset/anchor/rotation/unchanged。
-4. Run: `node --test test/minimax.test.mjs test/adapter-contract.test.mjs`
-5. Commit: `refactor(minimax): use shared file incremental runner`
+1. 不改 SQLite 读写，只统一 `sqliteSourceRebuilt` 与 parserVersion 的版本契约。
+2. 确认每个源的版本字段都走 `nextUpgradeVersion`，没有手写 `previous >= 0 ? previous : 0`。
+3. DSH 的帧解码不进入行读抽象；只接失败、版本、errors 契约。
+4. Run: `node --test test/sqlite-state.test.mjs test/zcode.test.mjs test/qoder-credits.test.mjs test/miaoshou.test.mjs test/dsh.test.mjs`
+5. Commit: `refactor: align sqlite and dsh cursor contracts`
 
 ---
 
-### Task 10：迁移 CodeArts
+### Task 8：加架构守护
 
 **Files:**
-- Modify: `src/adapters/codearts.mjs`
-- Test: `test/codearts.test.mjs`
-- Test: `test/adapter-contract.test.mjs`
-
-**Steps:**
-
-1. 打开契约测试。
-2. 保留 `meta.json` 非对象回退目录身份。
-3. 保留 sessionId、format 解析。
-4. runner 接管文件推进与错误。
-5. Run: `node --test test/codearts.test.mjs test/adapter-contract.test.mjs`
-6. Commit: `refactor(codearts): use shared file incremental runner`
-
----
-
-### Task 11：迁移 Raccoon
-
-**Files:**
-- Modify: `src/adapters/raccoon.mjs`
-- Test: `test/raccoon.test.mjs`
-- Test: `test/adapter-contract.test.mjs`
-
-**Steps:**
-
-1. 保留 chunked state、transcript 解析。
-2. runner 接管 prefixHash、anchor、rotation、版本。
-3. 确认 D167 的 prefix hash 检查点字段仍写入。
-4. Run: `node --test test/raccoon.test.mjs test/adapter-contract.test.mjs`
-5. Run: `npm run verify:m26` 只读对账。
-6. Commit: `refactor(raccoon): use shared file incremental runner`
-
----
-
-### Task 12：迁移 Qoder / Qoder Desktop
-
-**Files:**
-- Modify: `src/adapters/qoder.mjs`
-- Test: `test/qoder.test.mjs`
-- Test: `test/adapter-contract.test.mjs`
-
-**Steps:**
-
-1. 两个 adapter 共用 runner，保持同一 transcript parser。
-2. 保留 compact-event 口径与 project 归属。
-3. Run: `node --test test/qoder.test.mjs test/adapter-contract.test.mjs`
-4. Run: `npm run verify:qoder-v01`
-5. Commit: `refactor(qoder): use shared file incremental runner`
-
----
-
-### Task 13：迁移 DoubaoWork
-
-**Files:**
-- Modify: `src/adapters/doubaowork.mjs`
-- Test: `test/doubaowork.test.mjs`
-- Test: `test/adapter-contract.test.mjs`
-
-**Steps:**
-
-1. 保留 activity 与 transcript 双输出。
-2. runner 接管扫文件与 cursor。
-3. Run: `node --test test/doubaowork.test.mjs test/adapter-contract.test.mjs`
-4. Run: `npm run verify:doubaowork`
-5. Commit: `refactor(doubaowork): use shared file incremental runner`
-
----
-
-### Task 14：收口 SQLite 源与 DSH
-
-**Files:**
-- Modify: `src/adapters/zcode.mjs`
-- Modify: `src/adapters/qoder-credits.mjs`
-- Modify: `src/adapters/miaoshou.mjs`
-- Modify: `src/adapters/dsh.mjs`
-- Test: `test/sqlite-state.test.mjs`
-- Test: `test/dsh.test.mjs`
-
-**Steps:**
-
-1. 不改 SQLite 读写，只统一 `sqliteSourceRebuilt` 与 parserVersion 版本契约。
-2. 抽出 `src/adapters/sqlite-incremental.mjs`，提供 identity/rebuild/build 结果，不包 parser。
-3. Miaoshou 的 per-db 错误与版本保留接入同一契约。
-4. DSH 保留帧解码，只接 runner 的失败、版本、errors 契约。
-5. Run: `node --test test/sqlite-state.test.mjs test/zcode.test.mjs test/qoder-credits.test.mjs test/miaoshou.test.mjs test/dsh.test.mjs`
-6. Commit: `refactor: align sqlite and dsh cursor contracts`
-
----
-
-### Task 15：删除重复实现并加架构守护
-
-**Files:**
-- Modify: adapters after migration
 - Create: `test/adapter-architecture.test.mjs`
-- Read: `src/adapters/file-incremental/runner.mjs`
 
 **Step 1: 写架构测试**
 
 扫描 `src/adapters/*.mjs`，断言：
 
-- 不允许出现 `parserVersion: PARSER_VERSION` 直接写 cursor。
-- 不允许在迁移后的文件 adapter 中手写 `rotatedFiles.push`。
-- 不允许绕过 `assertFileSnapshot` 直接使用 snapshot。
-- 只允许 `file-incremental/runner.mjs` 维护 `nextFiles`。
+- 文件适配器不允许直接 `fs.readFile` / `readFileSync` 读会话日志（必须走 `readFileSnapshot`）
+- 不允许绕过 `assertFileSnapshot` 使用 snapshot
+- 版本字段必须走 `nextUpgradeVersion`，不允许手写三元表达式
 
 **Step 2: 删除死代码**
 
-删除旧 helper、未使用 import、双路径开关。
+删除 Task 6a 之后残留的未使用 import 与重复 helper。
 
 **Step 3: 运行**
 
@@ -635,20 +434,19 @@ Expected: PASS。
 **Step 4: 全量回归**
 
 Run: `npm test`
-Expected: 全绿。
 
 **Step 5: Commit**
 
 ```bash
 git add src/adapters test/adapter-architecture.test.mjs
-git commit -m "refactor: enforce shared adapter cursor contract"
+git commit -m "refactor: enforce shared adapter file contract"
 ```
 
 ---
 
 ## 3. A17b：实时服务拆分
 
-### Task 16：抽 SSE hub
+### Task 9：抽 SSE hub
 
 **Files:**
 - Create: `src/realtime/sse-hub.mjs`
@@ -665,7 +463,7 @@ git commit -m "refactor: enforce shared adapter cursor contract"
 
 ---
 
-### Task 17：抽 HTTP router 与鉴权
+### Task 10：抽 HTTP router 与鉴权
 
 **Files:**
 - Create: `src/realtime/http-router.mjs`
@@ -684,7 +482,7 @@ git commit -m "refactor: enforce shared adapter cursor contract"
 
 ---
 
-### Task 18：抽配置写与 collector 生命周期
+### Task 11：抽配置写与 collector 生命周期
 
 **Files:**
 - Create: `src/realtime/config-mutations.mjs`
@@ -704,7 +502,7 @@ git commit -m "refactor: enforce shared adapter cursor contract"
 
 ---
 
-### Task 19：收口 server 门面
+### Task 12：收口 server 门面
 
 **Files:**
 - Modify: `src/realtime/server.mjs`
@@ -743,7 +541,7 @@ git commit -m "refactor(realtime): finalize server facade"
 
 ```bash
 npm test
-node --test test/ingest-transaction.test.mjs test/adapter-contract.test.mjs test/file-incremental-runner.test.mjs
+node --test test/ingest-transaction.test.mjs test/adapter-contract.test.mjs test/file-incremental-tail.test.mjs
 npm run verify:m5
 npm run verify:m11
 npm run verify:m15
@@ -790,7 +588,7 @@ npm run verify:dependencies
 | 阶段 | 人日 | 批次 |
 |---|---:|---|
 | A17a | 3–4 | A17a-1..4 |
-| A16 | 8–12 | A16-1..10 |
+| A16 | 2–3 | 契约矩阵 + readLineTail + 守护 |
 | A17b | 2–3 | A17b-1..4 |
 | 总验收 | 3–4 | 性能、真实源、门禁 |
 | **合计** | **16–23** | 每个 Task 独立 commit |
@@ -801,14 +599,14 @@ npm run verify:dependencies
 
 ## 7. A16 抽象评估（2026-12-02，A17a 之后）
 
-> **结论先行：单个 `runner.mjs` 不成立；共享原语层成立。** 建议把 Task 6 换成 6a/6b 两个小抽取，取消 Task 7–13 的逐适配器迁移。本节只记录评估，Task 5–15 的改写待拍板。
+> **结论先行：单个 `runner.mjs` 不成立；共享原语层成立。** 建议把 Task 6 换成 6a/6b 两个小抽取，取消 Task 7–13 的逐适配器迁移。**该建议已于 2026-12-02 被接受并按此重写第 2 节。**
 
 ### 7.1 现状：9 个文件源，三种读法
 
 | 形状 | 源 | 读单位 | 轮转后的动作 | 游标里的源级派生状态 |
 |---|---|---|---|---|
-| A 行尾增量 + 逐文件替换 | codebuddy / workbuddy / workbuddy-intl / minimax / codearts | 行 | 只清该文件的 raw_ref 前缀 | 无 |
-| B 行尾增量 + 整源重建 | raccoon / qoder / qoder-desktop / doubaowork | 行 | 清所有 scannedFiles，全部从 0 重放 | 有（sums/calibration/aggregate/session 树） |
+| A 行尾增量 + 逐文件替换 | codebuddy / workbuddy / workbuddy-intl / minimax / codearts / doubaowork | 行 | 只清该文件的 raw_ref 前缀 | 无（doubaowork 另带 per-file aggregate） |
+| B 行尾增量 + 整源重建 | raccoon / qoder / qoder-desktop | 行 | 清所有 scannedFiles，全部从 0 重放 | 有（sums/calibration/session 树） |
 | C 整文件帧解码 | dsh | zstd 帧 | 整源重建 | 有（frames 索引 + parseState） |
 
 SQLite 源（zcode / qoder-credits / miaoshou）按 0.2 不进入本抽象。
@@ -819,6 +617,7 @@ SQLite 源（zcode / qoder-credits / miaoshou）按 0.2 不进入本抽象。
 - 五段骨架（轮转判定 → unchanged → 读尾+快照 → parse → 写游标）人人都有，但每段的变量名、错误恢复策略、per-file state 形状都不同。
 - 其中真正通用且零分歧的只有"读尾 + 定锚 + 快照复核 + 错误记账"，约 25–30 行/适配器，合计约 200 行。
 - 适配器测试 143 条（不含 dsh），全部压在行为上；任何骨架重写都要用它们做安全网。
+- Task 5 的契约矩阵新增 63 条（61 pass / 2 显式 skip），覆盖 7 个实现 × 9 个场景。
 
 ### 7.3 为什么单个 runner 不成立
 
@@ -835,7 +634,7 @@ SQLite 源（zcode / qoder-credits / miaoshou）按 0.2 不进入本抽象。
 
 第 5 节自己写的护栏是"runner 不出现超过 3 个 adapter 特判"。8 > 3，按计划自己的标准就该判不成立。
 
-B 族的整源重建不是历史包袱，是必需的：它们的游标带源级派生值（qoder 的校准分档、doubaowork 的会话聚合、raccoon/dsh 的 session 树），任何一个文件轮转都会让整源派生值失效，逐文件替换救不回来。
+B 族的整源重建不是历史包袱，是必需的：它们的游标带源级派生值（qoder 的校准分档、raccoon/dsh 的 session 树），任何一个文件轮转都会让整源派生值失效，逐文件替换救不回来。doubaowork 是边界案例：它同样带 per-file aggregate，但轮转只走逐文件 purge，所以归 A 族——这也说明"带派生状态"并不必然推出"必须整源重建"。
 
 ### 7.4 仍然成立的抽象
 
@@ -857,9 +656,11 @@ export async function readLineTail(file, offset, {
 
 ### 7.5 对计划的修订建议
 
+> 下表的任务编号是**改写前**的编号，仅作为评估记录；改写后的实际范围见第 2 节 Task 5–8。
+
 | 原任务 | 建议 | 理由 |
 |---|---|---|
-| Task 5 契约矩阵 | **保留，改口径** | 行为矩阵是任何重构的安全网。但 9 场景 × 9 源有 3 处不适用：minimax/codearts 没有 parserVersion；raccoon/qoder/doubaowork 的"轮转"表现为 rebuild 而非逐文件 purge。改为"通用场景 + 每源声明期望"，不适用处显式 skip 并注明原因 |
+| Task 5 契约矩阵 | **保留，改口径** | 行为矩阵是任何重构的安全网。但 9 场景 × 9 源有 3 处不适用：minimax/codearts 没有 parserVersion；raccoon/qoder 的"轮转"表现为 rebuild 而非逐文件 purge。改为"通用场景 + 每源声明期望"，不适用处显式 skip 并注明原因 |
 | Task 6 runner/decide/cursor | **替换为 6a `readLineTail`（必做）+ 6b `planFileScan`（可选）** | 6a 零特判；6b 要 fingerprint/rotationPolicy 两个钩子，等 6a 落地且契约矩阵全绿后再评估 |
 | Task 7–10（A 族迁移） | **取消** | 6a 之后剩下的差异只有 parse 与 identity，属正常分工；再抽就要引入钩子 |
 | Task 11–13（B 族迁移） | **取消** | 整源重建是架构必需，不是重复 |
@@ -868,7 +669,8 @@ export async function readLineTail(file, offset, {
 
 人力：A16 从 8–12 人日降到 **2–3 人日**（6a 半天 + 契约矩阵 1 天 + 守护 0.5 天）。
 
-### 7.6 待拍板
+### 7.6 拍板结果（2026-12-02）
 
-1. 是否接受"取消统一 runner、只抽 `readLineTail`"这一改口径？
-2. Task 5 契约矩阵现在做，还是先做 6a 再补？
+1. **接受**"取消统一 runner、只抽 `readLineTail`"的改口径，第 2 节已按此重写（Task 5–8）。
+2. **先做 Task 5 契约矩阵**，已完成：`test/adapter-contract.test.mjs`，61 pass / 2 skip。
+3. 下一步：Task 6a `readLineTail`，逐适配器替换，矩阵即验收。
