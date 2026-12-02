@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { closeDatabase, openDatabase } from '../db/index.mjs';
 import { getAdapter } from '../adapters/index.mjs';
 import { saveSourceEnabled, saveAlertsConfig, saveRealtimeConfig, saveModelMappings, saveBackupConfig } from '../config.mjs';
+import { createSseHub, sseFrame } from './sse-hub.mjs';
 import { latestPriceSummary, upsertPriceRow, deleteManualPrice } from '../pricing/store.mjs';
 import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
 import { buildProjectArchive, buildProjectAudit } from '../report/project-archive.mjs';
@@ -97,72 +98,6 @@ function buildRecapReport(db, { days, config, todoFilters = {}, now = new Date()
   };
 }
 
-function sseFrame(item) {
-  return `id: ${item.seq}\nevent: usage\ndata: ${JSON.stringify(item.event)}\n\n`;
-}
-
-// D68: an SSE client that stops reading would otherwise let the kernel-visible
-// write buffer grow without bound, and a socket that dies mid-stream would
-// throw EPIPE straight out of the broadcast loop. One cap and one error
-// listener per client keeps both failures local to the client that caused them.
-export const MAX_CLIENT_BUFFER_BYTES = 1024 * 1024;
-
-export function createClientSet({ maxBufferBytes = MAX_CLIENT_BUFFER_BYTES } = {}) {
-  const clients = new Set();
-  function forget(res) {
-    clients.delete(res);
-    return false;
-  }
-  return {
-    get size() {
-      return clients.size;
-    },
-    has(res) {
-      return clients.has(res);
-    },
-    delete(res) {
-      return clients.delete(res);
-    },
-    add(res) {
-      clients.add(res);
-      res.on('error', () => forget(res));
-      res.on('close', () => forget(res));
-      return res;
-    },
-    // Returns the number of clients that actually received the frame.
-    send(frame) {
-      let sent = 0;
-      for (const res of clients) {
-        if (res.destroyed || res.writableEnded) {
-          forget(res);
-          continue;
-        }
-        if (res.writableLength > maxBufferBytes) {
-          // The client is not draining. Drop it rather than buffer the whole
-          // stream for a reader that may never come back; it reconnects with
-          // Last-Event-ID and replays from the ring.
-          forget(res);
-          res.destroy();
-          continue;
-        }
-        res.write(frame);
-        sent += 1;
-      }
-      return sent;
-    },
-    endAll() {
-      for (const res of clients) {
-        try { res.end(); } catch { /* already gone */ }
-        // A reader that stopped draining never finishes the graceful end, and
-        // server.close() then waits forever. Destroy after end; the ring already
-        // gives reconnecting clients Last-Event-ID replay (D154).
-        try { res.destroy(); } catch { /* already gone */ }
-      }
-      clients.clear();
-    },
-  };
-}
-
 export function createRealtimeServer({
   dbPath,
   db: dbOverride = null,
@@ -220,8 +155,7 @@ export function createRealtimeServer({
     }
     return riskCache.value;
   };
-  const clients = createClientSet();
-  let heartbeat = null;
+  const hub = createSseHub();
   // D17-2: a boot identity so clients can tell a serve restart (lastSeq resets
   // to 0) from a quiet stream, instead of mis-skipping refreshes for ~30s.
   const bootId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -236,15 +170,15 @@ export function createRealtimeServer({
   }
 
   function broadcast(item) {
-    clients.send(sseFrame(item));
+    hub.send(sseFrame(item));
   }
 
   function broadcastAlert(alert) {
-    clients.send(`event: alert\ndata: ${JSON.stringify(alert)}\n\n`);
+    hub.send(`event: alert\ndata: ${JSON.stringify(alert)}\n\n`);
   }
 
   function broadcastMute(muted) {
-    clients.send(`event: mute\ndata: ${JSON.stringify({ muted })}\n\n`);
+    hub.send(`event: mute\ndata: ${JSON.stringify({ muted })}\n\n`);
   }
 
   function handleEvents(req, res) {
@@ -259,9 +193,9 @@ export function createRealtimeServer({
     if (lastId !== undefined) {
       for (const item of ring.since(lastId).slice(-replayLimit)) res.write(sseFrame(item));
     }
-    // createClientSet registers the close/error listeners that drop this
-    // client, so a dead socket cannot linger in the broadcast set (D68).
-    clients.add(res);
+    // The hub registers the close/error listeners that drop this client, so a
+    // dead socket cannot linger in the broadcast set (D68).
+    hub.add(res);
   }
 
   function sendJson(res, data, status = 200) {
@@ -671,7 +605,7 @@ export function createRealtimeServer({
       lastSeq: ring.lastSeq,
       ringTruncated: ring.truncated,
       firstSeq: ring.firstSeq,
-      clients: clients.size,
+      clients: hub.clientCount,
       dataVersion: version.version,
       cache: results.stats,
       mcp: mcpStatus ? mcpStatus() : null,
@@ -745,11 +679,7 @@ export function createRealtimeServer({
         };
         const onListening = () => {
           server.off('error', onError);
-          heartbeat = setInterval(() => {
-            // The same guarded send drops sockets that died since the last
-            // frame instead of writing a ping into a closed stream (D68).
-            clients.send(': ping\n\n');
-          }, 15000);
+          hub.startHeartbeat();
           resolve(server.address().port);
         };
         server.once('error', onError);
@@ -765,8 +695,7 @@ export function createRealtimeServer({
     },
     close() {
       return new Promise((resolve) => {
-        if (heartbeat) clearInterval(heartbeat);
-        clients.endAll();
+        hub.stop();
         server.close(() => {
           if (ownsDb) closeDatabase(db);
           resolve();
@@ -781,7 +710,7 @@ export function createRealtimeServer({
     },
     routes,
     get clientCount() {
-      return clients.size;
+      return hub.clientCount;
     },
     get port() {
       return server.address()?.port ?? port;

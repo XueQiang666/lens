@@ -3,7 +3,8 @@ import http from 'node:http';
 import net from 'node:net';
 import { test } from 'node:test';
 
-import { createClientSet, createRealtimeServer } from '../src/realtime/server.mjs';
+import { createClientSet } from '../src/realtime/sse-hub.mjs';
+import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { TEST_AUTH_TOKEN, authHeaders, makeTempHome } from './helpers.mjs';
