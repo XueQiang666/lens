@@ -49,13 +49,23 @@ export function commitIngestBatch(db, bundle, { timezone = 'Asia/Shanghai', deri
     const credits = creditEvents ? upsertCreditEvents(db, creditEvents, { timezone, transaction: false }) : null;
     const activityResult = activity ? upsertActivitySessions(db, activity, { timezone, transaction: false }) : null;
 
+    // The source snapshot is revalidated inside the transaction: a file that
+    // moved between read and commit must roll the whole batch back (D25).
+    bundle.validate?.();
+
     // 3. Dimensions derive from every normalized row, not only the inserted
     // ones: a previous dimension failure is repaired by the next duplicate pass.
     deriveDimensions(db, bundle.allNormalizedRows ?? [...events, ...(creditEvents ?? [])]);
 
     // 4. The cursor advances only if everything above survives the commit.
+    // `bundle.error` carries adapter-reported degradation (a partially readable
+    // source): the rows still commit, but `last_ok_at` must not advance.
     const committedCursor = bundle.nextCursor ?? null;
-    saveSourceState(db, source, { cursor: committedCursor, coverage: bundle.coverage ?? null, error: null });
+    saveSourceState(db, source, {
+      cursor: committedCursor,
+      coverage: bundle.coverage ?? null,
+      error: bundle.error ?? null,
+    });
 
     if (owns) db.exec('COMMIT');
     return { inserted, credits, activityResult, removed, committedCursor };

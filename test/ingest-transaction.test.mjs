@@ -132,6 +132,9 @@ function makeBundle(source, { rebuild = false, rotatedFiles = [], scannedFiles =
 const rowCount = (db, table) => db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c;
 const cursorOf = (db, source) => db.prepare('SELECT cursor_json FROM source_state WHERE source = ?').get(source)?.cursor_json ?? null;
 const eventIds = (db) => db.prepare('SELECT event_id FROM usage_event ORDER BY event_id').all().map((row) => row.event_id);
+const seedCursor = (db, source, cursor) => db
+  .prepare('INSERT INTO source_state(source, cursor_json, updated_at) VALUES (?, ?, ?)')
+  .run(source, JSON.stringify(cursor), new Date().toISOString());
 
 test('A17a-1 a dimension failure leaves rows, dimensions and cursor uncommitted', async () => {
   const { dbPath, cleanup } = makeTempHome();
@@ -266,6 +269,65 @@ test('A17a-2 a failed step rolls the batch back exactly once', async () => {
     assert.equal(rowCount(db, 'credit_event'), 0);
     assert.equal(rowCount(db, 'activity_session'), 0);
     assert.equal(cursorOf(db, 'a17a-rollback'), null, 'the cursor never advances past a failed batch');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('A17a-3 a cursor write failure rolls the rows and dimensions back', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    seedCursor(db, 'a17a-cursor', { offset: 5 });
+    // Only the success write (error IS NULL) fails; the failure path must still
+    // be able to record its own error against the previous cursor.
+    db.exec("CREATE TRIGGER fail_cursor_write BEFORE INSERT ON source_state WHEN NEW.last_error IS NULL BEGIN SELECT RAISE(ABORT, 'cursor write failed'); END");
+    const adapter = singleEventAdapter('a17a-cursor');
+
+    const { run } = await ingestSource(db, adapter, {});
+
+    assert.match(String(run.error ?? ''), /cursor write failed/);
+    assert.equal(rowCount(db, 'usage_event'), 0, 'rows written before the cursor failure are gone');
+    assert.equal(rowCount(db, 'session'), 0, 'dimensions roll back with the rows');
+    assert.deepEqual(JSON.parse(cursorOf(db, 'a17a-cursor')), { offset: 5 }, 'the cursor stays at the previous offset');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('A17a-3 an insert failure keeps the previous cursor', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    seedCursor(db, 'a17a-insert', { offset: 5 });
+    db.exec("CREATE TRIGGER fail_usage_insert BEFORE INSERT ON usage_event BEGIN SELECT RAISE(ABORT, 'insert failed'); END");
+    const adapter = singleEventAdapter('a17a-insert');
+
+    const { run } = await ingestSource(db, adapter, {});
+
+    assert.match(String(run.error ?? ''), /insert failed/);
+    assert.equal(rowCount(db, 'usage_event'), 0);
+    assert.deepEqual(JSON.parse(cursorOf(db, 'a17a-insert')), { offset: 5 }, 'a failed batch never advances the cursor');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('A17a-3 a successful batch commits rows and cursor together', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const adapter = singleEventAdapter('a17a-ok');
+
+    const { run } = await ingestSource(db, adapter, {});
+
+    assert.equal(run.error, null);
+    assert.equal(run.rowsNew, 1);
+    assert.equal(rowCount(db, 'usage_event'), 1);
+    assert.deepEqual(JSON.parse(cursorOf(db, 'a17a-ok')), { offset: 10 }, 'the stored cursor is the batch cursor');
   } finally {
     closeDatabase(db);
     cleanup();

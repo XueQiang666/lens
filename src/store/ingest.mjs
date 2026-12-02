@@ -3,12 +3,15 @@
 // (rebuild transaction, rotation purge, coverage/calibration, cursor save,
 // run audit). One implementation, two callers; realtime side effects ride in
 // as hooks so the CLI path stays side-effect free.
-import { deleteEventsByRawRefPrefix, insertEvents, purgeRebuildEvents, recalibrateEvents, upsertProject, upsertSession } from './events.mjs';
+//
+// A17a: the durable part of a tick — purge, rows, dimensions, cursor — is a
+// single commit unit (`commitIngestBatch`). Everything below that point is a
+// retriable side effect: delivery to the ring/SSE must never rewind the cursor.
+import { recalibrateEvents, upsertProject, upsertSession } from './events.mjs';
 import { loadSourceState, recordIngestRun, saveSourceState } from './state.mjs';
 import { upsertCalibration } from './calibration.mjs';
-import { upsertCreditEvents, purgeRebuildCredits, deleteCreditsByRawRefPrefix } from './credits.mjs';
-import { deleteActivityByRawRefPrefix, purgeRebuildActivity, upsertActivitySessions } from './activity.mjs';
 import { acquireFileMutex } from './file-mutex.mjs';
+import { commitIngestBatch } from './ingest/commit.mjs';
 
 // Session/project dimension upserts from normalized events. Single copy shared
 // by the CLI and the collector (D09). Both callers pass the INSERTED rows only:
@@ -116,7 +119,6 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
       return { run, insertedEvents };
     }
     const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
-    const validateSnapshots = () => result?.guard?.validate();
 
     const events = (result?.events ?? [])
       .map((raw) => adapter.normalize(raw, sourceCfg))
@@ -132,55 +134,43 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
         .map((raw) => (typeof adapter.normalizeActivity === 'function' ? adapter.normalizeActivity(raw, sourceCfg) : raw))
         .filter(Boolean)
       : null;
-    let inserted;
-    let credits = null;
+
+    // Adapter-reported degradation (a partially readable source) is known
+    // before the commit, so the batch can write it in the same transaction and
+    // keep `last_ok_at` from advancing on a partial success (D39/D63).
+    const seenErrors = new Set();
+    const sourceErrors = [...(discovery?.errors ?? []), ...(result?.errors ?? [])].filter((error) => {
+      const key = JSON.stringify(error);
+      if (seenErrors.has(key)) return false;
+      seenErrors.add(key);
+      return true;
+    });
+    const formatSourceError = (error) => (typeof error === 'string' ? error : `${error.file ? `${error.file}: ` : ''}${error.reason}`);
+    const sourceErrorText = sourceErrors.length ? sourceErrors.map(formatSourceError).join('; ') : null;
+
+    // A17a: purge, rows, dimensions and the cursor commit together. A failure
+    // anywhere in here rolls all of them back, so the next tick re-reads the
+    // same bytes instead of resuming past rows that never landed.
+    const batch = commitIngestBatch(db, {
+      source: adapter.id,
+      creditSource: adapter.creditSource ?? adapter.id,
+      rebuild: Boolean(result?.rebuild),
+      scannedFiles: result?.scannedFiles,
+      rotatedFiles: result?.rotatedFiles ?? [],
+      events,
+      creditEvents,
+      activity,
+      allNormalizedRows: [...events, ...(creditEvents ?? [])],
+      nextCursor: result?.cursor ?? previous?.cursor ?? null,
+      coverage: result?.coverage ?? null,
+      error: sourceErrorText,
+      validate: result?.guard ? () => result.guard.validate() : null,
+    }, { timezone, deriveDimensions });
+
+    const { inserted, credits, activityResult } = batch;
     let changedCredits = [];
-    let activityResult = null;
-    if (result?.rebuild) {
-      db.exec('BEGIN');
-      try {
-        const removed = purgeRebuildEvents(db, adapter.id, result?.scannedFiles);
-        run.rowsRemoved += removed;
-        if (creditEvents) {
-          run.rowsRemoved += purgeRebuildCredits(db, adapter.creditSource ?? adapter.id, result?.scannedFiles);
-        }
-        if (activity) run.rowsRemoved += purgeRebuildActivity(db, adapter.id, result?.scannedFiles);
-        inserted = insertEvents(db, events, { timezone, transaction: false });
-        if (creditEvents) credits = upsertCreditEvents(db, creditEvents, { timezone, transaction: false });
-        if (activity) activityResult = upsertActivitySessions(db, activity, { timezone, transaction: false });
-        validateSnapshots();
-        db.exec('COMMIT');
-        run.rebuild = true;
-      } catch (error) {
-        if (db.isTransaction) db.exec('ROLLBACK');
-        run.rowsRemoved = 0;
-        throw error;
-      }
-    } else if ((result?.rotatedFiles?.length ?? 0) > 0) {
-      db.exec('BEGIN');
-      try {
-        const creditSource = adapter.creditSource ?? adapter.id;
-        for (const relPath of result.rotatedFiles) {
-          run.rowsRemoved += deleteEventsByRawRefPrefix(db, adapter.id, `${relPath}:`);
-          // Unconditional: a tick that emits no credit rows must still clear the
-          // ones the previous incarnation of this file wrote.
-          run.rowsRemoved += deleteCreditsByRawRefPrefix(db, creditSource, `${relPath}:`);
-          if (activity) run.rowsRemoved += deleteActivityByRawRefPrefix(db, adapter.id, `${relPath}:`);
-        }
-        inserted = insertEvents(db, events, { timezone, transaction: false });
-        if (creditEvents) credits = upsertCreditEvents(db, creditEvents, { timezone, transaction: false });
-        if (activity) activityResult = upsertActivitySessions(db, activity, { timezone, transaction: false });
-        validateSnapshots();
-        db.exec('COMMIT');
-      } catch (error) {
-        if (db.isTransaction) db.exec('ROLLBACK');
-        run.rowsRemoved = 0;
-        throw error;
-      }
-    } else {
-      validateSnapshots();
-      inserted = insertEvents(db, events, { timezone });
-    }
+    run.rowsRemoved += batch.removed;
+    if (result?.rebuild) run.rebuild = true;
     run.rowsNew = inserted.inserted;
     run.rowsDup = inserted.duplicates;
     run.rowsBad = inserted.bad.length + Number(result?.badLines ?? 0);
@@ -191,8 +181,6 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
     if (Array.isArray(result?.recalibrate) && result.recalibrate.length > 0) {
       run.rowsRepriced = recalibrateEvents(db, adapter.id, result.calibration ?? {}, { models: result.recalibrate });
     }
-    if (creditEvents && !credits) credits = upsertCreditEvents(db, creditEvents, { timezone });
-    if (activity && !activityResult) activityResult = upsertActivitySessions(db, activity, { timezone });
     if (activityResult) {
       run.activityNew = activityResult.inserted;
       run.activityUpdated = activityResult.updated;
@@ -214,25 +202,17 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
     run.bytesRead = Number(result?.bytesRead ?? 0);
     run.coverage = result?.coverage ?? discovery?.coverage ?? null;
     run.rotatedFiles = result?.rotatedFiles ?? [];
-    const seenErrors = new Set();
-    run.errors = [...(discovery?.errors ?? []), ...(result?.errors ?? [])].filter((error) => {
-      const key = JSON.stringify(error);
-      if (seenErrors.has(key)) return false;
-      seenErrors.add(key);
-      return true;
-    });
-    if (run.errors.length) run.error = run.errors.map((error) => typeof error === 'string' ? error : `${error.file ? `${error.file}: ` : ''}${error.reason}`).join('; ');
+    run.errors = sourceErrors;
+    if (sourceErrorText) run.error = sourceErrorText;
     if (result?.calibration) {
       run.calibrationWritten = upsertCalibration(db, result.calibration, { version: `${adapter.id}-m13` });
     }
 
     const reset = Boolean(result?.rebuild) || (result?.rotatedFiles?.length ?? 0) > 0;
-    // The rows are committed at this point. Realtime delivery and dimension
-    // upserts are retriable side effects, not part of that commit: letting them
-    // throw reached the catch below and rewound the cursor even though the rows
-    // were durable (D124). Record the failure, keep going, and derive from ALL
-    // normalized rows so a previous dimension failure is repaired by the next
-    // duplicate pass.
+    // The rows and the cursor are committed at this point. Realtime delivery is
+    // a retriable side effect, not part of that commit: letting it throw reached
+    // the catch below and rewound the cursor even though the rows were durable
+    // (D124). Record the failure and keep the committed cursor.
     const postCommitFailures = [];
     const recordPostCommitFailure = (stage, error) => {
       const reason = `${stage}: ${error?.message ?? error}`;
@@ -245,11 +225,6 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
         recordPostCommitFailure('onCommit', error);
       }
     }
-    try {
-      deriveDimensions(db, [...events, ...(creditEvents ?? [])]);
-    } catch (error) {
-      recordPostCommitFailure('deriveDimensions', error);
-    }
     for (const row of inserted.insertedEvents) {
       try {
         const seq = hooks.ring ? hooks.ring.push(row) : null;
@@ -261,9 +236,11 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
     }
     if (postCommitFailures.length) {
       run.errors.push(...postCommitFailures);
-      run.error = run.errors.map((error) => typeof error === 'string' ? error : `${error.file ? `${error.file}: ` : ''}${error.reason}`).join('; ');
+      run.error = run.errors.map((error) => (typeof error === 'string' ? error : `${error.file ? `${error.file}: ` : ''}${error.reason}`)).join('; ');
+      // Persist the failure against the cursor that was already committed —
+      // never the previous one, or the next tick would replay durable rows.
+      saveSourceState(db, adapter.id, { cursor: batch.committedCursor, error: run.error });
     }
-    saveSourceState(db, adapter.id, { cursor: result?.cursor ?? previous?.cursor ?? null, coverage: result?.coverage ?? null, error: run.error });
     insertedEvents = inserted.insertedEvents;
   } catch (error) {
     run.error = String(error?.message ?? error);
