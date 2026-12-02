@@ -494,6 +494,8 @@ git commit -m "refactor: enforce shared adapter file contract"`
 4. Run: `node --test test/server-guards.test.mjs test/realtime.test.mjs`
 5. Commit: `refactor(realtime): extract sse hub`
 
+**落地结果：** `sse-hub.mjs` 接管帧格式、客户端集合、1 MiB 写缓冲上限与 15s ping。`server.mjs` 790 → 719 行。三条新用例分别钉 wire format、heartbeat 只启一个 + stop 幂等、停滞客户端被丢弃——心跳与缓冲上限是协议面，不是调参，所以每条都要能单独失败。
+
 ---
 
 ### Task 10：抽 HTTP router 与鉴权
@@ -512,6 +514,8 @@ git commit -m "refactor: enforce shared adapter file contract"`
 4. Run: `node --test test/server-guards.test.mjs test/mcp-session.test.mjs test/mcp-stdio.test.mjs test/server-routes.test.mjs`
 5. Run: `npm run verify:m5`
 6. Commit: `refactor(realtime): extract http router`
+
+**落地结果：** 分派层搬进 `http-router.mjs`（94 行），`server.mjs` 719 → 669 行。九条用例里两条是**记录已发布行为**而非背书：`/health?probe=1` 仍需 token（公开 URL 按原始字符串比对，改成解析后 pathname 会顺带把 `/report?range=today` 也公开）、未知 `/api` 路径的 POST 回 405 而非 404。响应助手是 import 回来而不是删掉——`readBody` 的 catch 与 `/api` 兜底还在用；`requireJson` 和两个 http-auth 导入随分派体一起消失。往 router 注入一次 `throw`，7 条 live server 用例变红，说明接线是活的而不是死代码。
 
 ---
 
@@ -532,6 +536,12 @@ git commit -m "refactor: enforce shared adapter file contract"`
 4. Run: `node --test test/config-concurrency.test.mjs test/serve-control.test.mjs test/server-guards.test.mjs`
 5. Run: `npm run verify:m15`
 6. Commit: `refactor(realtime): extract config mutations and lifecycle`
+
+**落地结果：** `server.mjs` 642 行。五处写 `config.json` 的 handler 收敛到 `config-mutations.mjs` 的一个 `commit(save, apply)`：先落盘、再改运行态，顺序不再由每个 handler 各自记得（D155）。`lifecycle.mjs` 接管 listen/close，三个钩子按资源生命周期命名——`onBound`（端口到手才起心跳）、`destroyStreams`（必须先于 `server.close()`，否则 SSE 连接永不结束）、`onClosed`（端口释放后再关自己打开的库）。
+
+两处**与计划不符的实测**：计划写"collector/recap 的 start/stop/tick 状态移入 lifecycle"，但 `server.mjs` 从来没有 collector 的 start/stop——它们在 `cli.mjs` 的 `commandServe` 里，server 只拿到注入的实例并读 `status`。硬搬会把 CLI 的关停顺序拆到两个文件，所以只搬了 server 自己拥有的 listen/close 状态机。另外 `close()` 加了记忆化：信号关停与启动失败两条路径都会 await 它，第二次 `server.close()` 会报 `ERR_SERVER_NOT_RUNNING`，而 `onClosed` 会对已关闭的库再跑一次。
+
+十条新用例，四处变异各自只红一条：把 `commit` 改成先 apply 后 save → 只有"写失败不改运行态"红；去掉 `onError` 里的 `off('listening')` → 只有 EADDRINUSE 红；去掉 close 记忆化 → 只有幂等用例红；把 `destroyStreams` 挪进 close 回调 → 只有顺序用例红（第一版断言分不出这两种顺序，改成把 `server.close` 本身记进同一条时间线才有牙）。
 
 ---
 

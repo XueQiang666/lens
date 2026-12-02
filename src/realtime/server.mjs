@@ -9,7 +9,8 @@ import { dirname, join } from 'node:path';
 
 import { closeDatabase, openDatabase } from '../db/index.mjs';
 import { getAdapter } from '../adapters/index.mjs';
-import { saveSourceEnabled, saveAlertsConfig, saveRealtimeConfig, saveModelMappings, saveBackupConfig } from '../config.mjs';
+import { createConfigMutations } from './config-mutations.mjs';
+import { createLifecycle } from './lifecycle.mjs';
 import { createSseHub, sseFrame } from './sse-hub.mjs';
 import { latestPriceSummary, upsertPriceRow, deleteManualPrice } from '../pricing/store.mjs';
 import { buildQuery, buildReport, listDimensions } from '../report/engine.mjs';
@@ -157,6 +158,7 @@ export function createRealtimeServer({
     return riskCache.value;
   };
   const hub = createSseHub();
+  const mutations = createConfigMutations({ config, configPath });
   // D17-2: a boot identity so clients can tell a serve restart (lastSeq resets
   // to 0) from a quiet stream, instead of mis-skipping refreshes for ~30s.
   const bootId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -373,8 +375,7 @@ export function createRealtimeServer({
     readBody(req, res, (payload) => {
       try {
         const mappings = normalizeMappings(payload.mappings);
-        const path = saveModelMappings(configPath, mappings);
-        config.modelMappings = mappings;
+        const path = mutations.setModelMappings(mappings);
         version.bump();
         results.clear();
         return sendJson(res, { ok: true, mappings, configPath: path });
@@ -469,10 +470,7 @@ export function createRealtimeServer({
       const source = typeof payload.source === 'string' ? payload.source : null;
       if (!source || !getAdapter(source)) return sendJson(res, { error: 'unknown collector' }, 404);
       if (typeof payload.enabled !== 'boolean') return sendJson(res, { error: 'enabled must be a boolean' }, 400);
-      // Persist first: mutating the in-memory config before a failed write made
-      // the UI report success until the next restart reverted it (D155).
-      const path = saveSourceEnabled(configPath, source, payload.enabled);
-      config.sources[source] = { ...(config.sources?.[source] ?? {}), enabled: payload.enabled };
+      const path = mutations.setSourceEnabled(source, payload.enabled);
       return sendJson(res, { ok: true, source, enabled: payload.enabled, configPath: path, ...buildCollectors(db, { config, collector }) });
     });
   }
@@ -484,8 +482,7 @@ export function createRealtimeServer({
     readBody(req, res, (payload) => {
       const idleIntervalMs = Number(payload.idleIntervalMs);
       if (!IDLE_CHOICES.has(idleIntervalMs)) return sendJson(res, { error: 'unsupported idleIntervalMs' }, 400);
-      const path = saveRealtimeConfig(configPath, { idleIntervalMs });
-      config.realtime = { ...(config.realtime ?? {}), idleIntervalMs };
+      const path = mutations.setIdleInterval(idleIntervalMs);
       collector?.setIntervals?.({ idleIntervalMs });
       return sendJson(res, { ok: true, idleIntervalMs, configPath: path });
     });
@@ -494,8 +491,7 @@ export function createRealtimeServer({
   function handleBackupToggle(req, res) {
     readBody(req, res, async (payload) => {
       if (typeof payload.enabled !== 'boolean') return sendJson(res, { error: 'enabled must be a boolean' }, 400);
-      const path = saveBackupConfig(configPath, { enabled: payload.enabled });
-      config.backup = { ...(config.backup ?? {}), enabled: payload.enabled };
+      const path = mutations.setBackupEnabled(payload.enabled);
       const snapshot = payload.enabled && backupRunNow ? await backupRunNow() : null;
       riskCache.at = 0;
       return sendJson(res, { ok: true, enabled: payload.enabled, configPath: path, snapshot, backup: backupStatus ? backupStatus() : null });
@@ -508,8 +504,7 @@ export function createRealtimeServer({
   function handleAlertMute(req, res) {
     readBody(req, res, (payload) => {
       if (typeof payload.muted !== 'boolean') return sendJson(res, { error: 'muted must be a boolean' }, 400);
-      const path = saveAlertsConfig(configPath, { muted: payload.muted });
-      config.alerts = { ...(config.alerts ?? {}), muted: payload.muted };
+      const path = mutations.setAlertsMuted(payload.muted);
       broadcastMute(payload.muted);
       return sendJson(res, { ok: true, muted: payload.muted, configPath: path });
     });
@@ -616,42 +611,20 @@ export function createRealtimeServer({
     getPort: () => server.address()?.port ?? port,
   });
   const server = http.createServer(handleRequest);
+  const lifecycle = createLifecycle({
+    server,
+    port,
+    onBound: () => hub.startHeartbeat(),
+    destroyStreams: () => hub.stop(),
+    onClosed: () => { if (ownsDb) closeDatabase(db); },
+  });
 
   return {
     broadcast,
     broadcastAlert,
     broadcastMute,
-    listen() {
-      return new Promise((resolve, reject) => {
-        const onError = (error) => {
-          server.off('listening', onListening);
-          reject(error);
-        };
-        const onListening = () => {
-          server.off('error', onError);
-          hub.startHeartbeat();
-          resolve(server.address().port);
-        };
-        server.once('error', onError);
-        server.once('listening', onListening);
-        try {
-          server.listen(port, '127.0.0.1');
-        } catch (error) {
-          server.off('error', onError);
-          server.off('listening', onListening);
-          reject(error);
-        }
-      });
-    },
-    close() {
-      return new Promise((resolve) => {
-        hub.stop();
-        server.close(() => {
-          if (ownsDb) closeDatabase(db);
-          resolve();
-        });
-      });
-    },
+    listen: () => lifecycle.listen(),
+    close: () => lifecycle.close(),
     get authToken() {
       return bootToken;
     },
