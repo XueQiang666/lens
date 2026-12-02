@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.171 — 2026-12-02
+
+A16 批：文件适配器共享原语。抽出 `readLineTail`，6 个行读适配器改为调用它；统一 runner 按评估结论取消。
+
+- **A16-6a `readLineTail`**：新增 `src/adapters/file-incremental/tail.mjs`。"快照 → 切整行 → 定锚 → 快照复核"四步原先在 codebuddy/workbuddy/minimax/codearts/doubaowork/raccoon 里逐字重复，只有两个参数不同（轮转是否置空 fallback 锚、offset 0 是否允许重算锚），收成两个选项。失败一律抛出，不做部分返回。
+- **qoder 不纳入**：它的 cursor 来自解析器（`parsed.state.offset`）而非 `linePrefix`，没有"切整行"这一步；强行加 offset 覆盖会把 helper 变成"读 + 断言"，契约反而模糊。
+- **失败路径收敛**：`bytesRead` 只计成功读出的尾；doubaowork 的 `badLines` 不再统计随后失败的文件；raccoon 两个 catch 对"无 prev"的处理统一为从头重读。
+- **验收**：契约矩阵每换一个适配器跑一次，全程 61 pass / 2 skip；`npm test` 953/953。变异验证：去掉复核断言后矩阵仍全绿，说明矩阵只覆盖"读之前文件已被替换"，不覆盖"快照与定锚之间"的窗口，故补该窗口的定点用例——在定锚那次 open 里截短文件，去掉复核即变红。
+- **净行数**：适配器层净减 47 行，低于评估时的 150–200 行估算；收益在顺序收敛而非行数。
+
 ## 0.1.170 — 2026-12-02
 
 D38 修复批：配置锁库初始化竞态。并发写配置不再偶发 `attempt to write a readonly database`。

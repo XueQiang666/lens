@@ -38,8 +38,8 @@
 
 ```text
 A17a-1..4 提交单元（已完成，0.1.169）
-  → A16-5 契约矩阵
-  → A16-6a readLineTail（逐适配器替换，矩阵即验收）
+  → A16-5 契约矩阵（已完成，0.1.169）
+  → A16-6a readLineTail（已完成，0.1.171；6 个适配器已换，qoder 按差异保留）
   → A16-6b planFileScan（暂缓）
   → A16-7 SQLite/DSH 版本契约
   → A16-8 架构守护
@@ -341,10 +341,12 @@ git commit -m "test: define file adapter contract matrix"
 
 **Files:**
 - Create: `src/adapters/file-incremental/tail.mjs`
-- Modify: 7 个行读适配器
-- Test: `test/adapter-contract.test.mjs`（Task 5 的矩阵即验收）
+- Modify: 6 个行读适配器（qoder 除外，见下）
+- Test: `test/file-incremental-tail.test.mjs`（单元契约）+ `test/adapter-contract.test.mjs`（Task 5 的矩阵即验收）
 
-**为什么只抽这一段：** 7 个适配器在"读尾 + 定锚 + 快照复核 + 错误记账"上逐字重复，只有两个参数不同（轮转时 `fallbackAnchor` 是否置空、`allowZeroAnchor`）。再往上抽就会碰到 parse / identity / 轮转策略，那是正常分工，不是重复。
+**为什么只抽这一段：** 6 个适配器在"读尾 + 定锚 + 快照复核 + 错误记账"上逐字重复，只有两个参数不同（轮转时 `fallbackAnchor` 是否置空、`allowZeroAnchor`）。再往上抽就会碰到 parse / identity / 轮转策略，那是正常分工，不是重复。
+
+**qoder 为什么不进来：** 它的 cursor 不是 `linePrefix` 算出来的，而是解析器在 `parseSessionChunk` 里逐条记录推进出来的（`parsed.state.offset`），随后直接 `readBoundaryAnchor(file.path, parsed.state.offset)`。它确实也重复了"定锚 + 快照复核"两行，但没有"读尾切整行"这一步。把 offset 做成入参覆盖项，会把 helper 变成"读 + 断言"，契约反而变模糊——这一处按差异对待，不抽。
 
 **Step 1: 先写失败测试**
 
@@ -371,7 +373,7 @@ export async function readLineTail(file, offset, {
 
 **Step 3: 逐适配器替换，每换一个跑一次矩阵**
 
-顺序：codebuddy → workbuddy → minimax → codearts → doubaowork → raccoon → qoder。
+顺序：codebuddy → workbuddy → minimax → codearts → doubaowork → raccoon。
 每个适配器一次 commit，矩阵全绿才算换完。
 
 **Step 4: 全量回归**
@@ -382,6 +384,17 @@ Expected: 全绿，测试数不少于迁移前基线。
 **Step 5: Commit**
 
 每个适配器一条：`refactor(<id>): read file tail through the shared helper`
+
+**落地结果（2026-12-02，0.1.171）：** 已完成。`tail.mjs` 40 行（含 docstring），6 个适配器净减 87 行，适配器层净减 47 行。
+
+净行数远低于评估时估的 150–200 行——评估算的是"重复的物理行数"，实际重复的是 12 行一段，抽出去之后每个调用点还要留 8 行（try/catch + 解构 + 记账）。**这次抽象的价值不在行数，而在顺序**：快照 → 切行 → 定锚 → 复核这四步的先后关系原先散在 6 个文件里，任何一处调换都不会有人发现；现在它只有一个定义，且有测试盯着（见下）。
+
+两处被顺手改掉的旧行为，都是失败路径上的：
+
+- `bytesRead` 改为只计成功读出的尾（原先在快照之后、定锚之前就累加，失败文件也会计入下一 tick 要重读的字节）。
+- doubaowork 的 `parseCompleteLines` 挪到定锚之后，失败文件不再把 badLines 计进本轮总数；raccoon 的两个 catch 原先对"无 prev"处理不一致，现在统一为"读不到就从头重读"。
+
+变异验证：去掉 `tail.mjs` 里的 `assertFileSnapshot` 后，**契约矩阵 63 条全绿**——矩阵只覆盖"读之前文件已被替换"，`readFileSnapshot` 自带的断言就能抓住；真正被这次抽取保护的是"快照与定锚之间"那个窗口。为此新增 `readLineTail re-asserts the snapshot after the anchor read`：在定锚那次 open 里把文件截短，去掉复核即变红，其余 8 条仍绿。这条用例才是这段抽象存在的理由。
 
 ---
 
@@ -640,7 +653,7 @@ B 族的整源重建不是历史包袱，是必需的：它们的游标带源级
 
 共享原语层已经成立，而且已经在用（R16/A03/A04 的成果）：`walkFiles`、`inspectFile`、`readFileSnapshot`、`assertFileSnapshot`、`createSnapshotGuard`、`linePrefix`、`nextLineOffset`、`readLineAnchor`、`isReplacement`、`hasFileTracking`、`nextUpgradeVersion`。
 
-真正还没抽的只剩一段：**读尾 + 定锚 + 快照复核 + 错误记账**。7 个行读适配器逐字重复，只有两个参数不同（轮转时 `fallbackAnchor` 是否置空、`allowZeroAnchor`）。
+真正还没抽的只剩一段：**读尾 + 定锚 + 快照复核 + 错误记账**。6 个行读适配器逐字重复，只有两个参数不同（轮转时 `fallbackAnchor` 是否置空、`allowZeroAnchor`）。qoder 是第 7 个行读适配器，但它的 cursor 来自解析器而非 `linePrefix`，不属于同一形状。
 
 ```js
 // src/adapters/file-incremental/tail.mjs
@@ -652,7 +665,7 @@ export async function readLineTail(file, offset, {
 // 失败即抛错，调用方统一转成 errors.push(`${relPath}: ${msg}`) 并保留 prev
 ```
 
-7/7 覆盖，0 个特判，预计减 150–200 行。
+6/7 覆盖，0 个特判。**实际净减 47 行（适配器层），远低于此处估的 150–200 行**——重复的是一段 12 行的代码，抽走后每个调用点仍要留 try/catch 与解构。价值在把"快照 → 切行 → 定锚 → 复核"的顺序收敛成一处，不在行数。
 
 ### 7.5 对计划的修订建议
 
@@ -673,4 +686,5 @@ export async function readLineTail(file, offset, {
 
 1. **接受**"取消统一 runner、只抽 `readLineTail`"的改口径，第 2 节已按此重写（Task 5–8）。
 2. **先做 Task 5 契约矩阵**，已完成：`test/adapter-contract.test.mjs`，61 pass / 2 skip。
-3. 下一步：Task 6a `readLineTail`，逐适配器替换，矩阵即验收。
+3. **Task 6a 已完成（0.1.171）**：`readLineTail` 抽出，6 个适配器逐个替换，矩阵全程 61 pass / 2 skip，`npm test` 953/953。
+4. 下一步：Task 7（SQLite/DSH 版本契约），然后 Task 8 架构守护——守护要断言"文件适配器不得自己 `fs.readFile` 会话日志""不得绕过 `assertFileSnapshot`""版本字段必须走 `nextUpgradeVersion`"，并覆盖 qoder 这个不在 `readLineTail` 里的行读适配器。
