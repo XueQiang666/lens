@@ -77,24 +77,52 @@ function readConfigObject(path) {
   }
 }
 
+const LOCK_SCHEMA = 'CREATE TABLE IF NOT EXISTS config_lock (id INTEGER PRIMARY KEY CHECK(id = 1))';
+const LOCK_ATTEMPTS = 5;
+
+// `busy_timeout` only governs SQLITE_BUSY. A write that loses the race while
+// the lock file is still being created surfaces as SQLITE_READONLY, which the
+// busy handler never sees — so a brand-new lock DB opened by several writers at
+// once could fail outright instead of queueing (D38). Taking the lock first
+// keeps schema creation inside the lock we already hold, and the bounded retry
+// covers the first BEGIN on a file another process is still initialising.
+function isLockRace(error) {
+  // `errcode` may be an extended code, so compare the primary result only:
+  // SQLITE_BUSY (5), SQLITE_LOCKED (6) and SQLITE_READONLY (8) are all "someone
+  // else is writing this file right now" from the caller's point of view.
+  const primary = (error?.errcode ?? 0) & 0xff;
+  if (primary === 5 || primary === 6 || primary === 8) return true;
+  return /readonly database|database is locked|database table is locked/i.test(String(error?.message ?? ''));
+}
+
+function acquireLockDb(path) {
+  for (let attempt = 0; ; attempt += 1) {
+    const lockDb = new DatabaseSync(`${path}.lock.sqlite`);
+    try {
+      lockDb.exec('PRAGMA busy_timeout = 5000');
+      lockDb.exec('BEGIN IMMEDIATE');
+      lockDb.exec(LOCK_SCHEMA);
+      return lockDb;
+    } catch (error) {
+      lockDb.close();
+      if (!isLockRace(error) || attempt >= LOCK_ATTEMPTS) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+}
+
 function mutateConfig(explicitPath, mutate) {
   const path = resolveConfigPath(explicitPath);
   mkdirSync(dirname(path), { recursive: true });
-  const lockDb = new DatabaseSync(`${path}.lock.sqlite`);
-  let began = false;
+  const lockDb = acquireLockDb(path);
   try {
-    lockDb.exec('PRAGMA busy_timeout = 5000');
-    lockDb.exec('CREATE TABLE IF NOT EXISTS config_lock (id INTEGER PRIMARY KEY CHECK(id = 1))');
-    lockDb.exec('BEGIN IMMEDIATE');
-    began = true;
     const user = readConfigObject(path);
     mutate(user);
     writeAtomic(path, `${JSON.stringify(user, null, 2)}\n`);
     lockDb.exec('COMMIT');
-    began = false;
     return path;
   } catch (error) {
-    if (began) lockDb.exec('ROLLBACK');
+    if (lockDb.isTransaction) lockDb.exec('ROLLBACK');
     throw error;
   } finally {
     lockDb.close();

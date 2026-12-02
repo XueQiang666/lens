@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.170 — 2026-12-02
+
+D38 修复批：配置锁库初始化竞态。并发写配置不再偶发 `attempt to write a readonly database`。
+
+- **D38 根因**：`mutateConfig` 先 `CREATE TABLE IF NOT EXISTS config_lock` 再 `BEGIN IMMEDIATE`，建表自成一个写事务，不在随后那把锁的保护范围内。多个进程同时初始化锁库时，`busy_timeout` 只管 SQLITE_BUSY，管不到 SQLITE_READONLY，输掉竞争的一方于是直接抛错而不是排队。
+- **修法**：`acquireLockDb` 先取锁、再建表，schema 落进已持有的事务；对 SQLITE_BUSY/LOCKED/READONLY 按主结果码（`errcode & 0xff`）做 5 次 20ms 有界重试，与 `writeAtomic` 的 EPERM 重试同一套路。硬失败（如 SQLITE_CANTOPEN）不重试，原样抛出。
+- **测试**：`test/config-concurrency.test.mjs` 的退出监听改为在放行屏障之前挂载，SIGKILL 之后先查 `exitCode`/`signalCode` 再等待——两处都会漏事件，node:test 报成 "Promise resolution is still pending"。新增锁库不可打开时仍报错且不动配置的用例。
+- **验证**：8 路并发压测 40 次 0 失败（修前同样压测 5/40 失败）；`npm test` 944/944 连跑两次。
+
 ## 0.1.169 — 2026-12-02
 
 A17a 批：ingest 提交单元。purge、行、维度、cursor 收进同一个事务，提交后副作用改为可重试发布。

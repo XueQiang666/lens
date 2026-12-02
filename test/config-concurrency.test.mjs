@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -45,17 +45,23 @@ async function concurrentWrites(configPath, actions) {
     child.stderr.on('data', () => {});
     return { child, ready };
   });
+  // Attach the exit listeners before releasing the barrier. A child that
+  // finishes between `start` being written and `once('exit')` being registered
+  // would leave the await pending forever, which node:test reports as
+  // "Promise resolution is still pending".
+  const exits = children.map(({ child }) => new Promise((resolve, reject) => {
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+    child.once('error', reject);
+    child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(stderr || `child exited ${code}`)));
+  }));
   try {
     await waitForFiles(children.map((entry) => entry.ready));
     writeFileSync(start, 'go');
-    await Promise.all(children.map(({ child }) => new Promise((resolve, reject) => {
-      let stderr = '';
-      child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
-      child.once('error', reject);
-      child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(stderr || `child exited ${code}`)));
-    })));
+    await Promise.all(exits);
   } finally {
     for (const { child } of children) if (child.exitCode === null) child.kill();
+    await Promise.allSettled(exits);
   }
 }
 
@@ -112,7 +118,12 @@ test('D38 a crashed lock owner is recovered and corrupt config is never overwrit
     child.stderr.on('data', () => {});
     await waitForFiles([ready]);
     child.kill('SIGKILL');
-    await new Promise((resolve) => child.once('exit', resolve));
+    // SIGKILL can land before the listener is attached; re-check the exit state
+    // instead of waiting for an event that has already fired.
+    await new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) resolve();
+      else child.once('exit', resolve);
+    });
     child = null;
     saveSourceEnabled(ctx.configPath, 'zcode', false);
     assert.equal(JSON.parse(readFileSync(ctx.configPath, 'utf8')).sources.zcode.enabled, false);
@@ -124,6 +135,21 @@ test('D38 a crashed lock owner is recovered and corrupt config is never overwrit
     assert.equal(readdirSync(ctx.root).some((name) => name.includes('.tmp-')), false);
   } finally {
     if (child && child.exitCode === null) child.kill();
+    ctx.cleanup();
+  }
+});
+
+// The lock retry must not swallow a broken lock file. A directory in place of
+// the lock DB is SQLITE_CANTOPEN, not a lock race, so it has to surface as an
+// error and leave the config untouched. The timeout guards the other direction:
+// an unbounded retry would hang the suite instead of failing it.
+test('D38 an unopenable lock file surfaces an error and leaves the config alone', { timeout: 5000 }, () => {
+  const ctx = fixture();
+  try {
+    mkdirSync(`${ctx.configPath}.lock.sqlite`, { recursive: true });
+    assert.throws(() => saveSourceEnabled(ctx.configPath, 'zcode', false), /unable to open|readonly|disk I\/O/i);
+    assert.equal(readFileSync(ctx.configPath, 'utf8'), '{}\n');
+  } finally {
     ctx.cleanup();
   }
 });
