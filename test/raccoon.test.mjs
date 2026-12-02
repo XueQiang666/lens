@@ -136,6 +136,24 @@ test('normalizeRaccoon maps to the lens event shape with recorded tokens and app
   assert.equal(event.raw_ref, 'sessions:sess-1:1:1:1:0');
 });
 
+test('normalizeRaccoon falls back to the step window and rejects corrupt anchors', () => {
+  const parsed = parseRaccoonSession(sampleRecords());
+  const base = parsed.requests[0];
+  const options = { sessionId: parsed.session.id, cwd: parsed.session.cwd };
+
+  const fallback = normalizeRaccoon({ ...base, generationMs: null }, options);
+  assert.equal(fallback.output_tps, (20 * 1000) / 3000, 'no first-chunk marker: step window is the lower bound');
+
+  const corrupt = normalizeRaccoon(
+    { ...base, generationMs: null, durationMs: 2, ttftMs: 100032 },
+    options,
+  );
+  assert.equal(corrupt.output_tps, null, 'window shorter than its own TTFT is anchor-corrupted');
+
+  const zeroWindow = normalizeRaccoon({ ...base, generationMs: null, durationMs: 0 }, options);
+  assert.equal(zeroWindow.output_tps, null);
+});
+
 test('normalizeRaccoon marks subagent sessions and keeps parent linkage in raw_ref', () => {
   const parsed = parseRaccoonSession(sampleRecords({ sessionId: 'subagent-abc', origin: 'subagent' }));
   const event = normalizeRaccoon(parsed.requests[0], {

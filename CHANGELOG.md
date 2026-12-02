@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.175 — 2026-12-02
+
+响应速率补齐：dsh / CodeBuddy / 小浣熊的 `output_tps` 落入账本，历史一次性迁移回填；dsh 的 `ttft` 不再等于整段耗时。
+
+- **dsh 真时序**：`assistant/message` 的 `stream` 带块级时间戳，`ttft` 取“step 开始 → 首块”、`generation` 取“首块 → 完成”，`output_tps` 用 generation。块时间被抹平（重放）或属批量返回（块跨度 <10 ms，或推算速率 >5000 t/s）时不拆：`ttft` 留空、generation 回退整段，速率只作下界。parserVersion 10 触发全量重扫（`src/adapters/dsh.mjs`）。
+- **CodeBuddy / 小浣熊**：日志没有首字标记，速率按 `output_tokens / duration_ms` 计算，含首字等待与工具空档，是**下界**；小浣熊仍优先用首块之后的生成期，缺锚点时回退步骤窗口，窗口短于自身 TTFT 的错乱行保持 NULL（`codebuddy.mjs`、`raccoon.mjs`）。
+- **落点**：三处适配器在 normalize 时直接写入 `output_tps`，新数据不再依赖二次回填。
+- **历史**：schema v23 `backfill-output-tps` 幂等回填三源为空的行；v24 `clear-dsh-fake-ttft` 清掉 dsh 旧的假 ttft（等于 duration），等重建写入真值。
+- **验证**：`npm test` 1023（1020 pass / 3 skip）；`verify:m27`（CodeBuddy）、`verify:m9`（小浣熊）、`verify:m11`（dsh）全绿。本机 dsh 重建 23255 条：ttft 1.89 万条、均值 3.65 s，ttft=duration 行 0、超 5000 t/s 行 0。
+
 ## 0.1.174 — 2026-12-02
 
 Step Code 适配器：把 Step Code 的会话 JSONL 纳入账本，token 为服务端真实计数。

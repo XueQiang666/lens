@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 22;
+export const CURRENT_SCHEMA_VERSION = 24;
 
 const QODER_TURN_PRIORITY_TRIGGERS = `
 CREATE TRIGGER trg_usage_credit_turn_insert
@@ -732,6 +732,54 @@ BEGIN
   SELECT RAISE(ABORT, 'model_price prices must be non-negative');
 END;
 `);
+    },
+  },
+  {
+    version: 23,
+    name: 'backfill-output-tps',
+    // dsh and codebuddy record a step window but no first-chunk marker; the
+    // adapters now derive the rate from that window, so history is filled with
+    // the same lower-bound caliber instead of staying NULL. Raccoon already
+    // has true rates where its generation window exists; only the rows missing
+    // that window fall back to the step window, and rows whose window is
+    // shorter than their own TTFT are anchor-corrupted and keep NULL.
+    up(db) {
+      const stepWindow = db
+        .prepare(
+          `UPDATE usage_event
+              SET output_tps = output_tokens * 1000.0 / duration_ms
+            WHERE source IN ('dsh', 'codebuddy')
+              AND output_tps IS NULL
+              AND duration_ms > 0
+              AND output_tokens IS NOT NULL`,
+        )
+        .run();
+      const raccoon = db
+        .prepare(
+          `UPDATE usage_event
+              SET output_tps = output_tokens * 1000.0 / duration_ms
+            WHERE source = 'raccoon'
+              AND output_tps IS NULL
+              AND duration_ms > 0
+              AND output_tokens IS NOT NULL
+              AND (ttft_ms IS NULL OR duration_ms >= ttft_ms)`,
+        )
+        .run();
+      return { output_tps: Number(stepWindow.changes + raccoon.changes) };
+    },
+  },
+  {
+    version: 24,
+    name: 'clear-dsh-fake-ttft',
+    // Parser v6 and older copied the whole step window into ttft_ms, so every
+    // dsh row had ttft equal to duration. Those rows have no stream anchor to
+    // recover from inside the database; clear the fake value now and let the
+    // parserVersion 7 rebuild re-read the files for the real split.
+    up(db) {
+      const cleared = db
+        .prepare(`UPDATE usage_event SET ttft_ms = NULL WHERE source = 'dsh' AND ttft_ms IS NOT NULL`)
+        .run();
+      return { ttft_ms: Number(cleared.changes) };
     },
   },
 ];

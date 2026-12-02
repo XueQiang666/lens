@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 import { closeDatabase, listIndexes, listTables, openDatabase, runMigrations, schemaVersion } from '../src/db/index.mjs';
-import { migrations } from '../src/db/migrations.mjs';
+import { CURRENT_SCHEMA_VERSION, migrations } from '../src/db/migrations.mjs';
 import { recapTodoKey } from '../src/recap/todo-state.mjs';
 import { upsertPriceRow } from '../src/pricing/store.mjs';
 import { recordIngestRun } from '../src/store/state.mjs';
@@ -65,7 +65,7 @@ test('migrations create the full schema', () => {
 
     for (const table of EXPECTED_TABLES) assert.ok(tables.includes(table), `missing table ${table}`);
     for (const index of EXPECTED_INDEXES) assert.ok(indexes.includes(index), `missing index ${index}`);
-    assert.equal(schemaVersion(db), 22);
+    assert.equal(schemaVersion(db), CURRENT_SCHEMA_VERSION);
 
     const unique = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'")
@@ -83,8 +83,8 @@ test('migrations are idempotent across reopens', () => {
   closeDatabase(first);
   const second = openDatabase(dbPath);
   try {
-    assert.equal(schemaVersion(second), 22);
-    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, 22);
+    assert.equal(schemaVersion(second), CURRENT_SCHEMA_VERSION);
+    assert.equal(second.prepare('SELECT COUNT(*) AS c FROM schema_version').get().c, CURRENT_SCHEMA_VERSION);
   } finally {
     closeDatabase(second);
     cleanup();
@@ -115,7 +115,7 @@ test('migration v12 deactivates legacy errors and adds retention audit fields', 
 
     runMigrations(db);
 
-    assert.equal(schemaVersion(db), 22);
+    assert.equal(schemaVersion(db), CURRENT_SCHEMA_VERSION);
     const columnInfo = db.prepare('PRAGMA table_info(ingest_run)').all();
     const columns = columnInfo.map((column) => column.name);
     assert.ok(columns.includes('rows_updated'));
@@ -194,7 +194,7 @@ test('migration v14 adds Qoder turn priority columns and triggers without touchi
     }
     db.prepare("INSERT INTO usage_event(source,event_id,session_id,ts_utc,ingested_at) VALUES('qoder','legacy','s1','2026-11-24T10:00:00Z','2026-11-24T10:00:00Z')").run();
     runMigrations(db);
-    assert.equal(schemaVersion(db), 22);
+    assert.equal(schemaVersion(db), CURRENT_SCHEMA_VERSION);
     const accountColumns = db.prepare('PRAGMA table_info(credit_account)').all().map((column) => column.name);
     assert.ok(accountColumns.includes('credential_ref'));
     assert.ok(!accountColumns.some((column) => /token|secret|password|cookie/i.test(column)));
@@ -270,7 +270,7 @@ END;
     assert.equal(before.credits, 2);
     assert.equal(before.credits_excluded, null);
     runMigrations(db);
-    assert.equal(schemaVersion(db), 22);
+    assert.equal(schemaVersion(db), CURRENT_SCHEMA_VERSION);
     const repaired = db.prepare("SELECT credits,credits_excluded FROM usage_event WHERE event_id='request-1'").get();
     assert.equal(repaired.credits, null);
     assert.equal(repaired.credits_excluded, 2);
@@ -312,7 +312,7 @@ test('migration v17 adds recap todo workflow tables without touching business ro
     }
     db.prepare("INSERT INTO usage_event(source,event_id,ts_utc,ingested_at) VALUES('qoder','legacy','2026-11-27T00:00:00Z','2026-11-27T00:00:00Z')").run();
     runMigrations(db);
-    assert.equal(schemaVersion(db), 22);
+    assert.equal(schemaVersion(db), CURRENT_SCHEMA_VERSION);
     const tables = listTables(db);
     for (const table of ['credit_account', 'account_sync_state', 'account_audit', 'recap_todo_state', 'recap_todo_audit']) assert.ok(tables.includes(table));
     const accountColumns = db.prepare('PRAGMA table_info(credit_account)').all().map((column) => column.name);
@@ -345,7 +345,7 @@ test('migration v19 gives recap todos full-text identities without losing legacy
     db.prepare(`INSERT INTO recap_todo_audit(todo_key,from_status,to_status,action,operator,created_at)
       VALUES (?, 'candidate', 'confirmed', 'confirm', 'tester', '2026-11-27T00:00:00.000Z')`).run(oldKey);
     runMigrations(db);
-    assert.equal(schemaVersion(db), 22);
+    assert.equal(schemaVersion(db), CURRENT_SCHEMA_VERSION);
     const row = db.prepare('SELECT source, session_id, ts_utc, quote, text_hash FROM recap_todo').get();
     assert.equal(row.quote, '待办：旧数据');
     assert.match(row.text_hash, /^[a-f0-9]{64}$/);
@@ -378,7 +378,7 @@ test('migration v20 indexes recap todo keys without losing state or audit', () =
     db.prepare(`INSERT INTO recap_todo_state(todo_key,status,version,updated_at,updated_by)
       VALUES (?, 'confirmed', 2, '2026-11-27T00:00:00.000Z', 'tester')`).run(key);
     runMigrations(db);
-    assert.equal(schemaVersion(db), 22);
+    assert.equal(schemaVersion(db), CURRENT_SCHEMA_VERSION);
     assert.equal(db.prepare('SELECT todo_key FROM recap_todo').get().todo_key, key);
     assert.equal(db.prepare('SELECT status FROM recap_todo_state WHERE todo_key = ?').get(key)?.status, 'confirmed');
     assert.ok(listIndexes(db).some((entry) => entry.name === 'idx_recap_todo_key'));
@@ -565,6 +565,77 @@ test('migration v3 backfills stop_reason aliases and qoder zero durations', () =
     v3.up(db);
     const after = db.prepare('SELECT event_id, stop_reason, duration_ms FROM usage_event ORDER BY event_id').all();
     assert.deepEqual(after, reasons, 'backfill must be idempotent');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('migration v23 backfills output_tps from step windows and skips corrupt raccoon anchors', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const v23 = migrations.find((m) => m.version === 23);
+    assert.ok(v23, 'migration v23 must exist');
+
+    const insert = db.prepare(
+      `INSERT INTO usage_event (source, event_id, ts_utc, ingested_at, output_tokens, duration_ms, ttft_ms, output_tps)
+       VALUES (?, ?, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:01.000Z', ?, ?, ?, NULL)`,
+    );
+    insert.run('dsh', 'd1', 100, 4000, 4000);
+    insert.run('codebuddy', 'c1', 469, 14580, null);
+    insert.run('raccoon', 'r1', 20, 3000, 500);
+    insert.run('raccoon', 'r2', 606, 2, 100032);
+    insert.run('raccoon', 'r3', 20, 3000, null);
+    insert.run('workbuddy', 'w1', 100, 4000, null);
+
+    v23.up(db);
+
+    const rows = db.prepare('SELECT event_id, output_tps FROM usage_event ORDER BY event_id').all();
+    const byId = Object.fromEntries(rows.map((r) => [r.event_id, r.output_tps]));
+    assert.equal(byId.d1, 25);
+    assert.ok(Math.abs(byId.c1 - (469 * 1000) / 14580) < 1e-9);
+    assert.ok(Math.abs(byId.r1 - (20 * 1000) / 3000) < 1e-9);
+    assert.equal(byId.r2, null, 'window shorter than TTFT is anchor-corrupted');
+    assert.ok(Math.abs(byId.r3 - (20 * 1000) / 3000) < 1e-9);
+    assert.equal(byId.w1, null, 'sources with real rates are untouched');
+
+    const again = v23.up(db);
+    assert.equal(again.output_tps, 0, 'backfill must be idempotent');
+    const after = db.prepare('SELECT event_id, output_tps FROM usage_event ORDER BY event_id').all();
+    assert.deepEqual(after, rows);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('migration v24 clears fake dsh ttft and leaves other sources alone', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const v24 = migrations.find((m) => m.version === 24);
+    assert.ok(v24, 'migration v24 must exist');
+
+    const insert = db.prepare(
+      `INSERT INTO usage_event (source, event_id, ts_utc, ingested_at, ttft_ms, duration_ms, output_tps)
+       VALUES (?, ?, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:01.000Z', ?, ?, ?)`,
+    );
+    insert.run('dsh', 'd1', 5000, 5000, 20);
+    insert.run('workbuddy', 'w1', 800, 4000, 25);
+
+    const first = v24.up(db);
+    assert.equal(first.ttft_ms, 1);
+
+    const rows = db.prepare('SELECT event_id, ttft_ms, duration_ms, output_tps FROM usage_event ORDER BY event_id').all();
+    const byId = Object.fromEntries(rows.map((r) => [r.event_id, r]));
+    assert.equal(byId.d1.ttft_ms, null, 'fake ttft is cleared');
+    assert.equal(byId.d1.duration_ms, 5000, 'duration is untouched');
+    assert.equal(byId.d1.output_tps, 20, 'rate is untouched');
+    assert.equal(byId.w1.ttft_ms, 800, 'other sources keep their ttft');
+
+    const again = v24.up(db);
+    assert.equal(again.ttft_ms, 0, 'clear is idempotent');
   } finally {
     closeDatabase(db);
     cleanup();

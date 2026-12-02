@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 import { loadConfig, resolveConfigPath, saveSourceEnabled } from '../src/config.mjs';
 import { closeDatabase, openDatabase, validateDatabase } from '../src/db/index.mjs';
+import { CURRENT_SCHEMA_VERSION } from '../src/db/migrations.mjs';
 import { RingBuffer } from '../src/realtime/ring-buffer.mjs';
 import { runBackup } from '../src/store/backup.mjs';
 import { insertEvents } from '../src/store/events.mjs';
@@ -78,7 +79,7 @@ test('D78 restoring an old snapshot runs pending migrations before verification'
       ALTER TABLE recap_todo DROP COLUMN todo_key;
       DROP TRIGGER trg_model_price_nonnegative_insert;
       DROP TRIGGER trg_model_price_nonnegative_update;
-      DELETE FROM schema_version WHERE version IN (18, 19, 20, 21, 22);
+      DELETE FROM schema_version WHERE version IN (18, 19, 20, 21, 22, 23, 24);
     `);
     closeDatabase(source);
     const backup = runBackup({ dbPath, backupsDir: join(dir, 'backups') });
@@ -90,7 +91,7 @@ test('D78 restoring an old snapshot runs pending migrations before verification'
     assert.equal(result.applied, true);
     assert.equal(result.backup.needsMigration, true);
     assert.equal(result.migratedFrom, 17);
-    assert.equal(result.restored.summary.schemaVersion, 22);
+    assert.equal(result.restored.summary.schemaVersion, CURRENT_SCHEMA_VERSION);
     assert.equal(result.restored.summary.counts.usage_event, 1);
     const restored = openDatabase(target, { readOnly: true });
     try {

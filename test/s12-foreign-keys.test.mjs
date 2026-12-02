@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 import { closeDatabase, openDatabase, runMigrations, schemaVersion } from '../src/db/index.mjs';
+import { CURRENT_SCHEMA_VERSION } from '../src/db/migrations.mjs';
 import { migrations } from '../src/db/migrations.mjs';
 import { makeTempHome } from './helpers.mjs';
 
@@ -38,7 +39,7 @@ test('S12 upgrade removes legacy account orphans before enforcing foreign keys',
     seedLegacyV20(dbPath);
     const db = openDatabase(dbPath);
     try {
-      assert.equal(schemaVersion(db), 22);
+      assert.equal(schemaVersion(db), CURRENT_SCHEMA_VERSION);
       assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM account_sync_state WHERE account_id='orphan-state'").get().n, 0);
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM account_audit WHERE account_id='orphan-audit'").get().n, 0);
@@ -50,7 +51,7 @@ test('S12 upgrade removes legacy account orphans before enforcing foreign keys',
     }
     const reopened = openDatabase(dbPath, { readOnly: true });
     try {
-      assert.equal(schemaVersion(reopened), 22);
+      assert.equal(schemaVersion(reopened), CURRENT_SCHEMA_VERSION);
       assert.equal(reopened.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
       assert.deepEqual(reopened.prepare('PRAGMA foreign_key_check').all(), []);
     } finally {
@@ -70,7 +71,7 @@ test('S12 migration reports orphan deletion counts and rolls back atomically', (
       const report = runMigrations(db);
       const migration = report.applied.find((entry) => entry.version === 21);
       assert.deepEqual(migration.removedOrphans, { account_sync_state: 1, account_audit: 1 });
-      assert.equal(schemaVersion(db), 22);
+      assert.equal(schemaVersion(db), CURRENT_SCHEMA_VERSION);
       assert.deepEqual(runMigrations(db).applied, []);
     } finally {
       closeDatabase(db);

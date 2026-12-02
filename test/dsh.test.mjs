@@ -32,6 +32,13 @@ function sampleSession({ id = 'session-abc', cwd = 'D:\\workspace\\lens' } = {})
         turn: 1,
         step: 1,
         message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] },
+        // the first stream block arrives at t0+3000: ttft 2000, generation 2000
+        stream: [
+          { type: 'chunk', time: t0 + 3000, chunk: { index: 0, blockType: 'text' } },
+          { type: 'text-chunks', time0: t0 + 3001, index: 0, dt: [], texts: [] },
+          { type: 'chunk', time: t0 + 3200, chunk: { index: 1, blockType: 'text' } },
+          { type: 'chunk', time: t0 + 5000, chunk: { type: 'usage' } },
+        ],
         // dsh semantics: inputTokens EXCLUDES cache; total = input + cache + output
         usage: { inputTokens: 1000, outputTokens: 100, totalTokens: 2600, cacheReadTokens: 1500 },
       },
@@ -39,7 +46,7 @@ function sampleSession({ id = 'session-abc', cwd = 'D:\\workspace\\lens' } = {})
     { type: 'step/end', seq: 5, time: t0 + 5200, data: { turn: 1, step: 1 } },
     { type: 'step/start', seq: 6, time: t0 + 9000, data: { turn: 1, step: 2 } },
     // second request: no cache, no usage-bearing message before the step end
-    { type: 'assistant/message', seq: 7, time: t0 + 12000, data: { turn: 1, step: 2, message: { role: 'assistant', content: [] }, usage: { inputTokens: 2000, outputTokens: 200, totalTokens: 2200, cacheReadTokens: 0 } } },
+    { type: 'assistant/message', seq: 7, time: t0 + 12000, data: { turn: 1, step: 2, message: { role: 'assistant', content: [] }, stream: [{ type: 'chunk', time: t0 + 10000, chunk: { index: 0, blockType: 'text' } }, { type: 'text-chunks', time0: t0 + 10001, index: 0, dt: [], texts: [] }, { type: 'chunk', time: t0 + 11000, chunk: { index: 1 } }, { type: 'chunk', time: t0 + 12000, chunk: { type: 'usage' } }], usage: { inputTokens: 2000, outputTokens: 200, totalTokens: 2200, cacheReadTokens: 0 } } },
     { type: 'step/end', seq: 8, time: t0 + 12100, data: { turn: 1, step: 2 } },
     { type: 'turn/end', seq: 9, time: t0 + 13000, data: { turn: 1, reason: { kind: 'completed' } } },
   ];
@@ -85,9 +92,10 @@ test('parseDshSession maps dsh usage semantics onto lens tokens', () => {
   assert.equal(first.cacheReadTokens, 1500);
   assert.equal(first.outputTokens, 100);
   assert.equal(first.totalTokens, 2600, 'total preserved = 1000+1500+100');
-  // Timing is derived from step/start -> assistant/message.
-  assert.equal(first.ttftMs, 4000);
+  // Timing is derived from step/start -> first stream block -> message.
+  assert.equal(first.ttftMs, 2000);
   assert.equal(first.durationMs, 4000);
+  assert.equal(first.generationMs, 2000);
   assert.equal(second.inputTokens, 2000);
   assert.equal(second.cacheReadTokens, 0);
 });
@@ -113,10 +121,128 @@ test('normalizeDsh emits lens events with recorded tokens and approx timing', ()
   assert.equal(event.total_tokens, 2600);
   assert.equal(event.token_quality, 'recorded');
   assert.equal(event.timing_quality, 'approx');
+  assert.equal(event.duration_ms, 4000);
+  assert.equal(event.generation_ms, 2000);
+  assert.equal(event.output_tps, 50, 'generation excludes the first-block wait');
   assert.equal(event.agent_role, 'main');
   // calibers stay consistent: cache is a subset of input
   assert.ok(event.cache_read_tokens <= event.input_tokens);
   assert.ok(event.raw_ref.startsWith('x/session.v4.jsonl.zstd:'));
+});
+
+test('dsh without a stream anchor keeps ttft null and uses the whole window as the bound', () => {
+  const t0 = 1_700_000_000_000;
+  const records = [
+    { type: 'session', version: 4, id: 's-anchor', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'step/start', seq: 1, time: t0, data: { turn: 1, step: 1 } },
+    {
+      type: 'assistant/message',
+      seq: 2,
+      time: t0 + 4000,
+      data: {
+        turn: 1,
+        step: 1,
+        message: { role: 'assistant', content: [] },
+        usage: { inputTokens: 10, outputTokens: 80, totalTokens: 90, cacheReadTokens: 0 },
+      },
+    },
+    { type: 'step/end', seq: 3, time: t0 + 4100, data: { turn: 1, step: 1 } },
+  ];
+  const request = parseDshSession(records).requests[0];
+  assert.equal(request.ttftMs, null, 'no first-block marker means no ttft');
+  assert.equal(request.durationMs, 4000);
+  assert.equal(request.generationMs, 4000, 'the whole window is the lower bound');
+  const event = normalizeDsh(request, { sessionId: 's-anchor', cwd: 'D:\\workspace\\lens' });
+  assert.equal(event.output_tps, (80 * 1000) / 4000);
+});
+
+test('dsh first block outside the step window does not mint a split', () => {
+  const t0 = 1_700_000_000_000;
+  const records = [
+    { type: 'session', version: 4, id: 's-bad-anchor', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'step/start', seq: 1, time: t0, data: { turn: 1, step: 1 } },
+    {
+      type: 'assistant/message',
+      seq: 2,
+      time: t0 + 4000,
+      data: {
+        turn: 1,
+        step: 1,
+        message: { role: 'assistant', content: [] },
+        stream: [
+          { type: 'chunk', time: t0 + 5000 },
+          { type: 'chunk', time: t0 + 5010 },
+          { type: 'chunk', time: t0 + 5020 },
+        ],
+        usage: { inputTokens: 10, outputTokens: 80, totalTokens: 90, cacheReadTokens: 0 },
+      },
+    },
+    { type: 'step/end', seq: 3, time: t0 + 4100, data: { turn: 1, step: 1 } },
+  ];
+  const request = parseDshSession(records).requests[0];
+  assert.equal(request.ttftMs, null);
+  assert.equal(request.generationMs, 4000, 'invalid anchor falls back to the whole window');
+});
+
+test('dsh ignores replayed streams whose block times collapse to the end', () => {
+  const t0 = 1_700_000_000_000;
+  const records = [
+    { type: 'session', version: 4, id: 's-replay', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'step/start', seq: 1, time: t0, data: { turn: 1, step: 1 } },
+    {
+      type: 'assistant/message',
+      seq: 2,
+      time: t0 + 5000,
+      data: {
+        turn: 1,
+        step: 1,
+        message: { role: 'assistant', content: [] },
+        // a replayed response rewrites every block time to the completion instant
+        stream: [
+          { type: 'chunk', time: t0 + 4999 },
+          { type: 'chunk', time: t0 + 4999 },
+          { type: 'chunk', time: t0 + 5000 },
+          { type: 'chunk', time: t0 + 5000 },
+        ],
+        usage: { inputTokens: 10, outputTokens: 300, totalTokens: 310, cacheReadTokens: 0 },
+      },
+    },
+    { type: 'step/end', seq: 3, time: t0 + 5100, data: { turn: 1, step: 1 } },
+  ];
+  const request = parseDshSession(records).requests[0];
+  assert.equal(request.ttftMs, null, 'collapsed block times are not a first-token marker');
+  assert.equal(request.generationMs, 5000, 'falls back to the whole window');
+});
+
+test('dsh batch deliveries keep the whole window instead of an impossible rate', () => {
+  const t0 = 1_700_000_000_000;
+  const records = [
+    { type: 'session', version: 4, id: 's-batch', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'step/start', seq: 1, time: t0, data: { turn: 1, step: 1 } },
+    {
+      type: 'assistant/message',
+      seq: 2,
+      time: t0 + 10000,
+      data: {
+        turn: 1,
+        step: 1,
+        message: { role: 'assistant', content: [] },
+        // 5000 tokens arriving inside a 50 ms block span is not a stream
+        stream: [
+          { type: 'chunk', time: t0 + 9950 },
+          { type: 'chunk', time: t0 + 9980 },
+          { type: 'chunk', time: t0 + 10000 },
+        ],
+        usage: { inputTokens: 10, outputTokens: 5000, totalTokens: 5010, cacheReadTokens: 0 },
+      },
+    },
+    { type: 'step/end', seq: 3, time: t0 + 10100, data: { turn: 1, step: 1 } },
+  ];
+  const request = parseDshSession(records).requests[0];
+  assert.equal(request.ttftMs, null, 'no meaningful first-token wait');
+  assert.equal(request.generationMs, 10000, 'falls back to the whole window');
+  const event = normalizeDsh(request, { sessionId: 's-batch', cwd: 'D:\\workspace\\lens' });
+  assert.equal(event.output_tps, 500, 'lower bound from the whole window');
 });
 
 test('dsh takes the model from request/header when no selection is written', () => {
@@ -352,9 +478,10 @@ test('dsh carries model selection and step start across a frame boundary', async
     assert.equal(second.events.length, 2);
     const [one, two] = second.events.map((e) => dshAdapter.normalize(e, config));
     assert.equal(one.model_raw, 'auto/hy4free', 'model survives the frame boundary');
-    assert.equal(one.ttft_ms, 4000, 'step/start from the previous frame still anchors ttft');
+    assert.equal(one.ttft_ms, 2000, 'step start from the previous frame anchors the first-block wait');
     assert.equal(one.duration_ms, 4000);
     assert.equal(two.model_raw, 'auto/hy4free');
+    assert.equal(two.ttft_ms, 1000);
     assert.equal(two.duration_ms, 3000);
 
     assert.deepEqual(second.cursor.files[relPath].parseState.steps, {}, 'closed steps are dropped from the cursor');

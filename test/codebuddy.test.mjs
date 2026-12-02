@@ -173,6 +173,7 @@ test('codebuddy resolves model, conversation, duration and finish reason from si
     assert.equal(event.timing_quality, 'approx', 'no first-token marker, timing stays approximate');
     assert.equal(event.ttft_ms, null);
     assert.equal(event.generation_ms, null);
+    assert.equal(event.output_tps, (469 * 1000) / 14580, 'lower-bound rate from the step window');
     assert.equal(event.credits, 4.36);
     assert.equal(event.credit_unit, 'codebuddy-credit');
     assert.equal(event.status, 'completed');

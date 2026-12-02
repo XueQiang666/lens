@@ -43,7 +43,14 @@ const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 // throws (Node >= 24.15 returns an empty buffer / silent prefix for torn input).
 // v6 tracks step/start independently of its timestamp so coverage remains true
 // for undated starts and does not count orphan step/end records.
-const PARSER_VERSION = 6;
+// v7 reads the first stream block time: ttft is the wait from step start to
+// that block and generation is the rest of the window. v6 stored the whole
+// window as ttft, which made ttft and duration the same number.
+// v8 rejects replayed streams whose block times collapse to the completion
+// instant (one or two distinct values): they have no usable first-block anchor.
+// v9 also rejects batch deliveries whose block times span under 10 ms; v10
+// rejects any split implying a physically impossible output rate.
+const PARSER_VERSION = 10;
 
 // Record types that only make sense attached to a turn/step pair. A record of
 // one of these kinds whose turn/step cannot be read is a lost record, not a
@@ -57,8 +64,13 @@ const STEP_SCOPED_TYPES = new Set([
   'tool/result',
 ]);
 
-export const MAX_ZSTD_FRAMES = 100000;
+const MAX_ZSTD_FRAMES = 100000;
 export const MAX_ZSTD_DECODED_BYTES = 256 * 1024 * 1024;
+// A streamed response cannot emit this many tokens per second. Records above
+// it are batch deliveries: dsh rewrites the block times so the "generation"
+// span says nothing about the real output speed. The observed ceiling across
+// live sources is under 1300 t/s, so 5000 only catches the impossible.
+const MAX_STREAM_TPS = 5000;
 
 // Byte offsets of every zstd frame start in a buffer.
 export function splitFrames(buffer, from = 0, { maxFrames = MAX_ZSTD_FRAMES } = {}) {
@@ -170,6 +182,35 @@ export function decodeFrames(buffer, { onBadFrame = null, starts = null, maxDeco
 
 // Walk a decoded session and collect per-step facts. Pure: no file IO.
 const PARSE_STATE_VERSION = 1;
+
+// `assistant/message.data.stream` is a list of block/chunk events; the first
+// entry's `time` / `time0` is when the model produced its first block. Only
+// those timestamps are read — the delta payloads stay in the source file.
+// Some dsh paths replay a response and rewrite every block time to the
+// completion instant, or deliver a batch in one shot: their block times span
+// only a millisecond or two even though hundreds of tokens arrived. Those
+// records describe no stream, so the first block cannot split wait from
+// generation. Genuine streams spread block times over tens of milliseconds at
+// least (a real streamed response cannot finish 100+ tokens inside 10 ms).
+function firstStreamTime(stream) {
+  if (!Array.isArray(stream)) return null;
+  const times = new Set();
+  for (const entry of stream) {
+    if (!entry || typeof entry !== 'object') continue;
+    for (const value of [entry.time, entry.time0]) {
+      if (Number.isFinite(value)) times.add(value);
+    }
+  }
+  if (times.size < 3) return null;
+  let first = null;
+  let last = null;
+  for (const value of times) {
+    if (first === null || value < first) first = value;
+    if (last === null || value > last) last = value;
+  }
+  if (last - first < 10) return null;
+  return first;
+}
 
 function emptyParseState() {
   return { version: PARSE_STATE_VERSION, model: null, provider: null, modelByTurn: {}, steps: {} };
@@ -311,6 +352,7 @@ export function parseDshSession(input, prevState = null) {
             cacheWriteTokens: toInt(usage.cacheWriteTokens) ?? 0,
           },
           endedAt: time,
+          firstChunkAt: firstStreamTime(data.stream),
           model: data.message?.model ?? turnModel.model,
           provider: turnModel.provider,
         });
@@ -358,6 +400,23 @@ export function parseDshSession(input, prevState = null) {
       ordinal += 1;
       const startFor = previousEnd;
       const durationMs = entry.endedAt !== null && startFor !== null && entry.endedAt >= startFor ? entry.endedAt - startFor : null;
+      // The first stream block splits the window into wait + generation. A
+      // block outside [start, end] means the anchors disagree; keep the whole
+      // window as the lower bound instead of minting a fake split.
+      const anchored =
+        entry.firstChunkAt !== null &&
+        startFor !== null &&
+        entry.endedAt !== null &&
+        entry.firstChunkAt >= startFor &&
+        entry.firstChunkAt < entry.endedAt;
+      const generationCandidate = anchored ? entry.endedAt - entry.firstChunkAt : null;
+      // Batch deliveries pass the anchor checks but describe no stream; their
+      // implied rate is physically impossible, so fall back to the whole window.
+      const streamed =
+        generationCandidate !== null &&
+        generationCandidate > 0 &&
+        (entry.raw.outputTokens * 1000) / generationCandidate <= MAX_STREAM_TPS;
+      const generationMs = streamed ? generationCandidate : durationMs;
       requests.push({
         turn: stepState.turn,
         step: stepState.step,
@@ -374,9 +433,10 @@ export function parseDshSession(input, prevState = null) {
         startedAt: startFor,
         endedAt: entry.endedAt,
         durationMs,
+        generationMs,
         // First-token latency is only meaningful for the first request of a step,
         // and the ordinal continues across frames, so this stays global.
-        ttftMs: ordinal === 1 ? durationMs : null,
+        ttftMs: ordinal === 1 && streamed ? entry.firstChunkAt - startFor : null,
       });
       if (entry.endedAt !== null) previousEnd = entry.endedAt;
     }
@@ -419,6 +479,14 @@ export function normalizeDsh(request, { sessionId = null, cwd = null, relPath = 
   // A step can carry several usage-bearing messages; the ordinal keeps keys
   // unique without dragging timestamps into the id.
   const eventId = `${sessionKey}:${request.turn}:${request.step}:${request.ordinal ?? 1}`;
+  // Generation excludes the first-block wait when the stream anchor exists;
+  // without it the whole window is only a lower bound.
+  const outputTps =
+    request.generationMs !== null && request.generationMs > 0 && request.outputTokens !== null
+      ? (request.outputTokens * 1000) / request.generationMs
+      : request.durationMs !== null && request.durationMs > 0 && request.outputTokens !== null
+        ? (request.outputTokens * 1000) / request.durationMs
+        : null;
   return {
     source: 'dsh',
     event_id: eventId,
@@ -439,6 +507,8 @@ export function normalizeDsh(request, { sessionId = null, cwd = null, relPath = 
     token_quality: 'recorded',
     ttft_ms: request.ttftMs,
     duration_ms: request.durationMs,
+    generation_ms: request.generationMs ?? null,
+    output_tps: outputTps,
     timing_quality: 'approx',
     credits: null,
     status: 'completed',

@@ -328,10 +328,18 @@ export function normalizeRaccoon(request, { sessionId = null, cwd = null, origin
   const inputTokens = toInt(usage.prompt_tokens);
   const outputTokens = toInt(usage.completion_tokens);
   const totalTokens = inputTokens + outputTokens;
+  // Prefer the window after the first chunk. When that anchor is missing, fall
+  // back to the step window only if it is at least as long as the TTFT we did
+  // record: a shorter window means the resume anchors disagree and dividing
+  // would mint a fake rate (same failure as qoder's 1 ms chains).
   const outputTps =
     request.generationMs !== null && request.generationMs > 0
       ? (outputTokens * 1000) / request.generationMs
-      : null;
+      : request.durationMs !== null &&
+          request.durationMs > 0 &&
+          (request.ttftMs === null || request.durationMs >= request.ttftMs)
+        ? (outputTokens * 1000) / request.durationMs
+        : null;
   // A tail read can legitimately lack the session header (cursor identity
   // unknown). Never emit "null:..." into the unique key: fall back to the
   // file-relative identity carried on raw_ref.

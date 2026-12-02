@@ -304,6 +304,13 @@ export function normalizeCodeBuddy(raw, { timezone = 'Asia/Shanghai', source = '
   // audit aid and is deliberately not stored.
   const totalTokens = inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null;
   const eventId = raw?.messageId || `${raw?.requestId ?? 'request'}:${raw?.step ?? 0}`;
+  // The step window runs from notifyStepStart to notifyStepEnd; tool calls and
+  // the first-token wait are inside it, so the rate is a lower bound.
+  const durationMs = raw?.durationMs ?? null;
+  const outputTps =
+    outputTokens !== null && durationMs !== null && durationMs > 0
+      ? (outputTokens * 1000) / durationMs
+      : null;
 
   return {
     source,
@@ -329,9 +336,9 @@ export function normalizeCodeBuddy(raw, { timezone = 'Asia/Shanghai', source = '
     text_ttft_ms: null,
     think_ttft_ms: null,
     sse_connect_ms: null,
-    duration_ms: raw?.durationMs ?? null,
+    duration_ms: durationMs,
     generation_ms: null,
-    output_tps: null,
+    output_tps: outputTps,
     timing_quality: 'approx',
     credits: Number.isFinite(credit) ? credit : null,
     credit_unit: Number.isFinite(credit) ? 'codebuddy-credit' : null,
