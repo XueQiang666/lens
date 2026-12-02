@@ -576,6 +576,12 @@ git add src/realtime
 git commit -m "refactor(realtime): finalize server facade"
 ```
 
+**落地结果：** 门面 642 → 215 行，只剩参数解析、共享状态、三组 handler 的组装、routes 接线、router/lifecycle 构造与 getter。handler 按"读什么"分家：`handlers/read-api.mjs`（读 SQLite 的 GET /api/*）、`handlers/writes.mjs`（改状态的 POST /api/*）、`handlers/live.mjs`（读内存的 /events /snapshot /health /report）、`handlers/recap-report.mjs`（纯聚合）。
+
+**总行数反而从 642 涨到 794（+152）**，全是四份模块头——import、工厂签名、导出。这是用行数换"打开门面能一眼看完整个服务面"，不是净减；如果按净减行数考核，这一步应该撤销。
+
+顺带收敛掉两处重复：五份 `version.bump(); results.clear();` 并成 `onDataChanged`，`riskCache.at = 0` 收成 `onBackupConfigChanged`。四处新增守护（`test/realtime-architecture.test.mjs`）：门面不得自行分派路由、不得查库、不得声明 `handle*`、handler 不得自带监听器或反向构造 server——把一段 handler 贴回门面，前三条同时变红。
+
 ---
 
 ## 4. 总验收
@@ -719,3 +725,4 @@ export async function readLineTail(file, offset, {
 3. **Task 6a 已完成（0.1.171）**：`readLineTail` 抽出，6 个适配器逐个替换，矩阵全程 61 pass / 2 skip，`npm test` 953/953。
 4. **Task 7 / Task 8 已完成（0.1.172），A16 收口。** 版本契约两侧各一个函数，架构守护五条规则；`npm test` 963/963。
 5. 下一步：A17b 实时服务拆分（Task 9–12），从 SSE hub 开始——`server.mjs` 现在 790 行，四个任务拆完只留组装。
+6. **A17b 已完成（0.1.173）**：`server.mjs` 790 → 719 → 669 → 642 → **215** 行，四个任务各自一个 commit。实时层现在是 `sse-hub` / `http-router` / `config-mutations` / `lifecycle` / `handlers/*` 五块加一个组合根。`npm test` 991（989 pass / 2 skip），`verify:m5` 7/7、`verify:m15` 8/8。
