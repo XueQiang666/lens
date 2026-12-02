@@ -41,8 +41,8 @@ A17a-1..4 提交单元（已完成，0.1.169）
   → A16-5 契约矩阵（已完成，0.1.169）
   → A16-6a readLineTail（已完成，0.1.171；6 个适配器已换，qoder 按差异保留）
   → A16-6b planFileScan（暂缓）
-  → A16-7 SQLite/DSH 版本契约
-  → A16-8 架构守护
+  → A16-7 SQLite/DSH 版本契约（已完成，0.1.172）
+  → A16-8 架构守护（已完成，0.1.172）
   → A17b-1..4 实时服务拆分
   → 总验收
 ```
@@ -280,6 +280,8 @@ git commit -m "refactor: isolate post-commit ingest publishing"
 ## 2. A16：文件适配器契约与共享原语
 
 > 本节按第 7 节的评估结论改写：**取消统一 runner**，只抽真正零分歧的通用段；契约矩阵先行，作为后续任何改动的安全网。
+>
+> **状态：已收口（0.1.172）。** Task 5 / 6a / 7 / 8 全部完成，Task 6b 按计划暂缓。起点 `npm test` 882，收口 963。
 
 ### Task 5：建立适配器契约矩阵
 
@@ -406,7 +408,7 @@ Expected: 全绿，测试数不少于迁移前基线。
 
 ---
 
-### Task 7：收口 SQLite 源与 DSH 的版本契约
+### Task 7：收口 SQLite 源与 DSH 的版本契约（已完成，0.1.172）
 
 **Files:**
 - Modify: `src/adapters/zcode.mjs`、`qoder-credits.mjs`、`miaoshou.mjs`、`dsh.mjs`
@@ -420,9 +422,17 @@ Expected: 全绿，测试数不少于迁移前基线。
 4. Run: `node --test test/sqlite-state.test.mjs test/zcode.test.mjs test/qoder-credits.test.mjs test/miaoshou.test.mjs test/dsh.test.mjs`
 5. Commit: `refactor: align sqlite and dsh cursor contracts`
 
+**落地结果：** 检测侧原本有五种写法（`?? 0 < V`、`?? 1 < V`、`!== V`、`hasCursor && !== V`），同一个 cursor 在一个适配器里算过期、在另一个里算当前；写入侧 doubaowork / qoder / raccoon 手写"升级没完成就保留旧版本"的三元。两侧各收敛成一个函数，`floor` 作为每源事实：0 = 旧 cursor 强制重扫，1 = 字段无迁移引入。
+
+**两个源此前根本没有契约**，这是本任务真正的发现：zcode 从不写 `parserVersion`，所以 `normalizeZCode` 一改，历史行永远停在旧形状；qoder-credits 写死 `parserVersion: 1` 且从不读回，字段是装饰。两者都补了真实版本 + 重建判定，`floor` 取 1 —— 引入字段本身不是一次 parser 变更，不该收一次重扫的钱。
+
+**两处行为变更**（都在现网到不了的路径上）：miaoshou 与 doubaowork 的 `!==` 改为 `<`，降级不再触发重扫——用旧语法重写历史只会得到更差的数据。
+
+**DSH 按计划只接版本与错误契约**：帧解码不进行读抽象，`errors.push(`${relPath}: ${message}`)` 的形状与其余文件适配器一致，未改。
+
 ---
 
-### Task 8：加架构守护
+### Task 8：加架构守护（已完成，0.1.172）
 
 **Files:**
 - Create: `test/adapter-architecture.test.mjs`
@@ -452,7 +462,17 @@ Run: `npm test`
 
 ```bash
 git add src/adapters test/adapter-architecture.test.mjs
-git commit -m "refactor: enforce shared adapter file contract"
+git commit -m "refactor: enforce shared adapter file contract"`
+
+**落地结果：** 五条规则，每条都对应一次真实发生过的问题：
+
+1. 文件适配器不得裸读会话日志 —— 三处旁路元数据（codearts 的 `meta.json`、minimax 的 `manifest.json`、doubaowork 的 assignment）显式进白名单并写理由，白名单本身也断言"不多不少"。匹配的是标识符而非调用点，别名导入同样拦。
+2. `linePrefix` / `nextLineOffset` 只许 `tail.mjs` 用 —— 这条是防止 Task 6a 被撤销：重抄那段 12 行就是上次重复的来源。
+3. `snapshots.push` 的文件必须要么自己 `assertFileSnapshot`、要么走 `readLineTail`。
+4. `parserVersion` 比较必须走 `needsParserUpgrade`。
+5. 存了版本字段却不 import 读侧，就是 qoder-credits 那个 bug 的签名。
+
+五条各自变异验证过：往 codebuddy 塞一个别名裸读、往 codebuddy 塞一个内联 `linePrefix`、给无断言文件塞 `snapshots.push`、手写 `(cursor?.parserVersion ?? 0) < 2`、只写 `parserVersion: 1` —— 每次恰好红一条，其余四条保持绿。
 ```
 
 ---
@@ -687,4 +707,5 @@ export async function readLineTail(file, offset, {
 1. **接受**"取消统一 runner、只抽 `readLineTail`"的改口径，第 2 节已按此重写（Task 5–8）。
 2. **先做 Task 5 契约矩阵**，已完成：`test/adapter-contract.test.mjs`，61 pass / 2 skip。
 3. **Task 6a 已完成（0.1.171）**：`readLineTail` 抽出，6 个适配器逐个替换，矩阵全程 61 pass / 2 skip，`npm test` 953/953。
-4. 下一步：Task 7（SQLite/DSH 版本契约），然后 Task 8 架构守护——守护要断言"文件适配器不得自己 `fs.readFile` 会话日志""不得绕过 `assertFileSnapshot`""版本字段必须走 `nextUpgradeVersion`"，并覆盖 qoder 这个不在 `readLineTail` 里的行读适配器。
+4. **Task 7 / Task 8 已完成（0.1.172），A16 收口。** 版本契约两侧各一个函数，架构守护五条规则；`npm test` 963/963。
+5. 下一步：A17b 实时服务拆分（Task 9–12），从 SSE hub 开始——`server.mjs` 现在 790 行，四个任务拆完只留组装。

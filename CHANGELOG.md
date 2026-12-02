@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.172 — 2026-12-02
+
+A16 收口批：版本契约统一 + 架构守护。A16 四个任务全部完成，起点 882 测试，收口 963。
+
+- **A16-7 版本契约统一**：`base.mjs` 新增 `needsParserUpgrade`，`nextUpgradeVersion` 增加 `floor` 参数。检测侧原先五种写法（`?? 0 < V`、`?? 1 < V`、`!== V`、`hasCursor && !== V`），同一个 cursor 在一个适配器里算过期、在另一个里算当前；写入侧三个源手写"升级没完成就保留旧版本"的三元。两侧现在各一个函数，`floor` 作为每源事实（0 = 旧 cursor 强制重扫，1 = 字段无迁移引入）。
+- **两个源此前没有契约**：zcode 从不写 `parserVersion`，`normalizeZCode` 改了历史行会一直停在旧形状；qoder-credits 写死 `parserVersion: 1` 且从不读回，字段纯装饰。两者都补了真实版本与重建判定，`floor` 取 1 使"引入字段"本身不触发重扫。
+- **A16-8 架构守护**：新增 `test/adapter-architecture.test.mjs` 五条规则——不得裸读会话日志（三处旁路元数据显式白名单，匹配标识符而非调用点，别名导入同样拦）、行 cursor 只能由 `readLineTail` 推导、snapshot 入守卫列表前必须复核过、`parserVersion` 比较必须走 `needsParserUpgrade`、只写不读版本字段视为违约。五条各自变异验证过会红。
+- **行为变更（均在不存在的路径上）**：miaoshou 与 doubaowork 的版本比较从 `!==` 改为 `<`，降级不再触发重扫——用旧语法重写历史只会得到更差的数据。
+- **验证**：`npm test` 963/963；契约矩阵与架构守护均以变异确认有牙。
+
 ## 0.1.171 — 2026-12-02
 
 A16 批：文件适配器共享原语。抽出 `readLineTail`，6 个行读适配器改为调用它；统一 runner 按评估结论取消。
