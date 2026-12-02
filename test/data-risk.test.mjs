@@ -170,3 +170,29 @@ test('health and collectors share stale signals and backup enable persists then 
     cleanup();
   }
 });
+
+test('ROB-04 a failed first backup run still reports the switch as saved', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  const configPath = join(dir, 'lens.config.json');
+  const db = openDatabase(dbPath);
+  closeDatabase(db);
+  const config = { dataDir: dir, timezone: 'Asia/Shanghai', backup: { enabled: false }, sources: {} };
+  const server = createRealtimeServer({
+    authToken: TEST_AUTH_TOKEN, dbPath, config, configPath, ring: new RingBuffer(10), port: 0,
+    backupRunNow: async () => { throw new Error('disk is full'); },
+    backupStatus: () => ({ enabled: true }),
+  });
+  const port = await server.listen();
+  try {
+    const res = await request(port, '/api/backup', { method: 'POST', body: { enabled: true } });
+    assert.equal(res.status, 200, 'the switch is on disk; a failed run is a warning');
+    const body = JSON.parse(res.body);
+    assert.equal(body.ok, true);
+    assert.equal(body.enabled, true);
+    assert.match(body.warning ?? '', /disk is full/);
+    assert.equal(loadConfig(configPath).backup.enabled, true, 'the file keeps the new value');
+  } finally {
+    await server.close();
+    cleanup();
+  }
+});

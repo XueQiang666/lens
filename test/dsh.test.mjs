@@ -663,6 +663,8 @@ test('dsh keeps a file whose frames all fail outside the purge scope', async () 
     const second = await dshAdapter.readIncremental(first.cursor, config, await dshAdapter.discover(config));
     assert.equal(second.rebuild, true);
     assert.ok(second.coverage.badFrames > 0, 'the torn frame is reported');
+    assert.equal(second.errors.length, 1, 'the unreadable file is reported, not silently skipped (ROB-05)');
+    assert.match(second.errors[0], /no decodable frames/);
     assert.deepEqual(second.scannedFiles, [], 'nothing was re-emitted, so nothing may be purged');
     assert.ok(!(relPath in second.cursor.files), 'the file is retried next round');
   } finally {

@@ -73,14 +73,21 @@ export function createCollector({
     try {
       const targets = resolveAdapters(config, { only });
       for (const { adapter, config: sourceConfig } of targets) {
-        const { run, insertedEvents } = await ingestSource(db, adapter, sourceConfig, {
-          timezone: config.timezone,
-          hooks: { ring, onCommit, onEvent: onEvents },
-          dbPath,
-        });
-        freshEvents.push(...insertedEvents);
-        totalNew += run.rowsNew;
-        if (run.error) sourceErrors.push(`${adapter.id}: ${run.error}`);
+        // One source throwing must not end the tick for the rest: the loop's
+        // promise is isolation, and ingestSource normally reports failures on
+        // the run instead of throwing (ROB-03).
+        try {
+          const { run, insertedEvents } = await ingestSource(db, adapter, sourceConfig, {
+            timezone: config.timezone,
+            hooks: { ring, onCommit, onEvent: onEvents },
+            dbPath,
+          });
+          freshEvents.push(...insertedEvents);
+          totalNew += run.rowsNew;
+          if (run.error) sourceErrors.push(`${adapter.id}: ${run.error}`);
+        } catch (error) {
+          sourceErrors.push(`${adapter.id}: ${String(error?.message ?? error)}`);
+        }
       }
       lastSourceError = sourceErrors.length ? sourceErrors.join(' | ') : null;
       if (lastSourceError) lastError = lastSourceError;

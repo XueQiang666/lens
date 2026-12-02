@@ -5,7 +5,19 @@
 // retriable side effect: a failure here is reported by stage and never reaches
 // the commit's catch, so the cursor cannot rewind past committed rows (D124).
 export function publishIngestBatch(hooks = {}, committed = {}, { reset = false } = {}) {
-  const failures = [];
+  // One entry per stage, with a count. A broken sink used to add one failure
+  // per event (or, worse, abort the loop); the run audit only needs to know
+  // which stage broke and how much of the batch it swallowed.
+  const failures = new Map();
+  const record = (stage, error) => {
+    const seen = failures.get(stage);
+    if (seen) {
+      seen.count += 1;
+      return;
+    }
+    failures.set(stage, { stage, reason: `${stage}: ${error?.message ?? error}`, count: 1 });
+  };
+
   const insertedEvents = committed.inserted?.insertedEvents ?? [];
   const changedCredits = committed.credits?.changedEvents ?? [];
   const activityEvents = committed.activityResult?.changedRows ?? [];
@@ -21,25 +33,31 @@ export function publishIngestBatch(hooks = {}, committed = {}, { reset = false }
     try {
       hooks.onCommit({ events: insertedEvents, creditEvents: changedCredits, activityEvents, reset });
     } catch (error) {
-      failures.push({ stage: 'onCommit', reason: `onCommit: ${error?.message ?? error}` });
+      record('onCommit', error);
     }
   }
 
   for (const row of insertedEvents) {
     let seq = null;
-    try {
-      seq = hooks.ring ? hooks.ring.push(row) : null;
-    } catch (error) {
-      failures.push({ stage: 'ring', reason: `ring: ${error?.message ?? error}` });
-      break;
+    if (hooks.ring) {
+      try {
+        seq = hooks.ring.push(row);
+      } catch (error) {
+        // Dropping this row is the honest outcome; stopping the loop would
+        // also drop every event after it, and the ring cannot backfill a gap
+        // (ROB-01). No seq means no coherent SSE id, so skip the fan-out.
+        record('ring', error);
+        continue;
+      }
     }
     try {
       hooks.onEvent?.({ seq, event: row });
     } catch (error) {
-      failures.push({ stage: 'onEvent', reason: `onEvent: ${error?.message ?? error}` });
-      break;
+      record('onEvent', error);
     }
   }
 
-  return failures;
+  return [...failures.values()].map(({ stage, reason, count }) => (
+    count > 1 ? { stage, reason: `${reason} (+${count - 1} more)` } : { stage, reason }
+  ));
 }

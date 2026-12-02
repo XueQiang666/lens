@@ -48,6 +48,14 @@ export function deriveDimensions(db, events) {
   for (const project of projects.values()) upsertProject(db, project);
 }
 
+// One string for the audit row: adapter-reported `{file, reason}` entries and
+// post-commit `{stage, reason}` entries share the same rendering.
+function formatRunErrors(errors) {
+  return errors
+    .map((error) => (typeof error === 'string' ? error : `${error.file ? `${error.file}: ` : ''}${error.reason}`))
+    .join('; ');
+}
+
 // Run one adapter against the open db and return { run, insertedEvents }.
 // `run` is the audit object (JSON-safe, what the CLI prints); insertedEvents
 // stays separate so the CLI summary never serializes row payloads.
@@ -109,6 +117,22 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
   run.previousError = previous?.last_error ?? null;
   const sourceCfg = { ...sourceConfig, timezone, forceRebuild };
   let insertedEvents = [];
+  // Set once `commitIngestBatch` returns. Past that line the rows and cursor
+  // are durable, so no later failure may rewind the cursor (ROB-02).
+  let commitDone = false;
+  let committedCursor = null;
+  let postCommitFailures = 0;
+  // A post-commit step is reported, never thrown: throwing would reach the
+  // catch below and undo a cursor that already points past durable rows.
+  const postCommit = (stage, step) => {
+    try {
+      return step();
+    } catch (error) {
+      postCommitFailures += 1;
+      run.errors.push({ stage, reason: `${stage}: ${error?.message ?? error}` });
+      return undefined;
+    }
+  };
 
   try {
     const discovery = await adapter.discover(sourceCfg);
@@ -169,17 +193,23 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
     }, { timezone, deriveDimensions });
 
     const { inserted, credits, activityResult } = batch;
+    commitDone = true;
+    committedCursor = batch.committedCursor;
     run.rowsRemoved += batch.removed;
     if (result?.rebuild) run.rebuild = true;
     run.rowsNew = inserted.inserted;
     run.rowsDup = inserted.duplicates;
     run.rowsBad = inserted.bad.length + Number(result?.badLines ?? 0);
+    // Adapter-reported degradation belongs to the run even when a later
+    // post-commit step also fails, so settle it before those steps run.
+    run.errors = sourceErrors;
+    if (sourceErrorText) run.error = sourceErrorText;
     // D56: a moved calibration factor reprices stored rows in place. Rows this
     // run just inserted already carry the new factor (the UPDATE recomputes
     // from tokens_*_est, so re-applying it is a no-op), and rows from other
     // sources or models are out of scope by the source/model predicate.
     if (Array.isArray(result?.recalibrate) && result.recalibrate.length > 0) {
-      run.rowsRepriced = recalibrateEvents(db, adapter.id, result.calibration ?? {}, { models: result.recalibrate });
+      run.rowsRepriced = postCommit('recalibrate', () => recalibrateEvents(db, adapter.id, result.calibration ?? {}, { models: result.recalibrate })) ?? 0;
     }
     if (activityResult) {
       run.activityNew = activityResult.inserted;
@@ -201,10 +231,8 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
     run.bytesRead = Number(result?.bytesRead ?? 0);
     run.coverage = result?.coverage ?? discovery?.coverage ?? null;
     run.rotatedFiles = result?.rotatedFiles ?? [];
-    run.errors = sourceErrors;
-    if (sourceErrorText) run.error = sourceErrorText;
     if (result?.calibration) {
-      run.calibrationWritten = upsertCalibration(db, result.calibration, { version: `${adapter.id}-m13` });
+      run.calibrationWritten = postCommit('calibration', () => upsertCalibration(db, result.calibration, { version: `${adapter.id}-m13` })) ?? 0;
     }
 
     const reset = Boolean(result?.rebuild) || (result?.rotatedFiles?.length ?? 0) > 0;
@@ -212,27 +240,41 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
     // a retriable side effect, not part of that commit: letting it throw reached
     // the catch below and rewound the cursor even though the rows were durable
     // (D124). Report the failure by stage and keep the committed cursor.
-    const postCommitFailures = publishIngestBatch(hooks, {
+    const publishFailures = publishIngestBatch(hooks, {
       inserted,
       credits,
       activityResult,
       calibrationWritten: run.calibrationWritten,
       rowsRepriced: run.rowsRepriced,
     }, { reset });
-    if (postCommitFailures.length) {
-      run.errors.push(...postCommitFailures);
-      run.error = run.errors.map((error) => (typeof error === 'string' ? error : `${error.file ? `${error.file}: ` : ''}${error.reason}`)).join('; ');
+    if (publishFailures.length) {
+      postCommitFailures += publishFailures.length;
+      run.errors.push(...publishFailures);
+    }
+    if (postCommitFailures > 0) {
       // Persist the failure against the cursor that was already committed —
       // never the previous one, or the next tick would replay durable rows.
-      saveSourceState(db, adapter.id, { cursor: batch.committedCursor, error: run.error });
+      run.error = formatRunErrors(run.errors);
+      saveSourceState(db, adapter.id, { cursor: committedCursor, error: run.error });
     }
     insertedEvents = inserted.insertedEvents;
   } catch (error) {
     run.error = String(error?.message ?? error);
-    saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null, error });
+    // Before the commit a failure owns the cursor: those bytes were never
+    // durable. After it, the cursor stays where the commit put it (ROB-02).
+    saveSourceState(db, adapter.id, { cursor: commitDone ? committedCursor : (previous?.cursor ?? null), error });
   } finally {
     run.finishedAt = new Date().toISOString();
-    recordIngestRun(db, run);
+    try {
+      recordIngestRun(db, run);
+    } catch (error) {
+      // The audit write must not abort the tick: the rows and cursor are
+      // already durable, and one source's failure may not stop the others
+      // (ROB-03).
+      const reason = `recordIngestRun: ${error?.message ?? error}`;
+      run.errors.push({ stage: 'audit', reason });
+      if (!run.error) run.error = reason;
+    }
     delete run.previousError;
   }
   return { run, insertedEvents };

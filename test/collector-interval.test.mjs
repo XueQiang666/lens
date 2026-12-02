@@ -122,6 +122,37 @@ test('POST /api/collectors/interval hot-swaps, persists and rejects unknown choi
   }
 });
 
+test('ROB-04 a cadence that persists but cannot re-arm is a warning, not a failure', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  const configPath = join(dir, 'lens.config.json');
+  writeFileSync(configPath, '{}\n', 'utf8');
+  const config = { timezone: 'Asia/Shanghai', sources: {}, alerts: {}, realtime: { activeIntervalMs: 1000, idleIntervalMs: 5000 } };
+  const collector = {
+    status: { ticking: false },
+    setIntervals() { throw new Error('collector is shutting down'); },
+  };
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, db, config, ring: new RingBuffer(5), port: 0, collector, configPath });
+  try {
+    const port = await server.listen();
+    const res = await fetch(`http://127.0.0.1:${port}/api/collectors/interval`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify({ idleIntervalMs: 2000 }),
+    });
+    assert.equal(res.status, 200, 'the write already landed; it must not read as a failed write');
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.idleIntervalMs, 2000);
+    assert.match(body.warning ?? '', /collector is shutting down/);
+    assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).realtime.idleIntervalMs, 2000, 'the file keeps the new value');
+  } finally {
+    await server.close();
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('the collectors view offers the idle cadence control', () => {
   const html = readFileSync(join(desktopDir, 'renderer', 'dashboard.html'), 'utf8');
   const js = readFileSync(join(desktopDir, 'renderer', 'dashboard.js'), 'utf8');

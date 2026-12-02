@@ -162,7 +162,19 @@ export function createWriteHandlers({
       if (!source || !getAdapter(source)) return sendJson(res, { error: 'unknown collector' }, 404);
       if (typeof payload.enabled !== 'boolean') return sendJson(res, { error: 'enabled must be a boolean' }, 400);
       const path = mutations.setSourceEnabled(source, payload.enabled);
-      return sendJson(res, { ok: true, source, enabled: payload.enabled, configPath: path, ...buildCollectors(db, { config, collector }) });
+      // The file is already written; a failing status refresh afterwards must
+      // not be reported as "the toggle did not apply" (ROB-04).
+      try {
+        return sendJson(res, { ok: true, source, enabled: payload.enabled, configPath: path, ...buildCollectors(db, { config, collector }) });
+      } catch (error) {
+        return sendJson(res, {
+          ok: true,
+          source,
+          enabled: payload.enabled,
+          configPath: path,
+          warning: `collector status unavailable: ${error?.message ?? error}`,
+        });
+      }
     });
   }
 
@@ -174,8 +186,15 @@ export function createWriteHandlers({
       const idleIntervalMs = Number(payload.idleIntervalMs);
       if (!IDLE_CHOICES.has(idleIntervalMs)) return sendJson(res, { error: 'unsupported idleIntervalMs' }, 400);
       const path = mutations.setIdleInterval(idleIntervalMs);
-      collector?.setIntervals?.({ idleIntervalMs });
-      return sendJson(res, { ok: true, idleIntervalMs, configPath: path });
+      const body = { ok: true, idleIntervalMs, configPath: path };
+      try {
+        collector?.setIntervals?.({ idleIntervalMs });
+      } catch (error) {
+        // Persisted, but the running collector kept the old cadence. Say so
+        // without pretending the write failed (ROB-04).
+        body.warning = `cadence persisted but the collector was not re-armed: ${error?.message ?? error}`;
+      }
+      return sendJson(res, body);
     });
   }
 
@@ -183,9 +202,28 @@ export function createWriteHandlers({
     readBody(req, res, async (payload) => {
       if (typeof payload.enabled !== 'boolean') return sendJson(res, { error: 'enabled must be a boolean' }, 400);
       const path = mutations.setBackupEnabled(payload.enabled);
-      const snapshot = payload.enabled && backupRunNow ? await backupRunNow() : null;
-      onBackupConfigChanged();
-      return sendJson(res, { ok: true, enabled: payload.enabled, configPath: path, snapshot, backup: backupStatus ? backupStatus() : null });
+      const body = { ok: true, enabled: payload.enabled, configPath: path, snapshot: null };
+      const warnings = [];
+      if (payload.enabled && backupRunNow) {
+        try {
+          body.snapshot = await backupRunNow();
+        } catch (error) {
+          // The switch is on and persisted; only the first run failed (ROB-04).
+          warnings.push(`backup enabled but the first run failed: ${error?.message ?? error}`);
+        }
+      }
+      try {
+        onBackupConfigChanged?.();
+      } catch (error) {
+        warnings.push(`backup config broadcast failed: ${error?.message ?? error}`);
+      }
+      try {
+        body.backup = backupStatus ? backupStatus() : null;
+      } catch (error) {
+        warnings.push(`backup status unavailable: ${error?.message ?? error}`);
+      }
+      if (warnings.length) body.warning = warnings.join('; ');
+      return sendJson(res, body);
     });
   }
 

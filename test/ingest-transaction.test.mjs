@@ -402,3 +402,132 @@ test('A17a-2 rotated files purge only their own raw_ref prefixes', async () => {
     cleanup();
   }
 });
+
+// --- Batch 2: the failure paths around the commit unit ----------------------
+
+// Publish-side failures are per-event, so the batch needs more than one event
+// to tell "skip this row" from "stop the batch".
+function multiEventAdapter(id, eventIds) {
+  return {
+    id,
+    chunked: false,
+    async discover() { return { available: true }; },
+    async readIncremental() {
+      return {
+        events: eventIds.map((eventId, index) => ({
+          source: id,
+          event_id: eventId,
+          session_id: 's1',
+          project_key: 'p1',
+          project_path: '/tmp/p1',
+          ts_utc: `2026-12-02T01:0${index}:00.000Z`,
+          input_tokens: 10,
+          output_tokens: 5,
+        })),
+        cursor: { offset: 20 },
+      };
+    },
+    normalize(raw) { return raw; },
+  };
+}
+
+test('ROB-01 a ring failure drops one event instead of the rest of the batch', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const adapter = multiEventAdapter('rob-01-ring', ['e1', 'e2', 'e3']);
+    const pushed = [];
+    const delivered = [];
+    let calls = 0;
+
+    const { run } = await ingestSource(db, adapter, {}, {
+      hooks: {
+        ring: {
+          push(row) {
+            calls += 1;
+            if (calls === 1) throw new Error('ring write failed');
+            pushed.push(row.event_id);
+            return calls;
+          },
+        },
+        onEvent: ({ seq, event }) => delivered.push({ seq, id: event.event_id }),
+      },
+    });
+
+    assert.equal(run.rowsNew, 3, 'all three rows are durable regardless of delivery');
+    assert.match(String(run.error ?? ''), /ring: ring write failed/);
+    assert.deepEqual(pushed, ['e2', 'e3'], 'later events still reach the ring');
+    assert.deepEqual(delivered, [{ seq: 2, id: 'e2' }, { seq: 3, id: 'e3' }], 'and still fan out, without a null seq');
+    assert.deepEqual(JSON.parse(cursorOf(db, 'rob-01-ring')), { offset: 20 });
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('ROB-02 a calibration write failure after the commit keeps the cursor', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    db.exec("CREATE TRIGGER fail_calibration BEFORE INSERT ON calibration BEGIN SELECT RAISE(ABORT, 'calibration locked'); END");
+    const adapter = singleEventAdapter('rob-02-calibration', {
+      calibration: { m1: { in: 2, out: 2 } },
+    });
+
+    const { run } = await ingestSource(db, adapter, {});
+
+    assert.match(String(run.error ?? ''), /calibration: calibration locked/);
+    assert.equal(run.calibrationWritten, 0, 'the failed write is not counted');
+    assert.equal(rowCount(db, 'usage_event'), 1, 'the committed row stays');
+    assert.deepEqual(JSON.parse(cursorOf(db, 'rob-02-calibration')), { offset: 10 }, 'the committed cursor stays');
+
+    const second = await ingestSource(db, adapter, {});
+    assert.equal(second.run.rowsNew, 0, 'the next tick does not re-read committed bytes');
+    assert.equal(second.run.rowsDup, 1);
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('ROB-02 a reprice failure after the commit keeps the cursor', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    db.exec("CREATE TRIGGER fail_reprice BEFORE UPDATE ON usage_event BEGIN SELECT RAISE(ABORT, 'reprice locked'); END");
+    const adapter = singleEventAdapter('rob-02-reprice', {
+      event: { model_raw: 'm1' },
+      calibration: { m1: { in: 2 } },
+      recalibrate: ['m1'],
+    });
+
+    const { run } = await ingestSource(db, adapter, {});
+
+    assert.match(String(run.error ?? ''), /recalibrate: reprice locked/);
+    assert.equal(run.rowsRepriced, 0);
+    assert.equal(run.calibrationWritten, 1, 'the other post-commit step still ran');
+    assert.equal(rowCount(db, 'usage_event'), 1);
+    assert.deepEqual(JSON.parse(cursorOf(db, 'rob-02-reprice')), { offset: 10 }, 'the committed cursor stays');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('ROB-03 an audit write failure neither escapes nor rewinds the tick', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    db.exec("CREATE TRIGGER fail_ingest_run BEFORE INSERT ON ingest_run BEGIN SELECT RAISE(ABORT, 'audit db is busy'); END");
+    const adapter = singleEventAdapter('rob-03-audit');
+
+    const { run } = await ingestSource(db, adapter, {});
+
+    assert.match(String(run.error ?? ''), /recordIngestRun: audit db is busy/);
+    assert.equal(rowCount(db, 'usage_event'), 1, 'the committed row stays');
+    assert.deepEqual(JSON.parse(cursorOf(db, 'rob-03-audit')), { offset: 10 }, 'and so does the cursor');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});

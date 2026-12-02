@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.177 — 2026-12-02
+
+审查批次 2：失败路径不再互相牵连——投递、重定价、审计写和采集循环各自隔离。
+
+- **ROB-01 发布不再中断整批**：`publishIngestBatch` 遇到 `ring.push`/`onEvent` 抛错时跳过该条并继续，失败按 stage 聚合（`+N more`），不再让第一条失败吞掉同批其余事件（`src/store/ingest/publish.mjs`）。
+- **ROB-02 提交后的失败不再回退 cursor**：`recalibrateEvents` 与 `upsertCalibration` 走独立的 post-commit 通道，失败只记 `run.errors`/`run.error` 并按已提交 cursor 记录；catch 增加 `commitDone` 守卫，任何提交后的异常都无法把游标退回旧 offset（`src/store/ingest.mjs`）。
+- **ROB-03 一个源不再拖垮一轮采集**：`recordIngestRun` 失败被就地吞掉并记为 `audit` 阶段错误；collector 对每个源单独 try/catch，某源在 `loadSourceState`/配置展开处抛错时其余源照常采集（`src/store/ingest.mjs`、`src/realtime/collector.mjs`）。
+- **ROB-04 已落盘的写不再回 500**：源开关、空闲采集间隔、备份开关在配置已写盘后，若运行时动作（`buildCollectors`/`setIntervals`/`backupRunNow`）失败，返回 `200 {ok:true, warning}`，而不是让调用方以为没有生效（`src/realtime/handlers/writes.mjs`）。
+- **ROB-05 dsh 整文件不可解码会上报**：所有帧撕裂时除移出 `scannedFiles` 外写入 `errors`，源不再显示“健康但少读一个文件”（`src/adapters/dsh.mjs`）。
+- **验证**：`npm test` 1031（1028 pass / 3 skip）。新增 7 条回归；ROB-01 与 ROB-02 做了变异验证——把 `continue` 还原成 `break`、让 post-commit 重新抛出，对应用例立即变红。
+
 ## 0.1.176 — 2026-12-02
 
 审查批次 1：Step Code 轮转不再丢项目归属，`/report` 不再把主凭据交给浏览器。

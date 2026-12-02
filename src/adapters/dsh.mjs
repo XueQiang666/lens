@@ -684,6 +684,10 @@ export const dshAdapter = defineChunkedAdapter({
       // every frame was torn. Treat it like an unreadable file: purging it on
       // rebuild would drop real history that this pass cannot re-emit.
       if ((rotated || staleParser || !prev) && file.size > 0 && text.length === 0) {
+        // Report it as well as skipping it: `unreadable` alone only keeps the
+        // purge honest, while the source would still look healthy in the UI
+        // (ROB-05).
+        errors.push(`${file.relPath}: no decodable frames`);
         unreadable.add(file.relPath);
         continue;
       }

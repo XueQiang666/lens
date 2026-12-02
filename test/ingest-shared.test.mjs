@@ -137,6 +137,42 @@ test('resident collector surfaces per-source failures in lastError', async () =>
   }
 });
 
+test('ROB-03 one throwing source does not stop the sources after it', async () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const { createCollector } = await import('../src/realtime/collector.mjs');
+    const { stopCollector } = await import('./helpers.mjs');
+    // `enabled` reads fine, but spreading the config throws. That lands before
+    // ingestSource's own try/catch — the same shape a locked database produces
+    // from loadSourceState, and the reason the tick needs a per-source guard.
+    const broken = { enabled: true };
+    Object.defineProperty(broken, Symbol('broken'), {
+      enumerable: true,
+      get() { throw new Error('source config is unreadable'); },
+    });
+    const config = {
+      timezone: 'Asia/Shanghai',
+      sources: { zcode: broken, fixture: { enabled: true } },
+      alerts: {},
+    };
+    const collector = createCollector({ config, dbPath, db, activeIntervalMs: 50, idleIntervalMs: 50 });
+    collector.start();
+    for (let i = 0; i < 100 && collector.status.ticks < 1; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    await stopCollector(collector);
+
+    assert.match(collector.status.lastSourceError ?? '', /zcode: source config is unreadable/);
+    assert.equal(
+      db.prepare("SELECT COUNT(*) c FROM usage_event WHERE source = 'fixture'").get().c,
+      10,
+      'the source after the throwing one still ingested',
+    );
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('D124 a post-commit hook failure is reported without rolling the cursor back', async () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);
