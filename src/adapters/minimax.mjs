@@ -35,8 +35,8 @@ import path from 'node:path';
 import { defineAdapter } from './base.mjs';
 import { toInt } from './util.mjs';
 import { walkFiles } from './walk.mjs';
-import { linePrefix, nextLineOffset, readLineAnchor } from './line-source.mjs';
-import { assertFileSnapshot, createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor, readFileSnapshot } from './file-state.mjs';
+import { readLineTail } from './file-incremental/tail.mjs';
+import { createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor } from './file-state.mjs';
 import { normalizeEpochMs, toIsoFromMs } from '../time.mjs';
 
 const SOURCE = 'minimax';
@@ -249,29 +249,17 @@ export const minimaxAdapter = defineAdapter({
         ?? (await readManifestSessionId(sessionDir))
         ?? file.relPath;
 
-      let snapshot;
+      let tail;
       try {
-        snapshot = await readFileSnapshot(file, offset);
+        tail = await readLineTail(file, offset, { fallbackAnchor: rotated ? null : (prev?.anchor ?? null) });
       } catch (error) {
         errors.push(`${file.relPath}: ${error?.message ?? error}`);
         nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0, sessionId };
         continue;
       }
-      bytesRead += snapshot.bytesRead;
-      const chunkText = snapshot.buffer.toString('utf8');
-      const prefix = linePrefix(chunkText);
-      const consumable = prefix.text;
-      const nextOffset = nextLineOffset(offset, prefix);
-      let anchor;
-      try {
-        anchor = await readLineAnchor(file.path, nextOffset, { fallback: rotated ? null : (prev?.anchor ?? null) });
-        assertFileSnapshot(file, snapshot);
-        snapshots.push({ file, snapshot });
-      } catch (error) {
-        errors.push(`${file.relPath}: ${error?.message ?? error}`);
-        nextFiles[file.relPath] = prev ? { ...prev } : { offset: 0, size: file.size, mtimeMs: file.mtimeMs, lines: 0, sessionId };
-        continue;
-      }
+      const { snapshot, consumable, nextOffset, anchor } = tail;
+      bytesRead += tail.bytesRead;
+      snapshots.push({ file, snapshot });
       if (rotated) rotatedFiles.push(file.relPath);
       if (consumable === '') {
         nextFiles[file.relPath] = {
