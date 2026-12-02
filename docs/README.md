@@ -14,6 +14,7 @@
 | 账号与积分路线 | [12-credit-ledger-account-roadmap.md](12-credit-ledger-account-roadmap.md) | M49+ 唯一权威排期；M53 未通过，M54–M56 暂停 |
 | 下一迭代可靠性收尾 | [13-reliability-wrap-up-roadmap.md](13-reliability-wrap-up-roadmap.md) | 2026-11-30 → 12-04；恢复向导、妙手真实验收、完整门禁 |
 | 客户端界面审查 | [14-ui-review-2026-11-27.md](14-ui-review-2026-11-27.md) | 悬浮框与主界面的 IA、层级、状态反馈、尺寸适配与遮挡冲突；P0–P2 问题账与修复批次 |
+| A16/A17 架构迁移 | [plans/2026-12-02-a16-a17-full-migration.md](plans/2026-12-02-a16-a17-full-migration.md) | 文件适配器状态机、ingest 提交单元、实时服务拆分的逐任务方案 |
 | 工程技能规范 | [agents/](agents/) | 问题跟踪器、分诊标签、领域文档消费规则 |
 
 ## 按任务选择入口
