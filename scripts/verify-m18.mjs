@@ -240,13 +240,15 @@ try {
   });
 
   // M18-8: real windows — alerts view, mute switch and float badge via CDP.
-  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port: serve.port }), 'utf8');
+  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port: serve.port, portExplicit: true }), 'utf8');
   let electronOut = '';
   const electronEnv = { ...process.env, LENS_HOME: home };
   // A host shell may carry ELECTRON_RUN_AS_NODE=1, which turns Electron into a
   // plain Node process and never shows a window (D172).
   delete electronEnv.ELECTRON_RUN_AS_NODE;
-  electron = spawn(electronPath, ['.', '--remote-debugging-port=9223'], { cwd: projectRoot, env: electronEnv });
+  // Isolated profile: the default userData dir belongs to the user's running
+  // Lens window, whose single-instance lock exits before `desktop-ready`.
+  electron = spawn(electronPath, ['.', `--user-data-dir=${join(home, 'electron-profile')}`, '--remote-debugging-port=9223'], { cwd: projectRoot, env: electronEnv });
   electron.stdout.on('data', (c) => { electronOut += c; });
   electron.stderr.on('data', (c) => { electronOut += c; });
   const ready = await waitFor(() => electronOut.includes('desktop-ready'), 30000);
@@ -279,7 +281,14 @@ async function probeUi(servePort) {
       const ws = new WebSocket(target.webSocketDebuggerUrl);
       let id = 0;
       const pending = new Map();
-      const send = (method, params = {}) => new Promise((res) => { const mid = ++id; pending.set(mid, res); ws.send(JSON.stringify({ id: mid, method, params })); });
+      const send = (method, params = {}) => new Promise((res) => {
+        const mid = ++id;
+        // Bounded round-trip: a dead renderer must fail the check, not hang
+        // the whole run on an evaluate whose reply never arrives.
+        const timer = setTimeout(() => { pending.delete(mid); res(undefined); }, 15000);
+        pending.set(mid, (value) => { clearTimeout(timer); res(value); });
+        ws.send(JSON.stringify({ id: mid, method, params }));
+      });
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg.result ?? msg.error); pending.delete(msg.id); }
@@ -314,6 +323,10 @@ async function probeUi(servePort) {
       await evaluate(`document.getElementById('alerts-mute').click()`);
       await wait(1200);
       const after = await evaluate(`document.getElementById('alerts-mute').getAttribute('aria-checked')`);
+      // Leave the alerts page: while it is open the main window marks new
+      // alerts read on purpose, so the float badge could never light up here.
+      await evaluate(`document.querySelector('.nav-item[data-view="overview"]').click()`);
+      await wait(600);
       return { before, after };
     });
     // Unmuted now: append one more over-threshold request; the float badge must light up.

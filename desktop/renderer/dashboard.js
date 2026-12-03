@@ -4343,11 +4343,21 @@ let lensWindowVisible = false;
 let refreshGeneration = 0;
 let refreshInFlightKey = null;
 
+// Sub-tabs (quality faces, time faces, dist dimensions) fetch their own data.
+// Leaving them out of the in-flight key made a quick tab switch ride on the
+// previous face's request and paint the new face empty (M18-8).
+function subviewKey(view) {
+  if (view === 'quality') return state.qualityTab;
+  if (view === 'time') return state.timeTab;
+  if (view === 'dist') return state.distDim;
+  return '';
+}
+
 async function refreshView() {
   const view = state.view;
   const fn = RENDERERS[view];
   if (!fn) return;
-  const key = view + '|' + JSON.stringify(state.filters);
+  const key = view + '|' + subviewKey(view) + '|' + JSON.stringify(state.filters);
   if (refreshInFlightKey === key) return;
   refreshInFlightKey = key;
   const generation = ++refreshGeneration;

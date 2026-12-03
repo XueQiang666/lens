@@ -206,7 +206,7 @@ try {
   const { port } = serve;
   authToken = readServeAuth(home, { port })?.token ?? null;
   if (!authToken) throw new Error('serve auth credential missing');
-  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: false, port }), 'utf8');
+  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: false, port, portExplicit: true }), 'utf8');
 
   const httpSnapshot = JSON.parse((await get(port, '/snapshot')).body);
   let electronOut = '';
@@ -394,7 +394,13 @@ try {
     staleDb.exec(`CREATE TRIGGER keep_miaoshou_stale BEFORE UPDATE OF last_ok_at ON source_state
       WHEN OLD.source = 'miaoshou' BEGIN SELECT RAISE(IGNORE); END`);
     staleDb.close();
-    const staleReady = await waitFor(async () => evaluate(`Boolean(document.querySelector('#col-grid .mgr-card.stale'))`), 15000);
+    // The test window is hidden, and D158 deliberately suspends automatic
+    // refresh for invisible windows. Drive the repaint explicitly instead.
+    const staleReady = await waitFor(async () => {
+      await evaluate(`document.querySelector('.nav-item[data-view="collectors"]').click()`);
+      await wait(800);
+      return evaluate(`Boolean(document.querySelector('#col-grid .mgr-card.stale'))`);
+    }, 15000);
     const staleText = await evaluate(`document.querySelector('#col-grid .mgr-card.stale')?.textContent ?? ''`);
     check('M20-4f3 stale source is highlighted in the collectors grid', staleReady
       && staleText.includes('停滞') && staleText.includes('miaoshou'), { staleReady, staleText });
@@ -495,11 +501,15 @@ try {
     check('M20-7b DoubaoWork estimates merge into existing source/composition reports without a standalone menu', activityUi?.text.includes('豆包工作')
       && activityUi.text.includes('活动粗估') && activityUi.composition.includes('活动粗估') && activityUi.rows >= 1, activityUi);
     appendFileSync(join(doubaoSystemDir, 'trajectory.jsonl'), JSON.stringify({ role: 'user', content: 'refresh delta probe' }) + '\n', 'utf8');
-    await evaluate(`document.querySelector('.nav-item[data-view="overview"]').click()`);
+    // Same reason as M20-4f3: hidden windows do not auto-refresh, so each
+    // attempt clicks overview to force the repaint; the first tick that lands
+    // after the collector reads the new line reports +1.
     const deltaReady = await waitFor(async () => {
+      await evaluate(`document.querySelector('.nav-item[data-view="overview"]').click()`);
+      await wait(800);
       const note = await evaluate(`document.getElementById('filter-note')?.textContent ?? ''`);
       return note.includes('豆包粗估') && note.includes('本次刷新 +1 条');
-    }, 12000);
+    }, 15000);
     await wait(300);
     const deltaUi = await evaluate(`document.getElementById('filter-note')?.textContent ?? ''`);
     check('M20-7c overview shows the activity increment on the next refresh', deltaReady
