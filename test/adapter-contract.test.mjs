@@ -239,7 +239,7 @@ const SOURCES = [
     id: 'qoder',
     adapter: qoderAdapter,
     rotation: 'rebuild',
-    parserVersion: { key: 'parserVersion', previous: 1, current: 4 },
+    parserVersion: { key: 'parserVersion', previous: 1, current: 6 },
     create(dir) {
       const rel = 'proj-a/sess-1.jsonl';
       const file = join(dir, 'projects', rel);

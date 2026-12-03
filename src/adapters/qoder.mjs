@@ -345,5 +345,5 @@ export function createQoderAdapter({ id, provider, label, parserVersion = 3 }) {
   });
 }
 
-export const qoderAdapter = createQoderAdapter({ id: 'qoder', provider: 'qoder-cn', label: 'Qoder CN', parserVersion: 4 });
-export const qoderDesktopAdapter = createQoderAdapter({ id: 'qoder-desktop', provider: 'qoder-desktop', label: 'Qoder Desktop' });
+export const qoderAdapter = createQoderAdapter({ id: 'qoder', provider: 'qoder-cn', label: 'Qoder CN', parserVersion: 6 });
+export const qoderDesktopAdapter = createQoderAdapter({ id: 'qoder-desktop', provider: 'qoder-desktop', label: 'Qoder Desktop', parserVersion: 5 });

@@ -126,17 +126,27 @@ function processEntry(entry, state, records, fileMeta, lineId) {
   }
 
   if (type === 'user') {
+    const toolResult = isToolResultLine(entry);
     if (typeof entry.promptId === 'string' && entry.promptId) {
       state.lastPromptId = entry.promptId;
       state.lastPromptTs = ts;
-      state.currentTurnId = typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : null;
+      // Tool-result lines carry the promptId of the user prompt that opened
+      // the turn. Advancing currentTurnId on them split one user turn into a
+      // "turn" per tool call, so credit_event's per-turn charge could only
+      // dedup the last request of each turn (V02).
+      if (!toolResult) {
+        const id = typeof entry.uuid === 'string' && entry.uuid ? entry.uuid : null;
+        // The ledger names a notification-triggered turn `task-notification:<uuid>`;
+        // the JSONL keeps the bare uuid. Mirror the prefix or the charge never matches.
+        state.currentTurnId = id && contentText.startsWith('[SYSTEM NOTIFICATION') ? `task-notification:${id}` : id;
+      }
     }
     if (state.skipCompactSummary) {
       state.skipCompactSummary = false;
       // The re-injected summary is already counted in postTokens.
       if (entry.isCompactSummary) return;
     }
-    if (!isToolResultLine(entry) || contentTokens > 0) {
+    if (!toolResult || contentTokens > 0) {
       state.ctxTokens += contentTokens;
     }
     return;

@@ -3824,7 +3824,6 @@ async function renderLive() {
     : '<div class="empty">最近 5 分钟无活跃会话</div>';
   renderStream();
   $('live-stream-sub').textContent = `今日 ${fmtInt(snap.today?.total?.requests ?? 0)} 次请求 · 数据时刻 ${fmtTime(snap.generatedAt)}`;
-  setConn(true);
 }
 
 function streamKey(e) {
@@ -4127,9 +4126,16 @@ function setConn(ok) {
 // 当前视图，成功与否都由 setConn 如实回报。
 async function retryConnection() {
   $('conn').textContent = '正在重新查询…';
-  await loadDimensions();
-  readFilters();
-  await refreshView();
+  try {
+    await loadDimensions();
+    readFilters();
+    await refreshView();
+  } finally {
+    // refreshView reports its own failure in the notice host; the label here
+    // follows the SSE stream only, so a retry can never leave it stuck.
+    const stream = await window.lens.getStreamState().catch(() => null);
+    setConn(stream?.connected === true);
+  }
 }
 
 // Pane switches are tabs (underline, aria-selected); metric switches are
@@ -4357,13 +4363,12 @@ async function refreshView() {
       dismissNotice(loadErrorNoticeId);
       loadErrorNoticeId = null;
     }
-    if (view !== 'live') setConn(true);
     paintScopeNote(view);
   } catch (err) {
     if (state.view !== view || generation !== refreshGeneration) return;
-    setConn(false);
-    // The filter note is a scope summary now; load failures live in the notice
-    // host so they stay visible on the views that hide the filter bar.
+    // A failed refresh is a report-load failure, not a dead collector: the
+    // SSE stream (and the conn indicator) stays green while serve answers.
+    // Mixing the two turned one 10s timeout into a permanent "采集器未连接".
     loadErrorNoticeId = notify(describeLoadFailure(err), { level: 'error' });
   } finally {
     // A failed request must not leave a key behind for the rest of the session.

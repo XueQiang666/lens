@@ -94,6 +94,29 @@ test('parseSessionChunk merges chain and snapshots input/output', () => {
   assert.equal(state.requests, 1);
 });
 
+test('a tool-result line keeps the turn id of the prompt that opened it', () => {
+  const entries = [
+    { type: 'user', uuid: 'turn-u1', promptId: 'p1', timestamp: '2026-12-03T07:22:21.000Z', message: { content: 'q' } },
+    { type: 'assistant', uuid: 'a1', parentUuid: null, timestamp: '2026-12-03T07:24:05.000Z', message: { model: 'm', content: [{ type: 'tool_use', id: 't1', name: 'x', input: {} }], usage: { credits: 1 }, stop_reason: 'tool_use' } },
+    { type: 'user', uuid: 'tool-u1', promptId: 'p1', sourceToolAssistantUUID: 'a1', toolUseResult: {}, timestamp: '2026-12-03T07:24:06.000Z', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'x' }] } },
+    { type: 'assistant', uuid: 'a2', parentUuid: 'tool-u1', timestamp: '2026-12-03T07:24:13.000Z', message: { model: 'm', content: [{ type: 'text', text: 'done' }], usage: { credits: 2 }, stop_reason: 'end_turn' } },
+  ];
+  const { records } = parseSessionChunk(jsonl(entries), initialFileState(), { relPath: REL, sessionId: 'sess-1', project: 'proj-a' });
+  assert.equal(records.length, 2);
+  assert.equal(records[0].turnId, 'turn-u1', 'the request before the tool result belongs to the prompt turn');
+  assert.equal(records[1].turnId, 'turn-u1', 'the request after the tool result still belongs to the same prompt turn');
+});
+
+test('a notification turn carries the ledger task-notification prefix', () => {
+  const entries = [
+    { type: 'user', uuid: 'n1', promptId: 'p1', timestamp: '2026-12-03T07:32:57.000Z', message: { content: '[SYSTEM NOTIFICATION - NOT USER INPUT]\nA background task finished.' } },
+    { type: 'assistant', uuid: 'a1', parentUuid: null, timestamp: '2026-12-03T07:33:02.000Z', message: { model: 'm', content: [{ type: 'text', text: 'done' }], usage: { credits: 1 }, stop_reason: 'end_turn' } },
+  ];
+  const { records } = parseSessionChunk(jsonl(entries), initialFileState(), { relPath: REL, sessionId: 'sess-1', project: 'proj-a' });
+  assert.equal(records.length, 1);
+  assert.equal(records[0].turnId, 'task-notification:n1');
+});
+
 test('parseSessionChunk emits compact_boundary as a recorded sample and resets context', () => {
   const entries = [
     { type: 'runtime-config', model: 'qfmodel', contextWindow: 200000 },
@@ -429,7 +452,7 @@ test('qoder-desktop adapter reads new format files end to end', async () => {
     assert.equal(first.events.length, 1);
     assert.equal(first.coverage.estimatedOnlyRecords, 1);
     assert.equal(first.coverage.recordedRecords, 0);
-    assert.equal(first.cursor.parserVersion, 3);
+    assert.equal(first.cursor.parserVersion, 5);
     const event = qoderDesktopAdapter.normalize(first.events[0]);
     assert.equal(event.source, 'qoder-desktop');
     assert.equal(event.input_tokens, estimateTokens('hello world'));
