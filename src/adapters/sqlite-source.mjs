@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 
 // D58: every upstream SQLite source is a live editor database that the editor
 // itself writes to (checkpoint, migration, autosave). A read-only connection
@@ -22,8 +22,11 @@ export function readSqliteIdentity(dbPath) {
     const header = Buffer.alloc(100);
     const read = readSync(fd, header, 0, header.length, 0);
     if (read < 100) throw new Error('sqlite header is incomplete');
-    const current = statSync(dbPath);
-    if (current.dev !== stat.dev || current.ino !== stat.ino) throw new Error('sqlite file changed while reading identity');
+    // D61: the descriptor is the file we actually read the header from, so its
+    // own stat is the authoritative identity. Re-statting the path and demanding
+    // the two agree added no protection — a replacement is caught by comparing
+    // this identity with the one recorded on the previous round — but on Windows
+    // it reported a mismatch for a file nobody touched, failing the first read.
     return {
       file: `${stat.dev}:${stat.ino}`,
       size: stat.size,

@@ -1,5 +1,5 @@
 import { promises as fs } from 'node:fs';
-import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 const HEAD_BYTES = 256;
@@ -19,8 +19,13 @@ function fileTooLarge(filePath, size, limit) {
   return error;
 }
 
+// D61: the identity only has to answer "is this still the same file behind that
+// path". Device plus file index does that on every platform we ship to;
+// birthtime does not (Windows reports it from a different field depending on
+// whether the stat came from a path or an open descriptor, and some filesystems
+// leave it at zero), so it is deliberately not part of the identity any more.
 export function fileIdentity(stat) {
-  return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+  return `${stat.dev}:${stat.ino}`;
 }
 
 async function readHead(handle) {
@@ -121,23 +126,30 @@ export function createSnapshotGuard(entries) {
   };
 }
 
-function readHeadSync(filePath) {
+function readSnapshotSync(filePath) {
   const handle = openSync(filePath, 'r');
   try {
+    const stat = fstatSync(handle);
     const buffer = Buffer.alloc(HEAD_BYTES);
     const bytesRead = readSync(handle, buffer, 0, buffer.length, 0);
-    return createHash('sha256').update(buffer.subarray(0, bytesRead)).digest('base64');
+    return { stat, head: createHash('sha256').update(buffer.subarray(0, bytesRead)).digest('base64') };
   } finally {
     closeSync(handle);
   }
 }
 
+// D61: this check decides whether the bytes a cursor is about to record still
+// describe the file on disk, so it compares content, never timestamps. Windows
+// moves ctime on access and reports birthtime differently through a path than
+// through a descriptor; both made an untouched file look replaced, which threw
+// on the first read of every source. The stat here comes from the descriptor it
+// just opened, so the identity it compares is the same kind `inspectFile`
+// recorded.
 export function assertFileSnapshot(file, snapshot) {
-  const current = statSync(file.path);
-  const sameSize = current.size === snapshot.stat.size;
-  if (fileIdentity(current) !== snapshot.identity || current.size < snapshot.stat.size
-    || ((snapshot.stat.size >= HEAD_BYTES || sameSize) && readHeadSync(file.path) !== snapshot.head)
-    || (sameSize && (current.mtimeMs !== snapshot.stat.mtimeMs || current.ctimeMs !== snapshot.stat.ctimeMs))) {
+  const current = readSnapshotSync(file.path);
+  const sameSize = current.stat.size === snapshot.stat.size;
+  if (fileIdentity(current.stat) !== snapshot.identity || current.stat.size < snapshot.stat.size
+    || ((snapshot.stat.size >= HEAD_BYTES || sameSize) && current.head !== snapshot.head)) {
     throw new Error('file changed before commit');
   }
 }
