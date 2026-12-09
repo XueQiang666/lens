@@ -152,7 +152,7 @@ A17a 批：ingest 提交单元。purge、行、维度、cursor 收进同一个�
 
 R20 发布隔离与工程卫生批：验证脚本可移植、恢复演练隔离、gate 扩面、依赖 critical 清零。
 
-- **D168**：m10/m11/m13/m19/m26 的 CLI 入口改由 `scripts/script-paths.mjs` 解析，不再硬编码 `D:/workspace/lens`；m19 默认使用临时夹具，只有 `LENS_LIVE_VERIFY=1` 才读取个人库。
+- **D168**：m10/m11/m13/m19/m26 的 CLI 入口改由 `scripts/script-paths.mjs` 解析，不再硬编码仓库根目录；m19 默认使用临时夹具，只有 `LENS_LIVE_VERIFY=1` 才读取个人库。
 - **D169**：release gate 增加 m14/m16/m17/m19、restore-drill 与 dependencies；`--fast` 跳过 Electron UI。
 - **D170**：restore-drill 先用 `VACUUM INTO` 把源库拷到临时目录，备份/恢复/安全快照全在临时目录完成，不再写真实 `~/.lens/backups`。
 - **D171 / D172**：m21 注册退出清理，m18 启动 Electron 前删除继承的 `ELECTRON_RUN_AS_NODE`。
@@ -845,7 +845,7 @@ R16 数据契约批：schema v22、四适配器升级重扫契约、提交后副
 - **用量 MCP 抽离**：`src/mcp/usage.mjs`（377 行）只提供 `usage_report` / `usage_query` 两个只读工具，URL 仍为 `http://127.0.0.1:8787/mcp`；完整保留 D18–D22 会话语义（空闲只标记、60 分钟真清理、close 只一次、404 `data.reset/retryable/nextAction`）与 `/health.mcp` 观测口。
 - **服务与桌面**：serve 不再建记忆库、嵌入 worker、采集 worker、记忆 API 或智能体配置服务；定时备份只备份 `lens.db`；桌面壳单域（只用「用量分析」），删除 `body[data-domain="memory"]` 主题块与记忆页。
 - **编辑器清理**：六个编辑器的记忆规则块与 SessionStart hook 全部移除；MCP server key 由 `lens-memory` 改名 `lens-usage`（URL 不变）；dsh 的 `@local/lens-memory-bundle` 已卸载。原配置备份在 `~/.lens/backups/editor-configs/`。
-- **数据**：删除前已归档到 `D:\workspace\lens-archive\2026-11-24-memory-removal\`（SQLite 快照、JSON 全量导出、`memories.md`、原文 patch 与编辑器配置备份），随后删除 `~/.lens/memory.db`。
+- **数据**：删除前已归档到 `lens 仓库外的归档目录（2026-11-24-memory-removal）`（SQLite 快照、JSON 全量导出、`memories.md`、原文 patch 与编辑器配置备份），随后删除 `~/.lens/memory.db`。
 - **验证**：`npm test` 340/340；`verify:m38` 10/10、`verify:m39` 5/5；`node --check` 三入口通过。
 
 ## 0.1.99 — 2026-11-23
