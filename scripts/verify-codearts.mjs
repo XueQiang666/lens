@@ -185,7 +185,7 @@ try {
   const dbPath = join(home, 'lens.db');
   const configPath = join(home, 'lens.config.json');
   mkdirSync(root, { recursive: true });
-  writeFileSync(join(root, 'meta.json'), JSON.stringify({ session_id: 'session-fixture', working_directory: 'D:\\workspace\\lens' }), 'utf8');
+  writeFileSync(join(root, 'meta.json'), JSON.stringify({ session_id: 'session-fixture', working_directory: 'D:\\workspace\\demo' }), 'utf8');
   writeFileSync(configPath, JSON.stringify({ sources: { codearts: { enabled: true, sessionsDir: join(home, 'sessions') } } }), 'utf8');
   const marker = 'codearts-verify-secret';
   const rec = (id, ts) => JSON.stringify({

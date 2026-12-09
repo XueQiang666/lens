@@ -109,7 +109,7 @@ function scanSource(rootDir) {
   return { rows, files, formulaChecked, formulaMatches };
 }
 
-function createFixture(dbPath, { cwd = 'D:\\workspace\\lens' } = {}) {
+function createFixture(dbPath, { cwd = 'D:\\workspace\\demo' } = {}) {
   const db = new DatabaseSync(dbPath);
   try {
     db.exec(`

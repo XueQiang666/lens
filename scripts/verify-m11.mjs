@@ -165,7 +165,7 @@ const playDb = join(play, 'lens.db');
 const playEnv = { LENS_HOME: play };
 try {
   const sessionsDir = join(play, 'sessions');
-  const proj = '--D-workspace-lens--';
+  const proj = '--D-workspace-demo--';
   const sess = 'session-play';
   mkdirSync(join(sessionsDir, proj, sess), { recursive: true });
   const file = join(sessionsDir, proj, sess, 'session.v4.jsonl.zstd');
@@ -180,7 +180,7 @@ try {
 
   const t0 = 1_700_000_000_000;
   const head = [
-    { type: 'session', version: 4, id: sess, createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'session', version: 4, id: sess, createdAt: t0, cwd: 'D:\\workspace\\demo' },
     { type: 'turn/start', seq: 1, time: t0, data: { turn: 1 } },
     { type: 'step/start', seq: 2, time: t0 + 1000, data: { turn: 1, step: 1 } },
   ];

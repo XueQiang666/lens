@@ -156,7 +156,7 @@ try {
   const file = join(sessionsDir, dayDir, 'session.jsonl');
   const t0 = 1_700_000_000_000;
   const base = [
-    { type: 'session', version: 1, id: 'sess-play', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'session', version: 1, id: 'sess-play', createdAt: t0, cwd: 'D:\\workspace\\demo' },
     { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 1 } },
     { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 1, header: { config: { provider: 'openai', model: 'sn-qwen4-max-p' } } } },
     { type: 'assistant/chunk', seq: 3, time: t0 + 1500, data: { turn: 1, step: 1, kind: 'thinking', content: 'x' } },
@@ -215,7 +215,7 @@ try {
   const tornFile = join(torn, 'session.jsonl');
   const t1 = 1_700_000_000_000;
   writeFileSync(tornFile, jsonl([
-    { type: 'session', version: 1, id: 'sess-torn', createdAt: t1, cwd: 'D:\workspace\lens' },
+    { type: 'session', version: 1, id: 'sess-torn', createdAt: t1, cwd: 'D:\workspace\demo' },
     { type: 'step/start', seq: 1, time: t1 + 1000, data: { turn: 1, step: 1 } },
     { type: 'request/header', seq: 2, time: t1 + 1010, data: { turn: 1, step: 1, header: { config: { provider: 'openai', model: 'sn-qwen4-max-p' } } } },
   ]), 'utf8');
@@ -236,7 +236,7 @@ try {
   const crossFile = join(crossDir, 'session.jsonl');
   const t2x = 1_700_000_000_000;
   writeFileSync(crossFile, jsonl([
-    { type: 'session', version: 1, id: 'sess-cross', createdAt: t2x, cwd: 'D:\\workspace\\lens' },
+    { type: 'session', version: 1, id: 'sess-cross', createdAt: t2x, cwd: 'D:\\workspace\\demo' },
     { type: 'step/start', seq: 1, time: t2x + 1000, data: { turn: 1, step: 1 } },
     { type: 'request/header', seq: 2, time: t2x + 1010, data: { turn: 1, step: 1, header: { config: { provider: 'openai', model: 'sn-qwen4-max-p' } } } },
     { type: 'assistant/chunk', seq: 3, time: t2x + 1500, data: { turn: 1, step: 1, kind: 'text', content: 'hi' } },
@@ -263,7 +263,7 @@ try {
   const ev = normalizeRaccoon({
     turn: 1, step: 1, modelRound: 1, model: 'sn-qwen4-max-p', provider: 'openai', startedAt: 0, endedAt: 10, ttftMs: 1, durationMs: 10, generationMs: 9, finishReason: null,
     usage: { prompt_tokens: 100, completion_tokens: 7, total_tokens: 999, source_total_tokens: 999 },
-  }, { sessionId: 's1', cwd: 'D:\workspace\lens', relPath: 'x/session.jsonl' });
+  }, { sessionId: 's1', cwd: 'D:\workspace\demo', relPath: 'x/session.jsonl' });
   check('M9-12 total_tokens recomputed as input+output (source total not trusted)', ev.total_tokens === 107, { total: ev.total_tokens, input: ev.input_tokens, output: ev.output_tokens });
 } catch (error) {
   check('M9-12 total_tokens recomputed as input+output (source total not trusted)', false, { error: String(error?.message ?? error) });
