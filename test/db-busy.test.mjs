@@ -74,7 +74,7 @@ test('D11 a second writer waits out a held transaction instead of failing with S
     db.exec('BEGIN IMMEDIATE');
     db.prepare("INSERT INTO usage_event(source,event_id,ts_utc,ingested_at) VALUES('hold','h1','2026-11-21T00:00:00.000Z','2026-11-21T00:00:00.000Z')").run();
     console.log('held');
-    setTimeout(() => { console.log('committed ' + Date.now()); db.exec('COMMIT'); db.close(); }, 600);
+    setTimeout(() => { db.exec('COMMIT'); console.log('committed ' + Date.now()); db.close(); }, 600);
   `, dbPath], { stdio: ['ignore', 'pipe', 'inherit'] });
   const holderState = watchHolder(holder);
   try {
@@ -154,7 +154,7 @@ function holdWriteTransaction(dbPath, statements) {
     db.exec('BEGIN IMMEDIATE');
     ${statements}
     console.log('held');
-    setTimeout(() => { console.log('committed ' + Date.now()); db.exec('COMMIT'); db.close(); }, 600);
+    setTimeout(() => { db.exec('COMMIT'); console.log('committed ' + Date.now()); db.close(); }, 600);
   `, dbPath], { stdio: ['ignore', 'pipe', 'inherit'] });
   return holder;
 }
