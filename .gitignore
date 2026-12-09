@@ -10,10 +10,9 @@ data/
 *.log
 lens.config.json
 .DS_Store
-.keep-memory/local/
-.keep-memory/.kom-writer.json
-.keep-memory/.kom-lastver.json
-.keep-memory/batches/.current
+# 记忆层不进公开仓库：含本机路径与真实用量数字，只在本机与私有镜像保留
+.keep-memory/
+.keep-memory.7z
 .*.tmp-*
 .box-agent/
 .box-agent-scratch/
