@@ -9,6 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { CURRENT_SCHEMA_VERSION } from '../src/db/migrations.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { defaultQoderCreditsDbPath } from '../src/adapters/qoder-credits.mjs';
+import { qoderAdapter, qoderDesktopAdapter } from '../src/adapters/qoder.mjs';
+import { extractText } from '../src/qoder/estimate.mjs';
 import { readFileSnapshot } from '../src/adapters/file-state.mjs';
 import { scanSessionFiles } from '../src/qoder/scan.mjs';
 
@@ -82,10 +84,18 @@ try {
       let entry;
       try { entry = JSON.parse(line); } catch { continue; }
       const message = entry.message && typeof entry.message === 'object' ? entry.message : null;
+      const messageText = message ? extractText(message.content) : '';
       if (entry.type === 'user' && typeof entry.promptId === 'string' && entry.promptId && entry.uuid) {
-        currentTurnId = String(entry.uuid);
-        const key = `${file.sessionId}\u0000${currentTurnId}`;
-        if (sourceTurnKeys.has(key)) rootMatches.set(key, entry.timestamp ?? null);
+        // Mirror src/qoder/parse.mjs: a tool-result line repeats the promptId of
+        // the turn that opened it, so advancing on it would invent a turn per
+        // tool call. Notification-triggered turns are stored with the
+        // `task-notification:` prefix the ledger uses.
+        const isToolResult = Boolean(entry.toolUseResult) || Boolean(entry.sourceToolAssistantUUID);
+        if (!isToolResult) {
+          currentTurnId = messageText.startsWith('[SYSTEM NOTIFICATION') ? `task-notification:${entry.uuid}` : String(entry.uuid);
+          const key = `${file.sessionId}\u0000${currentTurnId}`;
+          if (sourceTurnKeys.has(key)) rootMatches.set(key, entry.timestamp ?? null);
+        }
       }
       if (entry.type === 'system' && entry.subtype === 'compact_boundary' && Array.isArray(entry.modelRequestIds)) {
         const compactUsage = entry.compactUsage && typeof entry.compactUsage === 'object' ? entry.compactUsage : null;
@@ -225,8 +235,11 @@ try {
   assert.equal(report.source.turnRows, report.lens.turnRows, 'source and Lens turn snapshots must match');
   assert.deepEqual([...sourceTurnKeys].sort(), [...lensTurnKeys].sort(), 'source and Lens turn key sets must match exactly');
   assert.equal(report.mapping.turnCreditMismatches, 0, 'source and Lens turn credits must match per key');
-  assert.equal(report.parserVersions.qoder, 4, 'Qoder CN cursor must use parserVersion 4');
-  assert.equal(report.parserVersions['qoder-desktop'], 3, 'Qoder Desktop cursor must stay on parserVersion 3');
+  // Compare against the version this build parses with, not a literal: a bump
+  // must not need a matching edit here, and a stored cursor that lags the
+  // adapter is exactly the drift this audit is meant to catch.
+  assert.equal(report.parserVersions.qoder, qoderAdapter.parserVersion, 'Qoder CN cursor must match the adapter parserVersion');
+  assert.equal(report.parserVersions['qoder-desktop'], qoderDesktopAdapter.parserVersion, 'Qoder Desktop cursor must match the adapter parserVersion');
   assert.ok(sampleSessions.length >= 3, 'sample must cover at least 3 sessions');
   assert.ok(sample.length >= 30, 'sample must cover at least 30 turns');
   assert.ok(report.mapping.matchedRoots >= 300, 'transcript root mapping must cover the current turn history');

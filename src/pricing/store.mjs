@@ -77,9 +77,14 @@ function isNewer(candidate, current) {
 // Manual priority is evaluated before scope and recency so automatic refreshes
 // can never silently replace a user correction.
 export function resolvePrice(index, identity = {}) {
+  // `resolveModelIdentity` reports the raw/display names as `raw`/`displayName`;
+  // older call sites hand in `modelRaw`/`modelDisplay`. Accept either spelling so
+  // an unmapped model can still match a price row keyed by its raw name.
+  const raw = identity.raw ?? identity.modelRaw;
+  const display = identity.displayName ?? identity.modelDisplay;
   const names = identity.matched
     ? [identity.modelKey]
-    : [identity.modelKey, identity.modelRaw, identity.modelDisplay];
+    : [identity.modelKey, raw, display];
   const normalizedNames = names.map(normalizeModelKey).filter(Boolean);
   let selected = null;
   let selectedRank = null;

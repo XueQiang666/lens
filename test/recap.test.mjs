@@ -79,11 +79,11 @@ test('D165 LLM responses are size-bounded and error bodies are redacted', async 
   );
   const failed = {
     ok: false, status: 500, headers: { get: () => null },
-    body: null, text: async () => 'Authorization: Bearer supersecret sk-abcdefghijklmnop1234',
+    body: null, text: async () => `Authorization: Bearer supersecret sk-${'a'.repeat(24)}`,
   };
   await assert.rejects(
     () => polish({ system: 's', prompt: 'p', fetchImpl: async () => failed, destination: resolveLlmDestination('http://127.0.0.1:1') }),
-    (error) => /ollama HTTP 500/.test(error.message) && !/supersecret|sk-abcdefghijklmnop/.test(error.message),
+    (error) => /ollama HTTP 500/.test(error.message) && !/supersecret|sk-/.test(error.message),
   );
 });
 

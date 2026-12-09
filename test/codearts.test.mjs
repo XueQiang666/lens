@@ -12,7 +12,10 @@ import { makeTempHome } from './helpers.mjs';
 
 const SESSION_ID = '147cffb0-89df-464d-93e6-8497e58984ac';
 const REL = `2026-11-24-21-30-41-943c5db63ceed400/${SESSION_ID}/history.jsonl`;
-const CWD = 'C:\\Users\\14520\\codearts\\lens';
+// Sample paths use the generic "developer" account name: fixtures must exercise
+// Windows drive paths without embedding a real user's home directory.
+const CWD = 'C:\\Users\\developer\\codearts\\lens';
+const PROJECT_KEY = 'C--Users-developer-codearts-lens';
 
 function record({
   id = 'msg-1',
@@ -117,7 +120,7 @@ test('codearts normalizes recorded usage with cache and reasoning as subsets', a
     assert.equal(event.source, 'codearts');
     assert.equal(event.event_id, 'msg-1');
     assert.equal(event.session_id, SESSION_ID);
-    assert.equal(event.project_key, 'C--Users-14520-codearts-lens');
+    assert.equal(event.project_key, PROJECT_KEY);
     assert.equal(event.project_path, CWD);
     assert.equal(event.agent_role, 'CLI Agent');
     assert.equal(event.model_raw, 'glm-5.3-flash');

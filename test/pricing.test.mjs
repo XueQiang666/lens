@@ -13,6 +13,7 @@ import {
   upsertPriceRow,
 } from '../src/pricing/store.mjs';
 import { bucketCost, parsePeakRule, periodFor } from '../src/pricing/peak.mjs';
+import { resolveModelIdentity } from '../src/pricing/model-identity.mjs';
 import * as holidays from '../src/pricing/holidays.mjs';
 import { makeTempHome } from './helpers.mjs';
 
@@ -191,6 +192,27 @@ test('an explicit model mapping never falls back to another models raw alias pri
       matched: true,
     });
     assert.equal(price, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('resolveModelIdentity output prices by its raw name when no mapping applies', () => {
+  const { db, cleanup } = seededDb();
+  try {
+    const index = buildPriceIndex(effectivePrices(db));
+    // No alias maps this model, so the price row is only reachable through the
+    // raw id that `resolveModelIdentity` reports as `raw` (not `modelRaw`).
+    const identity = resolveModelIdentity(CONFIG, {
+      source: 'workbuddy',
+      modelRaw: 'deepseek-v4.1-flash',
+      modelDisplay: 'DeepSeek V4.1 Flash',
+    });
+    assert.equal(identity.matched, false);
+    assert.equal(identity.raw, 'deepseek-v4.1-flash');
+    const price = resolvePrice(index, identity);
+    assert.ok(price, 'identity with an unmapped display name should still price by raw id');
+    assert.equal(price.model_key, 'deepseek-v4.1-flash');
   } finally {
     cleanup();
   }

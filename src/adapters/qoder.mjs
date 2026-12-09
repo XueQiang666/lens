@@ -127,6 +127,10 @@ export function createQoderAdapter({ id, provider, label, parserVersion = 3 }) {
     id,
     chunked: false, // 行原子 JSONL 记录 + 文件尾水位，无跨块请求
     label,
+    // Exposed so acceptance scripts can compare a stored cursor against the
+    // version this build actually parses with, instead of hard-coding a
+    // number that silently rots on the next bump.
+    parserVersion,
 
     async discover(sourceConfig = {}) {
       const projectsDir = sourceConfig.projectsDir;

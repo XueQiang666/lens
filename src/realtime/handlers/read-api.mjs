@@ -101,6 +101,10 @@ export function createReadApi({
           since: typeof flags.since === 'string' ? flags.since : null,
           until: typeof flags.until === 'string' ? flags.until : null,
           config,
+          // Relative windows resolve against the injected clock, like every
+          // other read route; falling back to the wall clock here made the
+          // archive disagree with /api/report for the same serve process.
+          now: new Date(clock()),
         }));
       }
       if (url.pathname === '/api/report') {

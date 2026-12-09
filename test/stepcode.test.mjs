@@ -14,8 +14,12 @@ import { insertEvents } from '../src/store/events.mjs';
 import { makeTempHome } from './helpers.mjs';
 
 const SESSION_ID = '01a23570-a22a-7dac-9d5c-9757efe91ad7';
-const CWD = 'C:\\Users\\14520\\Documents\\StepCode\\tasks\\7baa748c';
-const REL = `--C--Users-14520-Documents-StepCode-tasks-7baa748c--/2026-12-02T06-28-23-722Z_${SESSION_ID}.jsonl`;
+// Sample paths use the generic "developer" account name: fixtures must exercise
+// Windows drive paths without embedding a real user's home directory.
+const CWD = 'C:\\Users\\developer\\Documents\\StepCode\\tasks\\7baa748c';
+// projectKeyFromPath only swaps separators for dashes; the drive colon keeps one.
+const PROJECT_KEY = 'C--Users-developer-Documents-StepCode-tasks-7baa748c';
+const REL = `--${PROJECT_KEY}--/2026-12-02T06-28-23-722Z_${SESSION_ID}.jsonl`;
 
 function header({ id = SESSION_ID, cwd = CWD, timestamp = '2026-12-02T06:28:23.722Z' } = {}) {
   return JSON.stringify({ type: 'session', version: 3, id, timestamp, cwd });
@@ -106,7 +110,7 @@ test('stepcode maps usage with cache folded into input', async () => {
     assert.equal(event.source, 'stepcode');
     assert.equal(event.event_id, '91aad62833b6cabe7e3c46e19c2af35b.01a23570a5c97d8ba6f350653ce19f6e');
     assert.equal(event.session_id, SESSION_ID);
-    assert.equal(event.project_key, 'C--Users-14520-Documents-StepCode-tasks-7baa748c');
+    assert.equal(event.project_key, PROJECT_KEY);
     assert.equal(event.project_path, CWD);
     assert.equal(event.model_display, 'step-5');
     assert.equal(event.provider, 'step-api');
@@ -342,7 +346,7 @@ test('stepcode events survive the store round trip and map stop reasons', async 
       assert.equal(rows[1].stop_reason, 'end_turn', 'stop normalizes to the shared vocabulary');
       assert.equal(rows[1].total_tokens, 18193 + 82);
       assert.equal(rows[1].ts_local_day, '2026-12-02');
-      assert.equal(rows[1].project_key, 'C--Users-14520-Documents-StepCode-tasks-7baa748c');
+      assert.equal(rows[1].project_key, PROJECT_KEY);
     } finally {
       closeDatabase(db);
     }

@@ -192,7 +192,9 @@ test('projects API serves audit, directory and archive through the authenticated
   const { dbPath, cleanup } = makeTempHome();
   seed(dbPath);
   const config = { timezone: TZ, sources: {} };
-  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, config, ring: new RingBuffer(10), port: 0 });
+  // The seeded rows are pinned to 2026-11-27, so the serve clock has to be
+  // pinned too: the archive route resolves its default "7d" window against it.
+  const server = createRealtimeServer({ authToken: TEST_AUTH_TOKEN, dbPath, config, ring: new RingBuffer(10), port: 0, clock: () => NOW.getTime() });
   const port = await server.listen();
   try {
     const audit = JSON.parse((await get(port, '/api/projects?audit=1')).body);
