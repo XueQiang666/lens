@@ -93,7 +93,7 @@ export function assertZstdAvailable() {
   if (typeof zlib.zstdDecompressSync !== 'function') {
     throw new Error(
       'dsh source needs Node with built-in zstd (zlib.zstdDecompressSync); ' +
-        `current ${process.version} does not provide it. Upgrade Node to >= 22.15 (24.x recommended).`,
+        `current ${process.version} does not provide it. Upgrade Node to >= 22.16 (24.x recommended).`,
     );
   }
 }

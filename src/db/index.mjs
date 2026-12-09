@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { migrations, CURRENT_SCHEMA_VERSION } from './migrations.mjs';
+import { assertSqliteRuntime } from './runtime.mjs';
 
 const REQUIRED_TABLES = [
   'usage_event', 'credit_event', 'activity_session', 'source_state', 'ingest_run', 'schema_version',
@@ -39,6 +40,7 @@ export function validateDatabase(db, { readOnly = false } = {}) {
 export function openDatabase(dbPath, { readOnly = false } = {}) {
   const db = new DatabaseSync(dbPath, { readOnly, enableForeignKeyConstraints: false });
   try {
+    assertSqliteRuntime(db);
     if (!readOnly) {
       db.exec('PRAGMA busy_timeout = 5000');
       db.exec('PRAGMA journal_mode = WAL');

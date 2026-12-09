@@ -8,7 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
-[![Node](https://img.shields.io/badge/node-%E2%89%A522.15-brightgreen.svg)](.nvmrc)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
 当前发布：**0.1.181**
 
@@ -116,7 +116,7 @@
 
 ### 方式二：从源码跑
 
-需要 **Node.js ≥ 22.15**（推荐 24.x，需内置 `node:sqlite` 与 `zlib.zstdDecompressSync`）。
+需要 **Node.js ≥ 22.16**（推荐 24.x，需内置 `node:sqlite`、`DatabaseSync.isTransaction` 与 `zlib.zstdDecompressSync`）。
 
 ```bash
 git clone https://github.com/XueQiang666/lens.git

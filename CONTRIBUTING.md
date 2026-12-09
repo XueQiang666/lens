@@ -22,7 +22,7 @@ and a new UI view.
 
 | Item | Requirement |
 |---|---|
-| Node.js | **≥ 22.15.0** (24.x recommended). Built-in `node:sqlite` and `zlib.zstdDecompressSync` are required; the dsh source needs zstd. |
+| Node.js | **≥ 22.16.0** (24.x recommended). Built-in `node:sqlite` (including `DatabaseSync.isTransaction`) and `zlib.zstdDecompressSync` are required; the dsh source needs zstd. |
 | OS | Windows 10/11 x64 is the primary target (installer, tray, autostart, DPAPI). The CLI, collectors and HTTP surface are cross-platform; macOS/Linux are best-effort. |
 | npm | Bundled with Node. Used for Electron and electron-builder only. |
 

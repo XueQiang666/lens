@@ -8,7 +8,7 @@ See what the request you just made actually cost — tokens, time-to-first-token
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
-[![Node](https://img.shields.io/badge/node-%E2%89%A522.15-brightgreen.svg)](.nvmrc)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
 Current release: **0.1.181**
 
@@ -116,7 +116,7 @@ On first launch it creates the database, starts the resident collector and shows
 
 ### From source
 
-Requires **Node.js ≥ 22.15** (24.x recommended; needs built-in `node:sqlite` and `zlib.zstdDecompressSync`).
+Requires **Node.js ≥ 22.16** (24.x recommended; needs built-in `node:sqlite`, `DatabaseSync.isTransaction` and `zlib.zstdDecompressSync`).
 
 ```bash
 git clone https://github.com/XueQiang666/lens.git
