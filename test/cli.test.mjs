@@ -71,7 +71,7 @@ test('D23 cli ingest --rebuild re-reads an unchanged raccoon cursor for recovery
     mkdirSync(fileDir, { recursive: true });
     const t0 = 1_700_000_000_000;
     const records = [
-      { type: 'session', version: 1, id: 'sess-rebuild', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+      { type: 'session', version: 1, id: 'sess-rebuild', createdAt: t0, cwd: 'D:\\work\\alpha' },
       { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 1 } },
       { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 1, header: { config: { model: 'm', provider: 'p' } } } },
       { type: 'assistant/message', seq: 3, time: t0 + 2000, data: { turn: 1, step: 1, message: { usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } } } },

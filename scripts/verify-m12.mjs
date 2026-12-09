@@ -10,11 +10,13 @@ import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 import { runMigrations } from '../src/db/index.mjs';
 import { migrations } from '../src/db/migrations.mjs';
 
-const CLI_PATH = 'D:/workspace/lens/src/cli.mjs';
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const CLI_PATH = join(REPO_ROOT, 'src', 'cli.mjs');
 const results = [];
 
 function check(name, pass, evidence) {
@@ -185,8 +187,8 @@ const upgradeDb = join(play, 'upgrade.db');
 
 // ---- Part D: UI renders missing duration as 未记录 ----
 {
-  const dashboard = readFileSync('D:/workspace/lens/desktop/renderer/dashboard.js', 'utf8');
-  const float = readFileSync('D:/workspace/lens/desktop/renderer/renderer.js', 'utf8');
+  const dashboard = readFileSync(join(REPO_ROOT, 'desktop', 'renderer', 'dashboard.js'), 'utf8');
+  const float = readFileSync(join(REPO_ROOT, 'desktop', 'renderer', 'renderer.js'), 'utf8');
   const helper = /function fmtDuration\(n\)\s*{\s*if \(n === null \|\| n === undefined\) return '未记录';/;
   const cols = [...dashboard.matchAll(/title: '(时长[^']*)', render: \(r\) => (\w+)\(/g)];
   const allDurationCols = cols.length > 0 && cols.every(([, , helperName]) => helperName === 'fmtDuration');

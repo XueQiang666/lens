@@ -15,19 +15,19 @@ function seed(dbPath) {
   const db = openDatabase(dbPath);
   insertEvents(db, [{
     source: 'qoder', event_id: 'request-with-credits', session_id: 's1', turn_id: 'turn-1',
-    project_key: 'D-workspace-lens', model_raw: 'dfmodel', model_display: 'dfmodel', provider: 'qoder-cn',
+    project_key: 'D-work-alpha', model_raw: 'dfmodel', model_display: 'dfmodel', provider: 'qoder-cn',
     ts_utc: '2026-11-24T10:00:00.000Z', credits: 999, credit_unit: 'qoder-credit', token_quality: 'estimated',
   }], { timezone: TZ });
   upsertCreditEvents(db, [
     {
       source: 'qoder', event_id: 'turn:s1:turn-1', session_id: 's1', turn_id: 'turn-1',
-      project_key: 'D-workspace-lens', project_path: 'D:\\workspace\\lens',
+      project_key: 'D-work-alpha', project_path: 'D:\\work\\alpha',
       model_raw: 'dfmodel', model_display: 'dfmodel', provider: 'qoder-cn',
       ts_utc: '2026-11-24T10:00:00.000Z', credits: 12.5, credit_unit: 'qoder-credit', status: 'completed',
     },
     {
       source: 'qoder', event_id: 'turn:s1:turn-2', session_id: 's1', turn_id: 'turn-2',
-      project_key: 'D-workspace-lens', project_path: 'D:\\workspace\\lens',
+      project_key: 'D-work-alpha', project_path: 'D:\\work\\alpha',
       model_raw: 'dfmodel', model_display: 'dfmodel', provider: 'qoder-cn',
       ts_utc: '2026-11-24T10:01:00.000Z', credits: 0, credit_unit: 'qoder-credit', status: 'completed',
     },
@@ -46,7 +46,7 @@ test('credit ledger filters by project/model/session and paginates with a stable
   const db = seed(dbPath);
   try {
     const config = { timezone: TZ };
-    const filtered = queryCreditLedger(db, { flags: { range: 'all', source: 'qoder', project: 'D-workspace-lens', model: 'dfmodel', session: 's1', rows: true }, config });
+    const filtered = queryCreditLedger(db, { flags: { range: 'all', source: 'qoder', project: 'D-work-alpha', model: 'dfmodel', session: 's1', rows: true }, config });
     assert.equal(filtered.summary.entries, 2);
     assert.equal(filtered.summary.credits, 12.5);
     assert.deepEqual(filtered.rows.map((row) => row.turn_id), ['turn-2', 'turn-1']);
@@ -71,7 +71,7 @@ test('credit ledger keeps request-only stop-reason filters out of the credit tab
   const { dbPath, cleanup } = makeTempHome();
   const db = seed(dbPath);
   try {
-    const result = queryCreditLedger(db, { flags: { range: 'all', rows: true, 'stop-reason': 'end_turn', model: 'dfmodel', project: 'D-workspace-lens' }, config: { timezone: TZ } });
+    const result = queryCreditLedger(db, { flags: { range: 'all', rows: true, 'stop-reason': 'end_turn', model: 'dfmodel', project: 'D-work-alpha' }, config: { timezone: TZ } });
     assert.equal(result.summary.entries, 0);
     assert.equal(result.summary.credits, 0);
     assert.deepEqual(result.rows, []);
@@ -150,7 +150,7 @@ test('cli report credits emits the turn ledger and exports a watermarked CSV', (
     assert.equal(payload.page.limit, 10000);
 
     const out = join(dir, 'credits.csv');
-    const exported = runCli(['report', 'credits', '--range', 'all', '--rows', '--source', 'qoder', '--model', 'dfmodel', '--project', 'D-workspace-lens', '--session', 's1', '--credit-unit', 'qoder-credit', '--out', out, '--json', '--db', dbPath], { env });
+    const exported = runCli(['report', 'credits', '--range', 'all', '--rows', '--source', 'qoder', '--model', 'dfmodel', '--project', 'D-work-alpha', '--session', 's1', '--credit-unit', 'qoder-credit', '--out', out, '--json', '--db', dbPath], { env });
     assert.equal(exported.status, 0, exported.stderr);
     const ack = JSON.parse(exported.stdout);
     assert.equal(ack.rows, 2);
@@ -160,7 +160,7 @@ test('cli report credits emits the turn ledger and exports a watermarked CSV', (
     assert.ok(text.includes('filters='));
     assert.ok(text.includes('source=qoder'));
     assert.ok(text.includes('model=dfmodel'));
-    assert.ok(text.includes('project=D-workspace-lens'));
+    assert.ok(text.includes('project=D-work-alpha'));
     assert.ok(text.includes('session=s1'));
     assert.ok(text.includes('credit-unit=qoder-credit'));
     assert.ok(text.includes('turn:s1:turn-2'));

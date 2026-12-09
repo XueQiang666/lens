@@ -6,7 +6,7 @@
   "validator": "research-synthesis",
   "route": "C",
   "topic": "lens-code-audit",
-  "research_dir": "D:\\workspace\\lens\\docs\\audit-2026-11-21\\research",
+  "research_dir": "docs\\audit-2026-11-21\\research",
   "min_dimensions": 4,
   "dimension_count": 4,
   "wide_count": 0,
@@ -18,15 +18,15 @@
     "wide_present": false
   },
   "files_checked": [
-    "D:\\workspace\\lens\\docs\\audit-2026-11-21\\research\\lens-code-audit_cross_verification.md",
-    "D:\\workspace\\lens\\docs\\audit-2026-11-21\\research\\lens-code-audit_dim01.md",
-    "D:\\workspace\\lens\\docs\\audit-2026-11-21\\research\\lens-code-audit_dim02.md",
-    "D:\\workspace\\lens\\docs\\audit-2026-11-21\\research\\lens-code-audit_dim03.md",
-    "D:\\workspace\\lens\\docs\\audit-2026-11-21\\research\\lens-code-audit_dim04.md",
-    "D:\\workspace\\lens\\docs\\audit-2026-11-21\\research\\lens-code-audit_evidence.json",
-    "D:\\workspace\\lens\\docs\\audit-2026-11-21\\research\\lens-code-audit_file_analysis.md",
-    "D:\\workspace\\lens\\docs\\audit-2026-11-21\\research\\lens-code-audit_final.md",
-    "D:\\workspace\\lens\\docs\\audit-2026-11-21\\research\\lens-code-audit_insight.md"
+    "docs\\audit-2026-11-21\\research\\lens-code-audit_cross_verification.md",
+    "docs\\audit-2026-11-21\\research\\lens-code-audit_dim01.md",
+    "docs\\audit-2026-11-21\\research\\lens-code-audit_dim02.md",
+    "docs\\audit-2026-11-21\\research\\lens-code-audit_dim03.md",
+    "docs\\audit-2026-11-21\\research\\lens-code-audit_dim04.md",
+    "docs\\audit-2026-11-21\\research\\lens-code-audit_evidence.json",
+    "docs\\audit-2026-11-21\\research\\lens-code-audit_file_analysis.md",
+    "docs\\audit-2026-11-21\\research\\lens-code-audit_final.md",
+    "docs\\audit-2026-11-21\\research\\lens-code-audit_insight.md"
   ],
   "issues": [],
   "warnings": [],
@@ -252,7 +252,7 @@
     ]
   },
   "evidence_schema_version": 1,
-  "evidence_file": "D:\\workspace\\lens\\docs\\audit-2026-11-21\\research\\lens-code-audit_evidence.json",
+  "evidence_file": "docs\\audit-2026-11-21\\research\\lens-code-audit_evidence.json",
   "target_entity_count": 1,
   "evidence_count": 14,
   "verified_evidence_count": 14,

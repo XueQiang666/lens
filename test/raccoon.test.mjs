@@ -16,7 +16,7 @@ function jsonl(records) {
 // A realistic slice mirroring the real files: session header, one request per
 // step, thinking/text chunks with epoch-ms times, usage only on the final
 // assistant/message, and one interrupted step with no usage.
-function sampleRecords({ sessionId = 'sess-1', cwd = 'D:\\workspace\\lens', origin = undefined } = {}) {
+function sampleRecords({ sessionId = 'sess-1', cwd = 'D:\\work\\alpha', origin = undefined } = {}) {
   const t0 = 1_700_000_000_000;
   const header = {
     type: 'session',
@@ -75,7 +75,7 @@ test('parseRaccoonSession extracts usage-bearing requests with real token counts
   const parsed = parseRaccoonSession(records);
 
   assert.equal(parsed.session.id, 'sess-1');
-  assert.equal(parsed.session.cwd, 'D:\\workspace\\lens');
+  assert.equal(parsed.session.cwd, 'D:\\work\\alpha');
   assert.equal(parsed.requests.length, 2);
   assert.equal(parsed.steps.total, 3);
   assert.equal(parsed.steps.withUsage, 2);
@@ -114,8 +114,8 @@ test('normalizeRaccoon maps to the lens event shape with recorded tokens and app
   assert.equal(event.source, 'raccoon');
   assert.equal(event.event_id, 'sess-1:1:1:1:0');
   assert.equal(event.session_id, 'sess-1');
-  assert.equal(event.project_path, 'D:\\workspace\\lens');
-  assert.equal(event.project_key, 'D--workspace-lens');
+  assert.equal(event.project_path, 'D:\\work\\alpha');
+  assert.equal(event.project_key, 'D--work-alpha');
   assert.equal(event.model_raw, 'sn-qwen4-max-p');
   assert.equal(event.provider, 'openai');
   assert.equal(event.agent_role, 'main');
@@ -179,7 +179,7 @@ test('parseRaccoonSession tolerates torn JSONL lines and unknown record types', 
 test('D49 raccoon reads string turn/step instead of dropping the record silently', () => {
   const t0 = 1_700_000_000_000;
   const records = [
-    { type: 'session', version: 1, id: 'sess-str', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'session', version: 1, id: 'sess-str', createdAt: t0, cwd: 'D:\\work\\alpha' },
     { type: 'turn/start', seq: 0, time: t0, data: { turn: 1 } },
     { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: '1', step: '1' } },
     { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: '1', step: '1', header: { config: { provider: 'openai', model: 'sn-qwen4-max-p' } } } },
@@ -288,7 +288,7 @@ test('a torn trailing line is retried instead of being lost to the size shortcut
     // First tick: header + step/start only, then a half-written message line.
     const t0 = 1_700_000_000_000;
     const head = [
-      { type: 'session', version: 1, id: 'sess-torn', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+      { type: 'session', version: 1, id: 'sess-torn', createdAt: t0, cwd: 'D:\\work\\alpha' },
       { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 1 } },
       { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 1, header: { config: { provider: 'openai', model: 'sn-qwen4-max-p' } } } },
     ];
@@ -357,7 +357,7 @@ test('D01 a request whose step/start landed in an earlier chunk is still ingeste
     // Chunk 1 ends after the first chunk of step 1:1 — the step stays open and
     // its usage lands in a later read (the serve tick boundary case).
     const head = [
-      { type: 'session', version: 1, id: 'sess-cross', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+      { type: 'session', version: 1, id: 'sess-cross', createdAt: t0, cwd: 'D:\\work\\alpha' },
       { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 1 } },
       { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 1, header: { config: { provider: 'openai', model: 'sn-qwen4-max-p' } } } },
       { type: 'assistant/chunk', seq: 3, time: t0 + 1500, data: { turn: 1, step: 1, kind: 'text', content: 'Hi' } },
@@ -414,7 +414,7 @@ test('D01 a step left open at the chunk boundary keeps its identity for the next
     const file = join(sessionsDir, dirName, 'session.jsonl');
     const t0 = 1_700_000_000_000;
     const head = [
-      { type: 'session', version: 1, id: 'sess-open', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+      { type: 'session', version: 1, id: 'sess-open', createdAt: t0, cwd: 'D:\\work\\alpha' },
       { type: 'step/start', seq: 1, time: t0 + 1000, data: { turn: 1, step: 1 } },
       { type: 'request/header', seq: 2, time: t0 + 1010, data: { turn: 1, step: 1, header: { config: { provider: 'openai', model: 'm1' } } } },
     ];

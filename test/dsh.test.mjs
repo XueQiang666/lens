@@ -17,7 +17,7 @@ function jsonl(records) {
   return `${records.map((r) => JSON.stringify(r)).join('\n')}\n`;
 }
 
-function sampleSession({ id = 'session-abc', cwd = 'D:\\workspace\\lens' } = {}) {
+function sampleSession({ id = 'session-abc', cwd = 'D:\\work\\alpha' } = {}) {
   const t0 = 1_700_000_000_000;
   return [
     { type: 'session', version: 4, id, createdAt: t0, cwd, agentPreset: 'standard' },
@@ -81,7 +81,7 @@ test('decodeFrames concatenates every frame instead of only the first', () => {
 test('parseDshSession maps dsh usage semantics onto lens tokens', () => {
   const parsed = parseDshSession(sampleSession());
   assert.equal(parsed.session.id, 'session-abc');
-  assert.equal(parsed.session.cwd, 'D:\\workspace\\lens');
+  assert.equal(parsed.session.cwd, 'D:\\work\\alpha');
   assert.equal(parsed.steps.total, 2);
   assert.equal(parsed.requests.length, 2);
 
@@ -111,8 +111,8 @@ test('normalizeDsh emits lens events with recorded tokens and approx timing', ()
   assert.equal(event.event_id, 'session-abc:1:1:1');
   assert.equal(event.session_id, 'session-abc');
   // The adapter keeps the raw casing; grouping normalizes it downstream.
-  assert.equal(event.project_key, 'D--workspace-lens');
-  assert.equal(event.project_path, 'D:\\workspace\\lens');
+  assert.equal(event.project_key, 'D--work-alpha');
+  assert.equal(event.project_path, 'D:\\work\\alpha');
   assert.equal(event.model_raw, 'auto/hy4free');
   assert.equal(event.provider, 'magpie');
   assert.equal(event.input_tokens, 2500);
@@ -133,7 +133,7 @@ test('normalizeDsh emits lens events with recorded tokens and approx timing', ()
 test('dsh without a stream anchor keeps ttft null and uses the whole window as the bound', () => {
   const t0 = 1_700_000_000_000;
   const records = [
-    { type: 'session', version: 4, id: 's-anchor', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'session', version: 4, id: 's-anchor', createdAt: t0, cwd: 'D:\\work\\alpha' },
     { type: 'step/start', seq: 1, time: t0, data: { turn: 1, step: 1 } },
     {
       type: 'assistant/message',
@@ -152,14 +152,14 @@ test('dsh without a stream anchor keeps ttft null and uses the whole window as t
   assert.equal(request.ttftMs, null, 'no first-block marker means no ttft');
   assert.equal(request.durationMs, 4000);
   assert.equal(request.generationMs, 4000, 'the whole window is the lower bound');
-  const event = normalizeDsh(request, { sessionId: 's-anchor', cwd: 'D:\\workspace\\lens' });
+  const event = normalizeDsh(request, { sessionId: 's-anchor', cwd: 'D:\\work\\alpha' });
   assert.equal(event.output_tps, (80 * 1000) / 4000);
 });
 
 test('dsh first block outside the step window does not mint a split', () => {
   const t0 = 1_700_000_000_000;
   const records = [
-    { type: 'session', version: 4, id: 's-bad-anchor', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'session', version: 4, id: 's-bad-anchor', createdAt: t0, cwd: 'D:\\work\\alpha' },
     { type: 'step/start', seq: 1, time: t0, data: { turn: 1, step: 1 } },
     {
       type: 'assistant/message',
@@ -187,7 +187,7 @@ test('dsh first block outside the step window does not mint a split', () => {
 test('dsh ignores replayed streams whose block times collapse to the end', () => {
   const t0 = 1_700_000_000_000;
   const records = [
-    { type: 'session', version: 4, id: 's-replay', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'session', version: 4, id: 's-replay', createdAt: t0, cwd: 'D:\\work\\alpha' },
     { type: 'step/start', seq: 1, time: t0, data: { turn: 1, step: 1 } },
     {
       type: 'assistant/message',
@@ -217,7 +217,7 @@ test('dsh ignores replayed streams whose block times collapse to the end', () =>
 test('dsh batch deliveries keep the whole window instead of an impossible rate', () => {
   const t0 = 1_700_000_000_000;
   const records = [
-    { type: 'session', version: 4, id: 's-batch', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'session', version: 4, id: 's-batch', createdAt: t0, cwd: 'D:\\work\\alpha' },
     { type: 'step/start', seq: 1, time: t0, data: { turn: 1, step: 1 } },
     {
       type: 'assistant/message',
@@ -241,14 +241,14 @@ test('dsh batch deliveries keep the whole window instead of an impossible rate',
   const request = parseDshSession(records).requests[0];
   assert.equal(request.ttftMs, null, 'no meaningful first-token wait');
   assert.equal(request.generationMs, 10000, 'falls back to the whole window');
-  const event = normalizeDsh(request, { sessionId: 's-batch', cwd: 'D:\\workspace\\lens' });
+  const event = normalizeDsh(request, { sessionId: 's-batch', cwd: 'D:\\work\\alpha' });
   assert.equal(event.output_tps, 500, 'lower bound from the whole window');
 });
 
 test('dsh takes the model from request/header when no selection is written', () => {
   const t0 = 1_700_000_000_000;
   const records = [
-    { type: 'session', version: 4, id: 'session-hdr', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'session', version: 4, id: 'session-hdr', createdAt: t0, cwd: 'D:\\work\\alpha' },
     { type: 'turn/start', seq: 1, time: t0, data: { turn: 1 } },
     { type: 'step/start', seq: 2, time: t0 + 1000, data: { turn: 1, step: 1 } },
     { type: 'request/header', seq: 3, time: t0 + 1010, data: { header: { config: { provider: 'magpie', model: 'auto/deepseek-v4.1-flash' } } } },
@@ -275,7 +275,7 @@ test('dsh takes the model from request/header when no selection is written', () 
 test('D49 dsh reads string turn/step instead of dropping the record silently', () => {
   const t0 = 1_700_000_000_000;
   const records = [
-    { type: 'session', version: 4, id: 'session-str', createdAt: t0, cwd: 'D:\\workspace\\lens' },
+    { type: 'session', version: 4, id: 'session-str', createdAt: t0, cwd: 'D:\\work\\alpha' },
     { type: 'turn/start', seq: 1, time: t0, data: { turn: 1 } },
     { type: 'step/start', seq: 2, time: t0 + 1000, data: { turn: '1', step: '1' } },
     { type: 'model/selection', seq: 3, time: t0 + 1010, data: { turn: '1', model: 'auto/str', provider: 'magpie' } },
@@ -363,7 +363,7 @@ test('dsh adapter discovers .zstd sessions and decodes them incrementally', asyn
   const { dir, cleanup } = makeTempHome();
   try {
     const sessionsDir = join(dir, 'sessions');
-    const proj = '--D-workspace-lens--';
+    const proj = '--D-work-alpha--';
     const sess = 'session-abc';
     const fileDir = join(sessionsDir, proj, sess);
     mkdirSync(fileDir, { recursive: true });
@@ -412,8 +412,8 @@ test('A04 dsh detects a same-size replacement through the shared file identity g
   const { dir, cleanup } = makeTempHome();
   try {
     const sessionsDir = join(dir, 'sessions');
-    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
-    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-abc');
+    const relPath = '--D-work-alpha--/session-abc/session.v4.jsonl.zstd';
+    const fileDir = join(sessionsDir, '--D-work-alpha--', 'session-abc');
     mkdirSync(fileDir, { recursive: true });
     const file = join(fileDir, 'session.v4.jsonl.zstd');
     const original = sampleSession();
@@ -453,8 +453,8 @@ test('dsh carries model selection and step start across a frame boundary', async
   const { dir, cleanup } = makeTempHome();
   try {
     const sessionsDir = join(dir, 'sessions');
-    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
-    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-abc');
+    const relPath = '--D-work-alpha--/session-abc/session.v4.jsonl.zstd';
+    const fileDir = join(sessionsDir, '--D-work-alpha--', 'session-abc');
     mkdirSync(fileDir, { recursive: true });
     const file = join(fileDir, 'session.v4.jsonl.zstd');
     const records = sampleSession();
@@ -494,8 +494,8 @@ test('dsh continues step ordinals across frames instead of colliding', async () 
   const { dir, cleanup } = makeTempHome();
   try {
     const sessionsDir = join(dir, 'sessions');
-    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
-    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-abc');
+    const relPath = '--D-work-alpha--/session-abc/session.v4.jsonl.zstd';
+    const fileDir = join(sessionsDir, '--D-work-alpha--', 'session-abc');
     mkdirSync(fileDir, { recursive: true });
     const file = join(fileDir, 'session.v4.jsonl.zstd');
     const records = sampleSession();
@@ -529,8 +529,8 @@ test('dsh cold start and stale cursors rebuild with a scoped purge list', async 
   const { dir, cleanup } = makeTempHome();
   try {
     const sessionsDir = join(dir, 'sessions');
-    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
-    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-abc');
+    const relPath = '--D-work-alpha--/session-abc/session.v4.jsonl.zstd';
+    const fileDir = join(sessionsDir, '--D-work-alpha--', 'session-abc');
     mkdirSync(fileDir, { recursive: true });
     writeFileSync(join(fileDir, 'session.v4.jsonl.zstd'), zstdFrames([jsonl(sampleSession())]));
 
@@ -564,7 +564,7 @@ test('D120 a failed DSH upgrade decode keeps the old parser version pending', as
   const { dir, cleanup } = makeTempHome();
   try {
     const sessionsDir = join(dir, 'sessions');
-    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-abc');
+    const fileDir = join(sessionsDir, '--D-work-alpha--', 'session-abc');
     mkdirSync(fileDir, { recursive: true });
     const full = join(fileDir, 'session.v4.jsonl.zstd');
     writeFileSync(full, zstdFrames([jsonl(sampleSession())]));
@@ -592,9 +592,9 @@ test('dsh reports a truncated session as rotated and rebuilds it', async () => {
   const { dir, cleanup } = makeTempHome();
   try {
     const sessionsDir = join(dir, 'sessions');
-    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
-    const file = join(sessionsDir, '--D-workspace-lens--', 'session-abc', 'session.v4.jsonl.zstd');
-    mkdirSync(join(sessionsDir, '--D-workspace-lens--', 'session-abc'), { recursive: true });
+    const relPath = '--D-work-alpha--/session-abc/session.v4.jsonl.zstd';
+    const file = join(sessionsDir, '--D-work-alpha--', 'session-abc', 'session.v4.jsonl.zstd');
+    mkdirSync(join(sessionsDir, '--D-work-alpha--', 'session-abc'), { recursive: true });
     writeFileSync(file, zstdFrames([jsonl(sampleSession())]));
 
     const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
@@ -648,9 +648,9 @@ test('dsh keeps a file whose frames all fail outside the purge scope', async () 
   const { dir, cleanup } = makeTempHome();
   try {
     const sessionsDir = join(dir, 'sessions');
-    const relPath = '--D-workspace-lens--/session-abc/session.v4.jsonl.zstd';
-    const file = join(sessionsDir, '--D-workspace-lens--', 'session-abc', 'session.v4.jsonl.zstd');
-    mkdirSync(join(sessionsDir, '--D-workspace-lens--', 'session-abc'), { recursive: true });
+    const relPath = '--D-work-alpha--/session-abc/session.v4.jsonl.zstd';
+    const file = join(sessionsDir, '--D-work-alpha--', 'session-abc', 'session.v4.jsonl.zstd');
+    mkdirSync(join(sessionsDir, '--D-work-alpha--', 'session-abc'), { recursive: true });
     writeFileSync(file, zstdFrames([jsonl(sampleSession())]));
 
     const config = { enabled: true, sessionsDir, timezone: 'Asia/Shanghai' };
@@ -676,9 +676,9 @@ test('D02 a torn trailing frame is re-read once the writer completes it', async 
   const { dir, cleanup } = makeTempHome();
   try {
     const sessionsDir = join(dir, 'sessions');
-    const relPath = '--D-workspace-lens--/session-torn/session.v4.jsonl.zstd';
-    const file = join(sessionsDir, '--D-workspace-lens--', 'session-torn', 'session.v4.jsonl.zstd');
-    mkdirSync(join(sessionsDir, '--D-workspace-lens--', 'session-torn'), { recursive: true });
+    const relPath = '--D-work-alpha--/session-torn/session.v4.jsonl.zstd';
+    const file = join(sessionsDir, '--D-work-alpha--', 'session-torn', 'session.v4.jsonl.zstd');
+    mkdirSync(join(sessionsDir, '--D-work-alpha--', 'session-torn'), { recursive: true });
     const records = sampleSession();
     const frame1 = zstdFrames([jsonl(records.slice(0, 5))]);
     writeFileSync(file, frame1);
@@ -744,9 +744,9 @@ test('D02 a mid-file bad frame never makes the next read re-decode good frames',
   const { dir, cleanup } = makeTempHome();
   try {
     const sessionsDir = join(dir, 'sessions');
-    const relPath = '--D-workspace-lens--/session-mid/session.v4.jsonl.zstd';
-    const file = join(sessionsDir, '--D-workspace-lens--', 'session-mid', 'session.v4.jsonl.zstd');
-    mkdirSync(join(sessionsDir, '--D-workspace-lens--', 'session-mid'), { recursive: true });
+    const relPath = '--D-work-alpha--/session-mid/session.v4.jsonl.zstd';
+    const file = join(sessionsDir, '--D-work-alpha--', 'session-mid', 'session.v4.jsonl.zstd');
+    mkdirSync(join(sessionsDir, '--D-work-alpha--', 'session-mid'), { recursive: true });
     const records = sampleSession();
     const frame1 = zstdFrames([jsonl(records.slice(0, 5))]);
     const frame2 = zstdFrames([jsonl(records.slice(5))]);
@@ -797,7 +797,7 @@ test('A-6 cross-chunk continuity: frame-boundary reads emit exactly the whole-fi
   const { dir, cleanup } = makeTempHome();
   try {
     const sessionsDir = join(dir, 'sessions');
-    const fileDir = join(sessionsDir, '--D-workspace-lens--', 'session-cross');
+    const fileDir = join(sessionsDir, '--D-work-alpha--', 'session-cross');
     mkdirSync(fileDir, { recursive: true });
     const file = join(fileDir, 'session.v4.jsonl.zstd');
     const records = sampleSession();

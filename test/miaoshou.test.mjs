@@ -20,7 +20,7 @@ import { makeTempHome } from './helpers.mjs';
 
 const CONV = 'conv-1';
 const WORKSPACE = 'workspace-1';
-const CWD = 'D:\\workspace\\lens';
+const CWD = 'D:\\work\\alpha';
 const DB_NAME = 'conversation-fixture.db';
 
 function createSource(dbPath, { cwd = CWD, parentConversationId = null } = {}) {
@@ -157,7 +157,7 @@ test('miaoshou parses completed events and folds cache into input', () => {
   assert.equal(event.source, 'miaoshou');
   assert.equal(event.event_id, 'sevt-completed-1');
   assert.equal(event.session_id, CONV);
-  assert.equal(event.project_key, 'D--workspace-lens');
+  assert.equal(event.project_key, 'D--work-alpha');
   assert.equal(event.project_path, CWD);
   assert.equal(event.agent_role, 'main');
   assert.equal(event.model_raw, 'LongCat-2.5-CatPaw');

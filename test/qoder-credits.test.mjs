@@ -36,7 +36,7 @@ function sourceDatabase(dbPath) {
     );
   `);
   db.prepare('INSERT INTO chat_sessions(session_id, cwd, model) VALUES (?, ?, ?)')
-    .run('session-1', 'D:\\workspace\\lens', 'dfmodel');
+    .run('session-1', 'D:\\work\\alpha', 'dfmodel');
   const insert = db.prepare(
     `INSERT INTO chat_session_messages
        (session_id, message_id, turn_id, created_at, updated_at, turn_credits, payload_json)
@@ -87,8 +87,8 @@ test('qoder-credits reads real turn credits without request tokens or message bo
     assert.equal(first.event_id, 'turn:session-1:turn-1');
     assert.equal(first.session_id, 'session-1');
     assert.equal(first.turn_id, 'turn-1');
-    assert.equal(first.project_key, 'D-workspace-lens');
-    assert.equal(first.project_path, 'D:\\workspace\\lens');
+    assert.equal(first.project_key, 'D-work-alpha');
+    assert.equal(first.project_path, 'D:\\work\\alpha');
     assert.equal(first.model_raw, 'dfmodel');
     assert.equal(first.provider, 'qoder-cn');
     assert.equal(first.ts_utc, '2026-11-24T10:00:00.000Z');
@@ -308,7 +308,7 @@ test('credit events upsert idempotently and merge into reports without inflating
       source: 'qoder',
       event_id: 'request-1',
       session_id: 'session-1',
-      project_key: 'D-workspace-lens',
+      project_key: 'D-work-alpha',
       model_raw: 'dfmodel',
       model_display: 'dfmodel',
       provider: 'qoder-cn',
@@ -322,12 +322,12 @@ test('credit events upsert idempotently and merge into reports without inflating
     const credits = [
       {
         source: 'qoder', event_id: 'turn:session-1:turn-1', session_id: 'session-1', turn_id: 'turn-1',
-        project_key: 'D-workspace-lens', model_raw: 'dfmodel', model_display: 'dfmodel', provider: 'qoder-cn',
+        project_key: 'D-work-alpha', model_raw: 'dfmodel', model_display: 'dfmodel', provider: 'qoder-cn',
         ts_utc: '2026-11-24T10:00:00.000Z', credits: 12.34, credit_unit: 'qoder-credit',
       },
       {
         source: 'qoder', event_id: 'turn:session-1:turn-2', session_id: 'session-1', turn_id: 'turn-2',
-        project_key: 'D-workspace-lens', model_raw: 'dfmodel', model_display: 'dfmodel', provider: 'qoder-cn',
+        project_key: 'D-work-alpha', model_raw: 'dfmodel', model_display: 'dfmodel', provider: 'qoder-cn',
         ts_utc: '2026-11-24T10:00:01.000Z', credits: 0, credit_unit: 'qoder-credit',
       },
     ];

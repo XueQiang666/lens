@@ -23,7 +23,7 @@ test('api credits returns the Qoder turn ledger and keeps boot authentication', 
   const db = openDatabase(dbPath);
   upsertCreditEvents(db, [{
     source: 'qoder', event_id: 'turn:s1:turn-1', session_id: 's1', turn_id: 'turn-1',
-    project_key: 'D-workspace-lens', model_raw: 'dfmodel', model_display: 'dfmodel', provider: 'qoder-cn',
+    project_key: 'D-work-alpha', model_raw: 'dfmodel', model_display: 'dfmodel', provider: 'qoder-cn',
     ts_utc: '2026-11-24T10:00:00.000Z', credits: 12.5, credit_unit: 'qoder-credit', status: 'completed',
   }], { timezone: 'Asia/Shanghai' });
   closeDatabase(db);

@@ -17,7 +17,7 @@ import { makeTempHome } from './helpers.mjs';
 // A record missing BOTH sides is still garbage and must stay a bad line.
 
 const CONV = 'conv-d60';
-const CWD = 'D:\\workspace\\lens';
+const CWD = 'D:\\work\\alpha';
 const TZ = 'Asia/Shanghai';
 
 function miaoshouPayload(modelUsage) {

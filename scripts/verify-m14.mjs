@@ -8,8 +8,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
-const CLI_PATH = 'D:/workspace/lens/src/cli.mjs';
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const CLI_PATH = join(REPO_ROOT, 'src', 'cli.mjs');
 const liveDbPath = join(process.env.LENS_HOME || join(homedir(), '.lens'), 'lens.db');
 const tmp = mkdtempSync(join(tmpdir(), 'lens-verify-m14-'));
 const liveDb = join(tmp, 'snapshot.db');

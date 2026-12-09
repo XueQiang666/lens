@@ -39,20 +39,20 @@
 
 | 能力 | 当前实现 | 对本次需求的意义 |
 |---|---|---|
-| 数据库版本 | 当前为 v16，见 [src/db/migrations.mjs:3](file:///D:/workspace/lens/src/db/migrations.mjs#L3) | M49 追加 v14–v15 轮次优先级迁移；M52 追加 v16 账号、同步状态与审计表 |
-| Qoder 轮次实扣 | 独立 `credit_event` 表，保留 session / turn / 零积分，见 [src/db/migrations.mjs:407](file:///D:/workspace/lens/src/db/migrations.mjs#L407) | 可作为统一流水的一种来源，但不能冒充请求数 |
-| Qoder 源库只读 | 以 `readOnly: true` 打开本地应用库，见 [src/adapters/qoder-credits.mjs:29](file:///D:/workspace/lens/src/adapters/qoder-credits.mjs#L29) | 延续只读采集护栏，不写客户端源库 |
-| CodeBuddy 实扣 | step 日志中的 `usage.credit` 进入 `usage_event.credits`，见 [src/adapters/codebuddy.mjs:296](file:///D:/workspace/lens/src/adapters/codebuddy.mjs#L296) | 可与 Qoder 轮次积分共用流水查询模块 |
-| 积分汇总 | 报表同时聚合 `usage_event` 与 `credit_event`，见 [src/report/engine.mjs:141](file:///D:/workspace/lens/src/report/engine.mjs#L141) | M49 已增加轮次实扣优先，重叠请求积分移入 `credits_excluded` |
-| 请求明细缺口 | `/api/query` 的明细行只查 `usage_event`，见 [src/report/engine.mjs:202](file:///D:/workspace/lens/src/report/engine.mjs#L202) | 需要新的统一积分明细接口，不能直接复用请求下钻 |
-| 账单界面 | 已有真实积分列和月年账单，见 [desktop/renderer/dashboard.js:1216](file:///D:/workspace/lens/desktop/renderer/dashboard.js#L1216) | 新页面应复用样式与筛选，不重写账单口径 |
-| 本地服务鉴权 | 回环地址、Origin 与 Bearer 校验已存在，见 [src/realtime/http-auth.mjs:14](file:///D:/workspace/lens/src/realtime/http-auth.mjs#L14) | 账号接口继续走同一套本地鉴权 |
-| 渲染进程隔离 | `contextIsolation: true`、`nodeIntegration: false`、`webSecurity: true`，见 [desktop/main.mjs:174](file:///D:/workspace/lens/desktop/main.mjs#L174) | 凭据和外部请求不得下沉到渲染进程 |
-| 备份形态 | `VACUUM INTO` 生成明文 SQLite，见 [src/store/backup.mjs:116](file:///D:/workspace/lens/src/store/backup.mjs#L116) | 备份不得含凭据；账号快照仍按本地敏感数据处理 |
+| 数据库版本 | 当前为 v16，见 [src/db/migrations.mjs:3](..//db/migrations.mjs#L3) | M49 追加 v14–v15 轮次优先级迁移；M52 追加 v16 账号、同步状态与审计表 |
+| Qoder 轮次实扣 | 独立 `credit_event` 表，保留 session / turn / 零积分，见 [src/db/migrations.mjs:407](..//db/migrations.mjs#L407) | 可作为统一流水的一种来源，但不能冒充请求数 |
+| Qoder 源库只读 | 以 `readOnly: true` 打开本地应用库，见 [src/adapters/qoder-credits.mjs:29](..//adapters/qoder-credits.mjs#L29) | 延续只读采集护栏，不写客户端源库 |
+| CodeBuddy 实扣 | step 日志中的 `usage.credit` 进入 `usage_event.credits`，见 [src/adapters/codebuddy.mjs:296](..//adapters/codebuddy.mjs#L296) | 可与 Qoder 轮次积分共用流水查询模块 |
+| 积分汇总 | 报表同时聚合 `usage_event` 与 `credit_event`，见 [src/report/engine.mjs:141](..//report/engine.mjs#L141) | M49 已增加轮次实扣优先，重叠请求积分移入 `credits_excluded` |
+| 请求明细缺口 | `/api/query` 的明细行只查 `usage_event`，见 [src/report/engine.mjs:202](..//report/engine.mjs#L202) | 需要新的统一积分明细接口，不能直接复用请求下钻 |
+| 账单界面 | 已有真实积分列和月年账单，见 [desktop/renderer/dashboard.js:1216](..//renderer/dashboard.js#L1216) | 新页面应复用样式与筛选，不重写账单口径 |
+| 本地服务鉴权 | 回环地址、Origin 与 Bearer 校验已存在，见 [src/realtime/http-auth.mjs:14](..//realtime/http-auth.mjs#L14) | 账号接口继续走同一套本地鉴权 |
+| 渲染进程隔离 | `contextIsolation: true`、`nodeIntegration: false`、`webSecurity: true`，见 [desktop/main.mjs:174](..//main.mjs#L174) | 凭据和外部请求不得下沉到渲染进程 |
+| 备份形态 | `VACUUM INTO` 生成明文 SQLite，见 [src/store/backup.mjs:116](..//store/backup.mjs#L116) | 备份不得含凭据；账号快照仍按本地敏感数据处理 |
 
 ### 2.1 必须先关闭的口径风险
 
-V01 已于 2026-11-27 裁决：Qoder 旧请求积分与新版轮次实扣存在可映射重叠，见 [docs/06-defect-schedule.md:577](file:///D:/workspace/lens/docs/06-defect-schedule.md#L577)。
+V01 已于 2026-11-27 裁决：Qoder 旧请求积分与新版轮次实扣存在可映射重叠，见 [docs/06-defect-schedule.md:577](..//06-defect-schedule.md#L577)。
 
 M49 已建立“轮次实扣优先、请求积分仅补缺”的数据库触发器与真实样本验收；统一流水继续保留来源表与记录粒度。
 

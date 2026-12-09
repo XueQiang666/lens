@@ -50,7 +50,7 @@ function qoderCreditsSource(dbPath) {
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, turn_credits REAL,
       payload_json TEXT NOT NULL
     );
-    INSERT INTO chat_sessions VALUES ('session-1', 'D:\\workspace\\lens', 'dfmodel');
+    INSERT INTO chat_sessions VALUES ('session-1', 'D:\\work\\alpha', 'dfmodel');
     INSERT INTO chat_session_messages VALUES ('session-1', 'assistant:turn-1', 'turn-1', 1763985600000, 1000, 12.34, 'body');
   `);
   db.close();

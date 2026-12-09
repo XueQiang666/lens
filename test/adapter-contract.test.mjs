@@ -95,7 +95,7 @@ const QD = (n) => [
   { type: 'assistant', uuid: `a${n}`, parentUuid: null, timestamp: '2026-11-18T10:00:03.000Z', message: { model: 'qfmodel', content: [{ type: 'text', text: 'answer' }], usage: { credits: 0.5 }, stop_reason: 'stop' } },
 ];
 const RC_HEADER = [
-  { type: 'session', version: 1, id: 'sess-1', createdAt: 1_700_000_000_000, cwd: 'D:\\workspace\\lens' },
+  { type: 'session', version: 1, id: 'sess-1', createdAt: 1_700_000_000_000, cwd: 'D:\\work\\alpha' },
   { type: 'turn/start', seq: 0, time: 1_700_000_000_000, data: { turn: 1 } },
 ];
 const RC_STEP = (n) => {

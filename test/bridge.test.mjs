@@ -10,17 +10,17 @@ import {
 } from '../desktop/ipc-bridge.mjs';
 
 test('D17-4 isTrustedSenderUrl anchors to the app renderer root when provided', () => {
-  const root = 'D:/workspace/lens/desktop/renderer';
-  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/index.html', root), true);
-  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/dashboard.html', root), true);
+  const root = 'D:/work/alpha/desktop/renderer';
+  assert.equal(isTrustedSenderUrl('file:///D:/work/alpha/desktop/renderer/index.html', root), true);
+  assert.equal(isTrustedSenderUrl('file:///D:/work/alpha/desktop/renderer/dashboard.html', root), true);
   // A foreign page that merely contains the substring must NOT be trusted.
   assert.equal(isTrustedSenderUrl('file:///C:/evil/desktop/renderer/page.html', root), false);
-  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer-evil/x.html', root), false);
+  assert.equal(isTrustedSenderUrl('file:///D:/work/alpha/desktop/renderer-evil/x.html', root), false);
   assert.equal(isTrustedSenderUrl('https://example.com/desktop/renderer/x.html', root), false);
   // Backslash normalization still works.
-  assert.equal(isTrustedSenderUrl('file:///D:\\workspace\\lens\\desktop\\renderer\\index.html', root), true);
+  assert.equal(isTrustedSenderUrl('file:///D:\\work\\alpha\\desktop\\renderer\\index.html', root), true);
   // Without a root the legacy substring rule applies (backward compatible).
-  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/index.html'), true);
+  assert.equal(isTrustedSenderUrl('file:///D:/work/alpha/desktop/renderer/index.html'), true);
 });
 
 test('bridge forwards whitelisted read models and the two mutating endpoints', () => {
@@ -151,10 +151,10 @@ test('D16 parseSseFrame extracts the SSE id for Last-Event-ID resume', () => {
 });
 
 test('only own file:// renderer pages are trusted bridge senders', () => {
-  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/dashboard.html'), true);
-  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/renderer/index.html'), true);
+  assert.equal(isTrustedSenderUrl('file:///D:/work/alpha/desktop/renderer/dashboard.html'), true);
+  assert.equal(isTrustedSenderUrl('file:///D:/work/alpha/desktop/renderer/index.html'), true);
   assert.equal(isTrustedSenderUrl('https://evil.example/app.html'), false);
-  assert.equal(isTrustedSenderUrl('file:///D:/workspace/lens/desktop/main.mjs'), false);
+  assert.equal(isTrustedSenderUrl('file:///D:/work/alpha/desktop/main.mjs'), false);
   assert.equal(isTrustedSenderUrl(''), false);
   assert.equal(isTrustedSenderUrl(undefined), false);
 });

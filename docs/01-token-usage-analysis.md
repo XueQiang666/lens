@@ -1,7 +1,7 @@
 # 跨智能体 Token 用量统计：分析报告
 
 > 状态：分析基线（2026-11-18 实测，后续实现以代码、CHANGELOG 与 `docs/README.md` 为准）。当前术语以 `CONTEXT.md` 为准，关键架构决策以 `docs/adr/` 为准。
-> 工作区：`D:\workspace\lens`
+> 工作区：lens 仓库根目录
 
 ## 一、一句话结论
 
