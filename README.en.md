@@ -67,6 +67,12 @@ Three groups: Observe (overview / time / recap / project archive), Analyze (dist
 <td align="center"><sub>Project archive — usage, cost, recap and todos in one window</sub></td>
 <td align="center"><sub>Recap — structural facts and todo quotes only, no transcript bodies</sub></td>
 </tr>
+<tr>
+<td colspan="2"><img src="docs/screenshots/live.png" alt="Live"></td>
+</tr>
+<tr>
+<td colspan="2" align="center"><sub>Live — today's totals and the most recent sessions, refreshed seconds after each request</sub></td>
+</tr>
 </table>
 
 <p align="center">

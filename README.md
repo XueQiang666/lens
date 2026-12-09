@@ -67,6 +67,12 @@
 <td align="center"><sub>项目档案：用量、成本、复盘、待办同一个窗口</sub></td>
 <td align="center"><sub>复盘：只留结构事实与待办引文，不存正文</sub></td>
 </tr>
+<tr>
+<td colspan="2"><img src="docs/screenshots/live.png" alt="实时"></td>
+</tr>
+<tr>
+<td colspan="2" align="center"><sub>实时：今日累计与最近活跃会话，请求结束后秒级刷新</sub></td>
+</tr>
 </table>
 
 <p align="center">
