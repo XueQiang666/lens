@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.181 — 2026-12-09
+
+首次以 MIT 许可证公开：仓库去掉本机痕迹，补齐社区文件与 CI，README 换成可对外阅读的门面。
+
+- **许可证与社区文件**：新增 `LICENSE`（MIT）、`SECURITY.md`（私密报告渠道与支持范围）、`CONTRIBUTING.md`（Node ≥ 22.15、零运行时依赖、ESM、迁移只追加、conventional commit）、`CODE_OF_CONDUCT.md`、`THIRD-PARTY-NOTICES.md`（ECharts Apache-2.0、两套字体 OFL-1.1、依赖树 MIT/ISC/BSD/Apache 分项），以及 `.gitattributes`（统一 LF，二进制白名单，bat/cmd/ps1 保 CRLF）、`.editorconfig`、`.nvmrc`、`.mailmap`。
+- **本机内容退出仓库**：`.keep-memory/`（含本机路径与真实用量数字）与 `.scratch/` 加入忽略并停止跟踪；`AGENTS.md` 与 `docs/agents/issue-tracker.md` 改为说明公开渠道是 GitHub Issues、本地探索只在开发者机器上保留。
+- **CI 与协作模板**：`.github/workflows/ci.yml` 在 windows-latest 上跑 Node 22.15 与 24 两档（`npm test` + 发布一致性检查），`.github/dependabot.yml`（npm 周更，electron 开发依赖合并，忽略 major；actions 月更），issue 模板（缺陷 / 功能 / 新来源）与 PR 模板。
+- **修未映射模型的定价丢失**：`src/pricing/model-identity.mjs` 的 `resolveModelIdentity()` 返回 `raw` / `displayName`，而 `src/pricing/store.mjs` 仍按旧字段名 `modelRaw` / `modelDisplay` 取值，导致没有映射条目的模型拿不到原始名、落进“未定价”。现在两个字段名都认，新增 `test/pricing.test.mjs` 用例锁定行为。
+- **门禁可重复**：`src/adapters/qoder.mjs` 导出 `parserVersion`（qoder 6、qoder-desktop 5），`scripts/verify-qoder-v01.mjs` 改为与导出值比对并镜像 0.1.179 的轮次语义（工具结果行不推进轮次、通知轮带 `task-notification:` 前缀）。
+- **测试与脚本去本机化**：`scripts/verify-*.mjs` 与若干测试里的本机绝对路径改成合成路径；形似真实密钥的样例改成同形假值；`test/project-archive.test.mjs` 改用 `createRealtimeServer({ clock })` 注入，`src/realtime/handlers/read-api.mjs` 的归档分支补 `now` 注入。
+- **锁文件**：`package-lock.json` 的 351 条 `resolved` 从镜像源统一回 `registry.npmjs.org`。
+- **README**：换成面向外部读者的版本，补 11 个视图的截图（`docs/screenshots/`，合成数据）、安装包下载入口、许可证与社区文件链接、当前测试规模。
+- **验证**：`npm test` 1040 项（1038 通过 / 2 跳过）、`npm run gate:fast` 全绿。
+
 ## 0.1.180 — 2026-12-03
 
 补跑 m18/m20 全量验收，并修掉它们暴露的一个界面缺陷。
