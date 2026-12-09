@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.182 — 2026-12-09
+
+把 CI 拉回全绿：Node 下限提到代码实际用到的版本，文件快照判定不再依赖时间戳。
+
+- **Node 下限 22.16**：`DatabaseSync.isTransaction` 是 Node v22.16.0 才加入的 API，而 `engines` 声明 `>=22.15.0`、CI 矩阵也跑 22.15。在 22.15 上该属性不存在，`withReadSnapshot` 等嵌套事务守卫全部读成 false，嵌套报表二次 `BEGIN` 被 SQLite 拒绝（`cannot start a transaction within a transaction`），一次红出 31 个失败，报错却落在备份、积分账本与摘要上。现在 `engines.node` 与 CI 矩阵都改为 22.16 起，并在 `openDatabase` 首次连接时用 `assertSqliteRuntime()` 校验该 API，旧运行时直接报出版本与升级建议，而不是散落各处的假故障。
+- **文件快照只认 dev+ino**：`src/adapters/file-state.mjs` 的 `assertFileSnapshot` 原先把 ctime/mtime 当作“文件未变”的证据，而 `readLineTail` 在二次 open 后是按句柄断言的；Windows runner 的 8.3 短路径下，按路径 `statSync` 与按句柄 `fstatSync` 取到的字段并不一致，没人写入的文件也会被判成变了。现在 `fileIdentity()` 只取 dev+ino，快照改用 `readSnapshotSync()`（`openSync` + `fstatSync` + 读文件头），判定收敛为 identity、size 单调、头哈希三条。
+- **测试不再钉住运行时细节**：`test/dsh.test.mjs` 不再假设整缓冲 zstd 解码只看第一帧（Node 24.22 会把所有帧拼起来），改为用 `splitFrames` 只解第一帧；`scripts/verify-m27.mjs` 的 M27-1 在当天日志没有用量行时带标签跳过，不再硬红。
+- **验证**：CI 在 Node 22.16 与 24 两档全绿；`npm test` 1040 项（1038 通过 / 2 跳过）；`npm run gate:fast` 全绿。
+
 ## 0.1.181 — 2026-12-09
 
 首次以 MIT 许可证公开：仓库去掉本机痕迹，补齐社区文件与 CI，README 换成可对外阅读的门面。

@@ -10,7 +10,7 @@ See what the request you just made actually cost — tokens, time-to-first-token
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-Current release: **0.1.181**
+Current release: **0.1.182**
 
 [Download](https://github.com/XueQiang666/lens/releases) · [Docs (Chinese)](docs/README.md) · [Glossary](CONTEXT.md) · [Changelog](CHANGELOG.md)
 
