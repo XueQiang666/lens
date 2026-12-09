@@ -47,4 +47,4 @@ jobs:
         # baselines and the example-config source list must agree. The full
         # gate (npm run gate) additionally drives Electron acceptance runs and
         # is expected to be run locally before a release.
-        run: node -e "import('./scripts/gate.mjs').then(async (m) => { const checks = m.checkReleaseConsistency(); for (const c of checks) console.log((c.pass ? 'PASS' : 'FAIL') + ' ' + c.name + ' ' + c.detail); if (!checks.every((c) => c.pass)) process.exit(1); })"
+        run: node scripts/check-release.mjs
