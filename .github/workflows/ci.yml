@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+# A new push to the same branch cancels the previous run: the suite takes a few
+# minutes and only the newest commit's result matters.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (windows, node ${{ matrix.node }})
+    # The collectors read Windows application-data layouts (Qoder, CodeBuddy,
+    # WorkBuddy, ...) and several adapters hard-code drive-letter semantics, so
+    # the suite is only meaningful on Windows. Cross-platform work is welcome
+    # but must keep this job green.
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.15', '24']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit and integration tests
+        run: npm test
+
+      - name: Release consistency
+        # The cheap half of the release gate: version/CHANGELOG/README/docs
+        # baselines and the example-config source list must agree. The full
+        # gate (npm run gate) additionally drives Electron acceptance runs and
+        # is expected to be run locally before a release.
+        run: node -e "import('./scripts/gate.mjs').then(async (m) => { const checks = m.checkReleaseConsistency(); for (const c of checks) console.log((c.pass ? 'PASS' : 'FAIL') + ' ' + c.name + ' ' + c.detail); if (!checks.every((c) => c.pass)) process.exit(1); })"

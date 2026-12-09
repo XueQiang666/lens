@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/XueQiang666/lens/security/advisories/new
+    about: Report privately. Do not open a public issue for a credential or data-exposure problem.
+  - name: Usage questions and design discussion
+    url: https://github.com/XueQiang666/lens/discussions
+    about: For "how do I", "is this a bug or a caliber choice", and roadmap discussion.

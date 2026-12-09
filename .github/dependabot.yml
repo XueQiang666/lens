@@ -1,0 +1,39 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      # electron and electron-builder must move together: builder pins the
+      # runtime it packages against.
+      electron:
+        patterns:
+          - electron
+          - electron-builder
+      # Everything else in one PR keeps the review queue short; a security
+      # advisory still gets its own immediate PR.
+      dev-minor:
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # The app targets the Node runtime bundled with Electron, not the newest
+      # upstream major; only the MCP SDK is a real runtime dependency.
+      - dependency-name: '*'
+        update-types:
+          - version-update:semver-major
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
