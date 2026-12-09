@@ -28,10 +28,13 @@ function displayPath(value) {
 
 function statusOf({ enabled, state, coverage }) {
   if (!enabled) return 'disabled';
-  if (coverage?.outcome === 'partial' && state?.last_error) return 'partial';
+  if (coverage?.outcome === 'partial' && (state?.last_error || coverage?.reason)) return 'partial';
   if (state?.last_error && NO_LOGS_RE.test(state.last_error)) return 'empty';
   if (coverage?.outcome === 'unavailable' || coverage?.outcome === 'empty') return 'unavailable';
   if (state?.last_error) return UNAVAILABLE_RE.test(state.last_error) ? 'unavailable' : 'error';
+  // 采集本身是通的（last_ok_at 刚刷新），但覆盖不全：没有报错也要落到 partial，
+  // 否则一个“成功但读数缺一块”的源会伪装成 ok（WorkBuddy 结算行缺席即此类）。
+  if (coverage?.outcome === 'partial') return 'partial';
   if (state?.last_ok_at) return 'ok';
   return 'idle';
 }
@@ -152,6 +155,8 @@ export function buildCollectors(db, { config, collector = null, stats = null, st
       path: pathKey ? displayPath(cfg[pathKey]) : null,
       coverage,
       outcome: coverage?.outcome ?? null,
+      coverageReason: coverage?.reason ?? null,
+      coverageDetail: coverage?.detail ?? null,
       lastOkAt: state?.last_ok_at ?? null,
       stale: staleMap.has(id),
       staleDays: staleMap.get(id)?.staleDays ?? null,

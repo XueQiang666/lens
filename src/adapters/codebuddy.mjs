@@ -1,35 +1,52 @@
 // CodeBuddy IDE adapter.
 //
-// Source layout:
+// Source layout (rewritten by CodeBuddy 3.10, 2026-12-05 onward):
+//   ~/.codebuddy/projects/<encoded-workspace-dir>/<session-uuid>.jsonl
+//
+// Every record is one JSON line. A model step is a `function_call` record (a
+// tool-calling turn) or a `message` record (the final answer or a
+// reasoning-only turn), and the usage rides in its provider data:
+//   providerData.stepSeq / conversationRequestId / messageId / model / rawUsage
+//   providerData.usage     {inputTokens, outputTokens, totalTokens,
+//                           inputTokensDetails:[{cached_tokens}],
+//                           outputTokensDetails:[{reasoning_tokens}]}
+//   providerData.rawUsage  {prompt_tokens, completion_tokens, prompt_cache_hit_tokens,
+//                           prompt_cache_miss_tokens, cache_read_input_tokens,
+//                           cache_creation_input_tokens, completion_thinking_tokens,
+//                           credit, quota, model_calls:[{duration_ms,
+//                           time_to_first_token_ms, finish_reason, model}]}
+//
+// Caliber (verified on the live 2026-12-09 session, 26/26 steps):
+//   totalTokens == inputTokens + outputTokens; cached_tokens is a SUBSET of
+//   input, so it stays in cache_read_tokens and is never added again; the
+//   thinking tokens are a subset of output. credit is a real number, not a
+//   price, so it stays its own column and is never converted to tokens or money.
+//
+// Legacy layout (until ~2026-12-02):
 //   %LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<YYYY-MM-DD>\<workspace>__<hash>.log
-//
-// The extension writes one line per model step:
+// The new build still writes per-day UI logs to that tree, but no step markers
+// there: measured 2026-12-09 — three files, 1.2 MB, zero `notifyStepStart` /
+// `notifyStepEnd` / `[ModelSelection]` / `onStepFinish` lines. The tree was also
+// cleaned wholesale on 2026-12-05. The legacy grammar below stays because it is
+// unchanged for anyone whose build still writes those lines, and because it is
+// pure (tests drive it with literal lines).
 //   [BaseAgent:<agent>] [<requestId>] notifyStepEnd, step: N, requestId: ...,
-//     messageId: ..., usage: {"inputTokens":..,"outputTokens":..,"totalTokens":..,
-//     "cacheTokens":..,"cachedWriteTokens":..,"cachedMissTokens":..,"lastTokens":..,
-//     "credit":..,"thinkingTokens":..}, isMaxTokenLimit: ...
+//     messageId: ..., usage: {"inputTokens":..,...}, isMaxTokenLimit: ...
+//   requestId -> conversationId `onAgentStart`; conversationId -> model
+//     `[ModelSelection]`; step start `notifyStepStart`; finish `streamText
+//     onStepFinish`. Subagent runs (code-explorer / summary) log
+//     `notifyAgentStart` only and inherit the conversation of the still-open
+//     request — counted in coverage instead of being silent.
 //
-// Sibling lines carry what the step line does not; they are folded into the
-// per-file cursor so a tail read that starts mid-file still resolves:
-//   requestId -> conversationId / agent / mode   `onAgentStart`
-//   conversationId -> model                      `[ModelSelection]` (and AcpAgent)
-//   step start time (duration = end - start)     `notifyStepStart`
-//   finishReason                                 `streamText onStepFinish`
-// Subagent runs (code-explorer / summary) log `notifyAgentStart` only, with no
-// conversationId; they inherit the conversation of the request that is still
-// open. The inference is counted in coverage instead of being silent.
+// Project dimension: the session JSONL carries `cwd`; the legacy file name
+// carries "<workspace>__<hash>". The encoded directory name is only a fallback
+// (two-letter drive + dashes is ambiguous against a dash inside the path).
+// `unknown-workspace` and a pure-timestamp playground dir are not projects and
+// stay unassigned.
 //
-// Caliber: measured rows satisfy cacheTokens + cachedMissTokens == inputTokens,
-// so cache read is a subset of input and must not be counted twice;
-// thinkingTokens is a subset of output. credit is a real number and stays a
-// separate column — never converted to tokens or money.
-//
-// Timing: only the step window is measured (start line -> end line). There is
-// no first-token marker, so ttft / generation_ms stay null and timing is labelled
-// approx rather than pretending to be exact.
-//
-// Privacy: the same log carries prompt text (`onAgentStart: userInput=…`). Only
-// ids, model, usage and timings are read; no text leaves this module.
+// Privacy: the JSONL holds full prompts, thinking and tool arguments. Only
+// ids, model, usage, timings and the workspace path are read; no text leaves
+// this module.
 
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -39,19 +56,22 @@ import { toInt } from './util.mjs';
 import { walkFiles } from './walk.mjs';
 import { readLineTail } from './file-incremental/tail.mjs';
 import { createSnapshotGuard, hasFileTracking, isReplacement, readBoundaryAnchor } from './file-state.mjs';
-import { wallTimeToUtc } from '../time.mjs';
+import { normalizeEpochMs, toIsoFromMs, wallTimeToUtc } from '../time.mjs';
 
 // Same prefix shape as WorkBuddy logs: month/day are unpadded on single-digit
 // days, so \d{1,2} instead of \d{2}.
 const PREFIX_RE = /^\[(\d{4})\/(\d{1,2})\/(\d{1,2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})\]/;
 // Bump whenever a change to the line grammar makes the parser ACCEPT lines the
 // previous version REJECTED. The cursor advances past consumed lines regardless,
-// so a rejected line is skipped forever unless a rescan re-reads it. v2 =
-// PREFIX_RE accepts unpadded month/day: a step end on the 1st-9th used to yield
-// tsUtc=null, normalize to ts_utc=null, get rejected by the store, and be lost
-// while the cursor moved on. A cursor without this version forces one full
-// rescan; re-emitted rows dedup on event_id, so the pass only fills holes.
-const PARSER_VERSION = 2;
+// so a rejected line is skipped forever unless a rescan re-reads it.
+//   v2 = PREFIX_RE accepts unpadded month/day: a step end on the 1st-9th used to
+//        yield tsUtc=null and be lost while the cursor moved on.
+//   v3 = the session JSONL under ~/.codebuddy/projects is read at all. Cursors
+//        written before this build hold no projects/ entry and a corpus that
+//        switched layout mid-day holds rows the old build could not see for the
+//        hours after the switch (2026-12-05), so one full pass re-reads
+//        everything; re-emitted rows dedup on event_id and only holes fill.
+const PARSER_VERSION = 3;
 const AGENT_RE = /\[BaseAgent:([\w.\-]+)\]/;
 const STEP_END_RE = /notifyStepEnd, step: (\d+), requestId: ([\w-]+), messageId: ([\w-]+), usage: (\{[^}]*\})/;
 const STEP_START_RE = /notifyStepStart, step: (\d+), requestId: ([\w-]+), messageId: ([\w-]+)/;
@@ -65,6 +85,14 @@ const ACP_MODEL_RE = /\[AcpAgent:([0-9a-f]{32})\].*?modelId[:=] ?([\w.\-]+)/;
 // provider init right before each step names the model they actually used.
 const PROVIDER_MODEL_RE = /\[BaseAgent:([\w.\-]+)\]\s+.*?ModelProvider initialized, modelId: ([\w.\-]+)/;
 const FINISH_RE = /streamText onStepFinish, finishReason: ([\w-]+), msgId: ([\w-]+)/;
+
+// JSONL records that carry usage. Anything else (session meta, snapshots, tool
+// results, titles …) is skipped without being counted as a bad line.
+const JSONL_RECORD_TYPES = new Set(['function_call', 'message']);
+// The day the live log tree was cleaned while the JSONL kept growing: only a
+// complete lease block that ends before it may be explained as "the other
+// layout took over". See the legacy note in readIncremental.
+const LEGACY_REPLACED_ON = '2026-12-05T00:00:00Z';
 
 // One day file can hold several hundred steps; the maps only need to outlive a
 // tick boundary (a line may be split between two reads), so they are capped.
@@ -84,10 +112,11 @@ function parsePrefix(line) {
   };
 }
 
-// The file name is the only place the workspace appears; "<workspace>__<hash>".
-// "unknown-workspace" means the window had no folder, and a pure timestamp is
-// the playground temp dir (C:\Users\<user>\CodeBuddy\<timestamp>): neither is a
-// project, so both go to "unassigned" instead of inventing a row.
+// The legacy file name is the only place the workspace appears there:
+// "<workspace>__<hash>". "unknown-workspace" means the window had no folder,
+// and a pure timestamp is the playground temp dir
+// (C:\Users\<user>\CodeBuddy\<timestamp>): neither is a project, so both go to
+// "unassigned" instead of inventing a row.
 export function projectKeyFromLogName(relPath) {
   const base = path.posix.basename(relPath).replace(/\.log$/i, '');
   const separator = base.indexOf('__');
@@ -95,6 +124,34 @@ export function projectKeyFromLogName(relPath) {
   if (!name || name === 'unknown-workspace') return null;
   if (/^\d{12,14}$/.test(name)) return null;
   return name;
+}
+
+// A session JSONL shares its id with the file name. Only used as a session
+// fallback; the project comes from `cwd`, because the encoded directory name
+// ("d-workspace-novel-store-短篇01") cannot be split back into a path.
+export function sessionIdFromJsonlName(relPath) {
+  const base = path.posix.basename(relPath.replaceAll('\\', '/')).replace(/\.jsonl$/i, '');
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(base) ? base.toLowerCase() : null;
+}
+
+// A session file's identity is its workspace, read once from the header record
+// (or the first record that carries `cwd`).
+function readSessionIdentity(relPath, text, prev) {
+  if (prev?.sessionId || prev?.cwd) return { sessionId: prev?.sessionId ?? sessionIdFromJsonlName(relPath), cwd: prev?.cwd ?? null };
+  let cwd = null;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const record = JSON.parse(line);
+      if (typeof record?.cwd === 'string' && record.cwd) {
+        cwd = record.cwd;
+        break;
+      }
+    } catch {
+      // A torn record is retried next tick; identity falls back to the file name.
+    }
+  }
+  return { sessionId: sessionIdFromJsonlName(relPath), cwd };
 }
 
 function keepRecent(map, limit = MAP_LIMIT, pinnedKeys = []) {
@@ -120,10 +177,6 @@ function cloneMap(value) {
   return value && typeof value === 'object' ? { ...value } : {};
 }
 
-async function walkLogs(rootDir) {
-  return walkFiles(rootDir, { match: (name) => name.toLowerCase().endsWith('.log') });
-}
-
 function pickConversation(openRequests) {
   // Map preserves insertion order; the most recently opened request is the one
   // a subagent is nested in.
@@ -134,8 +187,8 @@ function pickConversation(openRequests) {
   return null;
 }
 
-// Parse one complete chunk and return usage records plus the next per-file
-// state. Pure: no IO, so tests can drive it with literal lines.
+// Parse one complete chunk of legacy log lines and return usage records plus
+// the next per-file state. Pure: no IO, so tests can drive it with literal lines.
 export function parseCodeBuddyLines(text, state = {}, { timezone = 'Asia/Shanghai' } = {}) {
   const openRequests = cloneMap(state.requests);
   const conversations = cloneMap(state.conversations);
@@ -257,6 +310,7 @@ export function parseCodeBuddyLines(text, state = {}, { timezone = 'Asia/Shangha
     if (finishReason) delete finishes[messageId];
 
     events.push({
+      layout: 'legacy-log',
       usage,
       step: Number(step),
       requestId,
@@ -291,32 +345,118 @@ export function parseCodeBuddyLines(text, state = {}, { timezone = 'Asia/Shangha
   };
 }
 
+// Pure: turn one chunk of complete JSONL lines into usage records. Rows the
+// producer wrote without usage (session meta, tool results, snapshots, titles)
+// are skipped and counted; a record whose provider data is unreadable is a bad
+// line so a shape change shows up instead of vanishing.
+export function parseSessionRecords(text, { lineNo = 0 } = {}) {
+  const events = [];
+  let badLines = 0;
+  let skipped = 0;
+  let current = lineNo;
+
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    current += 1;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      badLines += 1;
+      continue;
+    }
+    if (!record || typeof record !== 'object') {
+      badLines += 1;
+      continue;
+    }
+    const provider = record.providerData ?? null;
+    // Older builds wrote the usage under message.usage instead.
+    const messageUsage = record.message?.usage && typeof record.message.usage === 'object' ? record.message.usage : null;
+    const usage = provider?.usage ?? messageUsage;
+    if (!usage || typeof usage !== 'object') {
+      skipped += 1;
+      continue;
+    }
+    // The two shapes disagree on where the totals live: provider.usage writes
+    // inputTokens, message.usage writes input_tokens. Read one shape at a time
+    // so a message record can never be reported as a zero-token request.
+    const shaped = provider?.usage
+      ? { input: provider.usage.inputTokens, output: provider.usage.outputTokens }
+      : { input: messageUsage.input_tokens, output: messageUsage.output_tokens };
+    if (!(Number(shaped.input) > 0) && !(Number(shaped.output) > 0)) {
+      // A usage envelope with no token numbers is an older/partial record: it
+      // must not become a zero row, and it is not a parse failure either.
+      skipped += 1;
+      continue;
+    }
+    if (!JSONL_RECORD_TYPES.has(record.type) && !provider?.messageId) {
+      skipped += 1;
+      continue;
+    }
+    const firstCall = provider?.rawUsage?.model_calls?.[0] ?? null;
+    events.push({
+      layout: 'session-jsonl',
+      recordId: record.id ?? null,
+      usage,
+      rawUsage: provider?.rawUsage ?? null,
+      step: toInt(provider?.stepSeq) ?? 0,
+      requestId: provider?.conversationRequestId ?? null,
+      messageId: provider?.messageId ?? record.id ?? null,
+      agent: provider?.agent ?? null,
+      conversationId: provider?.conversationRequestId ?? null,
+      conversationInferred: false,
+      model: provider?.model ?? null,
+      cwd: typeof record.cwd === 'string' ? record.cwd : null,
+      endedAt: toIsoFromMs(normalizeEpochMs(record.timestamp)),
+      durationMs: toInt(firstCall?.duration_ms),
+      ttftMs: toInt(firstCall?.time_to_first_token_ms),
+      finishReason: firstCall?.finish_reason ?? null,
+      lineNo: current,
+    });
+  }
+
+  return { events, badLines, skipped, lineNo: current };
+}
+
 export function normalizeCodeBuddy(raw, { timezone = 'Asia/Shanghai', source = 'codebuddy' } = {}) {
   const usage = raw?.usage ?? {};
-  const inputTokens = toInt(usage.inputTokens);
-  const outputTokens = toInt(usage.outputTokens);
-  const cacheRead = toInt(usage.cacheTokens);
-  const cacheWrite = toInt(usage.cachedWriteTokens);
-  const reasoning = toInt(usage.thinkingTokens);
-  const hasCredit = usage.credit !== null && usage.credit !== undefined && usage.credit !== '';
-  const credit = hasCredit ? Number(usage.credit) : NaN;
+  const rawUsage = raw?.rawUsage ?? {};
+  const jsonl = raw?.layout === 'session-jsonl';
+  // Legacy usage carries cache as separate keys; the JSONL's input already
+  // contains the cached share (measured: cached ⊆ prompt_tokens).
+  const inputTokens = toInt(jsonl ? usage.inputTokens ?? rawUsage.prompt_tokens : usage.inputTokens);
+  const outputTokens = toInt(jsonl ? usage.outputTokens ?? rawUsage.completion_tokens : usage.outputTokens);
+  const cacheRead = toInt(
+    jsonl ? usage.inputTokensDetails?.[0]?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens : usage.cacheTokens,
+  );
+  const cacheWrite = toInt(jsonl ? rawUsage.prompt_cache_write_tokens ?? rawUsage.cache_creation_input_tokens : usage.cachedWriteTokens);
+  const reasoning = toInt(jsonl ? usage.outputTokensDetails?.[0]?.reasoning_tokens : usage.thinkingTokens);
+  const creditValue = usage.credit ?? rawUsage.credit;
+  const hasCredit = creditValue !== null && creditValue !== undefined && creditValue !== '';
+  const credit = hasCredit ? Number(creditValue) : NaN;
   // Project rule: total is always input + output; the source total is only an
   // audit aid and is deliberately not stored.
   const totalTokens = inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null;
   const eventId = raw?.messageId || `${raw?.requestId ?? 'request'}:${raw?.step ?? 0}`;
-  // The step window runs from notifyStepStart to notifyStepEnd; tool calls and
-  // the first-token wait are inside it, so the rate is a lower bound.
   const durationMs = raw?.durationMs ?? null;
+  // The JSONL records the first-token wait itself, so its rate can be the
+  // text-generation window; the legacy log has no such marker and keeps the
+  // whole-step window as a lower bound (timing stays `approx`).
+  const ttftMs = jsonl ? (raw?.ttftMs ?? null) : null;
+  const generationMs = ttftMs !== null && durationMs !== null && durationMs > ttftMs ? durationMs - ttftMs : null;
   const outputTps =
     outputTokens !== null && durationMs !== null && durationMs > 0
-      ? (outputTokens * 1000) / durationMs
+      ? (outputTokens * 1000) / (generationMs ?? durationMs)
       : null;
+  const projectKey = jsonl
+    ? (raw?.cwd ?? raw?.cwdFromCursor ?? null)
+    : projectKeyFromLogName(raw?.relPath ?? '');
 
   return {
     source,
     event_id: eventId,
-    session_id: raw?.conversationId ?? null,
-    project_key: projectKeyFromLogName(raw?.relPath ?? ''),
+    session_id: raw?.sessionId ?? raw?.conversationId ?? null,
+    project_key: projectKey,
     project_path: null,
     agent_role: raw?.agent ?? 'main',
     model_raw: raw?.model ?? null,
@@ -332,14 +472,14 @@ export function normalizeCodeBuddy(raw, { timezone = 'Asia/Shanghai', source = '
     think_output_tokens: null,
     total_tokens: totalTokens,
     token_quality: 'recorded',
-    ttft_ms: null,
+    ttft_ms: ttftMs,
     text_ttft_ms: null,
     think_ttft_ms: null,
     sse_connect_ms: null,
     duration_ms: durationMs,
-    generation_ms: null,
+    generation_ms: generationMs,
     output_tps: outputTps,
-    timing_quality: 'approx',
+    timing_quality: jsonl && ttftMs !== null && durationMs !== null && generationMs !== null ? 'exact' : 'approx',
     credits: Number.isFinite(credit) ? credit : null,
     credit_unit: Number.isFinite(credit) ? 'codebuddy-credit' : null,
     status: raw?.contentFilter ? 'content_filter' : 'completed',
@@ -348,25 +488,101 @@ export function normalizeCodeBuddy(raw, { timezone = 'Asia/Shanghai', source = '
   };
 }
 
+async function walkLogs(rootDir) {
+  return walkFiles(rootDir, { match: (name) => name.toLowerCase().endsWith('.log') });
+}
+
+async function walkSessions(rootDir) {
+  return walkFiles(rootDir, { match: (name) => name.toLowerCase().endsWith('.jsonl') });
+}
+
+// Both the raw user file and the merged config reach this source block. The raw
+// one is passed alongside the merged block as `declared` (loadConfig -> ingest),
+// so "the file set logsDir but no sessionsDir" still means the legacy-only
+// contract; without that hint (adapters called directly) the resolved value
+// stands.
+function explicitSessionsDir(sourceConfig = {}) {
+  const declared = sourceConfig.declared;
+  if (declared && typeof declared === 'object' && declared.logsDir !== undefined && declared.sessionsDir === undefined) return null;
+  if (sourceConfig.logsDir !== undefined && sourceConfig.sessionsDir === undefined) return null;
+  return sourceConfig.sessionsDir ?? null;
+}
+
+// The two layouts may be found independently: the journal survives the log tree
+// being cleaned, and both being absent is the only hard absence. A configured
+// directory that cannot be seen is reported per directory, not as one reason,
+// so a missing journal next to an old tree still names what is missing.
+async function discoverBoth(sourceConfig = {}) {
+  // Session journals are opt-in through an explicit `sessionsDir`. The config
+  // loader deep-merges this source's default block, so a file that only retargets
+  // `logsDir` would otherwise also keep the machine's real `~/.codebuddy/projects`
+  // and mix another corpus into the parse; only an explicit key turns them on.
+  const sessionsDir = explicitSessionsDir(sourceConfig);
+  const logsDir = sourceConfig.logsDir ?? null;
+  const errors = [];
+  const files = [];
+  const legacyFiles = [];
+  if (!sessionsDir && !logsDir) {
+    return { available: false, reason: 'logsDir not configured', files: [], legacyFiles, errors };
+  }
+  if (sessionsDir) {
+    if (!existsSync(sessionsDir)) {
+      errors.push({ file: sessionsDir, reason: 'sessionsDir not found' });
+    } else {
+      for (const file of await walkSessions(sessionsDir)) files.push({ ...file, layout: 'session-jsonl' });
+    }
+  }
+  if (logsDir) {
+    if (!existsSync(logsDir)) {
+      errors.push({ file: logsDir, reason: 'logsDir not found' });
+    } else {
+      for (const file of await walkLogs(logsDir)) {
+        legacyFiles.push(file);
+        files.push({ ...file, layout: 'legacy-log' });
+      }
+    }
+  }
+  // Same rule as WorkBuddy: an existing but empty corpus means no activity, not
+  // that collection is broken.
+  if (files.length === 0) return { available: false, reason: 'no log files found', files: [], legacyFiles, errors };
+  return { available: true, logsDir, sessionsDir, files, legacyFiles, errors };
+}
+
+// Decide the one-line legacy note and carry it forward in the cursor.
+//
+// The live tree was cleaned on 2026-12-05 while the journal kept growing; the
+// step lines before that cleanup were never offered to this build and nothing
+// on disk can tell how many there were. A note is therefore only "explained"
+// (legacyReplaced) when the keept block on the legacy side is BOTH complete
+// (it held files, now holds none) and starts before the boundary; a block that
+// straddles the boundary is `legacyReplacedBroken` — the numbers say "not
+// collected", which is true, instead of claiming the switch accounts for all of
+// it. Either flag, once observed, is sticky in the cursor: a later quiet tick
+// must not erase a known gap, and re-ticking would not create one that was not
+// already there when this build first saw the corpus.
+function legacyNote(prevNote, { hadLegacyFiles, legacyFiles, earliestLegacyMtimeMs }) {
+  if (prevNote?.replaced) return { replaced: true, since: prevNote.since ?? null, broken: prevNote.broken === true };
+  if (!hadLegacyFiles || legacyFiles > 0) return { replaced: false, since: null, broken: false };
+  const since = earliestLegacyMtimeMs === null ? null : new Date(earliestLegacyMtimeMs).toISOString();
+  const explained = since === null || since <= LEGACY_REPLACED_ON;
+  return { replaced: true, since, broken: !explained };
+}
+
 export const codebuddyAdapter = defineChunkedAdapter({
   id: 'codebuddy',
-  chunked: true, // step 起止/模型/会话映射跨 tick 续接（M27 游标状态）
+  chunked: true, // legacy step 起止/模型/会话映射跨 tick 续接（M27 游标状态）
   label: 'CodeBuddy',
 
   async discover(sourceConfig = {}) {
-    const logsDir = sourceConfig.logsDir;
-    if (!logsDir) return { available: false, reason: 'logsDir not configured', files: [] };
-    if (!existsSync(logsDir)) return { available: false, reason: 'logsDir not found', files: [] };
-    const files = await walkLogs(logsDir);
-    // Same rule as WorkBuddy: an existing but empty log directory means the
-    // source has no activity, not that collection is broken.
-    if (files.length === 0) return { available: false, reason: 'no log files found', files: [] };
-    return { available: true, logsDir, files };
+    const discovery = await discoverBoth(sourceConfig);
+    return { ...discovery, coverage: { errors: discovery.errors.length } };
   },
 
   async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
     const timezone = sourceConfig.timezone || 'Asia/Shanghai';
-    const files = discovery.files ?? (await walkLogs(sourceConfig.logsDir));
+    const found = discovery.files ? discovery : await discoverBoth(sourceConfig);
+    const files = found.files ?? [];
+    const legacyFiles = found.legacyFiles ?? [];
     const prevFiles = cursor?.files ?? {};
     const nextFiles = {};
     const events = [];
@@ -383,8 +599,28 @@ export const codebuddyAdapter = defineChunkedAdapter({
     let stepEnds = 0;
     let inferredConversation = 0;
     let unmappedConversation = 0;
+    let sessionFilesScanned = 0;
+    let legacyLogFilesScanned = 0;
+    let sessionRecords = 0;
+    let sessionRecordsWithUsage = 0;
+    let earliestLegacyMtimeMs = null;
+    let hadLegacyFiles = false;
+
+    for (const relPath of Object.keys(prevFiles)) {
+      if (relPath.includes('/projects/')) continue;
+      hadLegacyFiles = true;
+      const mtime = prevFiles[relPath]?.mtimeMs;
+      if (Number.isFinite(mtime)) earliestLegacyMtimeMs = Math.min(earliestLegacyMtimeMs ?? Infinity, mtime);
+    }
+    for (const file of legacyFiles) {
+      hadLegacyFiles = true;
+      if (Number.isFinite(file.mtimeMs)) earliestLegacyMtimeMs = Math.min(earliestLegacyMtimeMs ?? Infinity, file.mtimeMs);
+    }
 
     for (const file of files) {
+      const layout = file.layout ?? 'legacy-log';
+      if (layout === 'session-jsonl') sessionFilesScanned += 1;
+      else legacyLogFilesScanned += 1;
       const prev = prevFiles[file.relPath];
       let rotated = isReplacement(prev, file);
       if (!rotated && prev?.anchor && prev.offset > 0) {
@@ -414,6 +650,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
         // itself the successful result: the old incarnation's rows must go.
         if (rotated) rotatedFiles.push(file.relPath);
         nextFiles[file.relPath] = {
+          layout,
           offset: file.size,
           size: file.size,
           mtimeMs: file.mtimeMs,
@@ -421,6 +658,8 @@ export const codebuddyAdapter = defineChunkedAdapter({
           head: file.head,
           anchor: rotated ? null : (prev?.anchor ?? null),
           lines: prev?.lines ?? 0,
+          sessionId: prev?.sessionId ?? null,
+          cwd: prev?.cwd ?? null,
           requests: cloneMap(prev?.requests),
           conversations: cloneMap(prev?.conversations),
           agentModels: cloneMap(prev?.agentModels),
@@ -450,12 +689,40 @@ export const codebuddyAdapter = defineChunkedAdapter({
       if (consumable === '') {
         nextFiles[file.relPath] = {
           ...(rotated || rescan ? { lines: 0 } : (prev ?? { lines: 0 })),
+          layout,
           offset: nextOffset,
           size: snapshot.stat.size,
           mtimeMs: snapshot.stat.mtimeMs,
           identity: snapshot.identity,
           head: snapshot.head,
           anchor,
+        };
+        continue;
+      }
+
+      if (layout === 'session-jsonl') {
+        const rewound = rotated || rescan;
+        const identity = readSessionIdentity(file.relPath, consumable, rewound ? null : prev);
+        const parsed = parseSessionRecords(consumable, { lineNo: rewound ? 0 : (prev?.lines ?? 0) });
+        badLines += parsed.badLines;
+        sessionRecords += parsed.events.length + parsed.skipped;
+        sessionRecordsWithUsage += parsed.events.length;
+        for (const event of parsed.events) {
+          // A record's own `cwd` is the authority; the file-level one covers a
+          // build that wrote the header without it.
+          events.push({ ...event, cwd: event.cwd ?? identity.cwd, sessionId: identity.sessionId, relPath: file.relPath });
+        }
+        nextFiles[file.relPath] = {
+          layout,
+          offset: nextOffset,
+          size: snapshot.stat.size,
+          mtimeMs: snapshot.stat.mtimeMs,
+          identity: snapshot.identity,
+          head: snapshot.head,
+          anchor,
+          lines: parsed.lineNo,
+          sessionId: identity.sessionId,
+          cwd: identity.cwd,
         };
         continue;
       }
@@ -470,6 +737,7 @@ export const codebuddyAdapter = defineChunkedAdapter({
       for (const event of parsed.events) events.push({ ...event, relPath: file.relPath });
 
       nextFiles[file.relPath] = {
+        layout,
         offset: nextOffset,
         size: snapshot.stat.size,
         mtimeMs: snapshot.stat.mtimeMs,
@@ -482,15 +750,14 @@ export const codebuddyAdapter = defineChunkedAdapter({
     }
 
     const upgradeComplete = !rescan || !upgradeIncomplete;
+    const legacy = legacyNote(cursor?.legacy ?? null, {
+      hadLegacyFiles,
+      legacyFiles: legacyFiles.length,
+      earliestLegacyMtimeMs,
+    });
     return {
       events,
       errors,
-      cursor: { files: nextFiles, parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, upgradeComplete) },
-      guard: createSnapshotGuard(snapshots),
-      filesScanned: files.length,
-      bytesRead,
-      badLines,
-      rotatedFiles,
       coverage: {
         stepStarts,
         stepEnds,
@@ -498,7 +765,23 @@ export const codebuddyAdapter = defineChunkedAdapter({
         inferredConversation,
         unmappedConversation,
         missingUsage: Math.max(0, stepStarts - stepEnds),
+        sessionFilesScanned,
+        legacyLogFilesScanned,
+        sessionRecords,
+        sessionRecordsWithUsage,
+        legacyReplacedSince: legacy.replaced ? legacy.since : null,
+        legacyReplacedBroken: legacy.replaced ? legacy.broken : false,
       },
+      cursor: {
+        files: nextFiles,
+        parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, upgradeComplete),
+        ...(legacy.replaced ? { legacy } : {}),
+      },
+      guard: createSnapshotGuard(snapshots),
+      filesScanned: files.length,
+      bytesRead,
+      badLines,
+      rotatedFiles,
     };
   },
 

@@ -257,7 +257,12 @@ async function commandIngest(flags) {
     const only = flagString(flags, 'source');
     const targets = resolveAdapters(config, { only, includeDisabled: Boolean(only) });
     for (const { adapter, config: sourceConfig } of targets) {
-      const { run } = await ingestSource(db, adapter, sourceConfig, { timezone: config.timezone, forceRebuild: Boolean(flags.rebuild), dbPath });
+      const { run } = await ingestSource(db, adapter, sourceConfig, {
+        timezone: config.timezone,
+        forceRebuild: Boolean(flags.rebuild),
+        dbPath,
+        hooks: { declaredSources: config.declaredSources },
+      });
       runs.push(run);
     }
     pruneIngestRuns(db);

@@ -105,7 +105,11 @@ function collectorCard(c) {
   const runTitle = run ? `最近一轮扫描 ${files} 个文件 · 新增 / 重复 / 坏行` : '尚未运行过采集';
   const scanned = Number(c.coverage?.databasesScanned) || 0;
   const total = Number(c.coverage?.databases) || 0;
-  const coverage = c.coverage?.outcome === 'partial' ? ` · 库 ${scanned}/${total}` : '';
+  const coverage = c.coverage?.outcome === 'partial'
+    ? (typeof c.coverage.databasesScanned === 'number' && typeof c.coverage.databases === 'number'
+      ? ` · 库 ${scanned}/${total}`
+      : ` · ${esc(c.coverageReason || c.coverage.reason || '覆盖不全')}`)
+    : '';
   const metaLeft = run ? `${esc(lastOk)} · 新 ${rowsNew} / 重 ${rowsDup} / 坏 ${rowsBad}${coverage}` : `${esc(lastOk)} · 未运行`;
   const metaRight = `${requests} 条 · ${tokens}${est}`;
   const meta = c.enabled

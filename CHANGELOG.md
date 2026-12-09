@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.183 — 2026-12-09
+
+CodeBuddy 换了日志落点、WorkBuddy 的结算行缺席：两处都不再静默，积分页的差额可以被解释。
+
+- **CodeBuddy 改读会话流水（parserVersion 3）**：3.10 起模型流水不再写 `%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE`（实测该目录只剩宿主/页面日志，`notifyStepEnd`/`[ModelSelection]`/onStepFinish 全为 0 条），而是写到 `~/.codebuddy/projects/<编码目录>/<会话>.jsonl`。适配器两套布局都读：JSONL 从 `providerData.usage` / `rawUsage` 取 input/output/cache/reasoning/credit，并从 `model_calls[0]` 取 `time_to_first_token_ms` 与 `duration_ms`（时序质量由此从近似升为精确，输出速率按生成窗口算，不再把首字等待计入）、从 `cwd` 与文件名 UUID 取项目与会话；旧日志路径与行语法原样保留。两套布局共用一套游标（按文件 relPath 分区、墓碑跨布局保留），换布局当天被清掉的旧日志无法回补，覆盖率带 `legacyReplacedSince`（只在完整租约块内解释）与 `legacyReplacedBroken`（说明不了时留白）两个字段。
+- **CodeBuddy 实测**：本机真实库副本首读新增 26 行（与库里 2,646 条零重叠）、103.8 万 token、12.78 积分、cache 读 93.6 万，坏行 0；再跑一次全部判重。
+- **WorkBuddy 结算行缺席显式化**：2026-12-05 起日志不再写 `credit consumed`（12-09 的 8 个日志 20.2MB 里 0 条），但 usage 照旧。适配器在“读到 usage 且零结算行”时把覆盖标成 `outcome: 'partial'` / `reason: 'usage without settlement lines'` 并粘滞，避免每两分钟的安静 tick 把提示闪掉；一旦又读到结算行即自动清除。
+- **“成功但覆盖不全”不再伪装成正常**：`statusOf` 过去只在不带报错的源里承认 `ok`，`outcome:'partial'` 而 `last_error` 为空会被归类为 ok。现在`coverage.outcome==='partial'`（Miaoshou 的库扫描比或 WorkBuddy 的说明型）在没有报错时也落到 `partial`；采集器行与总览/浮动框/报表页的“完整度”列同时输出 `coverageReason`/`coverageDetail`（Miaoshou 仍是“库 x/y”，说明型显示原因标签）。
+- **测试**：新增 `test/workbuddy-credit-gap.test.mjs`（2 条：标出与清除粘滞）、collectors 的 `partial` 归类用例、CodeBuddy 的 7 条 JSONL 用例（无旧日志树可读、不泄漏思考/参数、跨 tick 续接与断行、仓库往返、换布局说明与跨块留白、双根 discover），`adapter-contract` 的 CodeBuddy 语法版本基线改为 3。`npm test` 1,050 项（1,048 通过 / 2 跳过）；`verify:m20` 的夹具补了 WorkBuddy 结算行（否则夹具里会出现两个 partial 源、且积分页冒出第二个 credit 单位）。
+- **文档**：`README`/`README.en` 与 `docs/01-token-usage-analysis.md` 的 CodeBuddy 与 WorkBuddy 段落改为新事实，旧的 `CodeBuddyExtension` 路径只作为兼容说明保留。
+
 ## 0.1.182 — 2026-12-09
 
 把 CI 拉回全绿：Node 下限提到代码实际用到的版本，文件快照判定不再依赖时间戳。
@@ -31,6 +42,7 @@
 - **m18 验收可重复**：临时环境补 `portExplicit`（否则回落 8787 连到真实库）、Electron 用独立 `--user-data-dir`（避免运行中 Lens 的单实例锁）、CDP 往返加 15 秒上限（坏渲染器失败而不是挂死）；浮动框徽标改在离开告警页后验证（产品对正在查看的告警页按设计自动标已读）。
 - **m20 验收可重复**：同样补 `portExplicit`；陈旧源高亮与豆包增量两例改为显式触发刷新（隐藏窗口按 D158 不自动刷新）。
 - **验证**：`verify:m18` 8/8、`verify:m20` 29/29 全绿；`npm test` 与发布一致性检查照旧。
+
 ## 0.1.179 — 2026-12-03
 
 Qoder 积分去重与连接指示器解耦：同一用户轮的请求级估算积分不再与轮次实扣重复计入，一次报表刷新超时也不再被当成采集器断开。
@@ -241,6 +253,7 @@ R16 数据契约批：schema v22、四适配器升级重扫契约、提交后副
 - **改法**：`renderOverview()` 在 `#ov-cards` 末尾增加占满整行的“豆包粗估”横带，读数取 `source.summary.activityReplayTokens`，副文写会话数、转录回放口径与非账单属性；无活动会话时显示 `— / 当前筛选下无活动会话`。六张核心读数卡片仍保持一行，`#filter-note` 原提示保留。
 - **口径不变**：豆包活动粗估仍不进请求数、token、积分与账单，卡片明示“不计入请求 token 与积分”。
 - **验收**：`npm test` 831/831（`test/dashboard.test.mjs` 新增卡片存在、读数与口径断言）；`npm run verify:ui` 82 项全绿。
+
 ## 0.1.160 — 2026-12-01
 
 总览页按阅读顺序重排成三行两列，并把两块热力并到同一行。
@@ -249,6 +262,7 @@ R16 数据契约批：schema v22、四适配器升级重扫契约、提交后副
 - **七天热力**：行标签只留周几——七天窗口里每个星期几恰好出现一次，日期是噪声；悬停提示与读数同步改成周几。
 - **日历热力**：面板宽度低于 640px 时只画最近 3 个月（13 列），副标题注明“窄窗显示最近 3 个月”；窗口尺寸变化时按缓存的报表重画，不重新请求。宽度足够时仍是完整 6 个月。
 - **验收**：`npm test` 831/831（新增一条布局契约）；`npm run verify:ui` 82 项全绿（UI-74 改为校验三行配对、周几行标签与日历可见列数）。
+
 ## 0.1.159 — 2026-12-01
 
 总览页加载失败时不再一律提示“请确认 serve 已启动”。后台服务在跑、但跑的构建比页面旧时，接口回的是 400 `unknown_report_kind`，页面却按“进程没起”提示，把人引向错误的排查方向。
@@ -297,6 +311,7 @@ R16 数据契约批：schema v22、四适配器升级重扫契约、提交后副
 - **游标**：`PARSER_VERSION` 提到 3。旧游标（v2 或更早）读到后对该源全部文件重扫一次，此前被跳过但日志仍在的积分行一并补回；再跑一次 `bytesRead=0`、`rowsNew=0`，不形成重扫循环。
 - **实测**：本机主库副本上补出 1006 条 WorkBuddy `credit_event`，合计 569.91 积分（2026-11-30 267 条 / 84.68；2026-12-01 739 条 / 485.23），其中 1005 条能 join 到 `usage_event`；`report credits --range 7d` 的 `credits_by_unit` 同时出现 `qoder-credit` 与 `workbuddy-credit`。`npm test` 822/822。
 - **仍未接入**：`~/.workbuddy/workbuddy.db` 的 `session_usage.credit_json` 没有读。该表按轮次存积分快照，key 是 `conversation_request_id` 而非 `messageId`，且只覆盖近期会话；日志行信息更全，故本期不引入这条路径。
+
 ## 0.1.154 — 2026-12-01
 
 修复 0.1.152 放宽日期前缀后“历史已丢弃行仍补不回来”的问题：解析器版本进入游标，语法放宽时自动重扫一次。
@@ -536,6 +551,7 @@ R16 数据契约批：schema v22、四适配器升级重扫契约、提交后副
 - **校准因子变化只重算金额（O(n²) → O(delta)）**：`rebuild` 判定去掉 `factorsChanged`，只保留 `pendingRebuild` / 真实轮转 / `parserVersion` 升级三种；因子变化改为返回待重定价的模型列表，由 ingest 调 `recalibrateEvents()` 用一条 UPDATE 就地重算。实测 1 万条历史：全量重放 131.8ms / 3015560B，增量 1.6ms / 291B。
 - **schema v18 `usage-token-estimates`**：`usage_event` 新增 `tokens_in_est` / `tokens_out_est` 两列与 `idx_event_source_model` 索引，把原始估算值留在库里——没有它就无法在不重读文件的前提下重定价。升级自动迁移，旧行两列为 NULL 时保持原金额不变。
 - 验证：`npm test` 676/676；`npm run gate:fast` 全绿；`test/qoder.test.mjs` 40/40，新增 4 条 D56 回归（100 次追加只解析一次、因子变化重定价与全量重建结果一致、轮转与 parser 升级仍重建、1 万条 O(delta)）与 1 条 schema v18 回归。
+
 ## 0.1.132 — 2026-11-28
 
 修复全库审查排期 R7 的八个 P0：采集器静默失效与无界读取、SQLite 版本号误判、备份节流失效、CLI 布尔与数值 flag 未校验。

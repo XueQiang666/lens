@@ -63,7 +63,17 @@ export function resolveConfigPath(explicitPath) {
 
 export function loadConfig(explicitPath) {
   const path = resolveConfigPath(explicitPath);
-  return mergeConfig(defaultConfig(), readConfigObject(path));
+  const fileConfig = readConfigObject(path);
+  const merged = mergeConfig(defaultConfig(), fileConfig);
+  // Keep the hand-written source blocks next to the merged ones: a source may
+  // need to tell "this file only set logsDir" from "the default sessionsDir was
+  // merged in behind me" (CodeBuddy's legacy-only contract).
+  const declared = {};
+  for (const [key, value] of Object.entries(fileConfig?.sources ?? {})) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) declared[key] = { ...value };
+  }
+  Object.defineProperty(merged, 'declaredSources', { value: declared, enumerable: false, writable: false });
+  return merged;
 }
 
 function readConfigObject(path) {

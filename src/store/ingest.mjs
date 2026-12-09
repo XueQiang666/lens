@@ -135,7 +135,12 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
   };
 
   try {
-    const discovery = await adapter.discover(sourceCfg);
+    // The merged per-source block as the adapter sees it, next to the hand-written
+    // one from the file (`loadConfig` keeps that on the config object): sources
+    // with a default path merged in still can tell whether the operator asked for it.
+    const declared = hooks.declaredSources?.[adapter.id];
+    const sourceCfgForAdapter = declared === undefined ? sourceCfg : { ...sourceCfg, declared };
+    const discovery = await adapter.discover(sourceCfgForAdapter);
     if (discovery?.available === false) {
       run.error = discovery.reason ?? 'source unavailable';
       run.coverage = discovery.coverage ?? null;
@@ -143,7 +148,7 @@ async function ingestSourceUnlocked(db, adapter, sourceConfig, { timezone = 'Asi
       saveSourceState(db, adapter.id, { cursor: previous?.cursor ?? null, coverage: run.coverage, error: run.error });
       return { run, insertedEvents };
     }
-    const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfg, discovery);
+    const result = await adapter.readIncremental(previous?.cursor ?? {}, sourceCfgForAdapter, discovery);
 
     const events = (result?.events ?? [])
       .map((raw) => adapter.normalize(raw, sourceCfg))

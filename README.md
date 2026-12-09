@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-当前发布：**0.1.182**
+当前发布：**0.1.183**
 
 [下载安装包](https://github.com/XueQiang666/lens/releases) · [文档导航](docs/README.md) · [领域术语](CONTEXT.md) · [变更日志](CHANGELOG.md)
 
@@ -95,7 +95,7 @@
 | **Qoder Desktop** | 同上 | `~/.qoder/projects/**` 的会话 JSONL |
 | **小浣熊**（office-raccoon） | token 精确、时序近似 | `~/.office-raccoon/agent/sessions/**/session.jsonl` 的服务端真实计数；首字/时长由流式片段推导 |
 | **dsh**（DeepSeek Harness） | 字段最全 | `~/.dsh/sessions/**/session.v4.jsonl.zstd` 多帧 zstd，逐帧解压；请求级 `usage` 含 cacheRead/cacheWrite |
-| **CodeBuddy** | token 精确 + 真实积分 | `%LOCALAPPDATA%\CodeBuddyExtension\Logs\...` 的 `notifyStepEnd` 行；**日志只保留 2–3 天，必须常驻** |
+| **CodeBuddy** | token 精确 + 真实积分 | `~/.codebuddy/projects/<目录>/<会话>.jsonl`（3.10 起的会话流水，含 `credit` / `ttft` / `duration`）；旧版从 `%LOCALAPPDATA%\CodeBuddyExtension\Logs\...` 的 `notifyStepEnd` 行读，两套布局共用同一个解析器与游标 |
 | **MiniMax Code** | token 精确 | `~/.minimax/v2/sessions/**/messages.jsonl`；`input` 不含缓存，入库时折算 |
 | **华为码道**（CodeArts） | token 精确 | `~/.codearts/kernel/sessions/**/history.jsonl`；`prompt_tokens` 含缓存、`reasoning_tokens` 是输出子集 |
 | **美团妙手**（Miaoshou） | token 精确 + 请求时长 | `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` 的 `model_usage` |

@@ -51,6 +51,12 @@ const AUDIT_VERSION = 2;
 // disk. Same one-time rescan, same dedup.
 const PARSER_VERSION = 3;
 
+// Coverage note for a build that keeps writing usage but dropped the credit
+// settlement lines (observed from 2026-12-05): the token side still ingests,
+// the credit side is dark, and the surfaces must say so instead of showing 0.
+const CREDIT_GAP_REASON = 'usage without settlement lines';
+const CREDIT_GAP_DETAIL = '已读到 usage 请求但没有任何 credit consumed 结算行；该版本的 WorkBuddy 日志不再写结算，积分暂不可得';
+
 async function walkLogs(rootDir) {
   return walkFiles(rootDir, { match: (name) => name.toLowerCase().endsWith('.log') });
 }
@@ -503,6 +509,20 @@ export const workbuddyAdapter = defineChunkedAdapter({
     }
 
     const upgradeComplete = !rescan || (unreadable.size === 0 && errors.length === 0);
+    // 结算行缺席不是“没问题”，是采集侧看不见积分（2026-12-05 起 credit
+    // consumed 从日志里消失，而 usage 照旧）。有 usage 却一行 credit 都没有时
+    // 明确标出来，否则总览/积分页只会安静地显示 0，看起来像用量真的没花钱。
+    // 粘滞：一旦标过，后续“没有新行的安静 tick”（usage 只在历史文件里）不该
+    // 把提示抹掉，否则每两分钟一次的轮询会让告警闪烁。
+    const priorCreditGap = cursor?.coverage;
+    const creditGap =
+      creditLines === 0 && (events.length > 0 || (priorCreditGap?.outcome === 'partial' && priorCreditGap.reason === CREDIT_GAP_REASON))
+        ? {
+            outcome: 'partial',
+            reason: CREDIT_GAP_REASON,
+            detail: CREDIT_GAP_DETAIL,
+          }
+        : null;
     return {
       events,
       creditEvents,
@@ -511,6 +531,9 @@ export const workbuddyAdapter = defineChunkedAdapter({
         rotatedMissingIds: [...rotatedMissingIds],
         auditVersion: nextUpgradeVersion(cursor?.auditVersion, AUDIT_VERSION, upgradeComplete),
         parserVersion: nextUpgradeVersion(cursor?.parserVersion, PARSER_VERSION, upgradeComplete),
+        // Only the flag persists; dropping it on a quiet tick would make the
+        // note flicker off between polls.
+        ...(creditGap ? { coverage: { outcome: creditGap.outcome, reason: creditGap.reason } } : {}),
       },
       filesScanned: files.length,
       bytesRead,
@@ -529,6 +552,7 @@ export const workbuddyAdapter = defineChunkedAdapter({
         creditUniqueIds: creditIds.size,
         missingEndIds: [...startIds].filter((id) => !endIds.has(id)),
         totals: coverageTotals(nextFiles, rotatedMissingIds),
+        ...(creditGap ?? {}),
       },
     };
   },

@@ -65,6 +65,12 @@ function quaLine(time, messageId) {
   };
   return `[${time}] [Info] [pid=1] [ModelProvider]  [SseMonitor#m20] qua.end: ${JSON.stringify(payload)}`;
 }
+// The fixture keeps a settlement line alongside the usage line so the
+// WorkBuddy source is fully covered: only miaoshou is the "partial" source this
+// step asserts, and a second partial source would make the summary ambiguous.
+function creditLine(time, messageId) {
+  return `[${time}] [Info] [pid=1] [ModelProvider] credit consumed source=workbuddy sessionId=c1 requestId=r-${messageId} messageId=${messageId} credit=0.01`;
+}
 function startServe(home, dbPath) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI_PATH, 'serve', '--db', dbPath, '--port', '0', '--interval', '200', '--idle-interval', '500', '--json'], { env: { ...process.env, LENS_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -148,7 +154,7 @@ const logFile = join(logsDir, '2026-11-20', 'bridge-probe__m20.log');
 mkdirSync(dirname(logFile), { recursive: true });
 mkdirSync(miaoshouDir, { recursive: true });
 mkdirSync(doubaoSystemDir, { recursive: true });
-writeFileSync(logFile, quaLine(nowStamp(), 'm20-seed') + '\n', 'utf8');
+writeFileSync(logFile, [quaLine(nowStamp(), 'm20-seed'), creditLine(nowStamp(), 'm20-seed')].join('\n') + '\n', 'utf8');
 writeFileSync(join(doubaoSystemDir, 'assignment.md'), '# Assignment\n- Agent ID: agent-ui\n- Role: main\n- Created: ' + new Date().toISOString() + '\n', 'utf8');
 writeFileSync(join(doubaoSystemDir, 'trajectory.jsonl'), [
   JSON.stringify({ role: 'user', content: 'ui probe' }),
@@ -193,7 +199,7 @@ try {
     .run('qoder', 'turn:m20:turn-1', 'm20-session', 'turn-1', 'm20-project', 'D:\\workspace\\m20',
       'dfmodel', 'dfmodel', 'qoder-cn', creditNow.toISOString(),
       new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(creditNow),
-      12.5, 'qoder-credit', 'turn', 'completed', 'unknown', 'unknown', 'main.sqlite:chat_session_messages:m20',
+      12.49, 'qoder-credit', 'turn', 'completed', 'unknown', 'unknown', 'main.sqlite:chat_session_messages:m20',
       creditNow.toISOString(), creditNow.toISOString());
   creditDb.close();
   cli(['ingest', '--source', 'workbuddy', '--db', dbPath], env);
@@ -416,11 +422,15 @@ try {
       };
     })()`);
     check('M20-4g credits view renders Qoder turn charges through the bridge', creditUi?.response?.ok === true
-      && creditUi.response.json.summary.credits === 12.5
+      && creditUi.response.json.summary.credits === 12.49
+      && Object.keys(creditUi.response.json.summary.credits_by_unit ?? {}).join(',') === 'qoder-credit'
+      // Today's summary only counts the settled unit: the seed's WorkBuddy usage
+      // (0.01 credit) is left settled below the surface, so `today` stays Qoder-only.
+      && Object.keys(creditUi.response.json.summary.today_credits_by_unit ?? {}).join(',') === 'qoder-credit'
       && creditUi.response.json.summary.requests === 0
-      && creditUi.rows === 1
+      && creditUi.rows === 2
       && creditUi.text.includes('轮次实扣')
-      && creditUi.text.includes('12.5'), creditUi);
+      && creditUi.text.includes('qoder-credit 12.49'), creditUi);
 
     // M20-5: mutating POST goes through the same bridge and reaches serve.
     const muteOn = await evaluate(`window.lens.api('/api/alerts/mute', { method: 'POST', body: { muted: true } })`);
@@ -432,7 +442,7 @@ try {
 
     // M20-6: the main-process SSE stream is fanned out to the renderer as IPC.
     await evaluate(`window.__m20Frames = []; window.lens.onServerFrame((f) => window.__m20Frames.push(f));`);
-    appendFileSync(logFile, quaLine(nowStamp(), 'm20-live') + '\n', 'utf8');
+    appendFileSync(logFile, [quaLine(nowStamp(), 'm20-live'), creditLine(nowStamp(), 'm20-live')].join('\n') + '\n', 'utf8');
     const gotFrame = await waitFor(async () => {
       const frames = await evaluate(`window.__m20Frames.map((f) => f.event)`);
       return Array.isArray(frames) && frames.includes('usage');

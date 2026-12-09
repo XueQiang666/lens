@@ -23,8 +23,11 @@ export function defaultSourcesConfig() {
     'qoder-desktop': { enabled: true, projectsDir: expand('~/.qoder/projects') },
     raccoon: { enabled: true, sessionsDir: expand('~/.office-raccoon/agent/sessions') },
     dsh: { enabled: true, sessionsDir: expand('~/.dsh/sessions') },
+    // CodeBuddy 3.10 moved model steps out of the per-day UI logs into the
+    // session journal; both are listed so an older install still collects.
     codebuddy: {
       enabled: true,
+      sessionsDir: expand('~/.codebuddy/projects'),
       logsDir: base ? join(base, 'CodeBuddyExtension', 'Logs', 'CodeBuddyIDE') : null,
     },
     minimax: { enabled: true, sessionsDir: expand('~/.minimax/v2/sessions') },

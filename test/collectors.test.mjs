@@ -148,8 +148,44 @@ test('a readable log directory without files reports empty, not unavailable', as
   }
 });
 
-test('api collectors endpoint serves registry status with live collector state', async () => {
+test('a healthy source whose coverage is partial is surfaced, not called ok', () => {
   const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  try {
+    const config = { timezone: TZ, sources: { workbuddy: { enabled: true, logsDir: join(homedir(), '.workbuddy', 'logs') } } };
+    // The upstream shape WorkBuddy writes today: last_ok_at fresh, no error,
+    // coverage partial because no settlement lines were found.
+    saveSourceState(db, 'workbuddy', {
+      cursor: { files: {} },
+      coverage: {
+        startLines: 2,
+        endLines: 2,
+        creditLines: 0,
+        outcome: 'partial',
+        reason: 'usage without settlement lines',
+        detail: '已读到 usage 请求但没有任何 credit consumed 结算行；该版本的 WorkBuddy 日志不再写结算，积分暂不可得',
+      },
+    });
+    const out = buildCollectors(db, { config });
+    const wb = out.collectors.find((c) => c.id === 'workbuddy');
+    assert.equal(wb.status, 'partial', 'a working collector with dark credits is not ok');
+    assert.equal(wb.lastError, null, 'nothing failed, so the error channel stays empty');
+    assert.equal(wb.outcome, 'partial');
+    assert.equal(wb.coverageReason, 'usage without settlement lines', 'the surface needs the reason, not just the outcome');
+    assert.match(wb.coverageDetail, /积分暂不可得/);
+    assert.equal(out.summary.partial, 1);
+    assert.equal(out.summary.ok, 0);
+    // An explicit error keeps its own classification.
+    saveSourceState(db, 'workbuddy', { cursor: { files: {} }, coverage: { outcome: 'partial', reason: 'x' }, error: 'parser blew up' });
+    const errored = buildCollectors(db, { config }).collectors.find((c) => c.id === 'workbuddy');
+    assert.equal(errored.status, 'partial');
+  } finally {
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('api collectors endpoint serves registry status with live collector state', async () => {  const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);
   insertEvents(db, SEED, { timezone: TZ });
   saveSourceState(db, 'zcode', { cursor: {} });

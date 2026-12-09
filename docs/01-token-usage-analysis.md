@@ -50,7 +50,7 @@
 | Qoder CN | `~/.qoder-cn/projects/**/*.jsonl` | 192 个索引文件；177 个会话；36,675 条请求；约 500 MB（11-19 重建后 39,528 条） | 2026-09-18 起；11-18 至 11-19 曾断流，已恢复（见 §3.4 订正） | 估算（真实字段恒 0） | 近似（消息时间差） | JSONL tail |
 | Qoder Desktop | `~/.qoder/projects/**/*.jsonl` | 当前编辑器；1.1.86 起无 usage | 2026-11-19 起采 | 估算（真实 token 恒 0；旧格式会话含真实 credits） | 近似（消息时间差） | JSONL tail，同 qoder 管线 |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` 与 `archived_sessions` | 23 个文件；15 个会话；547 条请求 | 2026-09-04 至 10-19 | 精确 | 近似（事件时间差） | JSONL tail，可选 |
-| CodeBuddy | `%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<日期>\<workspace>__<hash>.log` | 9 个日志文件；1,346 条 step；7 个会话（11-20 复测） | 2026-11-18 至 11-20（仅保留 2-3 天） | 精确（含 cache / thinking / credit） | 近似（step 起止时间差） | 日志 tail，需常驻 |
+| CodeBuddy | `~/.codebuddy/projects/<编码目录>/<会话>.jsonl`（3.10 起）；旧版 `%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<日期>\<workspace>__<hash>.log` | 2026-11-20 复测：9 个日志文件 / 1,346 条 step / 7 个会话；2026-12-09 实测：1 个会话 / 26 条 usage / 12.78 积分 | 2026-11-18 起；旧日志目录只剩外壳与可清空的历史 | 精确（含 cache / thinking / credit） | 精确（`model_calls[0].time_to_first_token_ms` + `duration_ms`） | JSONL tail；旧日志 tail 保留兼容 |
 | MiniMax Code | `~/.minimax/v2/sessions/<日>/<会话>/messages.jsonl` | 39 个会话文件；2,953 条请求（11-20 复测） | 2026-09-02 至 11-20 | 精确（input/output/cache 分列） | 不可得（只有完成时间戳） | JSONL tail，可选 |
 | 华为码道（CodeArts） | `~/.codearts/kernel/sessions/**/history.jsonl` | 1 个会话文件；6 条请求（11-24 实测） | 2026-11-24 起 | 精确（prompt/completion/cache/reasoning） | 不可得（只有完成时间戳） | JSONL tail，独立源 `codearts` |
 | 美团妙手（Miaoshou） | `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` | 1 个会话库；67 条请求（11-25 实测） | 2026-11-24 起 | 精确（input/output/cache 分列） | 精确请求时长（开始/完成事件） | 多库 SQLite 轮询，独立源 `miaoshou` |
@@ -75,6 +75,8 @@
 - `~/.workbuddy-ai/traces/` 有 202 个 trace 文件、35,273 个 `mcp_tools` span、7,011 个 `generation` span，但 span 只有开始/结束时间，没有 usage。它能用来核对请求发生次数，不能替代日志。
 
 结论：WorkBuddy 能算每次请求与会话的 token、首字、输出速率、响应时长；国内版覆盖充分（每日数百条），国际版埋点稀疏（11-15 起共 7 条）。日志约保留一个月，采集器需常驻。
+
+- **结算行从 2026-12-05 起缺席（2026-12-09 实测）**：`~/.workbuddy/logs/2026-12-09/` 8 个日志、20,155,629 字节里没有一条 `credit consumed`（2597 条带 `credit` 字样的行全是安全审查器的 `credit=0.03~0.11`）；同日 `usage_event` 有 1,494 条、119.2M token，但 `credit_event` 为 0，`usage_event.credits` 全为 NULL。11-30 至 12-02 还各有 84.68 / 408.19 / 172.54 积分入库，12-03 起归零，12-05 与 12-09 两条 usage 与结算同时缺席。积分页的差额因此是**采集侧看不见结算行**，不是厂商调价；适配器在“读到 usage 却零结算行”时把覆盖标成 `partial`（`reason='usage without settlement lines'`）并粘滞到后续安静 tick，采集器状态与 UI 会显示该说明而不是安静地显示 0。
 
 ### 3.3 ZCode：结构最完整的精确源
 
@@ -125,6 +127,8 @@
 - 子代理（`code-explorer`、`summary`）只打 `notifyAgentStart`，没有 `conversationId`：按“当前仍打开的父请求”推断会话并计数（实测 37 条可推断、21 条无父请求），无归属时模型用同一步前的 `ModelProvider initialized` 行兜底，绝不把会话猜成别的。
 - 实测（2026-11-20 复测）：9 个文件、1,346 条 step、206,448,045 总 token（输入 205,566,019 / 输出 882,026）、缓存读 203,132,160、推理 434,080、积分 430.15；模型全为 `deepseek-v4.1-flash`；项目分布 novel-selector 856 / lens 466 / 未归属 24。
 - **保留期只有 2-3 天**（`Logs/CodeBuddyIDE` 下更早的日期目录为空），比 WorkBuddy 的一个月更紧迫，必须常驻采集。
+- **2026-12-09 起布局再次变化（已实测）**：`Logs/CodeBuddyIDE` 只剩宿主/页面日志（`[AgentsWindowRpcService] ok method=getContextUsage`、`[HTTP STATUS] start POST /billing/meter/get-user-resource`），`notifyStepStart` / `notifyStepEnd` / `[ModelSelection]` / `onStepFinish` 全部为 0 条；模型流水改写到产品数据根的 `~/.codebuddy/projects/<编码目录>/<会话>.jsonl`，一条记录一行 JSON。`providerData.usage` 给 `inputTokens / outputTokens / totalTokens / inputTokensDetails[0].cached_tokens / outputTokensDetails[0].reasoning_tokens`，`providerData.rawUsage` 给 `prompt_cache_hit_tokens`、`prompt_cache_write_tokens`、`completion_thinking_tokens`、真实 `credit`，以及 `model_calls[0]` 的 `time_to_first_token_ms` / `duration_ms` / `finish_reason`；`cwd` 给项目归属，文件名的 UUID 给会话 id。该布局的 token 是 3 位数以上的真实量级（例如 `prompt_tokens=24333`），旧日志里同字段是字符串且量级一致，两种布局靠记录形状区分，不靠时间。
+- 旧布局仍可能被其它安装版本写出，适配器两套都读：内容一样的文件只跟随一套布局的游标，换布局当天被清掉的旧日志无法回补，覆盖率因此会带 `legacyReplacedSince` / `legacyReplacedBroken` 说明。
 - 没有首字标记：`ttft_ms`、`generation_ms` 留空，`timing_quality` 记 approx，只报 step 时长，不拿总时长冒充生成时长。
 - 同一行还带 `userInput=` 的提示词片段；适配器只取 id / 模型 / 用量 / 时序，正文不出模块（verify:m27 有泄漏断言）。
 - CLI 侧另有 `~/.codebuddy/traces/*/trace_*.jsonl`（`totalTokens`）与 `~/.codebuddy/projects/**/*.jsonl`（Claude Code 风格消息），本机 CLI 未登录、没有可用用量，暂不采。

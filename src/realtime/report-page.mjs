@@ -176,7 +176,9 @@ const SCRIPT = `
         ? '+' + num(run.rowsNew) + ' / 重 ' + num(run.rowsDup) + ' / 坏 ' + num(run.rowsBad)
         : '—';
       var coverage = row.coverage?.outcome === 'partial'
-        ? num(row.coverage.databasesScanned) + '/' + num(row.coverage.databases) + ' 库'
+        ? (typeof row.coverage.databasesScanned === 'number' && typeof row.coverage.databases === 'number'
+          ? num(row.coverage.databasesScanned) + '/' + num(row.coverage.databases) + ' 库'
+          : (row.coverageReason || row.coverage.reason || '部分'))
         : '—';
       return [row.label || row.id, statusBadge(row.status), delta, num(row.requests), fmtAgo(row.lastEventAt), coverage, row.lastError || '—'];
     }));

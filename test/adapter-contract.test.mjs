@@ -117,7 +117,7 @@ const SOURCES = [
     id: 'codebuddy',
     adapter: codebuddyAdapter,
     rotation: 'purge',
-    parserVersion: { key: 'parserVersion', previous: 0, current: 2 },
+    parserVersion: { key: 'parserVersion', previous: 0, current: 3 },
     create(dir) {
       const rel = '2026-11-20/lens__f670f08e766833f9f6798d3bfc3eb6bf.log';
       const file = join(dir, 'logs', rel);

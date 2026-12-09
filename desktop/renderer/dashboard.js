@@ -3180,9 +3180,21 @@ function collectorRow(c, live) {
   const staleTag = stale ? `<span class="tag bad">停滞 ${fmtInt(c.staleDays)}d</span>` : '';
   const lastEvent = activityOnly ? (c.activityLastAt ? fmtTime(c.activityLastAt) : '—') : (c.lastEventAt ? fmtTime(c.lastEventAt) : '—');
   const err = c.lastError ? `<div class="col-err">${esc(c.lastError)}</div>` : '';
-  const coverage = c.coverage?.outcome === 'partial'
-    ? ` · 库 ${fmtInt(c.coverage.databasesScanned)}/${fmtInt(c.coverage.databases)}`
-    : '';
+  // 覆盖提示分两种：覆盖率型（miaoshou 的库扫描比）与说明型（采集通了但读数
+  // 缺一块，例如 WorkBuddy 不再写结算行）。说明型必须写明原因，否则用户只看到
+  // 状态变成“部分”却不知道哪一列是黑的。
+  const cov = c.coverage;
+  let coverage = '';
+  if (cov?.outcome === 'partial') {
+    if (typeof cov.databasesScanned === 'number' && typeof cov.databases === 'number') {
+      coverage = ` · 库 ${fmtInt(cov.databasesScanned)}/${fmtInt(cov.databases)}`;
+    }
+    if (cov.reason || cov.detail) {
+      const text = c.coverageDetail || cov.detail || c.coverageReason || cov.reason;
+      const tag = c.coverageReason || cov.reason || '覆盖不全';
+      coverage += ` · <span class="tag bad" title="${esc(text)}">${esc(tag)}</span>`;
+    }
+  }
   const runLine = run
     ? `${esc(lastOk)} · 新 ${fmtInt(rowsNew)} / 重 ${fmtInt(rowsDup)} / 坏 ${fmtInt(rowsBad)} · ${fmtInt(files)} 文件 · ${bytes}${coverage}`
     : `${esc(lastOk)} · 尚未运行`;

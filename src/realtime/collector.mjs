@@ -79,7 +79,7 @@ export function createCollector({
         try {
           const { run, insertedEvents } = await ingestSource(db, adapter, sourceConfig, {
             timezone: config.timezone,
-            hooks: { ring, onCommit, onEvent: onEvents },
+            hooks: { ring, onCommit, onEvent: onEvents, declaredSources: config.declaredSources },
             dbPath,
           });
           freshEvents.push(...insertedEvents);
