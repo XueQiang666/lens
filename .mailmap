@@ -1,0 +1,3 @@
+# Keep the canonical author identity for history rewrites and blame.
+# The second identity came from a one-off commit made on another machine.
+mio <mio@qq.com> <brokensnow@163.com>

@@ -1,0 +1,26 @@
+root = true
+
+# The repo is authored on Windows but every text file is committed with LF
+# (see .gitattributes), so the editor config follows the committed form, not
+# the local checkout form.
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.md]
+# Markdown uses trailing double-spaces for hard line breaks and indented code
+# fences inside lists; trimming them silently rewrites rendered output.
+trim_trailing_whitespace = false
+
+[*.{bat,cmd,ps1}]
+end_of_line = crlf
+
+[*.{yml,yaml}]
+indent_size = 2
+
+[*.json]
+indent_size = 2

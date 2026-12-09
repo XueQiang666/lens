@@ -1,11 +1,29 @@
 {
   "name": "lens",
-  "version": "0.1.180",
+  "version": "0.1.181",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
   "description": "Personal agent hub: cross-agent token usage collection, realtime monitoring and multi-dimensional analysis",
-  "author": "lens",
+  "author": "mio <mio@qq.com>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XueQiang666/lens.git"
+  },
+  "homepage": "https://github.com/XueQiang666/lens#readme",
+  "bugs": {
+    "url": "https://github.com/XueQiang666/lens/issues"
+  },
+  "keywords": [
+    "token-usage",
+    "llm",
+    "observability",
+    "electron",
+    "sqlite",
+    "mcp",
+    "agent"
+  ],
   "engines": {
     "node": ">=22.15.0"
   },
