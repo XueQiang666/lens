@@ -72,10 +72,14 @@ test('decodeFrames concatenates every frame instead of only the first', () => {
   assert.equal(text, chunks.join(''), 'all frames decoded, in order');
   assert.equal(decoded, 3, 'every good frame is counted for the cursor');
 
-  // Regression: a single whole-buffer decompress would yield only the first
-  // frame; prove our path differs from that by decoding frame by frame.
-  const naive = zlib.zstdDecompressSync(buf).toString('utf8');
-  assert.equal(naive.trim().split('\n').length, 1, 'whole-buffer decode sees only the first frame');
+  // Regression: one frame alone carries one line, so a decoder that stops at
+  // the first frame loses data. Decoding frame by frame is what keeps the
+  // other two. Whole-buffer zstdDecompressSync is not a usable reference here:
+  // it stops at the first frame on some runtimes and concatenates all of them
+  // on others, so asserting its output would pin a runtime detail.
+  const starts = splitFrames(buf);
+  const firstOnly = zlib.zstdDecompressSync(buf.subarray(starts[0], starts[1])).toString('utf8');
+  assert.equal(firstOnly, chunks[0], 'the first frame alone carries only the first line');
 });
 
 test('parseDshSession maps dsh usage semantics onto lens tokens', () => {
