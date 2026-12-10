@@ -1,7 +1,10 @@
 // In-memory view behind /snapshot: today's per-source totals, the 5-minute
 // active-session window and the last request. Collector commits update it
-// incrementally, so polling /snapshot every second issues no SQL. Rebuilds,
-// rotations and writes from other processes reload it from SQLite.
+// incrementally, so polling /snapshot between writes stays in memory. Each
+// read also reconciles the day's aggregate against SQLite with two indexed
+// queries, so a write path that bypassed apply() — another process, a purge
+// without a reset flag, a restored backup — reloads instead of leaving the
+// float on stale numbers.
 
 import { localDayKey } from '../time.mjs';
 import { addCreditUnit, creditView } from '../report/credits.mjs';
@@ -76,6 +79,53 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
     pushesSincePrune = 0;
   }
 
+  // The read path's self-check: the day's aggregate is two indexed range scans,
+  // so comparing it on every read costs well under a millisecond and catches
+  // drift `PRAGMA data_version` cannot see (a skipped apply, an in-process
+  // purge, a restored backup). Any mismatch reloads. Token counts and sums are
+  // the whole visible payload, so a timestamp-only edit is out of scope here —
+  // the next reload reads it back anyway.
+  // Statements are prepared once, so polling /snapshot re-runs them in place
+  // instead of re-parsing SQL on every read.
+  let reconcileUsage = null;
+  let reconcileCredit = null;
+  function reconcile() {
+    if (day === null) return;
+    reconcileUsage ??= db.prepare(
+      `SELECT COUNT(*) AS requests,
+              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(total_tokens), 0) AS total_tokens,
+              COALESCE(SUM(credits), 0) AS credits
+       FROM usage_event WHERE ts_local_day = ?`,
+    );
+    reconcileCredit ??= db.prepare(
+      `SELECT COALESCE(SUM(credits), 0) AS credits FROM credit_event WHERE ts_local_day = ?`,
+    );
+    const usage = reconcileUsage.get(day);
+    const credit = reconcileCredit.get(day);
+    let requests = 0;
+    let input = 0;
+    let output = 0;
+    let total = 0;
+    let credits = 0;
+    for (const row of totals.values()) {
+      requests += row.requests;
+      input += row.input_tokens;
+      output += row.output_tokens;
+      total += row.total_tokens;
+      // creditView collapses multi-unit days to credits=null, so the per-unit
+      // values are the only stable sum to compare against SQL.
+      for (const amount of Object.values(row.credits_by_unit ?? {})) credits += Number(amount) || 0;
+    }
+    const inSync = Number(usage.requests) === requests
+      && Number(usage.input_tokens) === input
+      && Number(usage.output_tokens) === output
+      && Number(usage.total_tokens) === total
+      && Math.abs(Number(usage.credits) + Number(credit.credits) - credits) <= 1e-6;
+    if (!inSync) reload();
+  }
+
   // D67: the same cut the read path applies, available to the write path. Both
   // call it, so a session that only polls /api/report cannot grow the window.
   function pruneWindow() {
@@ -129,6 +179,7 @@ export function createSnapshotState({ db, timezone = 'Asia/Shanghai', now = Date
     // nothing else would notice the date change, so check it on every read.
     const today = localDayKey(new Date(now()).toISOString(), timezone);
     if (today !== day) reload();
+    else reconcile();
     pruneWindow();
     pushesSincePrune = 0;
     const bySession = new Map();

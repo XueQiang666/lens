@@ -10,6 +10,7 @@ import { createRealtimeServer } from '../src/realtime/server.mjs';
 import { SOURCE_STATS_TTL_MS } from '../src/realtime/collectors.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
 import { insertEvents } from '../src/store/events.mjs';
+import { upsertCreditEvents } from '../src/store/credits.mjs';
 import { TEST_AUTH_TOKEN, authHeaders, makeTempHome } from './helpers.mjs';
 
 const TZ = 'Asia/Shanghai';
@@ -133,6 +134,60 @@ test('rebuilds reload from SQLite so deleted history leaves the snapshot', () =>
   }
 });
 
+test('every read reconciles the snapshot with SQLite, even without reload()', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  const other = openDatabase(dbPath);
+  try {
+    insertEvents(db, [event({ event_id: 'seed' })]);
+    const state = createSnapshotState({ db, timezone: TZ });
+    assert.equal(state.snapshot(null).today.total.requests, 1);
+
+    // Same connection writes behind apply(): the read must pick the row up on
+    // its own. This is the shape of a purge that forgot to flag reset.
+    insertEvents(db, [event({ event_id: 'direct', input_tokens: 7, output_tokens: 3, total_tokens: 10 })]);
+    const direct = state.snapshot(null).today.total;
+    assert.equal(direct.requests, 2);
+    assert.equal(direct.total_tokens, 130);
+
+    // Another connection deletes a row: the float must stop counting it.
+    other.prepare("DELETE FROM usage_event WHERE event_id = 'direct'").run();
+    const afterDelete = state.snapshot(null).today.total;
+    assert.equal(afterDelete.requests, 1);
+    assert.equal(afterDelete.total_tokens, 120);
+  } finally {
+    closeDatabase(other);
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
+test('reconciliation catches credit-only writes as well as usage rows', () => {
+  const { dbPath, cleanup } = makeTempHome();
+  const db = openDatabase(dbPath);
+  const other = openDatabase(dbPath);
+  try {
+    insertEvents(db, [event({ event_id: 'u1' })]);
+    const state = createSnapshotState({ db, timezone: TZ });
+    assert.equal(state.snapshot(null).today.total.credits, 0);
+
+    upsertCreditEvents(other, [{
+      source: 'qoder',
+      event_id: 'c1',
+      ts_utc: new Date().toISOString(),
+      credits: 3.5,
+      credit_unit: 'qoder-credit',
+    }]);
+    const after = state.snapshot(null).today.total;
+    assert.equal(after.credits, 3.5, 'a credit_event written elsewhere must reload the totals');
+    assert.equal(after.requests, 1, 'credit rows add no requests');
+  } finally {
+    closeDatabase(other);
+    closeDatabase(db);
+    cleanup();
+  }
+});
+
 test('D08 snapshot rolls the local day at midnight without any new event', () => {
   const { dbPath, cleanup } = makeTempHome();
   const db = openDatabase(dbPath);
@@ -217,21 +272,33 @@ test('D67 a 24-hour run retains a bounded window instead of the whole history', 
   const db = openDatabase(dbPath);
   try {
     // A fake 24h clock with one event per second: 86_400 rows pass through the
-    // window. The rows are fed straight to apply() (no SQLite write) because
-    // this test is about what the process retains, not about ingestion. The
-    // run starts at 00:00 Shanghai so the whole span stays inside one local day
-    // — a midnight crossing would reload from the (empty) temp database.
+    // window. Rows are committed to SQLite in batches before apply(), because
+    // the snapshot reconciles itself against the database on read — an in-memory
+    // only feed would (correctly) look like drift. The run starts at 00:00
+    // Shanghai so the whole span stays inside one local day.
     const startMs = Date.parse('2026-11-20T16:00:00.000Z'); // 2026-11-21 00:00 Shanghai
     const day = '2026-11-21';
     let nowMs = startMs;
     const state = createSnapshotState({ db, timezone: TZ, now: () => nowMs });
     const ring = new RingBuffer(50);
     let peakWindow = 0;
+    let batch = [];
+
+    function flush() {
+      if (batch.length) {
+        const inserted = insertEvents(db, batch);
+        for (const row of inserted.insertedEvents) state.apply(row);
+        batch = [];
+      }
+      state.snapshot(ring);
+      peakWindow = Math.max(peakWindow, state.windowSize());
+    }
 
     for (let i = 0; i < 86_400; i += 1) {
       nowMs = startMs + i * 1000;
-      state.apply({
+      batch.push({
         source: 'workbuddy',
+        event_id: `e-${i}`,
         session_id: `s${i % 12}`,
         project_key: 'p1',
         ts_utc: new Date(nowMs).toISOString(),
@@ -241,13 +308,11 @@ test('D67 a 24-hour run retains a bounded window instead of the whole history', 
         output_tokens: 10,
         credits: 0,
       });
-      // Half the reads a dashboard would make: enough to keep totals honest,
-      // not enough to hide a write-path leak behind the read-path prune.
-      if (i % 120 === 0) {
-        state.snapshot(ring);
-        peakWindow = Math.max(peakWindow, state.windowSize());
-      }
+      // A read every 1,200 rows: enough to keep totals honest, not enough to
+      // hide a write-path leak behind the read-path prune.
+      if (i % 1200 === 0) flush();
     }
+    flush();
 
     // A 5-minute window at 1 event/s holds 300 rows; the amortisation tail adds
     // at most one prune interval. Anything near 86_400 is the unbounded leak.
