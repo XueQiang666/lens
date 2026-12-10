@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-当前发布：**0.1.188**
+当前发布：**0.1.189**
 
 [下载安装包](https://github.com/XueQiang666/lens/releases) · [文档导航](docs/README.md) · [领域术语](CONTEXT.md) · [变更日志](CHANGELOG.md)
 
@@ -209,7 +209,7 @@ claude mcp add lens-usage -- lens mcp --port 8787
 ## 开发
 
 ```bash
-npm test                 # 单元测试（当前 1070 项）
+npm test                 # 单元测试（当前 1076 项）
 npm run gate:fast        # 快速门禁：测试 + 发布一致性 + 主要验收（跳过 Electron 长跑）
 npm run gate             # 完整门禁
 npm run dist             # 打 NSIS 安装包到 dist/

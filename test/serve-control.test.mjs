@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   carriedServeFlags,
+  ensureServe,
   isLensServeCommandLine,
   parseLsofPids,
   parseNetstatListeners,
@@ -280,4 +281,81 @@ test('A-7 carried flag extraction handles quotes, = form and non-carried flags',
   assert.deepEqual(carriedServeFlags('node src/cli.mjs serve --db "C:\\a b\\u.db" --port 9000'), { '--db': 'C:\\a b\\u.db' });
   assert.deepEqual(carriedServeFlags('node src/cli.mjs serve --buffer 100'), {}, 'unknown flags are not carried');
   assert.deepEqual(carriedServeFlags('node src/cli.mjs serve --db'), {}, 'dangling flag without a value is ignored');
+});
+
+test('ensure leaves a healthy serve alone', async () => {
+  const { io, state } = makeIo({ netstat: NETSTAT, commandLine: 'node src/cli.mjs serve --port 8787' });
+  const result = await ensureServe({ ...baseOptions, io });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.alreadyRunning, true);
+  assert.equal(result.started, false);
+  assert.equal(result.pid, 35932);
+  assert.deepEqual(state.killed, [], 'a working collector is never restarted by a cold start');
+  assert.equal(state.spawns.length, 0);
+});
+
+test('ensure starts a serve when nothing listens', async () => {
+  const { io, state } = makeIo({ netstat: '', child: fakeChild(777) });
+  const result = await ensureServe({ ...baseOptions, io });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.alreadyRunning, false);
+  assert.equal(result.started, true);
+  assert.equal(result.pid, 777);
+  assert.equal(state.spawns.length, 1);
+  assert.equal(state.spawns[0].options.detached, true);
+});
+
+test('ensure refuses a foreign listener without killing it', async () => {
+  const { io, state } = makeIo({ netstat: NETSTAT, commandLine: 'C:\\other\\listener.exe --port 8787' });
+  const result = await ensureServe({ ...baseOptions, io });
+
+  assert.equal(result.ok, false);
+  assert.match(result.error, /被其他进程占用/);
+  assert.deepEqual(state.killed, []);
+  assert.equal(state.spawns.length, 0);
+});
+
+test('ensure replaces a serve that stopped answering', async () => {
+  let probes = 0;
+  const { io, state } = makeIo({
+    netstat: NETSTAT,
+    commandLine: 'node src/cli.mjs serve --port 8787',
+    child: fakeChild(4242),
+    io: { requestHealth: async () => (++probes === 1 ? { ok: false, json: null } : { ok: true, json: { ok: true } }) },
+  });
+  const result = await ensureServe({ ...baseOptions, io });
+
+  assert.equal(result.ok, true, 'a stalled collector is replaced, not reported as running');
+  assert.equal(result.alreadyRunning, false);
+  assert.deepEqual(state.killed, [35932]);
+  assert.equal(state.spawns.length, 1);
+});
+
+test('ensure rejects an invalid port before touching any process', async () => {
+  const { io, state } = makeIo({ netstat: NETSTAT });
+  const result = await ensureServe({ ...baseOptions, port: 70000, io });
+
+  assert.equal(result.ok, false);
+  assert.match(result.error, /端口无效/);
+  assert.deepEqual(state.killed, []);
+  assert.equal(state.spawns.length, 0);
+});
+
+// The autostart entry is the shell alone, so the fix has to be wired into the
+// startup sequence itself — a unit test on ensureServe alone would stay green if
+// nobody ever called it.
+test('the shell ensures a collector is listening on cold start', () => {
+  const main = readFileSync(join(desktopDir, 'main.mjs'), 'utf8');
+  const ready = /app\.whenReady\(\)\.then\(\(\) => \{([\s\S]*?)\n\}\);/.exec(main);
+  assert.ok(ready, 'startup block found');
+  assert.match(ready[1], /if \(!singleInstanceLock\) return;/, 'only one shell may spawn the collector');
+  assert.match(ready[1], /ensureCollectorOnStartup\(\);/, 'cold start must bring the collector up');
+
+  const fn = /function ensureCollectorOnStartup\(\) \{([\s\S]*?)\n\}/.exec(main);
+  assert.ok(fn, 'ensureCollectorOnStartup is defined');
+  assert.match(fn[1], /ensureServe\(serveLaunchOptions\(\)\)/);
+  assert.match(fn[1], /event: 'serve-ensure'/, 'the outcome stays in the desktop log');
+  assert.match(main, /const result = await restartServe\(serveLaunchOptions\(\)\);/, 'restart shares the launch shape');
 });

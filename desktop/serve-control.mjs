@@ -186,6 +186,57 @@ async function waitHealthy(port, io, timeoutMs) {
 
 let inFlight = null;
 
+/**
+ * Cold start: make sure a collector is answering, without disturbing one that
+ * already works. A healthy `cli.mjs serve` on the port is left running, an
+ * absent or stalled one is (re)started, and a foreign listener is only reported
+ * — never killed. Returns the restart shape plus `alreadyRunning`.
+ */
+export function ensureServe(options = {}) {
+  if (!inFlight) {
+    inFlight = doEnsure(options).finally(() => { inFlight = null; });
+  }
+  return inFlight;
+}
+
+async function doEnsure(options) {
+  const startedAt = Date.now();
+  const io = options.io ?? defaultIo;
+  const port = Number(options.port ?? DEFAULT_PORT);
+  const base = { port, pid: null, previousPid: null, started: false };
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    return { ...base, ok: false, error: `端口无效：${port}` };
+  }
+  const cliEntry = resolveCliEntry(options);
+  let pids = [];
+  try {
+    pids = await findListenerPids(port, io);
+  } catch {
+    pids = [];
+  }
+  for (const pid of pids) {
+    const commandLine = await commandLineOf(pid, io);
+    if (!isLensServeCommandLine(commandLine, { cliEntry })) {
+      return {
+        ...base,
+        ok: false,
+        previousPid: pid,
+        elapsedMs: Date.now() - startedAt,
+        error: `端口 ${port} 被其他进程占用（PID ${pid}），已拒绝结束`,
+      };
+    }
+    const health = await io.requestHealth(port);
+    if (health.ok && health.json?.ok === true) {
+      return { ...base, ok: true, pid, previousPid: pid, alreadyRunning: true, elapsedMs: Date.now() - startedAt };
+    }
+  }
+  // Nothing listening, or our own serve stopped answering: the restart path
+  // kills only what it proved to be a lens serve, so a stalled leftover is safe
+  // to replace.
+  const result = await doRestart(options);
+  return { ...result, alreadyRunning: false };
+}
+
 export function stopServe(options = {}) {
   if (!inFlight) {
     inFlight = doStop(options).finally(() => { inFlight = null; });

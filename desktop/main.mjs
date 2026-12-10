@@ -15,7 +15,7 @@ import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
 import { resolveDockTransition } from './dock-state.mjs';
 import { nearestWorkArea, onAnyDisplay, resolveMainBounds } from './window-bounds.mjs';
 import { isTrustedSenderUrl, parseSseFrame, requestLoopback } from './ipc-bridge.mjs';
-import { restartServe, resolveCliEntry, stopServe } from './serve-control.mjs';
+import { ensureServe, restartServe, resolveCliEntry, stopServe } from './serve-control.mjs';
 import { readServeAuth } from '../src/realtime/auth-token.mjs';
 import { listBackups } from '../src/store/backup.mjs';
 import { allowedRestoreSnapshot } from '../src/store/restore-policy.mjs';
@@ -41,6 +41,20 @@ function rememberServeFlags(carried) {
   if (carried['--db']) settings.serveDb = carried['--db'];
   if (carried['--config']) settings.serveConfig = carried['--config'];
   if (carried['--db'] || carried['--config']) scheduleSettingsSave();
+}
+// M40 免系统 Node：默认用 Electron 自带 runtime 以 node 语义拉起 serve；
+// LENS_NODE 显式指定系统 node 时优先。serve 是 detached 的，活过本应用。
+function serveLaunchOptions() {
+  const runtime = process.env.LENS_NODE || process.execPath;
+  return {
+    port: settings.port,
+    packaged: app.isPackaged,
+    appPath: app.getAppPath(),
+    resourcesPath: process.resourcesPath,
+    nodeBinary: runtime,
+    runtimeEnv: { ELECTRON_RUN_AS_NODE: '1', LENS_RUNTIME_EXE: runtime },
+    carriedFlags: persistedServeFlags(),
+  };
 }
 // Release identity is read once at startup: packaged builds carry build-info.json,
 // dev checkouts fall back to git; the About page never blocks on a subprocess.
@@ -578,6 +592,7 @@ app.whenReady().then(() => {
   syncAlertMute();
   startAlertStream();
   scheduleUpdateChecks();
+  ensureCollectorOnStartup();
   console.log(JSON.stringify({
     event: 'desktop-ready',
     version: BUILD_INFO.version,
@@ -803,22 +818,34 @@ handle('install-update', async (event) => {
   setTimeout(() => app.quit(), 500);
   return { ok: true };
 });
+// The login item is the shell alone, so a machine that boots straight into Lens
+// would otherwise sit on ECONNREFUSED until someone opens the collector page and
+// clicks 重启后台服务. Ensure a serve is answering on startup instead. Detached,
+// so it outlives the shell; fire-and-forget, so a slow health probe never holds
+// up the first frame.
+function ensureCollectorOnStartup() {
+  ensureServe(serveLaunchOptions()).then((result) => {
+    rememberServeFlags(result?.carriedFlags);
+    console.log(JSON.stringify({
+      event: 'serve-ensure',
+      ok: result.ok === true,
+      alreadyRunning: result.alreadyRunning === true,
+      started: result.started === true,
+      pid: result.pid ?? null,
+      elapsedMs: result.elapsedMs ?? null,
+      error: result.error ?? null,
+    }));
+  }).catch((error) => {
+    console.log(JSON.stringify({ event: 'serve-ensure', ok: false, error: String(error?.message ?? error) }));
+  });
+}
+
 // Collector restart is a one-shot process swap performed here, never in the
 // renderer: the listener on our port is verified to be `cli.mjs serve` before it
 // is stopped, and the replacement is spawned detached so it outlives this app.
 handle('restart-serve', async (event) => {
   if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
-  const result = await restartServe({
-    port: settings.port,
-    packaged: app.isPackaged,
-    appPath: app.getAppPath(),
-    resourcesPath: process.resourcesPath,
-    // M40 免系统 Node：默认用 Electron 自带 runtime 以 node 语义拉起 serve；
-    // LENS_NODE 显式指定系统 node 时优先。
-    nodeBinary: process.env.LENS_NODE || process.execPath,
-    runtimeEnv: { ELECTRON_RUN_AS_NODE: '1', LENS_RUNTIME_EXE: process.env.LENS_NODE || process.execPath },
-    carriedFlags: persistedServeFlags(),
-  });
+  const result = await restartServe(serveLaunchOptions());
   rememberServeFlags(result?.carriedFlags);
   console.log(JSON.stringify({
     event: 'serve-restart',
