@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { defaultDoubaoWorkSessionsDir } from './doubaowork.mjs';
 import { defaultMiaoshouDbDir } from './miaoshou.mjs';
+import { defaultSessionsRoot } from './minimax.mjs';
 
 function expand(value) {
   return value.startsWith('~') ? join(homedir(), value.slice(1)) : value;
@@ -30,7 +31,10 @@ export function defaultSourcesConfig() {
       sessionsDir: expand('~/.codebuddy/projects'),
       logsDir: base ? join(base, 'CodeBuddyExtension', 'Logs', 'CodeBuddyIDE') : null,
     },
-    minimax: { enabled: true, sessionsDir: expand('~/.minimax/v2/sessions') },
+    // MiniMax keeps its session journal under a data parent the app itself
+    // records, and that parent moves. `extraSessionsDirs: null` means "follow the
+    // parents MiniMax recorded"; a list pins the roots explicitly.
+    minimax: { enabled: true, sessionsDir: defaultSessionsRoot(), extraSessionsDirs: null },
     codearts: { enabled: true, sessionsDir: expand('~/.codearts/kernel/sessions') },
     miaoshou: { enabled: true, dbDir: defaultMiaoshouDbDir() },
     doubaowork: { enabled: false, sessionsDir: defaultDoubaoWorkSessionsDir() },

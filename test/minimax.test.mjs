@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, truncateSync, writeFileSync, unlinkSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import {
+  defaultMinimaxSessionsDirs,
+  defaultSessionsRoot,
   minimaxAdapter,
   normalizeMiniMax,
   parseMiniMaxLines,
+  resolveSessionRoots,
+  rootTag,
   sessionIdFromDirName,
 } from '../src/adapters/minimax.mjs';
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
@@ -350,4 +355,141 @@ test('minimax events survive the store round trip and map aborted stops', async 
 test('minimax is registered as its own source', async () => {
   const { listAdapters } = await import('../src/adapters/index.mjs');
   assert.ok(listAdapters().includes('minimax'));
+});
+
+test('minimax reads every data parent it is configured with', async () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const primary = join(dir, 'home-side', 'v2', 'sessions');
+    const moved = join(dir, 'moved-side', '.minimax', 'v2', 'sessions');
+    const movedId = 'mvs_0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f';
+    const movedRel = `2026/12/10/15-00-08-412-session_${Buffer.from(movedId, 'utf8').toString('base64url')}/messages.jsonl`;
+    const primaryFull = join(primary, REL);
+    mkdirSync(dirname(primaryFull), { recursive: true });
+    writeFileSync(primaryFull, `${record()}\n`, 'utf8');
+    const movedFull = join(moved, movedRel);
+    mkdirSync(dirname(movedFull), { recursive: true });
+    writeFileSync(movedFull, `${record({ messageId: 'msg-moved', timestamp: 1796910682749 })}\n`, 'utf8');
+
+    const config = { sessionsDir: primary, extraSessionsDirs: [moved] };
+    const discovery = await minimaxAdapter.discover(config);
+    assert.deepEqual(discovery.roots, [primary, moved]);
+    assert.equal(discovery.files.length, 2);
+    const tag = rootTag(moved, primary);
+    assert.ok(tag.endsWith('/'), 'a secondary root must be namespaced');
+    assert.ok(discovery.files.some((file) => file.relPath === REL), 'the primary root keeps its historical relPath');
+    assert.ok(discovery.files.some((file) => file.relPath === `${tag}${movedRel}`));
+
+    const first = await minimaxAdapter.readIncremental({}, config, discovery);
+    assert.equal(first.events.length, 2, 'both roots contribute');
+    assert.equal(first.coverage.roots.length, 2);
+    assert.match(first.coverage.detail, /数据根 2/);
+
+    const again = await minimaxAdapter.readIncremental(first.cursor, config, await minimaxAdapter.discover(config));
+    assert.equal(again.events.length, 0, 'each root keeps its own cursor');
+    assert.equal(Object.keys(again.cursor.files).length, 2);
+  } finally {
+    cleanup();
+  }
+});
+
+test('rootTag namespaces only non-primary roots', () => {
+  const primary = join(homedir(), '.minimax', 'v2', 'sessions');
+  assert.equal(rootTag(primary, primary), '');
+  assert.match(rootTag(join('D:', 'data', 'minimax', '.minimax', 'v2', 'sessions'), primary), /^[A-Za-z0-9._-]+\/$/);
+});
+
+test('overlapping roots collapse to one row because the id is path-independent', async () => {
+  const { dir, dbPath, cleanup } = makeTempHome();
+  try {
+    const primary = join(dir, 'home-side', 'v2', 'sessions');
+    const copied = join(dir, 'moved-side', '.minimax', 'v2', 'sessions');
+    for (const root of [primary, copied]) {
+      const full = join(root, REL);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, `${[record(), record({ messageId: 'msg-2', timestamp: 1788318820436 })].join('\n')}\n`, 'utf8');
+    }
+    const config = { sessionsDir: primary, extraSessionsDirs: [copied] };
+    const result = await minimaxAdapter.readIncremental({}, config, await minimaxAdapter.discover(config));
+    assert.equal(result.events.length, 4, 'both roots really report the same records');
+
+    const db = openDatabase(dbPath);
+    try {
+      const inserted = insertEvents(db, result.events.map((raw) => minimaxAdapter.normalize(raw)));
+      assert.equal(inserted.inserted, 2, 'the copy collapses to the original rows');
+      assert.equal(inserted.duplicates, 2, 'the overlapping half is accounted for');
+      assert.equal(db.prepare("SELECT COUNT(1) c FROM usage_event WHERE source='minimax'").get().c, 2);
+    } finally {
+      closeDatabase(db);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('defaultMinimaxSessionsDirs follows the parents MiniMax recorded', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const appData = join(dir, 'Roaming');
+    mkdirSync(join(appData, 'MiniMax'), { recursive: true });
+    writeFileSync(join(appData, 'MiniMax', 'minimax-agent-cn-config.json'), JSON.stringify({
+      config: {
+        localRuntimeDataParentDir: join(dir, 'moved'),
+        localRuntimePreviousDataParentDirs: [join(dir, 'older'), homedir()],
+      },
+    }), 'utf8');
+    const found = defaultMinimaxSessionsDirs({ appData });
+    assert.equal(found.sessionsDir, join(homedir(), '.minimax', 'v2', 'sessions'));
+    assert.deepEqual(found.extraSessionsDirs, [
+      join(dir, 'moved', '.minimax', 'v2', 'sessions'),
+      join(dir, 'older', '.minimax', 'v2', 'sessions'),
+    ], 'the parent equal to the default root must not be listed twice');
+  } finally {
+    cleanup();
+  }
+});
+
+test('defaultMinimaxSessionsDirs degrades to the single root without a profile', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const found = defaultMinimaxSessionsDirs({ appData: join(dir, 'missing') });
+    assert.deepEqual(found.extraSessionsDirs, []);
+    assert.equal(found.sessionsDir, join(homedir(), '.minimax', 'v2', 'sessions'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('resolveSessionRoots pins to a configured sessionsDir', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const appData = join(dir, 'Roaming');
+    mkdirSync(join(appData, 'MiniMax'), { recursive: true });
+    writeFileSync(join(appData, 'MiniMax', 'minimax-agent-cn-config.json'), JSON.stringify({
+      config: { localRuntimeDataParentDir: join(dir, 'recorded') },
+    }), 'utf8');
+    const configured = join(dir, 'copy', 'sessions');
+    assert.deepEqual(resolveSessionRoots({ sessionsDir: configured }, { appData }), [configured],
+      'a run pointed at a copy must not pick up the live install');
+  } finally {
+    cleanup();
+  }
+});
+
+test('resolveSessionRoots follows recorded parents only for the default root', () => {
+  const { dir, cleanup } = makeTempHome();
+  try {
+    const appData = join(dir, 'Roaming');
+    mkdirSync(join(appData, 'MiniMax'), { recursive: true });
+    writeFileSync(join(appData, 'MiniMax', 'minimax-agent-cn-config.json'), JSON.stringify({
+      config: { localRuntimeDataParentDir: join(dir, 'moved') },
+    }), 'utf8');
+    const moved = join(dir, 'moved', '.minimax', 'v2', 'sessions');
+    assert.deepEqual(resolveSessionRoots({}, { appData }), [defaultSessionsRoot(), moved]);
+    assert.deepEqual(resolveSessionRoots({ sessionsDir: defaultSessionsRoot() }, { appData }), [defaultSessionsRoot(), moved]);
+    assert.deepEqual(resolveSessionRoots({ sessionsDir: defaultSessionsRoot(), extraSessionsDirs: [] }, { appData }),
+      [defaultSessionsRoot()], 'an explicit empty list pins the default root');
+  } finally {
+    cleanup();
+  }
 });

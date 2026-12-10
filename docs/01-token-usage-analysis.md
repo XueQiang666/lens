@@ -51,7 +51,7 @@
 | Qoder Desktop | `~/.qoder/projects/**/*.jsonl` | 当前编辑器；1.1.86 起无 usage | 2026-11-19 起采 | 估算（真实 token 恒 0；旧格式会话含真实 credits） | 近似（消息时间差） | JSONL tail，同 qoder 管线 |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` 与 `archived_sessions` | 23 个文件；15 个会话；547 条请求 | 2026-09-04 至 10-19 | 精确 | 近似（事件时间差） | JSONL tail，可选 |
 | CodeBuddy | `~/.codebuddy/projects/<编码目录>/<会话>.jsonl`（3.10 起）；旧版 `%LOCALAPPDATA%\CodeBuddyExtension\Logs\CodeBuddyIDE\<日期>\<workspace>__<hash>.log` | 2026-11-20 复测：9 个日志文件 / 1,346 条 step / 7 个会话；2026-12-09 实测：1 个会话 / 26 条 usage / 12.78 积分 | 2026-11-18 起；旧日志目录只剩外壳与可清空的历史 | 精确（含 cache / thinking / credit） | 精确（`model_calls[0].time_to_first_token_ms` + `duration_ms`） | JSONL tail；旧日志 tail 保留兼容 |
-| MiniMax Code | `~/.minimax/v2/sessions/<日>/<会话>/messages.jsonl` | 39 个会话文件；2,953 条请求（11-20 复测） | 2026-09-02 至 11-20 | 精确（input/output/cache 分列） | 不可得（只有完成时间戳） | JSONL tail，可选 |
+| MiniMax Code | `<数据根>/.minimax/v2/sessions/<日>/<会话>/messages.jsonl`（应用迁移过数据根，记录过的都读） | 39 个会话文件；2,953 条请求（11-20 复测） | 2026-09-02 至 11-20 | 精确（input/output/cache 分列） | 不可得（只有完成时间戳） | JSONL tail，可选 |
 | 华为码道（CodeArts） | `~/.codearts/kernel/sessions/**/history.jsonl` | 1 个会话文件；6 条请求（11-24 实测） | 2026-11-24 起 | 精确（prompt/completion/cache/reasoning） | 不可得（只有完成时间戳） | JSONL tail，独立源 `codearts` |
 | 美团妙手（Miaoshou） | `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` | 1 个会话库；67 条请求（11-25 实测） | 2026-11-24 起 | 精确（input/output/cache 分列） | 精确请求时长（开始/完成事件） | 多库 SQLite 轮询，独立源 `miaoshou` |
 | 豆包工作（DoubaoWork） | `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace\.sessions` 与 `sdk_storage\log` | 首轮快照：88 个会话、212 条代理轨迹、31,454 条消息（11-26 实测） | 轨迹回合 2026-09-05 至 11-26；前端指标日志仅 11-24 起 | 无请求级真实值；0.1.121 起独立转录粗估 | 前端有用户任务首 token 指标，非逐请求 | `doubaowork` 活动统计默认关；不写请求/积分/账单 |
@@ -135,7 +135,10 @@
 
 ### 3.7 MiniMax Code（MCode）：JSONL 里每条 assistant 记录自带 usage
 
-- 落盘位置：`~/.minimax/v2/sessions/<年>/<月>/<日>/<HH-mm-ss-mmm>-session_<base64url(sessionId)>/messages.jsonl`，一次模型调用一条记录；`message.role=assistant` 时带 `usage`，同层还有 `api`（anthropic-messages）/ `provider`（minimax）/ `model` / `stopReason` / `timestamp`（epoch ms）/ `responseId`，顶层有 `message_id` 与 `turn_id`。
+- 落盘位置：`<数据父目录>/.minimax/v2/sessions/<年>/<月>/<日>/<HH-mm-ss-mmm>-session_<base64url(sessionId)>/messages.jsonl`，默认数据父目录是 `~`；一次模型调用一条记录；`message.role=assistant` 时带 `usage`，同层还有 `api`（anthropic-messages）/ `provider`（minimax）/ `model` / `stopReason` / `timestamp`（epoch ms）/ `responseId`，顶层有 `message_id` 与 `turn_id`。
+- 数据根会搬：应用把当前与历史数据父目录记在自己的 `%APPDATA%/MiniMax/minimax-agent-cn-config.json`（`config.localRuntimeDataParentDir` 与 `config.localRuntimePreviousDataParentDirs`），只读默认根会静默丢掉应用今天正在写的那一侧。缺省配置下所有记录过的父目录都扫；非主根的 relPath 加数据父目录前缀，历史游标键不变。本机实测（2026-12-10）：默认根与 `D:\data\minimax` 两根共 100 个会话文件、3,824 条唯一请求。
+- 重叠不双计：搬目录是复制而非搬迁，同一条记录在两根各存一份（本机 3,824 条里 3,253 条重复）。`event_id` 取源 `message_id`，与路径无关，入库天然塌成一行；实测重复半段计入 `duplicates` 而非新增行。
+- 显式配置 `sessionsDir` 即只读该目录（不跟数据根）：把 lens 指到副本上跑验证时，不能顺带把真机会话读进库；要多个根就显式列 `extraSessionsDirs`，缺省值 `null` 才表示“跟随应用记录的数据父目录”。
 - 口径：`input` **不含缓存**，实测 2,953/2,953 条满足 `totalTokens = input + output + cacheRead + cacheWrite`；入库按项目口径折算 `input_tokens = input + cacheRead + cacheWrite`，缓存读/写各留一列，`total = input_tokens + output` 与源 `totalTokens` 完全一致（17 条 cacheWrite>0 的记录也吻合）。`cost` 字段全为 0，是未计价占位而非免费，`credits` 留空、不折算金额。
 - 时序：只有完成时间戳，没有首字与时长，`timing_quality` 记 unknown，不用相邻记录去猜。
 - 维度：记录与 `manifest.json` 都没有工作区字段（工作区只出现在提示词正文里），`project_key` 留空归“未归属”，不解析正文去凑项目名。`session_id` 优先从目录名 base64url 解出，解不出再读 `manifest.json.sessionId`，避免每个 tick 都读清单。

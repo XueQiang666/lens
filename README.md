@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-当前发布：**0.1.187**
+当前发布：**0.1.188**
 
 [下载安装包](https://github.com/XueQiang666/lens/releases) · [文档导航](docs/README.md) · [领域术语](CONTEXT.md) · [变更日志](CHANGELOG.md)
 
@@ -96,7 +96,7 @@
 | **小浣熊**（office-raccoon） | token 精确、时序近似 | `~/.office-raccoon/agent/sessions/**/session.jsonl` 的服务端真实计数；首字/时长由流式片段推导 |
 | **dsh**（DeepSeek Harness） | 字段最全 | `~/.dsh/sessions/**/session.v4.jsonl.zstd` 多帧 zstd，逐帧解压；请求级 `usage` 含 cacheRead/cacheWrite |
 | **CodeBuddy** | token 精确 + 真实积分 | `~/.codebuddy/projects/<目录>/<会话>.jsonl`（3.10 起的会话流水，含 `credit` / `ttft` / `duration`）；旧版从 `%LOCALAPPDATA%\CodeBuddyExtension\Logs\...` 的 `notifyStepEnd` 行读，两套布局共用同一个解析器与游标 |
-| **MiniMax Code** | token 精确 | `~/.minimax/v2/sessions/**/messages.jsonl`；`input` 不含缓存，入库时折算 |
+| **MiniMax Code** | token 精确 | `<数据根>/.minimax/v2/sessions/**/messages.jsonl`（应用搬过数据根，记录过的都扫）；`input` 不含缓存，入库时折算 |
 | **华为码道**（CodeArts） | token 精确 | `~/.codearts/kernel/sessions/**/history.jsonl`；`prompt_tokens` 含缓存、`reasoning_tokens` 是输出子集 |
 | **美团妙手**（Miaoshou） | token 精确 + 请求时长 | `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` 的 `model_usage` |
 | **Step Code** | token 精确 | `~/.stepcode/agent/sessions/**/*.jsonl`；工作区来自会话头 `cwd` |
@@ -209,7 +209,7 @@ claude mcp add lens-usage -- lens mcp --port 8787
 ## 开发
 
 ```bash
-npm test                 # 单元测试（当前 1040 项）
+npm test                 # 单元测试（当前 1070 项）
 npm run gate:fast        # 快速门禁：测试 + 发布一致性 + 主要验收（跳过 Electron 长跑）
 npm run gate             # 完整门禁
 npm run dist             # 打 NSIS 安装包到 dist/

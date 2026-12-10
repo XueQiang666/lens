@@ -1,7 +1,15 @@
 // MiniMax Code (MCode) adapter.
 //
-// Source layout (`~/.minimax/v2/sessions`):
+// Source layout (`<data parent>/.minimax/v2/sessions`, default `~/.minimax/v2/sessions`):
 //   <year>/<month>/<day>/<HH-mm-ss-mmm>-session_<base64url(sessionId)>/messages.jsonl
+//
+// The data parent moves (see the app's own `localRuntimeDataParentDir`), so
+// every parent it records is scanned; files outside the configured primary root
+// get a namespaced relPath so cursors of the historical root stay put.
+// MiniMax copies on a move instead of relocating, so the same session really
+// exists under both parents (3253 of 3824 records on the author's machine).
+// `event_id` is the source `message_id`, which is path-independent, so the
+// overlap collapses to one row at insert time instead of double-counting.
 //
 // Every model call is one JSONL record; assistant records carry the server
 // usage:
@@ -29,7 +37,8 @@
 // Privacy: the same JSONL holds full prompts, thinking and tool output. Only
 // ids, model, usage and the timestamp are read; no content leaves this module.
 
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 
 import { defineAdapter } from './base.mjs';
@@ -69,6 +78,117 @@ async function readManifestSessionId(sessionDir) {
 
 async function walkSessions(rootDir) {
   return walkFiles(rootDir, { match: (name) => name === 'messages.jsonl' });
+}
+
+// MiniMax moves its runtime data and records where it moved to:
+// `localRuntimeDataParentDir` is the parent it writes to now,
+// `localRuntimePreviousDataParentDirs` the ones it moved away from. Sessions then
+// live in more than one `<parent>/.minimax/v2/sessions`, and reading only the
+// default root silently loses whichever side the app is not writing to today.
+// Discovery happens here (package defaults) instead of inside the read path, so
+// a run never touches an unrelated app profile.
+const RUNTIME_CONFIG_RELATIVE = [
+  'MiniMax/minimax-agent-cn-config.json',
+  'MiniMax/minimax-agent-config.json',
+];
+
+function toNonEmptyStrings(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string' && item.trim()) : [];
+}
+
+function runtimeDataParents(file) {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return [];
+  }
+  const config = parsed?.config ?? {};
+  const parents = [];
+  if (typeof config.localRuntimeDataParentDir === 'string' && config.localRuntimeDataParentDir.trim()) {
+    parents.push(config.localRuntimeDataParentDir.trim());
+  }
+  parents.push(...toNonEmptyStrings(config.localRuntimePreviousDataParentDirs));
+  return parents.map((parent) => path.join(parent, '.minimax', 'v2', 'sessions'));
+}
+
+export function defaultMinimaxSessionsDirs({ appData = process.env.APPDATA || path.join(homedir(), 'AppData', 'Roaming') } = {}) {
+  const sessionsDir = defaultSessionsRoot();
+  const extraSessionsDirs = [];
+  for (const rel of RUNTIME_CONFIG_RELATIVE) {
+    for (const dir of runtimeDataParents(path.join(appData, rel))) {
+      if (sameRoot(dir, sessionsDir)) continue;
+      if (extraSessionsDirs.some((seen) => sameRoot(seen, dir))) continue;
+      extraSessionsDirs.push(dir);
+    }
+  }
+  return { sessionsDir, extraSessionsDirs };
+}
+
+export function defaultSessionsRoot() {
+  return path.join(homedir(), '.minimax', 'v2', 'sessions');
+}
+
+function sameRoot(a, b) {
+  return path.resolve(a).replace(/[\\/]+$/, '').toLowerCase() === path.resolve(b).replace(/[\\/]+$/, '').toLowerCase();
+}
+
+// Every configured root is scanned. The primary keeps its historical relPaths so
+// cursor keys and raw_ref stay stable; any other root is namespaced by its data
+// parent. The parents MiniMax recorded are only followed while the primary still
+// is the built-in default: a configured `sessionsDir` means "read exactly here",
+// and silently adding the live install would pull real sessions into a run that
+// was pointed at a copy. `extraSessionsDirs` (any array) is the explicit way in.
+export function resolveSessionRoots(sourceConfig = {}, { appData } = {}) {
+  const primary = sourceConfig.sessionsDir || defaultSessionsRoot();
+  const roots = [primary];
+  if (Array.isArray(sourceConfig.extraSessionsDirs)) {
+    roots.push(...toNonEmptyStrings(sourceConfig.extraSessionsDirs));
+  } else if (sameRoot(primary, defaultSessionsRoot())) {
+    roots.push(...defaultMinimaxSessionsDirs({ appData }).extraSessionsDirs);
+  }
+  const seen = new Set();
+  const unique = [];
+  for (const root of roots) {
+    const key = path.resolve(root).replace(/[\\/]+$/, '').toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(root);
+  }
+  return unique;
+}
+
+// The configured primary root keeps its historical relPaths so cursor keys and
+// raw_ref stay stable; any other root is namespaced by its data parent.
+export function rootTag(rootDir, primaryRoot) {
+  if (!primaryRoot) return '';
+  const resolved = path.resolve(rootDir);
+  if (resolved.toLowerCase() === path.resolve(primaryRoot).toLowerCase()) return '';
+  const marker = `${path.sep}.minimax${path.sep}`.toLowerCase();
+  const at = resolved.toLowerCase().indexOf(marker);
+  const base = at > 0 ? resolved.slice(0, at) : path.dirname(path.dirname(path.dirname(resolved)));
+  const slug = base.replace(/^([A-Za-z]):/, '$1').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'root';
+  return `${slug}/`;
+}
+
+function displayRoot(dir) {
+  const resolved = path.resolve(dir);
+  const home = path.resolve(homedir());
+  const shown = resolved.toLowerCase().startsWith(home.toLowerCase())
+    ? `~${resolved.slice(home.length)}`
+    : resolved;
+  return shown.replace(/\\/g, '/');
+}
+
+async function collectSessionFiles(sourceConfig = {}) {
+  const roots = resolveSessionRoots(sourceConfig);
+  const files = [];
+  for (const root of roots) {
+    const tag = rootTag(root, roots[0]);
+    for (const file of await walkSessions(root)) files.push({ ...file, relPath: `${tag}${file.relPath}` });
+  }
+  files.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  return { roots, files };
 }
 
 // Pure: turn one chunk of complete lines into usage records. `lineNo` is the
@@ -193,14 +313,26 @@ export const minimaxAdapter = defineAdapter({
   label: 'MiniMax Code',
 
   async discover(sourceConfig = {}) {
-    const sessionsDir = sourceConfig.sessionsDir;
-    if (!sessionsDir) return { available: false, reason: 'sessionsDir not configured', files: [] };
-    const files = await walkSessions(sessionsDir);
-    return { available: files.length > 0, sessionsDir, files };
+    const { roots, files } = await collectSessionFiles(sourceConfig);
+    if (!roots.length) return { available: false, reason: 'sessionsDir not configured', files: [], roots: [] };
+    return {
+      available: files.length > 0,
+      sessionsDir: roots[0],
+      extraSessionsDirs: roots.slice(1),
+      roots,
+      files,
+    };
   },
 
   async readIncremental(cursor = {}, sourceConfig = {}, discovery = {}) {
-    const files = discovery.files ?? (await walkSessions(sourceConfig.sessionsDir));
+    let files = discovery.files;
+    let roots = discovery.roots;
+    if (!files) {
+      const found = await collectSessionFiles(sourceConfig);
+      files = found.files;
+      roots = found.roots;
+    }
+    roots ??= resolveSessionRoots(sourceConfig);
     const prevFiles = cursor?.files ?? {};
     const nextFiles = {};
     const events = [];
@@ -297,7 +429,13 @@ export const minimaxAdapter = defineAdapter({
       errors,
       guard: createSnapshotGuard(snapshots),
       rotatedFiles,
-      coverage: { sessions: files.length, requests: linesScanned, skipped },
+      coverage: {
+        sessions: files.length,
+        requests: linesScanned,
+        skipped,
+        roots: (roots ?? []).map(displayRoot),
+        ...(roots && roots.length > 1 ? { detail: `数据根 ${roots.length} 个：${roots.map(displayRoot).join(' · ')}` } : {}),
+      },
     };
   },
 

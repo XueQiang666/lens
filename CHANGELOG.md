@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.188 — 2026-12-11
+
+MiniMax Code 换了数据目录也能继续采：跟随应用自己记录的数据父目录，多根一起扫。
+
+- **根因**：MiniMax Code 把运行数据搬到别处后，只往新父目录写；lens 仍只读 `~/.minimax/v2/sessions`，于是界面看起来“采不到了”——旧根最后一条停在迁移那天，当天的会话其实在 `<新父目录>/.minimax/v2/sessions`。
+- **发现数据根**：读取 `%APPDATA%/MiniMax/minimax-agent-cn-config.json` 里的 `config.localRuntimeDataParentDir` 与 `config.localRuntimePreviousDataParentDirs`（当前与迁移前的父目录都算），每个父目录都扫。读不到配置就退回单根，不报错。
+- **游标不破**：主根保持历史 relPath，别的根加数据父目录前缀，历史游标键与 `raw_ref` 都不变；每根各有自己的 offset/anchor。
+- **重叠不双计**：MiniMax 搬目录是复制，同一条记录在两根各存一份（本机 3,824 条唯一请求里 3,253 条重复）。`event_id` 取源 `message_id` 与路径无关，入库塌成一行，重复半段计入 `duplicates`。
+- **隔离**：显式配置 `sessionsDir` 就只读那一个目录，不再跟随应用记录的数据父目录——把 lens 指向会话副本做验证时不会顺带把真机会话读进库；缺省（`extraSessionsDirs: null`）才自动跟随。这条是 m28 验收跑出来的：临时副本用例原本读到 3,812 行真机数据。
+- **界面**：采集器页的覆盖详情多根时显示“数据根 N 个：<路径>”，`~` 前缀折叠本机主目录。
+- **测试**：`test/minimax.test.mjs` 新增 7 项（多根 discover 与增量、每根游标独立、`rootTag` 只给非主根加前缀、数据父目录解析与降级、显式 `sessionsDir` 严格接管、默认根跟随记录父目录、重叠根塌缩不双计）；m28 验收脚本改按同一口径扫多根并按 `message_id` 去重。摘掉多根或摘掉隔离门控，相应用例即红。
+- **验证**：真机 `verify:m28` 十项全绿（100 个会话文件 / 3,826 行 / 22 天，含迁移当天）；`npm test` 1,070 项（1,068 通过 / 2 跳过）；`gate:fast` 全绿。
+
 ## 0.1.187 — 2026-12-10
 
 更新检查内置默认清单，装上开启开关即可用，不再要求先填地址。

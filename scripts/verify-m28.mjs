@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { closeDatabase, openDatabase } from '../src/db/index.mjs';
+import { defaultMinimaxSessionsDirs } from '../src/adapters/minimax.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const results = [];
@@ -30,20 +31,23 @@ function cli(args, env) {
   return JSON.parse(result.stdout);
 }
 
-const sessionsDir = join(process.env.USERPROFILE ?? process.env.HOME ?? '', '.minimax', 'v2', 'sessions');
+const minimaxDefaults = defaultMinimaxSessionsDirs();
+const sessionsDirs = [minimaxDefaults.sessionsDir, ...minimaxDefaults.extraSessionsDirs].filter((dir) => fs.existsSync(dir));
 const todayKey = new Date().toLocaleDateString('sv-SE');
 
 function scanSource() {
   const rows = new Map();
   const dayTotals = new Map();
   const files = [];
-  (function walk(dir) {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.name === 'messages.jsonl') files.push(full);
-    }
-  })(sessionsDir);
+  for (const sessionsDir of sessionsDirs) {
+    (function walk(dir) {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name === 'messages.jsonl') files.push(full);
+      }
+    })(sessionsDir);
+  }
 
   for (const file of files) {
     const before = statSync(file).mtimeMs;
@@ -59,6 +63,9 @@ function scanSource() {
       if (!message?.usage || message.role !== 'assistant') continue;
       const u = message.usage;
       const id = record.message_id;
+      // A data-parent move leaves the same session under both parents; the store
+      // keys on message_id, so the reference scan has to dedup the same way.
+      if (rows.has(id)) continue;
       rows.set(id, { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, timestamp: message.timestamp, model: message.model });
       const day = new Date(message.timestamp).toLocaleDateString('sv-SE');
       const bucket = dayTotals.get(day) ?? { count: 0, total: 0 };
@@ -74,8 +81,8 @@ function scanSource() {
 
 // ---- Part A: live reconciliation ----
 let liveSummary = null;
-if (!fs.existsSync(sessionsDir)) {
-  check('M28-1 live MiniMax sessions are discovered and ingested', false, { sessionsDir, error: 'sessionsDir not found' });
+if (!sessionsDirs.length) {
+  check('M28-1 live MiniMax sessions are discovered and ingested', false, { sessionsDirs: [minimaxDefaults.sessionsDir, ...minimaxDefaults.extraSessionsDirs], error: 'no MiniMax sessions root found' });
 } else {
   const liveHome = mkdtempSync(join(tmpdir(), 'lens-verify-m28-live-'));
   const liveDb = join(liveHome, 'lens.db');
@@ -149,7 +156,7 @@ if (!fs.existsSync(sessionsDir)) {
       closeDatabase(db);
     }
   } catch (error) {
-    check('M28-1 live sessions are discovered and ingested', false, { error: String(error?.message ?? error), sessionsDir });
+    check('M28-1 live sessions are discovered and ingested', false, { error: String(error?.message ?? error), sessionsDirs });
     liveSummary = liveSummary ?? { error: String(error?.message ?? error) };
   }
 }

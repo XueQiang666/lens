@@ -10,7 +10,7 @@ See what the request you just made actually cost — tokens, time-to-first-token
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-Current release: **0.1.187**
+Current release: **0.1.188**
 
 [Download](https://github.com/XueQiang666/lens/releases) · [Docs (Chinese)](docs/README.md) · [Glossary](CONTEXT.md) · [Changelog](CHANGELOG.md)
 
@@ -96,7 +96,7 @@ Three groups: Observe (overview / time / recap / project archive), Analyze (dist
 | **Raccoon** (office-raccoon) | Exact tokens, approximate timing | Server-side counts in `~/.office-raccoon/agent/sessions/**/session.jsonl`; timing derived from stream chunks |
 | **dsh** (DeepSeek Harness) | Most complete | Multi-frame zstd in `~/.dsh/sessions/**/session.v4.jsonl.zstd`; per-request `usage` with cacheRead/cacheWrite |
 | **CodeBuddy** | Exact tokens + real credits | Session journals at `~/.codebuddy/projects/<dir>/<session>.jsonl` (layout since 3.10, with `credit` / `ttft` / `duration`); older builds are read from `notifyStepEnd` lines under `%LOCALAPPDATA%\CodeBuddyExtension\Logs\...` — both layouts share one parser and one cursor |
-| **MiniMax Code** | Exact | `~/.minimax/v2/sessions/**/messages.jsonl`; `input` excludes cache and is folded on ingest |
+| **MiniMax Code** | Exact | `<data root>/.minimax/v2/sessions/**/messages.jsonl` (every data parent MiniMax recorded is scanned); `input` excludes cache and is folded on ingest |
 | **CodeArts** | Exact | `~/.codearts/kernel/sessions/**/history.jsonl`; `prompt_tokens` includes cache, `reasoning_tokens` is a subset of output |
 | **Miaoshou** | Exact + request duration | `model_usage` inside `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` |
 | **Step Code** | Exact | `~/.stepcode/agent/sessions/**/*.jsonl`; workspace from the session header `cwd` |
