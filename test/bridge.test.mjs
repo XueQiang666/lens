@@ -23,6 +23,22 @@ test('D17-4 isTrustedSenderUrl anchors to the app renderer root when provided', 
   assert.equal(isTrustedSenderUrl('file:///D:/work/alpha/desktop/renderer/index.html'), true);
 });
 
+test('D17-4 encoded install paths (spaces, non-ASCII) are still trusted', () => {
+  const spaced = 'D:/Program Files/Lens/resources/app.asar/desktop/renderer';
+  assert.equal(
+    isTrustedSenderUrl('file:///D:/Program%20Files/Lens/resources/app.asar/desktop/renderer/index.html', spaced),
+    true,
+    'an install under Program Files must not read as untrusted',
+  );
+  const chinese = 'C:/Users/me/安装目录/Lens/desktop/renderer';
+  assert.equal(
+    isTrustedSenderUrl('file:///C:/Users/me/%E5%AE%89%E8%A3%85%E7%9B%AE%E5%BD%95/Lens/desktop/renderer/index.html', chinese),
+    true,
+  );
+  // A foreign directory that only shares the encoded prefix stays untrusted.
+  assert.equal(isTrustedSenderUrl('file:///D:/Program%20Files/Evil/desktop/renderer/index.html', spaced), false);
+});
+
 test('bridge forwards whitelisted read models and the two mutating endpoints', () => {
   for (const path of [
     '/snapshot',

@@ -147,14 +147,27 @@ export function parseSseFrame(raw) {
  * loaded into a window (or a devtools extension) must not inherit it.
  * D17-4: anchor to the app's own renderer directory, not any path that merely
  * contains the substring (a foreign page at /evil/desktop/renderer/ must fail).
+ *
+ * Electron hands us the frame URL in encoded form (`%20` for spaces, UTF-8
+ * escapes for non-ASCII). An install under `D:\Program Files\Lens` would never
+ * match the raw prefix, so decode before comparing. decodeURI leaves reserved
+ * characters alone, so an encoded `/` or `..` cannot widen the prefix match.
  */
 export function isTrustedSenderUrl(url, rendererRoot = null) {
   if (typeof url !== 'string' || !url.startsWith('file://')) return false;
-  const normalised = url.replace(/\\/g, '/');
+  const normalised = decodePath(url).replace(/\\/g, '/');
   if (rendererRoot) {
     let root = rendererRoot.replace(/\\/g, '/').replace(/\/+$/, '');
     if (!root.startsWith('/')) root = `/${root}`; // Windows drive paths: file:///D:/...
     return normalised.startsWith(`file://${root}/`);
   }
   return normalised.includes('/desktop/renderer/');
+}
+
+function decodePath(value) {
+  try {
+    return decodeURI(value);
+  } catch {
+    return value;
+  }
 }
