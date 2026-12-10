@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-当前发布：**0.1.186**
+当前发布：**0.1.187**
 
 [下载安装包](https://github.com/XueQiang666/lens/releases) · [文档导航](docs/README.md) · [领域术语](CONTEXT.md) · [变更日志](CHANGELOG.md)
 

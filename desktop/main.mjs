@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen } from 'electron';
+import { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, net, screen } from 'electron';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadSettings, saveSettings } from './settings.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { getAppInfo } from './app-info.mjs';
-import { checkForUpdate, downloadUpdate, normalizeFeedUrl, normalizeSha512 } from './update-check.mjs';
+import { checkForUpdate, DEFAULT_UPDATE_FEED, downloadUpdate, normalizeFeedUrl, normalizeSha512 } from './update-check.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
 import { resolveDockTransition } from './dock-state.mjs';
 import { nearestWorkArea, onAnyDisplay, resolveMainBounds } from './window-bounds.mjs';
@@ -652,11 +652,17 @@ function announceUpdate(result) {
 }
 
 async function runUpdateCheck() {
-  if (settings.updateCheck !== true || !settings.updateCheckUrl) return null;
+  if (settings.updateCheck !== true) return null;
   if (updateCheckInFlight) return null;
   updateCheckInFlight = true;
   try {
-    const result = await checkForUpdate({ feedUrl: settings.updateCheckUrl, currentVersion: BUILD_INFO.version });
+    const result = await checkForUpdate({
+      feedUrl: settings.updateCheckUrl || DEFAULT_UPDATE_FEED,
+      currentVersion: BUILD_INFO.version,
+      // net.fetch rides the Chromium network stack; the Node fetch would fail
+      // behind a local TLS-terminating proxy because it ignores the OS store.
+      fetchImpl: (input, init) => net.fetch(input, init),
+    });
     updateState.last = result;
     announceUpdate(result);
     console.log(JSON.stringify({
@@ -676,7 +682,7 @@ function scheduleUpdateChecks() {
     clearTimeout(updateTimer);
     updateTimer = null;
   }
-  if (settings.updateCheck !== true || !settings.updateCheckUrl) return;
+  if (settings.updateCheck !== true) return;
   updateTimer = setTimeout(() => {
     runUpdateCheck();
     updateTimer = setInterval(runUpdateCheck, UPDATE_INTERVAL_MS);
@@ -694,6 +700,7 @@ async function hashFileSha512(file) {
 handle('update-settings', () => ({
   updateCheck: settings.updateCheck === true,
   updateCheckUrl: settings.updateCheckUrl ?? '',
+  defaultFeedUrl: DEFAULT_UPDATE_FEED,
   last: updateState.last,
   download: updateState.download
     ? { version: updateState.download.version, bytes: updateState.download.bytes }
@@ -713,7 +720,7 @@ handle('set-update-settings', (event, patch) => {
   if ('updateCheck' in patch) settings.updateCheck = patch.updateCheck === true;
   scheduleSettingsSave();
   scheduleUpdateChecks();
-  if (settings.updateCheck === true && settings.updateCheckUrl) runUpdateCheck();
+  if (settings.updateCheck === true) runUpdateCheck();
   return { ok: true, updateCheck: settings.updateCheck === true, updateCheckUrl: settings.updateCheckUrl ?? '' };
 });
 
@@ -743,6 +750,7 @@ handle('download-update', async (event) => {
       sha512: last.sha512,
       destDir,
       fileName: `Lens-Setup-${version}.exe`,
+      fetchImpl: (input, init) => net.fetch(input, init),
       onProgress: ({ received, total }) => {
         const at = Date.now();
         if (at - lastSentAt < 200 && (!total || received < total)) return;

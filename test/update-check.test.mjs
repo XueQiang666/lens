@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import {
+  DEFAULT_UPDATE_FEED,
   MAX_INSTALLER_BYTES,
   compareVersions,
   downloadUpdate,
@@ -35,6 +36,11 @@ function serveBytes(bytes, { headers = {}, status = 200 } = {}) {
     });
   });
 }
+
+test('the bundled default feed is a stable releases/latest asset address', () => {
+  assert.match(DEFAULT_UPDATE_FEED, /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/latest\/download\/latest\.json$/);
+  assert.equal(normalizeFeedUrl(DEFAULT_UPDATE_FEED), DEFAULT_UPDATE_FEED);
+});
 
 test('normalizeFeedUrl only accepts http and https', () => {
   assert.equal(normalizeFeedUrl('https://example.com/latest.json'), 'https://example.com/latest.json');

@@ -13,6 +13,11 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 export const MAX_INSTALLER_BYTES = 512 * 1024 * 1024;
+// The project's own publish channel: every release uploads a `latest.json`
+// asset, and GitHub keeps `releases/latest/download` pointing at the newest
+// one, so the address never changes between versions. An empty setting means
+// "use this"; a saved value overrides it (mirror, internal feed, …).
+export const DEFAULT_UPDATE_FEED = 'https://github.com/XueQiang666/lens/releases/latest/download/latest.json';
 
 export function normalizeFeedUrl(raw) {
   const text = String(raw ?? '').trim();

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.187 — 2026-12-10
+
+更新检查内置默认清单，装上开启开关即可用，不再要求先填地址。
+
+- **默认清单**：`https://github.com/XueQiang666/lens/releases/latest/download/latest.json`——每次发布把 `latest.json` 作为 Release 资产上传，GitHub 的 `releases/latest/download` 永远指向最新一版，地址恒定。设置页留空即用默认，填值覆盖（镜像、内网源）。
+- **网络栈**：检查与下载改走 Electron `net.fetch`（Chromium 网络栈，走系统证书与代理）；本机若用本地 TLS 终止代理，Node fetch 不认系统证书会导致检查失败，桌面壳不会。
+- **设置页**：开启开关即可检查，“立即检查”不再依赖地址非空；地址输入框占位符显示默认清单。
+- **测试**：update-check 增加默认清单地址断言；全量 `npm test` 1,063 项（1,061 通过 / 2 跳过）；`gate:fast` 全绿。
+
 ## 0.1.186 — 2026-12-10
 
 更新检查从“只报版本号”扩成可下载安装：开启后自动提醒，下载强制 sha512 校验，安装前退出应用。

@@ -3383,7 +3383,7 @@ async function restartServe(btn = $('serve-restart'), note = $('serve-restart-no
 // ---------- 设置视图（原独立设置窗并入主界面，元素 id 沿用旧窗） ----------
 
 let settingsWired = false;
-let updatePanel = { updateCheck: false, updateCheckUrl: '', last: null, download: null };
+let updatePanel = { updateCheck: false, updateCheckUrl: '', defaultFeedUrl: '', last: null, download: null };
 let updateBusy = false;
 const FLOAT_THEMES = ['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest'];
 let selectedFloatTheme = null;
@@ -3401,7 +3401,8 @@ function renderUpdatePanel() {
   $('update-check').checked = updatePanel.updateCheck === true;
   $('update-url').value = updatePanel.updateCheckUrl ?? '';
   $('update-url').disabled = updatePanel.updateCheck !== true;
-  $('check-update').disabled = updatePanel.updateCheck !== true || !updatePanel.updateCheckUrl;
+  if (updatePanel.defaultFeedUrl) $('update-url').placeholder = '默认：' + updatePanel.defaultFeedUrl;
+  $('check-update').disabled = updatePanel.updateCheck !== true;
 
   const last = updatePanel.last;
   const hasUpdate = last?.status === 'update' && Boolean(last.latest);
