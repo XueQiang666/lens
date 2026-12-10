@@ -145,17 +145,19 @@ test('update settings default off and the About page exposes the provenance', ()
   // Settings is a view of the dashboard window since 0.1.45; the ids carried
   // over unchanged so the acceptance flow keeps addressing the same controls.
   const html = read('desktop/renderer/dashboard.html');
-  for (const id of ['app-version', 'app-commit', 'app-built', 'app-runtime', 'app-snapshot', 'update-check', 'update-url', 'check-update']) {
+  for (const id of ['app-version', 'app-commit', 'app-built', 'app-runtime', 'app-snapshot', 'update-check', 'update-url', 'check-update', 'download-update', 'install-update']) {
     assert.match(html, new RegExp(`id="${id}"`), `missing #${id}`);
   }
   assert.match(html, /默认关闭/);
-  assert.match(html, /不自动下载/);
+  assert.match(html, /sha512/);
   const main = read('desktop/main.mjs');
-  assert.equal((main.match(/checkForUpdate\(/g) ?? []).length, 1, 'update check is only reachable from the IPC handler');
+  assert.equal((main.match(/checkForUpdate\(/g) ?? []).length, 1, 'checks go through one entry point');
   assert.match(main, /settings\.updateCheck !== true/);
-  assert.doesNotMatch(main, /setInterval\([^)]*check|checkForUpdate\(\)/, 'no startup or timer-driven checks');
+  assert.match(main, /scheduleUpdateChecks/, 'auto checks are opt-in and scheduled from one place');
   const preload = read('desktop/preload.cjs');
   assert.match(preload, /invoke\('check-update'\)/);
+  assert.match(preload, /invoke\('download-update'\)/);
+  assert.match(preload, /invoke\('install-update'\)/);
   assert.doesNotMatch(read('desktop/renderer/dashboard.js'), /fetch\(|XMLHttpRequest|EventSource/);
 });
 

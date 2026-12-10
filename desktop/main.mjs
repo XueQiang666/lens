@@ -1,7 +1,8 @@
 import { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen } from 'electron';
 import http from 'node:http';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadSettings, saveSettings } from './settings.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { getAppInfo } from './app-info.mjs';
-import { checkForUpdate, normalizeFeedUrl } from './update-check.mjs';
+import { checkForUpdate, downloadUpdate, normalizeFeedUrl, normalizeSha512 } from './update-check.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
 import { resolveDockTransition } from './dock-state.mjs';
 import { nearestWorkArea, onAnyDisplay, resolveMainBounds } from './window-bounds.mjs';
@@ -576,6 +577,7 @@ app.whenReady().then(() => {
   createTray();
   syncAlertMute();
   startAlertStream();
+  scheduleUpdateChecks();
   console.log(JSON.stringify({
     event: 'desktop-ready',
     version: BUILD_INFO.version,
@@ -616,9 +618,86 @@ function on(channel, handler) {
 // About page: version/commit/builtAt plus runtime versions. Read-only and local.
 handle('app-info', () => ({ ...BUILD_INFO }));
 
+// ---- update check / download ---------------------------------------------
+// Opt-in. With the switch on, one check runs shortly after startup and then
+// every six hours. A download requires the manifest's sha512, lands in the OS
+// temp directory and is re-verified right before the installer is spawned; the
+// app then quits so NSIS can replace its files.
+let updateState = { last: null, download: null, announced: null };
+let updateTimer = null;
+let updateCheckInFlight = false;
+let updateDownloadInFlight = false;
+const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const UPDATE_FIRST_DELAY_MS = 60 * 1000;
+
+function announceUpdate(result) {
+  if (!result || result.status !== 'update' || !result.latest) return;
+  if (updateState.announced === result.latest) return;
+  updateState.announced = result.latest;
+  try {
+    tray?.displayBalloon({
+      title: 'lens 有新版本',
+      content: `${result.latest} 可用（当前 ${result.current}）`,
+      icon: TRAY_ICON,
+    });
+  } catch {
+    // A balloon is best-effort; the settings page still shows the result.
+  }
+  broadcastToWindows('update-available', {
+    current: result.current ?? null,
+    latest: result.latest,
+    notes: result.notes ?? null,
+    canDownload: Boolean(result.url && result.sha512),
+  });
+}
+
+async function runUpdateCheck() {
+  if (settings.updateCheck !== true || !settings.updateCheckUrl) return null;
+  if (updateCheckInFlight) return null;
+  updateCheckInFlight = true;
+  try {
+    const result = await checkForUpdate({ feedUrl: settings.updateCheckUrl, currentVersion: BUILD_INFO.version });
+    updateState.last = result;
+    announceUpdate(result);
+    console.log(JSON.stringify({
+      event: 'update-check',
+      status: result.status,
+      latest: result.latest ?? null,
+      error: result.error ?? null,
+    }));
+    return result;
+  } finally {
+    updateCheckInFlight = false;
+  }
+}
+
+function scheduleUpdateChecks() {
+  if (updateTimer) {
+    clearTimeout(updateTimer);
+    updateTimer = null;
+  }
+  if (settings.updateCheck !== true || !settings.updateCheckUrl) return;
+  updateTimer = setTimeout(() => {
+    runUpdateCheck();
+    updateTimer = setInterval(runUpdateCheck, UPDATE_INTERVAL_MS);
+    updateTimer.unref?.();
+  }, UPDATE_FIRST_DELAY_MS);
+  updateTimer.unref?.();
+}
+
+async function hashFileSha512(file) {
+  const hash = createHash('sha512');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
 handle('update-settings', () => ({
   updateCheck: settings.updateCheck === true,
   updateCheckUrl: settings.updateCheckUrl ?? '',
+  last: updateState.last,
+  download: updateState.download
+    ? { version: updateState.download.version, bytes: updateState.download.bytes }
+    : null,
 }));
 
 // Turning the switch on is the user's explicit consent; the feed URL is still
@@ -633,17 +712,88 @@ handle('set-update-settings', (event, patch) => {
   }
   if ('updateCheck' in patch) settings.updateCheck = patch.updateCheck === true;
   scheduleSettingsSave();
+  scheduleUpdateChecks();
+  if (settings.updateCheck === true && settings.updateCheckUrl) runUpdateCheck();
   return { ok: true, updateCheck: settings.updateCheck === true, updateCheckUrl: settings.updateCheckUrl ?? '' };
 });
 
-// Manual check only: refuses while disabled, never called on startup, never
-// downloads. One GET, 8s timeout, version comparison.
+// Manual checks and the 6-hour timer share one path so they cannot disagree.
 handle('check-update', async (event) => {
   if (!trustedSender(event)) return { ok: false, status: 'error', error: 'untrusted sender' };
   if (settings.updateCheck !== true) return { ok: false, status: 'disabled', error: '更新检查未开启' };
-  const result = await checkForUpdate({ feedUrl: settings.updateCheckUrl, currentVersion: BUILD_INFO.version });
-  console.log(JSON.stringify({ event: 'update-check', status: result.status, latest: result.latest ?? null, error: result.error ?? null }));
-  return result;
+  return runUpdateCheck();
+});
+
+handle('download-update', async (event) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  if (process.platform !== 'win32') return { ok: false, error: '当前平台不支持安装更新' };
+  if (updateDownloadInFlight) return { ok: false, error: '更新包正在下载' };
+  const last = updateState.last;
+  if (!last || last.status !== 'update') return { ok: false, error: '没有可下载的新版本，请先检查' };
+  if (!last.url) return { ok: false, error: '清单未提供下载地址' };
+  if (!normalizeSha512(last.sha512)) return { ok: false, error: '清单未提供 sha512，拒绝下载' };
+
+  const version = last.latest;
+  const destDir = path.join(app.getPath('temp'), 'lens-update');
+  updateDownloadInFlight = true;
+  let lastSentAt = 0;
+  try {
+    const result = await downloadUpdate({
+      url: last.url,
+      sha512: last.sha512,
+      destDir,
+      fileName: `Lens-Setup-${version}.exe`,
+      onProgress: ({ received, total }) => {
+        const at = Date.now();
+        if (at - lastSentAt < 200 && (!total || received < total)) return;
+        lastSentAt = at;
+        if (!event.sender || event.sender.isDestroyed?.()) return;
+        event.sender.send('update-progress', {
+          version,
+          received,
+          total: total ?? null,
+          percent: total ? Math.min(100, Math.floor((received / total) * 100)) : null,
+        });
+      },
+    });
+    if (!result.ok) return { ok: false, error: result.error };
+    updateState.download = { version, path: result.path, sha512: result.sha512, bytes: result.bytes };
+    console.log(JSON.stringify({ event: 'update-download', version, bytes: result.bytes }));
+    return { ok: true, version, bytes: result.bytes };
+  } finally {
+    updateDownloadInFlight = false;
+  }
+});
+
+handle('install-update', async (event) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  if (process.platform !== 'win32') return { ok: false, error: '当前平台不支持安装更新' };
+  const download = updateState.download;
+  if (!download) return { ok: false, error: '请先下载更新包' };
+  if (!updateState.last || updateState.last.latest !== download.version) {
+    updateState.download = null;
+    return { ok: false, error: '已发现更新的版本，请重新下载' };
+  }
+  let actual;
+  try {
+    actual = await hashFileSha512(download.path);
+  } catch (error) {
+    updateState.download = null;
+    return { ok: false, error: `安装包不可读：${String(error?.message ?? error)}` };
+  }
+  if (actual !== download.sha512) {
+    updateState.download = null;
+    return { ok: false, error: '安装包校验失败，请重新下载' };
+  }
+  try {
+    const child = spawn(download.path, [], { detached: true, stdio: 'ignore' });
+    child.unref();
+  } catch (error) {
+    return { ok: false, error: `无法启动安装程序：${String(error?.message ?? error)}` };
+  }
+  // Let the IPC reply reach the renderer before the shell exits.
+  setTimeout(() => app.quit(), 500);
+  return { ok: true };
 });
 // Collector restart is a one-shot process swap performed here, never in the
 // renderer: the listener on our port is verified to be `cli.mjs serve` before it
@@ -932,6 +1082,7 @@ app.on('window-all-closed', () => {});
 
 app.on('before-quit', () => {
   if (mainSaveTimer) clearTimeout(mainSaveTimer);
+  if (updateTimer) clearTimeout(updateTimer);
   persistMainBounds(mainWin);
   flushSettings();
   if (alertRetry) clearTimeout(alertRetry);

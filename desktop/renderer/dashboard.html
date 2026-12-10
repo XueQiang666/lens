@@ -761,19 +761,19 @@
           </div>
 
           <div class="panel">
-            <div class="panel-title">更新检查 <span class="panel-sub">默认关闭 · 只在手动检查时联网</span></div>
+            <div class="panel-title">更新检查 <span class="panel-sub">默认关闭 · 开启后启动时与每 6 小时检查一次</span></div>
             <div class="set-rows">
               <div class="set-row">
                 <div class="set-info">
                   <div class="set-name">允许检查更新</div>
-                  <div class="set-desc">关闭时不发起任何网络请求；开启后也仅在点击「立即检查」时读取一次版本号</div>
+                  <div class="set-desc">关闭时不发起任何网络请求；开启后自动检查，发现新版本用托盘气泡提示</div>
                 </div>
                 <input id="update-check" class="set-switch" type="checkbox" role="switch" aria-label="允许检查更新" />
               </div>
               <div class="set-row">
                 <div class="set-info">
                   <div class="set-name">更新源清单地址</div>
-                  <div class="set-desc">清单格式 { "version": "0.2.0", "notes": "…" }；只读版本号，不自动下载安装包、不打开外部链接</div>
+                  <div class="set-desc">清单格式 { "version": "0.2.0", "url": "https://…/Lens-Setup-0.2.0.exe", "sha512": "…", "notes": "…" }；下载缺 sha512 会被拒绝</div>
                 </div>
                 <span class="set-action">
                   <input id="update-url" type="text" placeholder="https://…/latest.json" disabled />
@@ -782,11 +782,21 @@
               <div class="set-row">
                 <div class="set-info">
                   <div class="set-name">手动检查</div>
-                  <div class="set-desc">一次 GET、8 秒超时；发现新版本只提示版本号</div>
+                  <div class="set-desc">一次 GET、8 秒超时；发现新版本可在此下载并安装（安装前退出应用）</div>
                 </div>
                 <span class="set-action">
                   <span id="update-result" class="panel-sub" role="status"></span>
                   <button id="check-update" class="ghost-btn" type="button" disabled>立即检查</button>
+                </span>
+              </div>
+              <div id="update-actions" class="set-row" hidden>
+                <div class="set-info">
+                  <div class="set-name">新版本 <span id="update-latest" class="panel-sub"></span></div>
+                  <div id="update-notes" class="set-desc"></div>
+                </div>
+                <span class="set-action">
+                  <button id="download-update" class="ghost-btn" type="button">下载更新</button>
+                  <button id="install-update" class="ghost-btn active" type="button" hidden>安装并重启</button>
                 </span>
               </div>
             </div>

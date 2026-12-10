@@ -3383,7 +3383,8 @@ async function restartServe(btn = $('serve-restart'), note = $('serve-restart-no
 // ---------- 设置视图（原独立设置窗并入主界面，元素 id 沿用旧窗） ----------
 
 let settingsWired = false;
-let updatePanel = { updateCheck: false, updateCheckUrl: '' };
+let updatePanel = { updateCheck: false, updateCheckUrl: '', last: null, download: null };
+let updateBusy = false;
 const FLOAT_THEMES = ['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest'];
 let selectedFloatTheme = null;
 
@@ -3391,11 +3392,134 @@ function setUpdatePanel(text) {
   $('update-result').textContent = text;
 }
 
+function fmtUpdateBytes(value) {
+  const n = Number(value) || 0;
+  return n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB';
+}
+
 function renderUpdatePanel() {
   $('update-check').checked = updatePanel.updateCheck === true;
   $('update-url').value = updatePanel.updateCheckUrl ?? '';
   $('update-url').disabled = updatePanel.updateCheck !== true;
   $('check-update').disabled = updatePanel.updateCheck !== true || !updatePanel.updateCheckUrl;
+
+  const last = updatePanel.last;
+  const hasUpdate = last?.status === 'update' && Boolean(last.latest);
+  $('update-actions').hidden = !hasUpdate;
+  if (!hasUpdate) return;
+  $('update-latest').textContent = '· ' + last.latest;
+  const canDownload = Boolean(last.url && last.sha512);
+  const downloaded = updatePanel.download && updatePanel.download.version === last.latest;
+  $('download-update').hidden = Boolean(downloaded);
+  $('download-update').disabled = updateBusy || !canDownload;
+  $('install-update').hidden = !downloaded;
+  $('install-update').disabled = updateBusy;
+  const notes = last.notes ? String(last.notes) : '';
+  $('update-notes').textContent = canDownload
+    ? notes
+    : [notes, '清单未提供下载地址或 sha512，只能提示版本号。'].filter(Boolean).join(' ');
+}
+
+function wireUpdatePanel() {
+  $('update-check').addEventListener('change', async (event) => {
+    const result = await window.lens.setUpdateSettings({ updateCheck: event.target.checked });
+    if (!result?.ok) {
+      event.target.checked = updatePanel.updateCheck === true;
+      setUpdatePanel(result?.error ?? '保存失败');
+      return;
+    }
+    updatePanel = { ...updatePanel, updateCheck: result.updateCheck, updateCheckUrl: result.updateCheckUrl };
+    renderUpdatePanel();
+    setUpdatePanel(result.updateCheck
+      ? '已开启：启动后与每 6 小时检查一次'
+      : '已关闭：不发起网络请求');
+  });
+  $('update-url').addEventListener('change', async (event) => {
+    const result = await window.lens.setUpdateSettings({ updateCheckUrl: event.target.value });
+    if (!result?.ok) {
+      event.target.value = updatePanel.updateCheckUrl ?? '';
+      setUpdatePanel(result?.error ?? '地址无效');
+      return;
+    }
+    updatePanel = { ...updatePanel, updateCheck: result.updateCheck, updateCheckUrl: result.updateCheckUrl };
+    renderUpdatePanel();
+    setUpdatePanel(result.updateCheckUrl ? '更新源已保存' : '更新源为空');
+  });
+  $('check-update').addEventListener('click', async () => {
+    setUpdatePanel('检查中…');
+    $('check-update').disabled = true;
+    try {
+      const result = await window.lens.checkUpdate();
+      if (result?.status === 'update') {
+        updatePanel.last = result;
+        setUpdatePanel('发现新版本 ' + result.latest + '（当前 ' + result.current + '）');
+      } else if (result?.status === 'current') {
+        updatePanel.last = result;
+        setUpdatePanel('已是最新（' + result.latest + '）');
+      } else if (result?.status === 'disabled') {
+        setUpdatePanel('更新检查未开启');
+      } else {
+        setUpdatePanel('检查失败：' + String(result?.error ?? '未知错误'));
+      }
+    } finally {
+      renderUpdatePanel();
+    }
+  });
+  $('download-update').addEventListener('click', async () => {
+    if (updateBusy) return;
+    updateBusy = true;
+    renderUpdatePanel();
+    setUpdatePanel('开始下载…');
+    try {
+      const result = await window.lens.downloadUpdate();
+      if (!result?.ok) {
+        setUpdatePanel('下载失败：' + String(result?.error ?? '未知错误'));
+        return;
+      }
+      updatePanel.download = { version: result.version, bytes: result.bytes };
+      setUpdatePanel('下载完成（' + fmtUpdateBytes(result.bytes) + '），可安装');
+    } finally {
+      updateBusy = false;
+      renderUpdatePanel();
+    }
+  });
+  $('install-update').addEventListener('click', async () => {
+    if (updateBusy) return;
+    updateBusy = true;
+    renderUpdatePanel();
+    setUpdatePanel('正在启动安装程序，应用将退出…');
+    try {
+      const result = await window.lens.installUpdate();
+      if (!result?.ok) {
+        setUpdatePanel('安装失败：' + String(result?.error ?? '未知错误'));
+        updateBusy = false;
+        renderUpdatePanel();
+      }
+    } catch (error) {
+      setUpdatePanel('安装失败：' + String(error?.message ?? error));
+      updateBusy = false;
+      renderUpdatePanel();
+    }
+  });
+  window.lens.onUpdateAvailable?.(async (info) => {
+    // The event only carries display fields; re-read the full state so the
+    // download buttons know whether url/sha512 exist.
+    try {
+      updatePanel = await window.lens.getUpdateSettings();
+    } catch {
+      updatePanel = { ...updatePanel, last: { ...(updatePanel.last ?? {}), ...info, status: 'update' } };
+    }
+    setUpdatePanel('发现新版本 ' + info.latest + '（当前 ' + info.current + '）');
+    renderUpdatePanel();
+  });
+  window.lens.onUpdateProgress?.((progress) => {
+    if (!progress || !updateBusy) return;
+    const percent = progress.percent != null ? progress.percent + '%' : '';
+    const size = progress.total
+      ? fmtUpdateBytes(progress.received) + ' / ' + fmtUpdateBytes(progress.total)
+      : fmtUpdateBytes(progress.received);
+    setUpdatePanel(['下载中', percent, size].filter(Boolean).join(' · '));
+  });
 }
 
 async function loadAboutPanel() {
@@ -3444,6 +3568,7 @@ function renderFloatPanel(settings) {
 function wireSettings() {
   if (settingsWired) return;
   settingsWired = true;
+  wireUpdatePanel();
   document.querySelectorAll('[data-float-theme]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       // Theme is shared by both windows: drive it through the shell so the
@@ -3503,41 +3628,6 @@ function wireSettings() {
     $('clickthrough').checked = await window.lens.toggleClickThrough();
   });
   $('restart-serve').addEventListener('click', () => restartServe($('restart-serve'), $('restart-note')));
-  $('update-check').addEventListener('change', async (event) => {
-    const result = await window.lens.setUpdateSettings({ updateCheck: event.target.checked });
-    if (!result?.ok) {
-      event.target.checked = updatePanel.updateCheck === true;
-      setUpdatePanel(result?.error ?? '保存失败');
-      return;
-    }
-    updatePanel = { updateCheck: result.updateCheck, updateCheckUrl: result.updateCheckUrl };
-    renderUpdatePanel();
-    setUpdatePanel(result.updateCheck ? '已开启：仅在点击「立即检查」时联网' : '已关闭：不发起网络请求');
-  });
-  $('update-url').addEventListener('change', async (event) => {
-    const result = await window.lens.setUpdateSettings({ updateCheckUrl: event.target.value });
-    if (!result?.ok) {
-      event.target.value = updatePanel.updateCheckUrl ?? '';
-      setUpdatePanel(result?.error ?? '地址无效');
-      return;
-    }
-    updatePanel = { updateCheck: result.updateCheck, updateCheckUrl: result.updateCheckUrl };
-    renderUpdatePanel();
-    setUpdatePanel(result.updateCheckUrl ? '更新源已保存' : '更新源为空');
-  });
-  $('check-update').addEventListener('click', async () => {
-    setUpdatePanel('检查中…');
-    $('check-update').disabled = true;
-    try {
-      const result = await window.lens.checkUpdate();
-      if (result?.status === 'update') setUpdatePanel('发现新版本 ' + result.latest + '（当前 ' + result.current + '）');
-      else if (result?.status === 'current') setUpdatePanel('已是最新（' + result.latest + '）');
-      else if (result?.status === 'disabled') setUpdatePanel('更新检查未开启');
-      else setUpdatePanel('检查失败：' + String(result?.error ?? '未知错误'));
-    } finally {
-      renderUpdatePanel();
-    }
-  });
 }
 
 let pricingWired = false;
@@ -3794,6 +3884,11 @@ async function renderSettings() {
   updatePanel = await window.lens.getUpdateSettings();
   renderUpdatePanel();
   if (updatePanel.updateCheck !== true) setUpdatePanel('未开启：不发起网络请求');
+  else if (updatePanel.last?.status === 'update') {
+    setUpdatePanel('发现新版本 ' + updatePanel.last.latest + '（当前 ' + updatePanel.last.current + '）');
+  } else if (updatePanel.last?.status === 'current') {
+    setUpdatePanel('已是最新（' + updatePanel.last.latest + '）');
+  }
   wireSettings();
   wirePricing();
   try {

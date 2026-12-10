@@ -50,6 +50,10 @@ if (isDashboard) {
     getUpdateSettings: () => ipcRenderer.invoke('update-settings'),
     setUpdateSettings: (patch) => ipcRenderer.invoke('set-update-settings', patch),
     checkUpdate: () => ipcRenderer.invoke('check-update'),
+    downloadUpdate: () => ipcRenderer.invoke('download-update'),
+    installUpdate: () => ipcRenderer.invoke('install-update'),
+    onUpdateAvailable: (cb) => ipcRenderer.on('update-available', (_e, info) => cb(info)),
+    onUpdateProgress: (cb) => ipcRenderer.on('update-progress', (_e, progress) => cb(progress)),
     exportCsv: (payload) => ipcRenderer.invoke('export-csv', payload),
     onWindowVisibility: (cb) => ipcRenderer.on('window-visibility', (_e, visible) => cb(visible)),
   });
