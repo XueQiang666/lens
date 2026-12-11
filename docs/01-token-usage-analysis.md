@@ -109,7 +109,9 @@
 - 项目分布：`D--workspace-novel-selector` 24,829 条请求、约 256.5 亿估算输入；`D--workspace-Jarvis` 9,740 条；`D--workspace-skills-workbench-novel-scribax` 1,722 条。
 - 输入是每次请求的上下文快照，同一段历史会在后续请求里反复计入；它适合衡量上下文规模，不能当成 API 新增输入计费量。
 
-### 3.5 Codex：精确但量小，已停更
+### 3.5 Codex：精确 token、近似时序
+
+> 2026-12-11 更新：源早已恢复活跃（本机 25 个 rollout 文件、17 个会话、605 条请求，最新写入当天）。适配器已落地于 0.1.191，读双目录的逐调用 `token_usage_record`；`task_started` 锚点推首字与时长。下方 10-19 的冻结数字保留作写卡基线。
 
 - `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` 3 个，`archived_sessions/` 20 个，共 23 个文件、15 个会话、547 条请求。
 - `token_usage_record` 带 `input_tokens`、`cached_input_tokens`、`cache_write_input_tokens`、`output_tokens`、`reasoning_output_tokens`、`total_tokens`，并有 `response_id`、`session_id`、`turn_id`。
@@ -117,7 +119,7 @@
 - 实测：输入 153,328,991（缓存 138,307,065）、输出 767,732；时间 2026-09-04 至 10-19；模型 `gpt-6.1-sol`、`gpt-5.6-luna-es`、`gpt-5.6-luna`。
 - 没有费用或积分字段，订阅制，单次调用没有公开账单金额。
 - `sessions` 与 `archived_sessions` 可能重复，需按 `session_id` 去重。
-- 10-19 之后没有新会话，适配器保留但降为可选。
+- 10-19 的“停更”判断已被推翻：2026-12-11 起恢复默认开启。
 
 ### 3.6 CodeBuddy：IDE 扩展日志带真实 token 与积分
 

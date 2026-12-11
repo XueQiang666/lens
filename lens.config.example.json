@@ -67,6 +67,10 @@
     "stepcode": {
       "enabled": true,
       "sessionsDir": "~/.stepcode/agent/sessions"
+    },
+    "codex": {
+      "enabled": true,
+      "dataDir": "~/.codex"
     }
   }
 }

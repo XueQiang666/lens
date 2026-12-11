@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.191 — 2026-12-11
+
+接上 Codex：`~/.codex` 的会话流水终于进总览与积分页。
+
+- **新增适配器**：读 `~/.codex/sessions/**/rollout-*.jsonl` 与 `~/.codex/archived_sessions/*.jsonl`，一次模型调用对应一条顶层 `token_usage_record`。事件键取 `response_id`，两个目录同一条记录入库塌成一行（`UNIQUE(source, event_id)`）。
+- **口径**：`input_tokens` 不含缓存，入库按 lens 约定折算成 `input = input + cached + cache_write`，缓存留在各自列（同 dsh/stepcode）。`event_msg/token_count` 是同一批数字的累计形态，按 M4 规格**不采**，否则双计；更老的归档只有累计形态，表现为安静无用量，不记坏行。
+- **模型与时序**：模型取最近 `turn_context.payload.model`（样例里 `token_usage_record` 本身不带模型）；首字 = `task_started.started_at` 到本轮首个 assistant 侧 `response_item` 的间隔，时长 = 距同轮上一条 usage 的间隔，`timing_quality=approx`。这些跨块状态（model、cwd、未结算 turn）进每文件 `parseState`，长会话跨多次读取不丢锚点。
+- **默认开启**：`sources.codex.dataDir = ~/.codex`。0.1.151 删掉的占位源在本次以真实实现回归默认配置，示例配置与 README 源表同步。
+- **测试**：`test/codex.test.mjs` 10 项（口径、忽略 token_count、ttft/时长、坏行、跨块续接、增量续接 cwd/model、双目录去重、老归档安静、隐私）；接入 A16 契约矩阵 9 个文件场景；`qoder.test.mjs` 里“默认配置不得出现 codex”的历史断言改为正向断言。
+- **验收**：真机 `~/.codex` 25 个 rollout 文件、17 个会话、598 条请求、坏行 0；输入 / 缓存读 / 输出 / 推理与独立直读逐项一致（301,036,913 / 142,754,681 / 883,161 / 422,825），同游标二次读取新增 0、字节 0。
+
 ## 0.1.190 — 2026-12-11
 
 修掉 0.1.189 装完仍拉不起采集服务：打包产物缺依赖，serve 一启动就退出。

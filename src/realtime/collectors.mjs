@@ -8,7 +8,7 @@ import { getAdapter, listAdapters } from '../adapters/index.mjs';
 import { recentIngestRuns } from '../store/state.mjs';
 import { buildSourceStale } from './data-risk.mjs';
 
-const PATH_KEYS = ['logsDir', 'dbPath', 'dbDir', 'projectsDir', 'sessionsDir', 'indexPath', 'archivedDir'];
+const PATH_KEYS = ['logsDir', 'dbPath', 'dbDir', 'projectsDir', 'sessionsDir', 'indexPath', 'archivedDir', 'dataDir'];
 
 // discover()-level absence (product not installed / dir missing) is a normal
 // "unavailable" state rather than a runtime failure; match the known reasons.

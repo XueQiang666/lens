@@ -13,19 +13,21 @@
 //     all, so that scenario is skipped for them with a reason rather than
 //     silently passing.
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, mkdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import { codeartsAdapter } from '../src/adapters/codearts.mjs';
 import { codebuddyAdapter } from '../src/adapters/codebuddy.mjs';
+import { codexAdapter } from '../src/adapters/codex.mjs';
 import { doubaoWorkAdapter } from '../src/adapters/doubaowork.mjs';
 import { minimaxAdapter } from '../src/adapters/minimax.mjs';
 import { qoderAdapter } from '../src/adapters/qoder.mjs';
 import { raccoonAdapter } from '../src/adapters/raccoon.mjs';
 import { stepcodeAdapter } from '../src/adapters/stepcode.mjs';
 import { workbuddyAdapter } from '../src/adapters/workbuddy.mjs';
+import { tempRoot } from '../scripts/temp-root.mjs';
 
 const write = (path, text) => {
   mkdirSync(dirname(path), { recursive: true });
@@ -108,6 +110,22 @@ const RC_STEP = (n) => {
   ];
 };
 const DB = (role, text) => ({ role, content: [{ type: 'text', text }] });
+const CODEX_SESSION = '01a26427-4709-70d2-837a-5df9018442d8';
+const CODEX_TURN = '01a26427-489f-7b71-9efb-7389dc36b535';
+const CODEX_META = (cwd = 'C:\\w') => ({ timestamp: '2026-12-11T08:10:26.022Z', type: 'session_meta', payload: { session_id: CODEX_SESSION, id: CODEX_SESSION, cwd, model_provider: 'openai' } });
+const CODEX_START = { timestamp: '2026-12-11T08:10:25.600Z', type: 'event_msg', payload: { type: 'task_started', turn_id: CODEX_TURN, started_at: 1796976625 } };
+const CODEX_CTX = { timestamp: '2026-12-11T08:10:26.041Z', type: 'turn_context', payload: { turn_id: CODEX_TURN, model: 'gpt-5.3-codex' } };
+const CODEX_USAGE = (n) => ({
+  timestamp: `2026-12-11T08:10:3${n}.000Z`,
+  type: 'token_usage_record',
+  payload: {
+    session_id: CODEX_SESSION,
+    turn_id: CODEX_TURN,
+    root_turn_id: CODEX_TURN,
+    response_id: `resp_${n}`,
+    usage: { input_tokens: 100, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0, total_tokens: 110 },
+  },
+});
 
 const MINIMAX_SESSION = 'mvs_aecbdb2f9a664c5a828224fdc7bf04e2';
 const MINIMAX_DIR = `2026/11/20/10-00-00-000-session_${Buffer.from(MINIMAX_SESSION, 'utf8').toString('base64url')}`;
@@ -277,10 +295,30 @@ const SOURCES = [
       };
     },
   },
+  {
+    id: 'codex',
+    adapter: codexAdapter,
+    rotation: 'purge',
+    parserVersion: { key: 'parserVersion', previous: 0, current: 1 },
+    create(dir) {
+      const rel = `sessions/2026/12/11/rollout-2026-12-11T16-10-25-${CODEX_SESSION}.jsonl`;
+      const file = join(dir, 'codex', rel);
+      return {
+        config: { dataDir: join(dir, 'codex') },
+        rel,
+        file,
+        initial: () => jsonl([CODEX_META(), CODEX_START, CODEX_CTX, CODEX_USAGE(1), CODEX_USAGE(2)]),
+        next: () => `${JSON.stringify(CODEX_USAGE(3))}\n`,
+        half: () => JSON.stringify(CODEX_USAGE(4)),
+        sameSize: () => jsonl([CODEX_META('C:\\x'), CODEX_START, CODEX_CTX, CODEX_USAGE(1), CODEX_USAGE(2)]),
+        bigger: () => jsonl([CODEX_META('C:\\workspace-long'), CODEX_START, CODEX_CTX, CODEX_USAGE(1), CODEX_USAGE(2), CODEX_USAGE(5)]),
+      };
+    },
+  },
 ];
 
 async function withFixture(source, run) {
-  const dir = mkdtempSync(join(tmpdir(), `lens-contract-${source.id}-`));
+  const dir = tempRoot(`lens-contract-${source.id}`);
   try {
     const fixture = source.create(dir);
     write(fixture.file, fixture.initial());

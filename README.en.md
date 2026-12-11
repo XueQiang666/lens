@@ -85,7 +85,7 @@ Three groups: Observe (overview / time / recap / project archive), Analyze (dist
 
 ## Supported sources
 
-15 adapters; 13 enabled by default (`fixture` is a synthetic acceptance source, `doubaowork` is opt-in).
+16 adapters; 14 enabled by default (`fixture` is a synthetic acceptance source, `doubaowork` is opt-in).
 
 | Source | Precision | What it reads |
 |---|---|---|
@@ -100,11 +100,12 @@ Three groups: Observe (overview / time / recap / project archive), Analyze (dist
 | **CodeArts** | Exact | `~/.codearts/kernel/sessions/**/history.jsonl`; `prompt_tokens` includes cache, `reasoning_tokens` is a subset of output |
 | **Miaoshou** | Exact + request duration | `model_usage` inside `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` |
 | **Step Code** | Exact | `~/.stepcode/agent/sessions/**/*.jsonl`; workspace from the session header `cwd` |
+| **Codex** | Exact tokens, approx timing | per-call `token_usage_record` in `~/.codex/sessions/**/rollout-*.jsonl` and `~/.codex/archived_sessions/*.jsonl`; model from `turn_context`, ttft/duration anchored on `task_started`; the cumulative `token_count` form is not ingested |
 | **DoubaoWork** | Activity estimate only | Session-level transcript replay estimate; **excluded** from request counts, tokens, credits and billing; off by default |
 
 See [analysis report §6–§7](docs/01-token-usage-analysis.md) and the [glossary](CONTEXT.md) for caliber details. Tokens, credits and money are never summed across sources.
 
-Not supported: Codex (upstream stopped), Trae (encrypted session store, no usage fields in logs), Claude Code / Qoder intl (no local data here; adapter slots reserved).
+Not supported: Trae (encrypted session store, no usage fields in logs), Claude Code / Qoder intl (no local data here; adapter slots reserved).
 
 ## Quick start
 

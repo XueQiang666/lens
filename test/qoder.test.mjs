@@ -582,7 +582,10 @@ test('qoder-desktop is configured, registered and resolvable', () => {
   assert.equal(cfg.sources['qoder-desktop'].enabled, true);
   assert.match(cfg.sources['qoder-desktop'].projectsDir, /\.qoder[\\/]projects$/);
   assert.ok(listAdapters().includes('qoder-desktop'));
-  assert.equal(Object.hasOwn(cfg.sources, 'codex'), false);
+  // 0.1.151 removed the codex placeholder because no adapter existed; it is a
+  // real source now, so the default config must list it AND resolve.
+  assert.equal(cfg.sources.codex.enabled, true);
+  assert.ok(listAdapters().includes('codex'));
   const ids = resolveAdapters(cfg).map((t) => t.adapter.id);
   assert.ok(ids.includes('qoder-desktop'));
   assert.ok(ids.includes('qoder'));

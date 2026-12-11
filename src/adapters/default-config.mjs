@@ -39,5 +39,8 @@ export function defaultSourcesConfig() {
     miaoshou: { enabled: true, dbDir: defaultMiaoshouDbDir() },
     doubaowork: { enabled: false, sessionsDir: defaultDoubaoWorkSessionsDir() },
     stepcode: { enabled: true, sessionsDir: expand('~/.stepcode/agent/sessions') },
+    // Codex keeps live rollouts under sessions/ and rotated ones under
+    // archived_sessions/; both hang off the data dir, so one root is enough.
+    codex: { enabled: true, dataDir: expand('~/.codex') },
   };
 }
