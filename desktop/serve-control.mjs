@@ -10,6 +10,7 @@
 // process or socket. Failures are returned, never thrown: the renderer shows
 // the reason next to the button instead of an IPC rejection.
 import { execFile, spawn } from 'node:child_process';
+import { closeSync, openSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -374,13 +375,30 @@ async function doRestart(options) {
   for (const flag of RESTART_CARRIED_FLAGS) {
     if (carriedFlags[flag]) spawnArgs.push(flag, carriedFlags[flag]);
   }
+  // The child is detached with its streams unshared, so a crash before the
+  // first /health answer leaves nothing behind. Append stdout/stderr to the
+  // caller's log file instead — "the collector did not start" needs evidence.
+  let logFd = null;
+  let stdio = 'ignore';
+  if (typeof options.logFile === 'string' && options.logFile) {
+    try {
+      logFd = openSync(options.logFile, 'a');
+      stdio = ['ignore', logFd, logFd];
+    } catch {
+      stdio = 'ignore';
+    }
+  }
   const child = io.spawn(nodeBinary, spawnArgs, {
     cwd: os.homedir(),
     detached: true,
     windowsHide: true,
-    stdio: 'ignore',
+    stdio,
     env: runtimeEnv ? { ...process.env, ...runtimeEnv } : process.env,
   });
+  if (logFd !== null) {
+    // The child holds its own duplicate after spawn; the parent's is done.
+    try { closeSync(logFd); } catch { /* already closed */ }
+  }
 
   // ENOENT arrives asynchronously; surface it as a readable reason instead of
   // letting the health wait time out with a generic message. A child without a

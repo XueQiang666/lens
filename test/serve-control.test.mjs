@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -244,11 +245,18 @@ test('desktop wires the restart button through preload to a guarded main handler
   assert.ok(!/fetch\(/.test(js), 'renderer must not fetch');
 });
 
-test('packaged builds unpack the CLI so system node can run it', () => {
+test('packaged builds unpack everything plain node has to import', () => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   assert.ok(Array.isArray(pkg.build.asarUnpack));
   assert.ok(pkg.build.asarUnpack.includes('src/**'));
   assert.ok(pkg.build.asarUnpack.includes('pricing/**'));
+  // ELECTRON_RUN_AS_NODE is plain node: it cannot resolve a package out of
+  // app.asar. Unpacking only the SDK left its dependency `zod` inside the
+  // archive and `serve` died on ERR_MODULE_NOT_FOUND (0.1.189 field report).
+  assert.ok(pkg.build.asarUnpack.includes('node_modules/**'), 'every serve dependency must sit outside the archive');
+  // src/cli.mjs reads `../package.json` for its version; unpacking src alone put
+  // that file inside the archive and the packaged serve exited on ENOENT.
+  assert.ok(pkg.build.asarUnpack.includes('package.json'), 'the version file must sit next to the unpacked src');
 });
 
 test('A-7 restart carries --db/--config from the old serve command line', async () => {
@@ -358,4 +366,26 @@ test('the shell ensures a collector is listening on cold start', () => {
   assert.match(fn[1], /ensureServe\(serveLaunchOptions\(\)\)/);
   assert.match(fn[1], /event: 'serve-ensure'/, 'the outcome stays in the desktop log');
   assert.match(main, /const result = await restartServe\(serveLaunchOptions\(\)\);/, 'restart shares the launch shape');
+});
+
+test('serve stdout and stderr land in the configured log file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lens-serve-log-'));
+  const logFile = join(dir, 'serve.log');
+  const seen = [];
+  const { io } = makeIo({
+    netstat: '',
+    io: {
+      spawn(bin, args, options) {
+        seen.push(options);
+        return fakeChild(999);
+      },
+    },
+  });
+  const result = await ensureServe({ ...baseOptions, io, logFile });
+
+  assert.equal(result.ok, true);
+  assert.ok(existsSync(logFile), 'the log file exists before the child starts');
+  assert.equal(seen[0].stdio[0], 'ignore', 'stdin stays closed');
+  assert.equal(typeof seen[0].stdio[1], 'number', 'stdout goes to the log fd');
+  assert.equal(seen[0].stdio[1], seen[0].stdio[2], 'stderr shares the same fd');
 });

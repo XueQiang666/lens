@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.189",
+  "version": "0.1.190",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -104,7 +104,8 @@
     "asarUnpack": [
       "src/**",
       "pricing/**",
-      "node_modules/@modelcontextprotocol/**"
+      "package.json",
+      "node_modules/**"
     ],
     "win": {
       "target": [

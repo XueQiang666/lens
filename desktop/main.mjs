@@ -54,6 +54,8 @@ function serveLaunchOptions() {
     nodeBinary: runtime,
     runtimeEnv: { ELECTRON_RUN_AS_NODE: '1', LENS_RUNTIME_EXE: runtime },
     carriedFlags: persistedServeFlags(),
+    // A detached serve that dies on startup otherwise leaves no trace at all.
+    logFile: path.join(process.env.LENS_HOME || path.join(homedir(), '.lens'), 'serve.log'),
   };
 }
 // Release identity is read once at startup: packaged builds carry build-info.json,

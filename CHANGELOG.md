@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.190 — 2026-12-11
+
+修掉 0.1.189 装完仍拉不起采集服务：打包产物缺依赖，serve 一启动就退出。
+
+- **根因**：`asarUnpack` 只解包了 `node_modules/@modelcontextprotocol/**`，没解包它的依赖。serve 用 `ELECTRON_RUN_AS_NODE`（纯 Node 语义）跑解包后的 `src/cli.mjs`，而纯 Node 读不了 asar，于是启动即 `ERR_MODULE_NOT_FOUND: Cannot find package 'zod'`，退出码 1。0.1.189 的 ensure 逻辑本身没问题，是我只从工作区代码验证了拉起、没验证打包产物里的 spawn——这次现场日志是硬证据。
+- **修复**：`asarUnpack` 改为 `node_modules/**`——serve 要 import 的每个包都必须在归档之外，逐个补会打地鼠。
+- **留痕**：detached serve 的 stdout/stderr 以前是 `'ignore'`，崩了什么都不留。现在追加写 `<数据目录>/serve.log`（默认 `~/.lens/serve.log`），父子进程各自持句柄，失败原因有据可查。
+- **测试**：静态断言升级为“解包规则必须覆盖整个 `node_modules` 与 `package.json`”（原来只查 SDK 目录，正是漏检点）；新增“spawn 的日志 fd 落到指定文件”。`npm test` 1,077 项（1,075 通过 / 2 跳过）；`gate:fast` 全绿。
+- **验收**：对打包目录（`win-unpacked`）用 `ELECTRON_RUN_AS_NODE` 实拉 serve，`/health` 返回 200；不再依赖“装完试试看”。
+
 ## 0.1.189 — 2026-12-11
 
 开机自启把采集服务一起带起来：桌面壳启动时确保后台 `lens serve` 在监听。
