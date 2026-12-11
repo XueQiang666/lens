@@ -53,6 +53,7 @@ function assistant({
         cache_creation_input_tokens: cacheWrite,
         cache_read_input_tokens: cacheRead,
         output_tokens: output,
+        output_tokens_details: { thinking_tokens: 7 },
       },
     },
   };
@@ -99,6 +100,7 @@ test('claude-code folds cache into input and keeps timing unknown', async () => 
     assert.equal(event.cache_read_tokens, 100);
     assert.equal(event.cache_write_tokens, 18860);
     assert.equal(event.output_tokens, 42);
+    assert.equal(event.reasoning_tokens, 7, 'thinking tokens stay visible in their own column');
     assert.equal(event.total_tokens, 18963 + 42);
     assert.equal(event.token_quality, 'recorded');
     assert.equal(event.timing_quality, 'unknown');

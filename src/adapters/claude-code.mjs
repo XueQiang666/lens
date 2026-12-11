@@ -131,6 +131,8 @@ export function parseClaudeLines(text, { lineNo = 0 } = {}) {
       cached,
       cacheWrite,
       output: rawOutput ?? 0,
+      // thinking is a subset of output; the column just makes it visible.
+      reasoning: toToken(usage.output_tokens_details?.thinking_tokens),
       incomplete: rawInput === null || rawOutput === null,
       lineNo: current,
     });
@@ -163,7 +165,7 @@ export function normalizeClaudeCode(request, { source = SOURCE } = {}) {
     cache_read_tokens: request.cached,
     cache_write_tokens: request.cacheWrite,
     output_tokens: request.output,
-    reasoning_tokens: null,
+    reasoning_tokens: request.reasoning ?? null,
     text_output_tokens: null,
     think_output_tokens: null,
     total_tokens: inputTokens + request.output,
