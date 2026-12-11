@@ -42,5 +42,7 @@ export function defaultSourcesConfig() {
     // Codex keeps live rollouts under sessions/ and rotated ones under
     // archived_sessions/; both hang off the data dir, so one root is enough.
     codex: { enabled: true, dataDir: expand('~/.codex') },
+    // Claude Code keeps one transcript per session under projects/<encoded-cwd>.
+    'claude-code': { enabled: true, projectsDir: expand('~/.claude/projects') },
   };
 }

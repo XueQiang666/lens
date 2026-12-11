@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.192 — 2026-12-11
+
+接入 Claude Code：`~/.claude/projects/**/*.jsonl` 的会话用量进总览。
+
+- **新增适配器**：读 assistant 记录的 `message.usage`（input / cache_creation / cache_read / output）。同一响应会被拆成 thinking/text/tool_use 多条记录、每条都带相同 `message.id` 与相同 usage，按 `message.id` 只计一次，否则整条响应翻数倍；跨块重复由唯一键兜底。
+- **口径**：`input_tokens` 不含缓存，按 lens 约定折算 `input + cache_read + cache_creation`，缓存留在各自列；`isSidechain: true` 记 `agent_role=subagent`，角色维度可分开；transcript 没有首字/时长锚点，`timing_quality=unknown`，不造数。
+- **默认开启**：`sources['claude-code'].projectsDir = ~/.claude/projects`；示例配置、README 中英文源表、仪表盘来源名同步；`docs/01` 的“留适配器位”改为已接入。
+- **测试**：单测 10 项（分块去重、缓存口径、sidechain、坏行、id 回退、隐私）；A16 契约矩阵 9 个文件场景；CLI 冒烟 4 条记录塌成 2 行，缓存折算与 agent 维度正确。
+- **边界**：本机 `~/.claude` 目前只有配置、没有 `projects` 会话，真机对账等产生会话后补；该状态下适配器表现为安静无数据，不报错。
+
 ## 0.1.191 — 2026-12-11
 
 接上 Codex：`~/.codex` 的会话流水终于进总览与积分页。

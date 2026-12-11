@@ -71,6 +71,10 @@
     "codex": {
       "enabled": true,
       "dataDir": "~/.codex"
+    },
+    "claude-code": {
+      "enabled": true,
+      "projectsDir": "~/.claude/projects"
     }
   }
 }

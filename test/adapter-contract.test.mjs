@@ -19,6 +19,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import { codeartsAdapter } from '../src/adapters/codearts.mjs';
+import { claudeCodeAdapter } from '../src/adapters/claude-code.mjs';
 import { codebuddyAdapter } from '../src/adapters/codebuddy.mjs';
 import { codexAdapter } from '../src/adapters/codex.mjs';
 import { doubaoWorkAdapter } from '../src/adapters/doubaowork.mjs';
@@ -124,6 +125,24 @@ const CODEX_USAGE = (n) => ({
     root_turn_id: CODEX_TURN,
     response_id: `resp_${n}`,
     usage: { input_tokens: 100, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0, total_tokens: 110 },
+  },
+});
+const CC_SESSION = '8f6b8f6a-4d4c-4f4f-9d0e-5a3d2b1c0e9f';
+const CC_USER = (text = 'hello') => ({ type: 'user', sessionId: CC_SESSION, cwd: 'C:\\w', timestamp: '2026-12-11T08:10:26.000Z', message: { role: 'user', content: text } });
+const CC_ASSISTANT = (n) => ({
+  type: 'assistant',
+  sessionId: CC_SESSION,
+  cwd: 'C:\\w',
+  isSidechain: false,
+  requestId: `req_${n}`,
+  timestamp: `2026-12-11T08:10:3${n}.000Z`,
+  message: {
+    id: `msg_${n}`,
+    model: 'claude-sonnet-4-5-20250929',
+    role: 'assistant',
+    content: [{ type: 'text', text: 'x' }],
+    stop_reason: 'end_turn',
+    usage: { input_tokens: 3, cache_creation_input_tokens: 100, cache_read_input_tokens: 0, output_tokens: 10 },
   },
 });
 
@@ -312,6 +331,26 @@ const SOURCES = [
         half: () => JSON.stringify(CODEX_USAGE(4)),
         sameSize: () => jsonl([CODEX_META('C:\\x'), CODEX_START, CODEX_CTX, CODEX_USAGE(1), CODEX_USAGE(2)]),
         bigger: () => jsonl([CODEX_META('C:\\workspace-long'), CODEX_START, CODEX_CTX, CODEX_USAGE(1), CODEX_USAGE(2), CODEX_USAGE(5)]),
+      };
+    },
+  },
+  {
+    id: 'claude-code',
+    adapter: claudeCodeAdapter,
+    rotation: 'purge',
+    parserVersion: { key: 'parserVersion', previous: 0, current: 1 },
+    create(dir) {
+      const rel = `C--w--/${CC_SESSION}.jsonl`;
+      const file = join(dir, 'claude', 'projects', rel);
+      return {
+        config: { projectsDir: join(dir, 'claude', 'projects') },
+        rel,
+        file,
+        initial: () => jsonl([CC_USER(), CC_ASSISTANT(1), CC_ASSISTANT(2)]),
+        next: () => `${JSON.stringify(CC_ASSISTANT(3))}\n`,
+        half: () => JSON.stringify(CC_ASSISTANT(4)),
+        sameSize: () => jsonl([CC_USER('hellO'), CC_ASSISTANT(1), CC_ASSISTANT(2)]),
+        bigger: () => jsonl([CC_USER('hello!'), CC_ASSISTANT(1), CC_ASSISTANT(2), CC_ASSISTANT(5)]),
       };
     },
   },

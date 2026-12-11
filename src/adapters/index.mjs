@@ -12,6 +12,7 @@ import { miaoshouAdapter } from './miaoshou.mjs';
 import { doubaoworkAdapter } from './doubaowork.mjs';
 import { stepcodeAdapter } from './stepcode.mjs';
 import { codexAdapter } from './codex.mjs';
+import { claudeCodeAdapter } from './claude-code.mjs';
 
 const registry = new Map();
 
@@ -63,3 +64,4 @@ registerAdapter(miaoshouAdapter);
 registerAdapter(doubaoworkAdapter);
 registerAdapter(stepcodeAdapter);
 registerAdapter(codexAdapter);
+registerAdapter(claudeCodeAdapter);

@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-当前发布：**0.1.191**
+当前发布：**0.1.192**
 
 [下载安装包](https://github.com/XueQiang666/lens/releases) · [文档导航](docs/README.md) · [领域术语](CONTEXT.md) · [变更日志](CHANGELOG.md)
 
@@ -85,7 +85,7 @@
 
 ## 支持的数据源
 
-16 个适配器，默认开启 14 个（`fixture` 是合成验收源，`doubaowork` 需手动打开）。
+17 个适配器，默认开启 15 个（`fixture` 是合成验收源，`doubaowork` 需手动打开）。
 
 | 来源 | 精度 | 读什么 |
 |---|---|---|
@@ -100,12 +100,13 @@
 | **华为码道**（CodeArts） | token 精确 | `~/.codearts/kernel/sessions/**/history.jsonl`；`prompt_tokens` 含缓存、`reasoning_tokens` 是输出子集 |
 | **美团妙手**（Miaoshou） | token 精确 + 请求时长 | `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` 的 `model_usage` |
 | **Step Code** | token 精确 | `~/.stepcode/agent/sessions/**/*.jsonl`；工作区来自会话头 `cwd` |
+| **Claude Code** | token 精确 | `~/.claude/projects/**/*.jsonl` 的 assistant 记录；同一 `message.id` 的分块记录只计一次，`isSidechain` 归到子代理；时序无锚点，标 unknown |
 | **Codex** | token 精确、时序近似 | `~/.codex/sessions/**/rollout-*.jsonl` 与 `~/.codex/archived_sessions/*.jsonl` 的逐调用 `token_usage_record`；模型取自 `turn_context`，首字/时长由 `task_started` 锚点推导；不采累计型 `token_count` |
 | **豆包工作**（DoubaoWork） | 仅活动粗估 | 只做转录回放的会话级粗估，**不进**请求数、token、积分与账单；默认关闭 |
 
 口径细节见 [分析报告 §6–§7](docs/01-token-usage-analysis.md) 与 [领域术语](CONTEXT.md)。任何 token、积分、金额都不跨来源直接相加。
 
-暂不支持：Trae（会话库加密，日志无用量字段）、Claude Code / Qoder 国际版（本机暂无数据，留适配器位）。
+暂不支持：Trae（会话库加密，日志无用量字段）、Qoder 国际版（本机暂无数据，留适配器位）。
 
 ## 快速开始
 

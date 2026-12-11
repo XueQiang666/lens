@@ -57,7 +57,7 @@
 | 豆包工作（DoubaoWork） | `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace\.sessions` 与 `sdk_storage\log` | 首轮快照：88 个会话、212 条代理轨迹、31,454 条消息（11-26 实测） | 轨迹回合 2026-09-05 至 11-26；前端指标日志仅 11-24 起 | 无请求级真实值；0.1.121 起独立转录粗估 | 前端有用户任务首 token 指标，非逐请求 | `doubaowork` 活动统计默认关；不写请求/积分/账单 |
 | Trae | `%APPDATA%\Trae CN\ModularData\ai-agent\database.db` | 915 MB，非 SQLite 格式 | — | 不可得 | 不可得 | 不可采 |
 | Qoder CLI | `~/.qoder-cli/ai-stats/` | 8 个项目、若干快照 | 2026-09 起 | 无（代码行归因） | 无 | 本阶段不采 |
-| Claude Code | `~/.claude/` | 只有 skills / commands | 无 | 无 | 无 | 留适配器位 |
+| Claude Code | `~/.claude/` | 只有 skills / commands | 无 | 无 | 无 | **2026-12-11 已接入（0.1.192）**：适配器就绪，等有会话即采 |
 | QWork CN / Qoder 国际版 | — | 未发现用量文件 | 无 | 无 | 无 | 留适配器位 |
 
 ### 3.2 WorkBuddy：字段最全，主源是日志
@@ -176,7 +176,7 @@
 ### 3.11 其他方向
 
 - **Qoder CLI**：`~/.qoder-cli/ai-stats` 是 AI 新增/删除代码行的提交归因，不是 token；可作为后续“AI 贡献度”数据域。
-- **Claude Code**：本机只有技能和命令，没有 `projects` 会话，实际 0 用量；格式已知，后续加适配器即可。
+- **Claude Code**：本机写卡时只有技能和命令，没有 `projects` 会话。0.1.192 已按公开 transcript 格式接入适配器（`~/.claude/projects/**/*.jsonl`，按 `message.id` 去重、`isSidechain` 归子代理、时序 unknown）；本机暂无会话，真机对账等产生数据后补。
 - **QWork CN / Qoder 国际版**：未发现落盘用量；`token-usage` 插件读取的 `%APPDATA%\Qoder\SharedClientCache\cache\db\local.db` 在本机不存在。
 
 ### 3.12 豆包工作（DoubaoWork）：有转录与账号额度入口，无请求级 usage
