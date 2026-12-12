@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-当前发布：**0.1.192**
+当前发布：**0.1.193**
 
 [下载安装包](https://github.com/XueQiang666/lens/releases) · [文档导航](docs/README.md) · [领域术语](CONTEXT.md) · [变更日志](CHANGELOG.md)
 
@@ -173,6 +173,34 @@ node src/cli.mjs backup restore --from <file> --apply     # 确认后再换
 ```
 
 `--apply` 会拒绝在线 serve 或写锁，自动留 `lens-pre-restore-*` 安全快照，替换后复核 integrity、事件数与关键聚合。真实演练记录见 [docs/restore-drill.md](docs/restore-drill.md)。
+
+### 跨机备份与合并（M57–M59）
+
+同一份 `~/.lens/` 要跨机器对齐，走**加密信封 + 事实分片**，不做整库合并：
+
+```bash
+# 1) 加密：明文快照或分片只有加过密才离开本机
+node src/cli.mjs backup seal --in <snapshot.db> --out lens.enc --passphrase-file <pass.txt>
+node src/cli.mjs backup verify --in lens.enc --passphrase-file <pass.txt> --expect <sha256>
+node src/cli.mjs backup unseal --in lens.enc --out <restored.db> --passphrase-file <pass.txt>
+
+# 2) 导出本机事实分片（首次会自动在 lens.config.json 生成 device.id）
+node src/cli.mjs backup export --out lens-shard.db --since full
+node src/cli.mjs backup export --out lens-shard.db --since auto    # 增量：只发上次水位之后
+
+# 3) 在另一台机器合并（幂等；同键不同内容记为冲突并留痕，不改本机行）
+node src/cli.mjs backup import --from lens-shard.db --dry-run
+node src/cli.mjs backup import --from lens-shard.db
+node src/cli.mjs backup devices                                 # 看各设备的导入/导出水位
+```
+
+要点：
+
+- **口令不进 argv**（进程列表会留痕），走 `--passphrase-file` 或 `LENS_BACKUP_PASSPHRASE`；解密失败会删掉半截明文，不会留残片。
+- **分片只带事实**：`usage_event` / `credit_event` / `activity_session` 与维度、recap 结构；`source_state`（本机游标）、`model_price` / `calibration`（本机口径）、`credit_account*`（凭据相关）**永不随分片迁移**。分片若夹带这些表，导入只报告、不合并。
+- **合并是增量的**：`UNIQUE(source, event_id)` 兜底跨机重复事件；同键内容不同时本机行保留、对端载荷写入 `merge_conflict` 供人工核对。导入前后本机事件数只增不减。
+- **设备身份**：本机采集行记 `device_id='local'`，导出时映射成 `lens.config.json` 的 `device.id`，因此 `local` 永远不会与某台机器的 id 撞车。
+- 完整口径、里程碑与门控见 [docs/15-backup-sync-share-roadmap.md](docs/15-backup-sync-share-roadmap.md)。
 
 ## 用量 MCP
 

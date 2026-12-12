@@ -15,6 +15,7 @@
 | 下一迭代可靠性收尾 | [13-reliability-wrap-up-roadmap.md](13-reliability-wrap-up-roadmap.md) | 2026-11-30 → 12-04；恢复向导、妙手真实验收、完整门禁 |
 | 客户端界面审查 | [14-ui-review-2026-11-27.md](14-ui-review-2026-11-27.md) | 悬浮框与主界面的 IA、层级、状态反馈、尺寸适配与遮挡冲突；P0–P2 问题账与修复批次 |
 | A16/A17 架构迁移 | [plans/2026-12-02-a16-a17-full-migration.md](plans/2026-12-02-a16-a17-full-migration.md) | 文件适配器状态机、ingest 提交单元、实时服务拆分的逐任务方案 |
+| 备份外送与跨机合并 | [15-backup-sync-share-roadmap.md](15-backup-sync-share-roadmap.md) | M57–M60 排期优化：加密外送、事实分片、逐表合并规则与验收门控 |
 | 工程技能规范 | [agents/](agents/) | 问题跟踪器、分诊标签、领域文档消费规则 |
 
 ## 按任务选择入口
@@ -25,6 +26,7 @@
 - **改桌面安全边界**：读 [ADR-0003](adr/0003-renderer-zero-network-ipc.md)，不要重新打开已废弃的 `webSecurity:false` 方案。
 - **复盘或待办相关改动**：读 [ADR-0004](adr/0004-recap-structural-facts-only.md)，确保正文不落库、状态与审计同事务。
 - **改客户端界面或悬浮框**：先读 `14` 的 P0/P1 清单，确认不重新引入已记录的遮挡、静默失败与精度问题。
+- **做备份外送 / 多机合并**：读 [15](15-backup-sync-share-roadmap.md) 的 §3 口径与 §四/§五 排期；先过 G1 隐私闸门再动代码，合并只并事实表、游标与凭据不跨机。
 
 ## 历史与证据
 

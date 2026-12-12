@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { STOP_REASON_ALIASES } from '../store/stop-reason.mjs';
 
-export const CURRENT_SCHEMA_VERSION = 24;
+export const CURRENT_SCHEMA_VERSION = 25;
 
 const QODER_TURN_PRIORITY_TRIGGERS = `
 CREATE TRIGGER trg_usage_credit_turn_insert
@@ -805,6 +805,52 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_migration_backup_dsh_ttft_event
         .prepare(`UPDATE usage_event SET ttft_ms = NULL WHERE source = 'dsh' AND ttft_ms IS NOT NULL`)
         .run();
       return { ttft_ms: Number(cleared.changes), ttft_backup: Number(saved.changes) };
+    },
+  },
+  {
+    version: 25,
+    name: 'device-provenance-and-merge-ledger',
+    // M58/M59: rows imported from another machine keep their origin device so a
+    // merged database can still say "this event came from device X". Local rows
+    // default to 'local' because this database is the truth for this machine;
+    // the export path maps 'local' to the configured device id inside the shard
+    // it writes.
+    //
+    // The table-level UNIQUE(source, event_id) is deliberately kept. Rebuilding
+    // usage_event to widen the key would mean recreating every index and the
+    // four credit-dedup triggers inside a migration — a large blast radius for
+    // a case that is rare by construction (same source + event id means the
+    // same request). Cross-device identical rows therefore dedupe through that
+    // constraint, and a same-id-but-different-content collision is preserved in
+    // `merge_conflict` instead of being silently dropped.
+    up(db) {
+      db.exec(`
+ALTER TABLE usage_event ADD COLUMN device_id TEXT NOT NULL DEFAULT 'local';
+ALTER TABLE credit_event ADD COLUMN device_id TEXT NOT NULL DEFAULT 'local';
+ALTER TABLE activity_session ADD COLUMN device_id TEXT NOT NULL DEFAULT 'local';
+
+CREATE INDEX idx_event_device_ts ON usage_event(device_id, ts_utc);
+CREATE INDEX idx_credit_event_device_ts ON credit_event(device_id, ts_utc);
+CREATE INDEX idx_activity_device_day ON activity_session(device_id, started_local_day);
+
+CREATE TABLE merge_state (
+  key TEXT PRIMARY KEY,
+  value_json TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE merge_conflict (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  device_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  detected_at TEXT NOT NULL,
+  UNIQUE(device_id, table_name, source, event_id)
+);
+`);
     },
   },
 ];

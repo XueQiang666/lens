@@ -74,12 +74,20 @@ test('D78 restoring an old snapshot runs pending migrations before verification'
     source.exec(`
       DROP INDEX idx_event_source_model;
       DROP INDEX idx_recap_todo_key;
+      DROP INDEX IF EXISTS idx_event_device_ts;
+      DROP INDEX IF EXISTS idx_credit_event_device_ts;
+      DROP INDEX IF EXISTS idx_activity_device_day;
       ALTER TABLE usage_event DROP COLUMN tokens_in_est;
       ALTER TABLE usage_event DROP COLUMN tokens_out_est;
+      ALTER TABLE usage_event DROP COLUMN device_id;
+      ALTER TABLE credit_event DROP COLUMN device_id;
+      ALTER TABLE activity_session DROP COLUMN device_id;
       ALTER TABLE recap_todo DROP COLUMN todo_key;
       DROP TRIGGER trg_model_price_nonnegative_insert;
       DROP TRIGGER trg_model_price_nonnegative_update;
-      DELETE FROM schema_version WHERE version IN (18, 19, 20, 21, 22, 23, 24);
+      DROP TABLE merge_state;
+      DROP TABLE merge_conflict;
+      DELETE FROM schema_version WHERE version > 17;
     `);
     closeDatabase(source);
     const backup = runBackup({ dbPath, backupsDir: join(dir, 'backups') });

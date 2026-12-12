@@ -22,3 +22,7 @@ qa-*.png
 .scratch/
 # dsh 安装态：agents 页"应用"写入本机绝对路径，基线由 apply 生成
 dsh-bundle/cordis.patch.yml
+.keep-memory/local/
+.keep-memory/.kom-writer.json
+.keep-memory/.kom-lastver.json
+.keep-memory/batches/.current

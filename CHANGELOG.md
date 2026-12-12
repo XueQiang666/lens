@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.193 — 2026-12-12
+
+备份外送与跨机合并落地：加密信封 + 事实分片，一次做完 M57–M59，M60 按砍线不实施。
+
+- **加密外送（M57）**：新增 `src/store/offsite.mjs`，AES-256-GCM + scrypt（N=2¹⁵）的 `LENSBKP1` 信封（52 B 开销），流式读写；CLI 加 `backup seal|unseal|verify`。口令只走 `--passphrase-file` 或 `LENS_BACKUP_PASSPHRASE`，不进 argv；解密失败会删除半截明文，`verify` 比对明文 SHA-256 后自动清临时文件。
+- **设备归属与分片导出（M58）**：迁移 v25 给 `usage_event` / `credit_event` / `activity_session` 加 `device_id TEXT NOT NULL DEFAULT 'local'`，并新增 `merge_state` / `merge_conflict` 两张合并台账。`backup export --out <shard.db> [--since auto|full] [--device id]` 用 `VACUUM INTO` 出一致副本后裁剪：只留事实表与维度/recap 结构，本机游标（`source_state`）、口径（`model_price` / `calibration`）、凭据相关表（`credit_account*`）一律不带走。首次导出会自动在 `lens.config.json` 生成 `device.id`，导出时把 `local` 映射为该 id。分片带 `content_sha256`（同数据两次导出一致）与 `shard_manifest`（设备、时间、水位、行数）。
+- **分片合并与冲突报告（M59）**：`backup import --from <shard.db> [--dry-run]` 按表合并——事件表以 `UNIQUE(source, event_id)` 去重（跨机同事件只留一行），维度与 recap 结构取最新；同键不同内容计入 `conflicts` 且本机行不被覆盖，对端载荷落 `merge_conflict`；`recap_todo_state` 按 `(version, updated_at)` 取最新，审计全量追加。导入在单事务内，`--dry-run` 全量回滚，结束写 `merge_state` 水位；`backup devices` 可查各设备水线。
+- **设计取舍（与原方案不同，均已注明）**：不重建事件表以扩唯一键——重建要连 8 个索引与 4 个积分触发器一起动，爆炸半径过大；冲突「保留双方」的可核对形态改为本机行保留 + 对端载荷入 `merge_conflict`；分片确定性按内容摘要判定（SQLite 文件头每次不同，文件 SHA 只用于分发校验）。
+- **未做（按砍线）**：M60 报表 `--device` 维度与脱敏聚合导出不实施，原验收项留档，待跨机分享成为刚需时补 `verify:m60`。
+- **测试与验收**：新增 `test/offsite.test.mjs`（5 项）、`test/shard.test.mjs`（7 项）、`test/migration-v25.test.mjs`（2 项，含 v24→v25 回放）；新增 `scripts/verify-m57|m58|m59.mjs` 并挂 `npm run verify:mNN`，三脚本全绿。全量 `npm test` 1135 项（1133 通过 / 2 跳过 / 0 失败）。`backup` 子命令表补齐新面，旧命令行为不变。
+
 ## 0.1.192 — 2026-12-11
 
 接入 Claude Code：`~/.claude/projects/**/*.jsonl` 的会话用量进总览。

@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -34,6 +35,10 @@ export function defaultConfig() {
     modelMappings: [],
     realtime: { port: 8787, activeIntervalMs: 1000, idleIntervalMs: 5000, recapInitialDelayMs: 15000, recapIntervalMs: 30000 },
     backup: { enabled: false, intervalHours: 24, keep: 7 },
+    // M58: stable per-machine identity for shard export. `local` is the value
+    // stamped on rows this machine ingested, so an unassigned device can never
+    // be mistaken for a peer.
+    device: { id: null, name: null },
     // recap sends text only to loopback unless the operator explicitly opts in.
     recap: {
       model: 'qwen3.5-9b-writer-tolerant:latest',
@@ -163,6 +168,32 @@ export function saveBackupConfig(explicitPath, patch) {
   return mutateConfig(explicitPath, (user) => {
     user.backup = { ...(user.backup ?? {}), ...patch };
   });
+}
+
+// M58: device identity lives in the config file, not in the database, because
+// `backup restore` replaces the database — the identity must survive that.
+// Rows ingested on this machine carry 'local'; export maps that to this id, so
+// 'local' never collides with a peer's device id.
+export function resolveDeviceId(explicitPath, { create = false, name = null } = {}) {
+  const path = resolveConfigPath(explicitPath);
+  const user = readConfigObject(path);
+  const current = user?.device;
+  if (current && typeof current.id === 'string' && current.id.trim() !== '' && current.id.trim() !== 'local') {
+    return {
+      id: current.id.trim(),
+      name: typeof current.name === 'string' ? current.name : null,
+      configPath: path,
+      created: false,
+    };
+  }
+  if (!create) return { id: null, name: null, configPath: path, created: false };
+  let host = null;
+  try { host = hostname(); } catch { host = null; }
+  const device = { id: randomUUID(), name: name ?? host };
+  mutateConfig(explicitPath, (target) => {
+    target.device = { ...(target.device ?? {}), ...device };
+  });
+  return { ...device, configPath: path, created: true };
 }
 
 export function saveAlertsConfig(explicitPath, patch) {

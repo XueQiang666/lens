@@ -65,7 +65,7 @@ export const COMMAND_FLAGS = new Map([
   ['status', new Set(GLOBAL_FLAGS)],
   ['serve', new Set([...GLOBAL_FLAGS, 'port', 'buffer', 'source', 'interval', 'idle-interval'])],
   ['mcp', new Set(['config', 'port'])],
-  ['backup', new Set([...GLOBAL_FLAGS, 'dir', 'from', 'apply', 'dry-run', 'list', 'keep'])],
+  ['backup', new Set([...GLOBAL_FLAGS, 'dir', 'from', 'apply', 'dry-run', 'list', 'keep', 'out', 'since', 'device', 'in', 'passphrase-file', 'expect'])],
   ['help', new Set()],
 ]);
 

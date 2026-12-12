@@ -6,7 +6,7 @@ import { userInfo } from 'node:os';
 
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
-import { databasePath, ensureDatabaseFile, loadConfig, saveAlertsConfig } from './config.mjs';
+import { databasePath, ensureDatabaseFile, loadConfig, resolveDeviceId, saveAlertsConfig } from './config.mjs';
 import {
   CURRENT_SCHEMA_VERSION,
   closeDatabase,
@@ -34,6 +34,8 @@ import { listAlerts } from './store/alerts.mjs';
 import { recentIngestRuns, pruneIngestRuns } from './store/state.mjs';
 import { BACKUP_PATTERN, DEFAULT_KEEP, listBackups, parseRetention, runBackup } from './store/backup.mjs';
 import { restoreBackup } from './store/restore.mjs';
+import { exportShard, importShard } from './store/shard.mjs';
+import { resolvePassphrase, sealFile, unsealFile } from './store/offsite.mjs';
 import { DEFAULT_CATALOG_PATH, loadCatalog } from './pricing/catalog.mjs';
 import { latestPriceSummary, seedCatalog, upsertPriceRow } from './pricing/store.mjs';
 import { RECAP_DEFAULT_DAYS, extractSessions } from './recap/extract.mjs';
@@ -1122,12 +1124,13 @@ async function commandBackup(flags, positional) {
   // Fail closed: a misspelled subcommand and a dry-run request used to fall
   // through to the ordinary branch and perform a real backup (D117/D118).
   if (positional.length > 1) throw new Error(`backup accepts at most one subcommand, got: ${positional.join(' ')}`);
-  if (subcommand !== null && subcommand !== 'restore') throw new Error(`unknown backup subcommand: ${subcommand}`);
+  const subcommands = new Set([null, 'restore', 'export', 'import', 'seal', 'unseal', 'verify', 'devices']);
+  if (!subcommands.has(subcommand)) throw new Error(`unknown backup subcommand: ${subcommand}`);
   if (subcommand === null && flags['dry-run'] === true) {
-    throw new Error('backup --dry-run is only valid with backup restore; the database is not modified.');
+    throw new Error('backup --dry-run is only valid with backup restore|import; the database is not modified.');
   }
   if (subcommand === null && flagString(flags, 'from') !== null) {
-    throw new Error('backup --from is only valid with backup restore');
+    throw new Error('backup --from is only valid with backup restore|import');
   }
 
   if (subcommand === 'restore') {
@@ -1152,6 +1155,99 @@ async function commandBackup(flags, positional) {
       apply: flags.apply === true,
     });
     output(result, flags);
+    return;
+  }
+
+  if (subcommand === 'export') {
+    const out = flagString(flags, 'out');
+    if (!out) throw new Error('backup export requires --out <shard.db>');
+    const since = flagString(flags, 'since') ?? 'auto';
+    if (!['auto', 'full'].includes(since)) throw new Error(`invalid --since value: ${since} (expected auto|full)`);
+    const device = resolveDeviceId(flags.config, { create: true });
+    const result = exportShard({
+      dbPath,
+      outPath: resolve(out),
+      deviceId: flagString(flags, 'device') ?? device.id,
+      deviceName: device.name,
+      since,
+    });
+    output(result, flags);
+    if (!flags.json) {
+      console.log(`shard written: ${result.outPath} · ${(result.bytes / 1048576).toFixed(2)} MB · device ${result.deviceId} · sha256 ${result.sha256.slice(0, 12)}…`);
+    }
+    return;
+  }
+
+  if (subcommand === 'import') {
+    const from = flagString(flags, 'from');
+    if (!from) throw new Error('backup import requires --from <shard.db>');
+    const result = importShard({ dbPath, shardPath: resolve(from), dryRun: flags['dry-run'] === true });
+    output(result, flags);
+    if (!flags.json) {
+      const totals = { inserted: 0, duplicates: 0, conflicts: 0, updated: 0, skipped: 0 };
+      for (const counts of Object.values(result.report)) {
+        for (const key of Object.keys(totals)) totals[key] += counts[key] ?? 0;
+      }
+      console.log(`shard ${result.dryRun ? 'previewed (rolled back)' : 'merged'}: device ${result.manifest.device_id} · +${totals.inserted} rows · ${totals.duplicates} duplicates · ${totals.conflicts} conflicts`);
+      if (Object.keys(result.forbidden).length > 0) {
+        console.error(`warning: shard carried per-machine tables (ignored): ${JSON.stringify(result.forbidden)}`);
+      }
+    }
+    return;
+  }
+
+  if (subcommand === 'seal') {
+    const input = flagString(flags, 'in');
+    const out = flagString(flags, 'out');
+    if (!input) throw new Error('backup seal requires --in <snapshot|shard>');
+    if (!out) throw new Error('backup seal requires --out <file.enc>');
+    const passphrase = resolvePassphrase({ passphraseFile: flagString(flags, 'passphrase-file') });
+    const result = sealFile({ input: resolve(input), output: resolve(out), passphrase });
+    output({ ok: true, mode: 'seal', input: resolve(input), output: resolve(out), ...result }, flags);
+    if (!flags.json) {
+      console.log(`sealed: ${resolve(out)} · ${(result.bytes / 1048576).toFixed(2)} MB · plaintext sha256 ${result.plainSha256.slice(0, 12)}…`);
+    }
+    return;
+  }
+
+  if (subcommand === 'unseal' || subcommand === 'verify') {
+    const input = flagString(flags, 'in');
+    if (!input) throw new Error(`backup ${subcommand} requires --in <file.enc>`);
+    const passphrase = resolvePassphrase({ passphraseFile: flagString(flags, 'passphrase-file') });
+    const expect = flagString(flags, 'expect');
+    if (subcommand === 'verify') {
+      if (!expect) throw new Error('backup verify requires --expect <sha256>');
+      const temp = join(config.dataDir, `.unseal-verify-${process.pid}.db`);
+      try {
+        const result = unsealFile({ input: resolve(input), output: temp, passphrase, expectSha256: expect });
+        output({ ok: true, mode: 'verify', input: resolve(input), ...result }, flags);
+      } finally {
+        try { unlinkSync(temp); } catch { /* already removed */ }
+      }
+      return;
+    }
+    const out = flagString(flags, 'out');
+    if (!out) throw new Error('backup unseal requires --out <file.db>');
+    const result = unsealFile({ input: resolve(input), output: resolve(out), passphrase, expectSha256: expect });
+    output({ ok: true, mode: 'unseal', input: resolve(input), output: resolve(out), ...result }, flags);
+    if (!flags.json) console.log(`unsealed: ${resolve(out)} · plaintext sha256 ${result.plainSha256.slice(0, 12)}…`);
+    return;
+  }
+
+  if (subcommand === 'devices') {
+    const db = openDatabase(dbPath);
+    try {
+      const rows = db.prepare('SELECT key, value_json, updated_at FROM merge_state ORDER BY key').all();
+      const device = resolveDeviceId(flags.config, { create: false });
+      const state = rows.map((row) => ({ key: row.key, updated_at: row.updated_at, value: JSON.parse(row.value_json ?? 'null') }));
+      output({ ok: true, device, state }, flags);
+      if (!flags.json) {
+        console.log(`device: ${device.id ?? '(not assigned yet; run backup export)'}${device.name ? ` (${device.name})` : ''}`);
+        for (const item of state) console.log(`  ${item.key} · ${item.updated_at}`);
+      }
+    } finally {
+      closeDatabase(db);
+    }
     return;
   }
 
@@ -1245,7 +1341,7 @@ const commandRegistry = new Map([
   ['status', { help: 'schema, adapters, event counts, ingest history', run: commandStatus }],
   ['serve', { help: 'resident collector + local HTTP/SSE realtime layer (--port N)', run: commandServe }],
   ['mcp', { help: 'stdio MCP proxy; reads the local serve credential and injects Authorization (--port N)', run: commandMcp }],
-  ['backup', { help: 'consistent snapshot (VACUUM INTO) + retention; restore --from FILE inspects a snapshot, add --apply to replace the configured database after stopping serve', run: commandBackup }],
+  ['backup', { help: 'snapshot backup/restore; export --out shard.db [--since auto|full] [--device id]; import --from shard.db [--dry-run]; seal --in FILE --out FILE.enc (AES-256-GCM); unseal/verify; devices lists merge watermarks', run: commandBackup }],
   ['help', { help: 'show this help', run: commandHelp }],
 ]);
 
