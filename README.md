@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-当前发布：**0.1.193**
+当前发布：**0.1.194**
 
 [下载安装包](https://github.com/XueQiang666/lens/releases) · [文档导航](docs/README.md) · [领域术语](CONTEXT.md) · [变更日志](CHANGELOG.md)
 
@@ -201,6 +201,44 @@ node src/cli.mjs backup devices                                 # 看各设备�
 - **合并是增量的**：`UNIQUE(source, event_id)` 兜底跨机重复事件；同键内容不同时本机行保留、对端载荷写入 `merge_conflict` 供人工核对。导入前后本机事件数只增不减。
 - **设备身份**：本机采集行记 `device_id='local'`，导出时映射成 `lens.config.json` 的 `device.id`，因此 `local` 永远不会与某台机器的 id 撞车。
 - 完整口径、里程碑与门控见 [docs/15-backup-sync-share-roadmap.md](docs/15-backup-sync-share-roadmap.md)。
+
+### 云端备份（M61）
+
+`backup sync` 把「事务快照 → AES-256-GCM 加密 → git 提交」串起来，推到**私有仓**。Gitee、GitHub 或任意 HTTPS/SSH 远端都行；明文 `.db` 永远进不了仓库。
+
+```bash
+# 首次：指定私有仓并同步（repo / branch / keep 会写回 lens.config.json 的 backup.offsite）
+node src/cli.mjs backup sync --repo git@gitee.com:you/lens-data-private.git --passphrase-file ~/.lens/pass.txt
+
+# 之后：一条命令
+node src/cli.mjs backup sync --passphrase-file ~/.lens/pass.txt
+
+# 查看远端状态；换机后拉取快照
+node src/cli.mjs backup remote
+node src/cli.mjs backup pull --repo git@gitee.com:you/lens-data-private.git --staging ~/.lens/offsite
+
+# 设置自动同步节奏（桌面客户端按此推送；off 关闭）
+node src/cli.mjs backup sync --interval 30m --passphrase-file ~/.lens/pass.txt
+```
+
+恢复时先解密、再走现有 restore 通道：
+
+```bash
+node src/cli.mjs backup unseal --in ~/.lens/offsite/snapshots/<device>/<name>.db.enc \
+  --out restored.db --passphrase-file ~/.lens/pass.txt --expect <sha256>
+node src/cli.mjs backup restore --from restored.db --apply
+```
+
+要点：
+
+- **客户端入口**：数据页 →「云端备份」面板，可保存私有仓 / 分支 / 保留份数 / 口令文件与「自动同步」节奏（关闭 / 5 分钟 / 15 分钟 / 30 分钟 / 1 小时 / 1 天），一键同步、拉取远端快照，并把快照解密到本地备份目录后走恢复向导。
+- **自动同步**：节奏存 `backup.offsite.intervalMinutes`，由桌面客户端在后台计时推送（关闭客户端即暂停，重开按配置恢复）；每次跑完再排下一次，手动同步进行中到点则跳过。CLI 侧用 `backup sync --interval 30m` 写入同一配置，`backup remote` 会回报当前节奏。
+- 仓库里只有 `snapshots/<device>/*.db.enc`、`manifest.jsonl`（时间 / 字节 / 明文 SHA-256 / 行数，不含数据）和 `.gitignore`；提交前会检查索引，发现明文库直接拒绝。
+- 远端默认留最近 **4** 份（`--keep` 或 `backup.offsite.keep`），旧密文删除，本地 `~/.lens/backups` 的 7 份不受影响。
+- 凭据归 git：HTTPS 用 `git credential`（Windows 可用 Git Credential Manager），SSH 用本机密钥；本工具不读取、不落盘、不打印任何 token。
+- **口令丢失 = 数据永久不可解**，`pass.txt` 请用密码管理器或另一台设备单独保存。
+- 不装客户端、只用命令行的机器没有常驻进程：写一次 `--interval` 后交给系统任务计划（Windows 任务计划程序 / cron）执行 `backup sync` 即可。
+- 完整口径与验收见 [docs/15-backup-sync-share-roadmap.md](docs/15-backup-sync-share-roadmap.md)。
 
 ## 用量 MCP
 

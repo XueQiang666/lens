@@ -34,7 +34,15 @@ export function defaultConfig() {
     modelAliases: {},
     modelMappings: [],
     realtime: { port: 8787, activeIntervalMs: 1000, idleIntervalMs: 5000, recapInitialDelayMs: 15000, recapIntervalMs: 30000 },
-    backup: { enabled: false, intervalHours: 24, keep: 7 },
+    backup: {
+      enabled: false,
+      intervalHours: 24,
+      keep: 7,
+      // M61: encrypted snapshot mirror in a private Git repo. Off by default;
+      // `backup sync --repo <url>` turns it on and persists the destination.
+      // `intervalMinutes` is the desktop auto-sync cadence (0 = manual only).
+      offsite: { enabled: false, repo: null, branch: 'main', keep: 4, stagingDir: null, passphraseFile: null, intervalMinutes: 0 },
+    },
     // M58: stable per-machine identity for shard export. `local` is the value
     // stamped on rows this machine ingested, so an unassigned device can never
     // be mistaken for a peer.

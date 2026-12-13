@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { userInfo } from 'node:os';
 
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
-import { databasePath, ensureDatabaseFile, loadConfig, resolveDeviceId, saveAlertsConfig } from './config.mjs';
+import { databasePath, ensureDatabaseFile, loadConfig, resolveDeviceId, saveAlertsConfig, saveBackupConfig } from './config.mjs';
 import {
   CURRENT_SCHEMA_VERSION,
   closeDatabase,
@@ -36,6 +36,7 @@ import { BACKUP_PATTERN, DEFAULT_KEEP, listBackups, parseRetention, runBackup } 
 import { restoreBackup } from './store/restore.mjs';
 import { exportShard, importShard } from './store/shard.mjs';
 import { resolvePassphrase, sealFile, unsealFile } from './store/offsite.mjs';
+import { createGitRunner, ensureStagingRepo, normalizeSyncInterval, parseSyncInterval, pullOffsite, pushOffsite, resolveOffsiteSettings, statusOffsite } from './store/offsite-sync.mjs';
 import { DEFAULT_CATALOG_PATH, loadCatalog } from './pricing/catalog.mjs';
 import { latestPriceSummary, seedCatalog, upsertPriceRow } from './pricing/store.mjs';
 import { RECAP_DEFAULT_DAYS, extractSessions } from './recap/extract.mjs';
@@ -1124,7 +1125,7 @@ async function commandBackup(flags, positional) {
   // Fail closed: a misspelled subcommand and a dry-run request used to fall
   // through to the ordinary branch and perform a real backup (D117/D118).
   if (positional.length > 1) throw new Error(`backup accepts at most one subcommand, got: ${positional.join(' ')}`);
-  const subcommands = new Set([null, 'restore', 'export', 'import', 'seal', 'unseal', 'verify', 'devices']);
+  const subcommands = new Set([null, 'restore', 'export', 'import', 'seal', 'unseal', 'verify', 'devices', 'sync', 'pull', 'remote']);
   if (!subcommands.has(subcommand)) throw new Error(`unknown backup subcommand: ${subcommand}`);
   if (subcommand === null && flags['dry-run'] === true) {
     throw new Error('backup --dry-run is only valid with backup restore|import; the database is not modified.');
@@ -1251,6 +1252,113 @@ async function commandBackup(flags, positional) {
     return;
   }
 
+  // M61: encrypted snapshot mirror in a private Git repo (Gitee / GitHub /
+  // any HTTPS or SSH remote). Settings persist under backup.offsite so a
+  // second run is just `backup sync`.
+  if (subcommand === 'sync' || subcommand === 'pull' || subcommand === 'remote') {
+    const saved = config.backup?.offsite ?? {};
+    const repoFlag = flagString(flags, 'repo');
+    const branchFlag = flagString(flags, 'branch');
+    const stagingFlag = flagString(flags, 'staging');
+    const keepFlag = flagString(flags, 'keep');
+    const intervalFlag = flagString(flags, 'interval');
+    const repo = repoFlag ?? saved.repo ?? null;
+    const branch = branchFlag ?? saved.branch ?? 'main';
+    const stagingDir = stagingFlag ? resolve(stagingFlag) : resolveOffsiteSettings(config).stagingDir;
+    let offsiteKeep = Number.isSafeInteger(saved.keep) && saved.keep > 0 ? saved.keep : 4;
+    if (keepFlag !== null) {
+      const parsed = parseRetention(keepFlag);
+      if (parsed === null) throw new Error(`invalid --keep value: ${keepFlag} (expected N or Nd)`);
+      // Zero would delete the envelope that was just published: the remote
+      // mirror always keeps at least the latest snapshot.
+      if (parsed < 1) throw new Error('backup sync --keep must be at least 1');
+      offsiteKeep = parsed;
+    }
+    // The desktop client is what actually schedules, but the cadence lives in the
+    // shared config so it can be set (or switched off) from a headless machine.
+    let offsiteInterval = normalizeSyncInterval(saved.intervalMinutes);
+    if (intervalFlag !== null) {
+      const parsed = parseSyncInterval(intervalFlag);
+      if (parsed === null) {
+        throw new Error(`invalid --interval value: ${intervalFlag} (expected 5|15|30|60|1440, 30m/1h/1d, or off)`);
+      }
+      offsiteInterval = parsed;
+    }
+
+    if (subcommand === 'remote') {
+      const status = statusOffsite({ stagingDir, repo, branch });
+      output({ ok: true, mode: 'remote', ...status, intervalMinutes: offsiteInterval }, flags);
+      if (!flags.json) {
+        console.log(`repo: ${status.remote ?? repo ?? '(unset)'} · branch: ${branch} · staging: ${stagingDir}`);
+        console.log(`auto-sync: ${offsiteInterval > 0 ? `every ${offsiteInterval} min (set by the desktop client)` : 'off'}`);
+        console.log(status.initialized
+          ? `initialized · last: ${status.lastCommit ?? '(no commits)'}${status.dirty ? ' · working tree dirty' : ''}`
+          : 'not initialized yet (run backup sync or backup pull)');
+        console.log(`snapshots: ${status.snapshots.length}`);
+        for (const item of status.snapshots.slice(0, 10)) {
+          console.log(`  ${item.file} · ${(item.bytes / 1048576).toFixed(2)} MB · ${item.createdAt}`);
+        }
+      }
+      return;
+    }
+
+    if (subcommand === 'pull') {
+      if (!repo) throw new Error('backup pull requires --repo <url> (or backup.offsite.repo in config)');
+      // A fresh machine has no staging repo: initialise it and attach the remote,
+      // then fetch. The envelopes stay encrypted on disk.
+      if (!existsSync(join(stagingDir, '.git'))) {
+        ensureStagingRepo({ stagingDir, repo, branch, git: createGitRunner() });
+      }
+      const snapshots = pullOffsite({ stagingDir, branch });
+      if (repoFlag || branchFlag || stagingFlag || intervalFlag !== null) {
+        saveBackupConfig(flags.config, {
+          offsite: { ...saved, enabled: true, repo, branch, keep: offsiteKeep, stagingDir: stagingFlag ? resolve(stagingFlag) : (saved.stagingDir ?? null), intervalMinutes: offsiteInterval },
+        });
+      }
+      output({ ok: true, mode: 'pull', repo, branch, stagingDir, snapshots }, flags);
+      if (!flags.json) {
+        console.log(`pulled ${snapshots.length} snapshot(s) into ${stagingDir}`);
+        for (const item of snapshots.slice(0, 10)) {
+          console.log(`  ${item.file} · ${(item.bytes / 1048576).toFixed(2)} MB · ${item.createdAt}`);
+        }
+      }
+      return;
+    }
+
+    if (!repo) {
+      throw new Error('backup sync requires --repo <gitee|github private repo url> (or backup.offsite.repo in config)');
+    }
+    if (flags['dry-run'] === true) {
+      // Validate the toolchain and destination without touching history.
+      createGitRunner()(process.cwd(), ['--version']);
+      output({ ok: true, mode: 'sync', dryRun: true, repo, branch, stagingDir }, flags);
+      if (!flags.json) console.log(`would snapshot ${dbPath} → ${stagingDir} and push to ${repo} (${branch})`);
+      return;
+    }
+    const device = resolveDeviceId(flags.config, { create: true });
+    const passphrase = resolvePassphrase({ passphraseFile: flagString(flags, 'passphrase-file') });
+    const result = pushOffsite({
+      dbPath,
+      backupsDir,
+      stagingDir,
+      repo,
+      branch,
+      deviceId: device.id,
+      deviceName: device.name,
+      keep: offsiteKeep,
+      passphrase,
+    });
+    saveBackupConfig(flags.config, {
+      offsite: { ...saved, enabled: true, repo, branch, keep: offsiteKeep, stagingDir: stagingFlag ? resolve(stagingFlag) : (saved.stagingDir ?? null), intervalMinutes: offsiteInterval },
+    });
+    output(result, flags);
+    if (!flags.json) {
+      console.log(`pushed ${result.envelope} · ${(result.bytes / 1048576).toFixed(2)} MB · device ${device.id} → ${repo} (${branch})`);
+      if (result.pruned.length > 0) console.log(`pruned ${result.pruned.length} older envelope(s); remote keeps ${offsiteKeep}`);
+    }
+    return;
+  }
+
   if (flags.list) {
     output({ ok: true, dir: backupsDir, backups: listBackups({ backupsDir }) }, flags);
     return;
@@ -1341,7 +1449,7 @@ const commandRegistry = new Map([
   ['status', { help: 'schema, adapters, event counts, ingest history', run: commandStatus }],
   ['serve', { help: 'resident collector + local HTTP/SSE realtime layer (--port N)', run: commandServe }],
   ['mcp', { help: 'stdio MCP proxy; reads the local serve credential and injects Authorization (--port N)', run: commandMcp }],
-  ['backup', { help: 'snapshot backup/restore; export --out shard.db [--since auto|full] [--device id]; import --from shard.db [--dry-run]; seal --in FILE --out FILE.enc (AES-256-GCM); unseal/verify; devices lists merge watermarks', run: commandBackup }],
+  ['backup', { help: 'snapshot backup/restore; export --out shard.db [--since auto|full] [--device id]; import --from shard.db [--dry-run]; seal --in FILE --out FILE.enc (AES-256-GCM); unseal/verify; devices lists merge watermarks; sync --repo URL [--branch main] [--staging DIR] mirrors encrypted snapshots to a private Gitee/GitHub repo; pull fetches them; remote shows sync status', run: commandBackup }],
   ['help', { help: 'show this help', run: commandHelp }],
 ]);
 

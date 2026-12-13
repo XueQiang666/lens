@@ -432,6 +432,11 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 .restore-toolbar label { color: var(--muted); font-size: 11px; }
 .restore-toolbar .restore-confirm { display: inline-flex; align-items: center; gap: 6px; }
 .restore-toolbar select { min-width: 260px; max-width: 520px; }
+.restore-toolbar input[type="text"] { min-width: 140px; }
+#offsite-repo { flex: 1 1 420px; min-width: 320px; }
+#offsite-pass { flex: 1 1 220px; }
+#offsite-snapshot { min-width: 260px; }
+#offsite-interval { min-width: 118px; max-width: 168px; }
 .todo-actions { display: flex; flex-wrap: wrap; gap: 5px; }
 .todo-actions .ghost-btn { padding: 3px 8px; font-size: 11px; white-space: nowrap; }
 .audit-table { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }

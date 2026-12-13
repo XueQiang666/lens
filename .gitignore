@@ -26,3 +26,8 @@ dsh-bundle/cordis.patch.yml
 .keep-memory/.kom-writer.json
 .keep-memory/.kom-lastver.json
 .keep-memory/batches/.current
+
+# local desktop preview (dev only)
+.dev-home/
+.dev-profile/
+.desktop-dev.log

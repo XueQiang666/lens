@@ -1,6 +1,6 @@
 # 备份外送、跨机合并与共享：设计与排期优化（M57–M60）
 
-- 状态：已拍板并实施（2026-12-12）。G1 通过；M57–M59 已交付并通过 `verify:m57/m58/m59`；M60 按砍线未实施（理由见 §十）。本卡不改 `04` / `11` / `12` 的既有里程碑编号，新编号自 M57 顺延。
+- 状态：已拍板并实施（2026-12-12）。G1 通过；M57–M59 已交付并通过 `verify:m57/m58/m59`；M60 按砍线未实施（理由见 §十）；M61 于 2026-12-13 交付并通过 `verify:m61`。本卡不改 `04` / `11` / `12` 的既有里程碑编号，新编号自 M57 顺延。
 - 与既有边界的关系：[ADR-0001](adr/0001-local-sqlite-event-store.md)「不引入云端或网关」、[05](05-decision-brief.md)「多机=观察，重开需隐私评审」、[12](12-credit-ledger-account-roadmap.md) §7.4「云同步前必须加密」。
 - 设计细节本机草案在 `.scratch/offsite-backup/`（不入库）；本卡自带 §3 口径摘要，评审与排期只读本文件即可。
 
@@ -73,9 +73,9 @@
 | M58 | 设备归属与分片导出 | 数据可信 | 1.0 | 1.15 | 2026-12-14 | 2026-12-15 | 2 | A | M57（同日接力） | 是 |
 | M59 | 分片合并与冲突报告 | 数据可信 | 1.0 | 1.15 | 2026-12-16 | 2026-12-16 | 1 | A | M58 | 是 |
 | M60 | 脱敏共享与设备维度 | 产品化 | 1.0 | 1.15 | 2026-12-16 | 2026-12-16 | 1 | B | M58 | 否 |
-| M61 | 定时外送自动化 | 工程硬化 | 0.5 | 0.58 | 触发式，未排 | — | — | — | M57 + 凭据可用 | 否 |
+| M61 | 定时外送自动化 | 工程硬化 | 1.0 | 1.15 | 2026-12-13 | 2026-12-13 | 1 | A | M57 + 凭据可用 | 否 |
 
-实施状态（2026-12-12）：M57 ✅ 已交付 · M58 ✅ 已交付 · M59 ✅ 已交付 · M60 ✂️ 按砍线未实施 · M61 未触发。
+实施状态（2026-12-13）：M57 ✅ 已交付 · M58 ✅ 已交付 · M59 ✅ 已交付 · M60 ✂️ 按砍线未实施 · M61 ✅ 已交付。
 
 ### M57 加密外送通道（0.5 人日）— 已交付
 
@@ -104,9 +104,17 @@
 - 触发条件（留档，进 M61 之后再评估）：跨机数据确实需要对外分享、或设备维度成为日常报表刚需。届时补 `verify:m60` 再实施。
 - 保留可复用基础：v25 的 `device_id` 与 `merge_state` 已让「按设备归属」有数据可查，`backup devices` 可直接看到各设备导入/导出水位。
 
-### M61 定时外送自动化（触发式，不进本批）
+### M61 定时外送自动化（1.0 人日）— 已交付（2026-12-13）
 
-- 触发：M57 稳定一周、且用户已配置远端与凭据；否则不做，避免把密钥管理塞进无人值守脚本。
+- 范围：`src/store/offsite-sync.mjs`（快照 → 加密 → git 提交 → push；`ensureStagingRepo` / `syncWithRemote` / `pushOffsite` / `pullOffsite` / `listOffsiteSnapshots` / `statusOffsite`）、CLI `backup sync|pull|remote`、配置 `backup.offsite { enabled, repo, branch, keep, stagingDir, passphraseFile, intervalMinutes }`、`scripts/verify-m61.mjs`、桌面端 `desktop/main.mjs`（`offsite-get/save/sync/pull/download` IPC + 自动同步计时器）、`desktop/preload.cjs`、数据页「云端备份」面板。
+- 实现口径：
+  - **只提交密文**：仓库内仅 `snapshots/<device>/*.db.enc`、`manifest.jsonl`、`.gitignore`；staging 的 `.gitignore` 排除 `*.db` / WAL / SHM，提交前再查一次索引，发现明文库直接拒绝（`offsite_plaintext_staged`）。
+  - **保留策略**：远端按设备保留最近 `keep`（默认 4）份密文，旧文件删除并提交删除；manifest 追加保留发布历史，供事后核对。
+  - **凭据归 git**：HTTPS 用 credential helper、SSH 用本机密钥；本模块不读 token、不落盘、不打印。非交互默认 `GIT_TERMINAL_PROMPT=0`。
+  - **空仓对齐**：全新 staging 先 `fetch`；无本地提交时 `checkout -f -B <branch> origin/<branch>`，有提交时 `rebase`，冲突则 abort 并报错，绝不 force push。
+  - **自动同步（2.0 补入）**：面板提供关闭 / 5 分钟 / 15 分钟 / 30 分钟 / 1 小时 / 1 天，存 `backup.offsite.intervalMinutes`。计时器在桌面主进程，链式 `setTimeout`（跑完再排下一次，慢推送不堆叠），与手动同步共用 `performOffsiteSync`；手动进行中到点记为跳过。CLI 仍无常驻进程，`--interval` 只写配置。
+- 验收：`verify:m61` 10 项全绿（发布密文、远端树无明文、干净 staging 拉取、解密还原 SQLite、状态、keep 剪枝、错口令无残留、`--interval` 持久化 / 非法值拒绝 / `off` 关闭）；`test/offsite-sync.test.mjs` 9 项单测通过。
+- 门控：G5 发布门控沿用「只提交不推送」；真实 Gitee/GitHub 远端与 G4 恢复演练仍需用户提供私有仓与凭据后走一遍。
 
 ## 五、排期优化
 
@@ -175,11 +183,11 @@
 
 ## 八、拍板后的变更清单（已落地）
 
-- 代码：`src/store/offsite.mjs`、`src/store/shard.mjs`（新）、`src/db/migrations.mjs` v25、`src/cli.mjs`（`backup export|import|seal|unseal|verify|devices`）、`src/config.mjs`（`resolveDeviceId`）、`src/cli-args.mjs`（backup 子命令白名单）。
-- 配置：`lens.config.json` 增 `device { id, name }`（首次 `backup export` 时自动生成并落盘，主机名兜底）；本批未引入 `backup.offsite { enabled, repo, device, keep }`——自动外送属 M61 触发式，避免把密钥管理塞进无人值守脚本。
-- 测试：`test/offsite.test.mjs`、`test/shard.test.mjs`、`test/migration-v25.test.mjs`。
-- 验收：`scripts/verify-m57.mjs`、`verify-m58.mjs`、`verify-m59.mjs`（挂 `npm run verify:m57|m58|m59`）。`verify:m60` 不实现（M60 已砍）。
-- 文档：本卡状态回写、`docs/README.md` 矩阵、`README.md` 备份一节、`CHANGELOG.md`。
+- 代码：`src/store/offsite.mjs`、`src/store/offsite-sync.mjs`（新）、`src/store/shard.mjs`（新）、`src/db/migrations.mjs` v25、`src/cli.mjs`（`backup export|import|seal|unseal|verify|devices|sync|pull|remote`，`--interval`）、`src/config.mjs`（`resolveDeviceId`、`backup.offsite` 默认值）、`src/cli-args.mjs`（backup 子命令与 `repo|branch|staging|interval` 白名单）、`desktop/main.mjs`（云端备份 IPC + 自动同步计时器）、`desktop/preload.cjs`、`desktop/renderer/dashboard.*`。
+- 配置：`lens.config.json` 增 `device { id, name }`（首次 `backup export` 时自动生成并落盘，主机名兜底）与 `backup.offsite { enabled, repo, branch, keep, stagingDir, passphraseFile, intervalMinutes }`（首次 `backup sync --repo` 或客户端「保存设置」写入；`enabled` 默认 false；`intervalMinutes` 为桌面自动同步节奏，0=关闭；只存口令文件路径，不存口令）。
+- 测试：`test/offsite.test.mjs`、`test/offsite-sync.test.mjs`、`test/shard.test.mjs`、`test/migration-v25.test.mjs`。
+- 验收：`scripts/verify-m57.mjs`、`verify-m58.mjs`、`verify-m59.mjs`、`verify-m61.mjs`（挂 `npm run verify:m57|m58|m59|m61`）。`verify:m60` 不实现（M60 已砍）。
+- 文档：本卡状态回写、`docs/README.md` 矩阵、`README.md` 备份与云端同步两节、`CHANGELOG.md`、`lens.config.example.json`。
 - 纪律不变：patch-only；`git push` 须明确指令。
 
 ## 九、可复算验收
@@ -190,6 +198,7 @@ npm run gate:fast              # 快速门禁
 npm run verify:m57             # 加密往返 / 错口令 / 篡改 / 无残留明文
 npm run verify:m58             # 分片导出内容摘要一致 / v25 设备归属 / 增量窗口
 npm run verify:m59             # 合并幂等 / 冲突留痕 / 跳过表零改动 / dry-run 回滚
+npm run verify:m61             # 密文外送 / 远端无明文 / 换机拉取解密 / keep 剪枝
 ```
 
 ## 十、实施记录（2026-12-12）
@@ -197,6 +206,7 @@ npm run verify:m59             # 合并幂等 / 冲突留痕 / 跳过表零改�
 - G1 通过后一次做完 M57–M59；M60 按砍线不实施，两条路线（保留 / 砍）的处置已在同一次交付里定完：**砍线优先**，原验收项原样留档待触发。
 - 交付内容：加密信封 `backup seal|unseal|verify`；事实分片 `backup export|import|devices`；v25 设备归属迁移；三套验证脚本；三类单测（14 项）。
 - 与原设计的差异（均已在此说明，不静默改口径）：唯一键不重建（见 M58）；「冲突保留双方」的可核对形态是本机行保留 + `merge_conflict` 存对端载荷；确定性按 `content_sha256` 判定。
+- M61（2026-12-13）：把「快照 → 加密 → 私有仓」接成 `backup sync|pull|remote`；staging `.gitignore` + 提交前索引检查双保险，确保明文库不出本机；远端按设备保留 `keep`（默认 4）份密文；凭据完全交给 git。`verify:m61` 10 项 + 9 项单测通过。同日补入客户端自动同步（关闭 / 5 / 15 / 30 分钟 / 1 小时 / 1 天，链式定时器在桌面主进程），CLI 仍无常驻进程，`--interval` 只写配置。
 - 遗留：`backup restore` 的 G4 真实机器演练待做（需先在 Gitee/GitHub 侧放通远端与凭据）；`verify:m60` 留到 M60 触发时再建。
 
 ▎ 排期不优化就是堆人日。这张卡的可砍项、门控与缓冲位置都写死了，评审只需回答两件事：G1 过不过、M60 砍不砍。**结论：G1 过，M60 砍；备份 + 合并已闭环。**

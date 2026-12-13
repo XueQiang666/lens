@@ -7,7 +7,15 @@
   "backup": {
     "enabled": false,
     "intervalHours": 24,
-    "keep": 7
+    "keep": 7,
+    "offsite": {
+      "enabled": false,
+      "repo": "git@gitee.com:you/lens-data-private.git",
+      "branch": "main",
+      "keep": 4,
+      "passphraseFile": "~/.lens/pass.txt",
+      "intervalMinutes": 0
+    }
   },
   "sources": {
     "fixture": {

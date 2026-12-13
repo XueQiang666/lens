@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.194 — 2026-12-13
+
+采集数据云端备份闭环（M61）：加密快照一键推私有仓，重装系统可恢复全量历史。
+
+- **自动外送（M61）**：新增 `src/store/offsite-sync.mjs`，把「`runBackup` 事务快照 → `sealFile` AES-256-GCM 加密 → git 提交 → push」串成一条链路。CLI 新增 `backup sync|pull|remote`：
+  - `backup sync --repo <url> [--branch main] [--staging DIR] [--keep N]`：生成快照、加密写入 staging 仓、提交并推送；首次执行把 `repo/branch/keep` 写回 `lens.config.json` 的 `backup.offsite`，之后一条 `backup sync` 即可。
+  - `backup pull [--repo <url>] [--staging DIR]`：在新机器拉取远端已发布的加密快照（空 staging 自动初始化并检出远端分支）。
+  - `backup remote`：查看远端、分支、最近提交、工作树状态与快照列表。
+- **只提交密文**：仓库里只有 `snapshots/<device>/*.db.enc`、`manifest.jsonl`（时间/字节/明文 SHA-256/行数，不含数据）和 `.gitignore`；提交前检查索引，发现 `.db` / `.sqlite` 直接拒绝。staging 的 `.gitignore` 同时兜底排除 WAL/SHM。
+- **远端保留策略**：默认保留最近 4 份（`backup.offsite.keep` 或 `--keep`），旧密文删除、manifest 追加保留发布历史；本地 `~/.lens/backups` 的保留策略不受影响。
+- **凭据归 git**：HTTPS 走 credential helper，SSH 走本机密钥；本工具不读取、不落盘、不打印 token。非交互场景默认 `GIT_TERMINAL_PROMPT=0`，需要弹窗时显式设为 `1`。
+- **客户端入口（M61）**：数据页新增「云端备份」面板——保存私有仓 / 分支 / 远端保留份数 / 口令文件，一键「立即同步到云端」「拉取远端快照」，并可把选中的远端快照解密到本地备份目录，随后走现有恢复向导。界面只传口令文件路径，主进程读取口令；口令不落盘、不回传渲染层。
+- **自动同步**：面板新增「自动同步」下拉（关闭 / 每 5 分钟 / 15 分钟 / 30 分钟 / 1 小时 / 1 天），值存 `backup.offsite.intervalMinutes`（0=关闭）。计时器在桌面主进程里，用链式 `setTimeout` 实现——本次跑完才排下一次，慢推送不会堆叠；与「立即同步」共用同一条 `performOffsiteSync`，手动同步进行中到点的任务记为「跳过」而不是失败。推送结果通过 `offsite-auto-sync` 事件回送渲染层，状态行显示「已推送 / 失败」与下次时间，成功时顺带刷新恢复向导。CLI 侧 `backup sync|pull --interval <5|15|30|60|1440|30m|1h|1d|off>` 只写配置（供 `backup remote` 回报与桌面端下次启动装载），非法值直接报错而不是静默关闭。
+- **git 身份兜底**：staging 仓归本工具所有，机器上没有任何 `user.email` 时（全新 Windows 很常见）自动写入 repo-local `lens@localhost` / `lens offsite sync`；否则无人值守推送会卡在 `unable to auto-detect email address`。用户已配置的 git 身份不受影响。
+- **测试与验收**：`test/offsite-sync.test.mjs` 9 项（用本地裸仓库模拟远端：只提交密文、剪枝、拉取解密、状态、缺 repo 拒绝、manifest 容错，新增间隔解析、设置兜底、身份兜底）与 `scripts/verify-m61.mjs` 10 项端到端（发布→远端树校验→干净 staging 拉取→解密还原→状态→剪枝→错口令无残留→`--interval` 持久化 / 非法值拒绝 / `off` 关闭），`npm run verify:m61` 全绿。
+- **边界**：客户端关闭后不做自动推送（重新打开按配置恢复）；CLI 不内置常驻守护进程，无人值守的机器仍可写 `--interval` 后交给系统任务计划。M60（脱敏共享与设备维度）仍未实施。
+
 ## 0.1.193 — 2026-12-12
 
 备份外送与跨机合并落地：加密信封 + 事实分片，一次做完 M57–M59，M60 按砍线不实施。

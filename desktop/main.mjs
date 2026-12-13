@@ -2,13 +2,13 @@ import { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, net, screen } fro
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, mkdirSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSettings, saveSettings } from './settings.mjs';
-import { loadConfig } from '../src/config.mjs';
+import { loadConfig, resolveDeviceId, saveBackupConfig } from '../src/config.mjs';
 import { getAppInfo } from './app-info.mjs';
 import { checkForUpdate, DEFAULT_UPDATE_FEED, downloadUpdate, normalizeFeedUrl, normalizeSha512 } from './update-check.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
@@ -17,9 +17,11 @@ import { nearestWorkArea, onAnyDisplay, resolveMainBounds } from './window-bound
 import { isTrustedSenderUrl, parseSseFrame, requestLoopback } from './ipc-bridge.mjs';
 import { ensureServe, restartServe, resolveCliEntry, stopServe } from './serve-control.mjs';
 import { readServeAuth } from '../src/realtime/auth-token.mjs';
-import { listBackups } from '../src/store/backup.mjs';
+import { BACKUP_PATTERN, listBackups } from '../src/store/backup.mjs';
 import { allowedRestoreSnapshot } from '../src/store/restore-policy.mjs';
 import { previewRestore, restoreBackup } from '../src/store/restore.mjs';
+import { resolvePassphrase, unsealFile } from '../src/store/offsite.mjs';
+import { createGitRunner, ensureStagingRepo, normalizeSyncInterval, pullOffsite, pushOffsite, resolveOffsiteSettings, statusOffsite } from '../src/store/offsite-sync.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let settings = loadSettings();
@@ -121,6 +123,23 @@ function restoreContext() {
 }
 
 let restoreApplyInFlight = false;
+let offsiteSyncInFlight = false;
+
+function offsiteContext() {
+  const config = loadConfig();
+  const offsite = resolveOffsiteSettings(config);
+  const { dataDir, dbPath, backupsDir } = restoreContext();
+  return { config, offsite, dataDir, dbPath, backupsDir };
+}
+
+function offsitePassphrase(offsite) {
+  return resolvePassphrase({ passphraseFile: offsite.passphraseFile ?? null });
+}
+
+function restoreSnapshotName(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `lens-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}.db`;
+}
 
 function issueRestorePreview(snapshotPath, dbPath) {
   const token = randomUUID();
@@ -595,6 +614,9 @@ app.whenReady().then(() => {
   startAlertStream();
   scheduleUpdateChecks();
   ensureCollectorOnStartup();
+  // Auto-sync cadence is restored from config, not from the window: the timer
+  // runs whether or not the dashboard is open.
+  const offsiteAutoInterval = applyOffsiteAutoSync();
   console.log(JSON.stringify({
     event: 'desktop-ready',
     version: BUILD_INFO.version,
@@ -604,6 +626,7 @@ app.whenReady().then(() => {
     autostart: settings.autostart === true,
     clickThrough: settings.clickThrough,
     openMainOnStart: settings.openMainOnStart === true,
+    offsiteAutoSync: { intervalMinutes: offsiteAutoInterval, nextRunAt: offsiteAutoNextAt },
     window: { alwaysOnTop: true, transparent: true, focusable: true, resizable: true, frame: false, skipTaskbar: true },
     mainWindow: { created: true, visible: mainWin?.isVisible() === true, focusable: true, frame: true, resizable: true },
   }));
@@ -912,6 +935,209 @@ handle('restore-apply', async (event, payload) => {
   }
 });
 
+// ---- M61 cloud backup (private Git mirror) -------------------------------
+// The renderer only ever sees a repo path and a passphrase file path. The
+// passphrase itself is read here, passed to the crypto helper in memory, and
+// never returned to the renderer or written to config/logs.
+handle('offsite-get', () => {
+  try {
+    const config = loadConfig();
+    const offsite = config.backup?.offsite ?? {};
+    const resolved = resolveOffsiteSettings(config);
+    let status = null;
+    if (resolved.repo) {
+      status = statusOffsite({ stagingDir: resolved.stagingDir, repo: resolved.repo, branch: resolved.branch });
+    }
+    return {
+      ok: true,
+      settings: {
+        repo: offsite.repo ?? '',
+        branch: resolved.branch,
+        keep: resolved.keep,
+        passphraseFile: offsite.passphraseFile ?? '',
+        stagingDir: resolved.stagingDir,
+        envPassphrase: Boolean(process.env.LENS_BACKUP_PASSPHRASE),
+        intervalMinutes: resolved.intervalMinutes,
+      },
+      // Read-only projection of the timer the main process owns: the renderer
+      // shows the cadence and the next tick, it never schedules anything.
+      autoSync: { intervalMinutes: resolved.intervalMinutes, nextRunAt: offsiteAutoNextAt },
+      status,
+    };
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error), code: error?.code ?? null };
+  }
+});
+
+handle('offsite-save', (event, payload) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  const repo = typeof payload?.repo === 'string' ? payload.repo.trim() : '';
+  if (repo === '') return { ok: false, error: '私有仓地址不能为空' };
+  const branch = typeof payload?.branch === 'string' && payload.branch.trim() ? payload.branch.trim() : 'main';
+  const keepInput = Number(payload?.keep);
+  const keep = Number.isSafeInteger(keepInput) && keepInput >= 1 ? keepInput : 4;
+  const passphraseFile = typeof payload?.passphraseFile === 'string' ? payload.passphraseFile.trim() : '';
+  try {
+    const current = loadConfig().backup?.offsite ?? {};
+    // An older renderer that omits the field keeps the stored cadence instead of
+    // silently turning auto-sync off.
+    const intervalMinutes = payload?.intervalMinutes === undefined
+      ? normalizeSyncInterval(current.intervalMinutes)
+      : normalizeSyncInterval(payload.intervalMinutes);
+    saveBackupConfig(undefined, { offsite: { ...current, enabled: true, repo, branch, keep, passphraseFile: passphraseFile || null, intervalMinutes } });
+    // Saving is the switch: the timer is re-armed here, so the panel never has to
+    // reach for a second "apply" button.
+    applyOffsiteAutoSync();
+    return { ok: true, settings: { repo, branch, keep, passphraseFile, intervalMinutes } };
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error) };
+  }
+});
+
+// One sync routine for both entry points: the manual button and the auto-sync
+// timer take exactly the same path, so a scheduled push cannot diverge from a
+// clicked one. `offsiteSyncInFlight` keeps a timer tick from stacking on top of
+// a manual run (the snapshot is expensive and git is not reentrant).
+function performOffsiteSync() {
+  if (offsiteSyncInFlight) return { ok: false, error: '同步已在进行' };
+  offsiteSyncInFlight = true;
+  try {
+    const { offsite, dbPath, backupsDir } = offsiteContext();
+    if (!offsite.repo) return { ok: false, error: '请先配置私有仓地址' };
+    const passphrase = offsitePassphrase(offsite);
+    const device = resolveDeviceId(undefined, { create: true });
+    const result = pushOffsite({
+      dbPath,
+      backupsDir,
+      stagingDir: offsite.stagingDir,
+      repo: offsite.repo,
+      branch: offsite.branch,
+      deviceId: device.id,
+      deviceName: device.name,
+      keep: offsite.keep,
+      passphrase,
+    });
+    return { ok: true, result };
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error), code: error?.code ?? null };
+  } finally {
+    offsiteSyncInFlight = false;
+  }
+}
+
+handle('offsite-sync', (event) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  return performOffsiteSync();
+});
+
+// ---- auto sync ----------------------------------------------------------
+// A chained timeout, not setInterval: the next run is armed when the previous
+// one finishes, so a slow push (network, large DB) can never pile up. The
+// cadence lives in config (`backup.offsite.intervalMinutes`) so it survives a
+// restart and is visible to `backup remote`; 0 means manual only.
+let offsiteAutoTimer = null;
+let offsiteAutoNextAt = null;
+
+function stopOffsiteAutoSync() {
+  if (offsiteAutoTimer) clearTimeout(offsiteAutoTimer);
+  offsiteAutoTimer = null;
+  offsiteAutoNextAt = null;
+}
+
+function scheduleOffsiteAutoSync(minutes) {
+  stopOffsiteAutoSync();
+  const interval = normalizeSyncInterval(minutes);
+  if (interval <= 0) return 0;
+  offsiteAutoNextAt = Date.now() + interval * 60000;
+  offsiteAutoTimer = setTimeout(() => {
+    offsiteAutoTimer = null;
+    offsiteAutoNextAt = null;
+    runOffsiteAutoSync(interval);
+  }, interval * 60000);
+  // Never hold the event loop open on quit for a backup tick.
+  offsiteAutoTimer.unref?.();
+  return interval;
+}
+
+function applyOffsiteAutoSync() {
+  let minutes = 0;
+  try {
+    minutes = resolveOffsiteSettings(loadConfig()).intervalMinutes;
+  } catch {
+    minutes = 0;
+  }
+  return scheduleOffsiteAutoSync(minutes);
+}
+
+function runOffsiteAutoSync(intervalMinutes) {
+  const outcome = performOffsiteSync();
+  // A manual sync already running is a skip, not a failure: the snapshot it
+  // produces covers this tick too.
+  const skipped = outcome.ok === false && outcome.error === '同步已在进行';
+  const payload = {
+    ok: outcome.ok === true,
+    skipped,
+    at: Date.now(),
+    intervalMinutes,
+    envelope: outcome.result?.envelope ?? null,
+    error: outcome.ok === true || skipped ? null : outcome.error ?? null,
+  };
+  console.log(JSON.stringify({ event: 'offsite-auto-sync', ...payload }));
+  if (mainWin && !mainWin.isDestroyed() && !mainWin.webContents.isLoading()) {
+    mainWin.webContents.send('offsite-auto-sync', payload);
+  }
+  // A settings save during the run already armed the next tick; only chain when
+  // nothing is pending.
+  if (offsiteAutoTimer === null) scheduleOffsiteAutoSync(intervalMinutes);
+}
+
+handle('offsite-pull', (event) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  try {
+    const { offsite } = offsiteContext();
+    if (!offsite.repo) return { ok: false, error: '请先配置私有仓地址' };
+    if (!existsSync(path.join(offsite.stagingDir, '.git'))) {
+      ensureStagingRepo({ stagingDir: offsite.stagingDir, repo: offsite.repo, branch: offsite.branch, git: createGitRunner() });
+    }
+    const snapshots = pullOffsite({ stagingDir: offsite.stagingDir, branch: offsite.branch });
+    return { ok: true, snapshots };
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error), code: error?.code ?? null };
+  }
+});
+
+// Decrypt one published envelope into the local backups directory so the
+// existing restore wizard can preview and apply it. The file name comes from
+// the manifest, but the path is still re-validated against the staging root.
+handle('offsite-download', (event, payload) => {
+  if (!trustedSender(event)) return { ok: false, error: 'untrusted sender' };
+  const file = typeof payload?.file === 'string' ? payload.file.trim() : '';
+  if (!/^snapshots\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\.db\.enc$/.test(file)) {
+    return { ok: false, error: 'invalid snapshot' };
+  }
+  try {
+    const { offsite, backupsDir } = offsiteContext();
+    const root = path.resolve(offsite.stagingDir, 'snapshots');
+    const source = path.resolve(offsite.stagingDir, file);
+    if (!source.startsWith(root + path.sep)) return { ok: false, error: 'invalid snapshot' };
+    if (!existsSync(source)) return { ok: false, error: 'snapshot not found' };
+    const passphrase = offsitePassphrase(offsite);
+    mkdirSync(backupsDir, { recursive: true });
+    const base = path.basename(file).replace(/\.enc$/, '');
+    let name = BACKUP_PATTERN.test(base) ? base : restoreSnapshotName();
+    for (let attempt = 1; existsSync(path.join(backupsDir, name)); attempt += 1) {
+      if (attempt > 1000) throw new Error('unable to allocate a unique snapshot name');
+      name = name.replace(/\.db$/, `-${attempt}.db`);
+    }
+    const target = path.join(backupsDir, name);
+    const expectSha256 = typeof payload?.plainSha256 === 'string' ? payload.plainSha256 : null;
+    const opened = unsealFile({ input: source, output: target, passphrase, expectSha256 });
+    return { ok: true, path: target, plainSha256: opened.plainSha256, name };
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error), code: error?.code ?? null };
+  }
+});
+
 // Renderer → main-process loopback bridge. Only our own file:// pages may call
 // it, and only whitelisted read models plus the two mutating endpoints proceed.
 handle('api-request', (event, payload) => {
@@ -1120,6 +1346,7 @@ app.on('window-all-closed', () => {});
 app.on('before-quit', () => {
   if (mainSaveTimer) clearTimeout(mainSaveTimer);
   if (updateTimer) clearTimeout(updateTimer);
+  stopOffsiteAutoSync();
   persistMainBounds(mainWin);
   flushSettings();
   if (alertRetry) clearTimeout(alertRetry);

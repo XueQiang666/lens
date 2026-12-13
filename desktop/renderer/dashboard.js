@@ -3012,6 +3012,165 @@ async function loadRestoreSnapshots() {
   }
 }
 
+// ---------- M61 cloud backup ----------
+// The cadence is a closed list because the main process drives one timer; keep
+// these labels in step with SYNC_INTERVALS in src/store/offsite-sync.mjs.
+const OFFSITE_INTERVAL_LABELS = { 0: '关闭', 5: '每 5 分钟', 15: '每 15 分钟', 30: '每 30 分钟', 60: '每 1 小时', 1440: '每 1 天' };
+
+function offsiteIntervalLabel(minutes) {
+  return OFFSITE_INTERVAL_LABELS[Number(minutes) || 0] ?? '关闭';
+}
+
+async function loadOffsite(prefix = '') {
+  const note = $('offsite-note');
+  if (!note || !window.lens?.getOffsiteSettings) return;
+  try {
+    const result = await window.lens.getOffsiteSettings();
+    if (!result?.ok) throw new Error(result?.error ?? '无法读取云端备份设置');
+    const settings = result.settings ?? {};
+    if ($('offsite-repo')) $('offsite-repo').value = settings.repo ?? '';
+    if ($('offsite-branch')) $('offsite-branch').value = settings.branch ?? 'main';
+    if ($('offsite-keep')) $('offsite-keep').value = String(settings.keep ?? 4);
+    if ($('offsite-pass')) $('offsite-pass').value = settings.passphraseFile ?? '';
+    if ($('offsite-interval')) $('offsite-interval').value = String(settings.intervalMinutes ?? 0);
+    const status = offsiteStatusText(result.status, settings, result.autoSync);
+    note.textContent = [prefix, status].filter(Boolean).join(' · ');
+  } catch (error) {
+    note.textContent = `云端设置读取失败：${error?.message ?? error}`;
+  }
+}
+
+function offsiteStatusText(status, settings, autoSync) {
+  const parts = [];
+  if (!status) parts.push(settings?.repo ? '已配置私有仓，尚未同步' : '未配置云端备份');
+  else if (!status.initialized) parts.push('尚未初始化（首次同步会创建 staging 仓）');
+  else {
+    const count = Array.isArray(status.snapshots) ? fmtInt(status.snapshots.length) : '0';
+    parts.push(`最近 ${esc(status.lastCommit ?? '无提交')} · 远端 ${count} 份密文${esc(status.dirty ? ' · 工作树有未提交变更' : '')}`);
+  }
+  const minutes = autoSync?.intervalMinutes ?? settings?.intervalMinutes ?? 0;
+  if (!minutes) parts.push('自动同步已关闭');
+  else if (autoSync?.nextRunAt) parts.push(`自动同步 ${esc(offsiteIntervalLabel(minutes))}（下次 ${fmtTime(autoSync.nextRunAt)}）`);
+  else parts.push(`自动同步 ${esc(offsiteIntervalLabel(minutes))}（客户端启动后计时）`);
+  return parts.join(' · ');
+}
+
+async function saveOffsite(event) {
+  const note = $('offsite-note');
+  const button = event?.currentTarget ?? $('offsite-save');
+  if (!window.lens?.saveOffsiteSettings) return;
+  button.disabled = true;
+  note.textContent = '正在保存…';
+  try {
+    const result = await window.lens.saveOffsiteSettings({
+      repo: $('offsite-repo')?.value ?? '',
+      branch: $('offsite-branch')?.value ?? 'main',
+      keep: Number($('offsite-keep')?.value) || 4,
+      passphraseFile: $('offsite-pass')?.value ?? '',
+      intervalMinutes: Number($('offsite-interval')?.value) || 0,
+    });
+    if (!result?.ok) throw new Error(result?.error ?? '保存失败');
+    note.textContent = `设置已保存 · ${esc(result.settings.repo)} · 自动同步${esc(offsiteIntervalLabel(result.settings.intervalMinutes))}`;
+    await loadOffsite();
+  } catch (error) {
+    note.textContent = `保存失败：${error?.message ?? error}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function syncOffsite(event) {
+  const note = $('offsite-note');
+  const button = event?.currentTarget ?? $('offsite-sync');
+  if (!window.lens?.syncOffsite) return;
+  button.disabled = true;
+  note.textContent = '正在生成快照、加密并推送…';
+  try {
+    const result = await window.lens.syncOffsite();
+    if (!result?.ok) throw new Error(result?.error ?? '同步失败');
+    const { envelope, bytes, pruned } = result.result ?? {};
+    note.textContent = `已推送 ${envelope} · ${fmtBytes(bytes)}${pruned?.length ? ` · 清理 ${pruned.length} 份旧密文` : ''}`;
+    await loadRestoreSnapshots();
+    await loadOffsite();
+  } catch (error) {
+    note.textContent = `同步失败：${error?.message ?? error}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function pullOffsiteSnapshots(event) {
+  const note = $('offsite-note');
+  const button = event?.currentTarget ?? $('offsite-pull');
+  if (!window.lens?.pullOffsite) return;
+  button.disabled = true;
+  note.textContent = '正在拉取远端快照…';
+  try {
+    const result = await window.lens.pullOffsite();
+    if (!result?.ok) throw new Error(result?.error ?? '拉取失败');
+    const snapshots = result.snapshots ?? [];
+    const select = $('offsite-snapshot');
+    const download = $('offsite-download');
+    select.replaceChildren();
+    if (!snapshots.length) {
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = '远端还没有快照';
+      select.appendChild(option);
+      if (download) download.disabled = true;
+    } else {
+      for (const snapshot of snapshots) {
+        const option = document.createElement('option');
+        option.value = snapshot.file;
+        option.dataset.sha = snapshot.plainSha256 ?? '';
+        option.textContent = `${esc(snapshot.file.split('/').pop())} · ${fmtBytes(snapshot.bytes)} · ${fmtTime(snapshot.createdAt)}`;
+        select.appendChild(option);
+      }
+      if (download) download.disabled = false;
+    }
+    note.textContent = `已拉取 ${fmtInt(snapshots.length)} 份远端快照`;
+  } catch (error) {
+    note.textContent = `拉取失败：${error?.message ?? error}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function downloadOffsiteSnapshot(event) {
+  const note = $('offsite-note');
+  const button = event?.currentTarget ?? $('offsite-download');
+  const select = $('offsite-snapshot');
+  const file = select?.value;
+  if (!file || !window.lens?.downloadOffsiteSnapshot) return;
+  button.disabled = true;
+  note.textContent = '正在解密到本地备份目录…';
+  try {
+    const selected = select.options[select.selectedIndex];
+    const result = await window.lens.downloadOffsiteSnapshot({ file, plainSha256: selected?.dataset?.sha || null });
+    if (!result?.ok) throw new Error(result?.error ?? '下载失败');
+    note.textContent = `已解密到 ${esc(result.path)}，可在上方恢复向导中检查并恢复`;
+    await loadRestoreSnapshots();
+  } catch (error) {
+    note.textContent = `下载失败：${error?.message ?? error}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// The main process owns the timer; this only renders what it reports, so a
+// background push is visible without the user re-opening the panel.
+function onOffsiteAutoSync(payload) {
+  if (!payload || !$('offsite-note')) return;
+  if (payload.skipped) {
+    void loadOffsite('自动同步跳过：上一次同步还在进行');
+    return;
+  }
+  void loadOffsite(payload.ok
+    ? `自动同步已推送 ${esc(payload.envelope ?? '')}`
+    : `自动同步失败：${esc(payload.error ?? '未知错误')}`);
+  if (payload.ok) void loadRestoreSnapshots();
+}
+
 function renderRestorePreview(preview) {
   const details = $('restore-preview-details');
   const note = $('restore-preview-note');
@@ -4473,7 +4632,10 @@ async function refreshView() {
   beginProgress();
   try {
     await fn();
-    if (view === 'collectors') void loadRestoreSnapshots();
+    if (view === 'collectors') {
+      void loadRestoreSnapshots();
+      void loadOffsite();
+    }
     // A fetch that was in flight when the user switched views or filters must
     // not paint its stale summary/conn state over the now-active view (D157).
     if (state.view !== view || generation !== refreshGeneration) return;
@@ -4787,6 +4949,11 @@ async function main() {
   $('restore-rollback').addEventListener('click', rollbackRestore);
   $('restore-restart').addEventListener('click', () => restartServe($('restore-restart'), $('restore-preview-note')));
   $('restore-confirm').addEventListener('change', updateRestoreButtons);
+  $('offsite-save')?.addEventListener('click', saveOffsite);
+  $('offsite-sync')?.addEventListener('click', syncOffsite);
+  $('offsite-pull')?.addEventListener('click', pullOffsiteSnapshots);
+  $('offsite-download')?.addEventListener('click', downloadOffsiteSnapshot);
+  window.lens?.onOffsiteAutoSync?.((payload) => onOffsiteAutoSync(payload));
   $('restore-snapshot').addEventListener('change', () => {
     state.restorePreview = null;
     state.restorePreviewToken = '';
