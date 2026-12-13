@@ -574,7 +574,12 @@
                 <option value="60">每 1 小时</option>
                 <option value="1440">每 1 天</option>
               </select>
+            </div>
+            <div class="restore-toolbar">
+              <label for="offsite-pass-new">新口令</label>
+              <input id="offsite-pass-new" type="password" autocomplete="new-password" placeholder="至少 12 位；填了保存即写入上面的口令文件">
               <button id="offsite-save" class="ghost-btn" type="button">保存设置</button>
+              <span class="panel-sub">首次使用填一次即可；文件已存在时不会覆盖，避免旧快照失效</span>
             </div>
             <div class="restore-toolbar">
               <button id="offsite-sync" class="ghost-btn" type="button">立即同步到云端</button>
@@ -586,7 +591,7 @@
               <select id="offsite-snapshot"><option value="">（拉取后显示）</option></select>
               <button id="offsite-download" class="ghost-btn" type="button" disabled>下载并解密到本地</button>
             </div>
-            <div class="caliber-note">只上传 AES-256-GCM 加密后的快照，明文库不会进仓库；凭据由 git 自己管理（credential helper / SSH key）。口令只从口令文件或 LENS_BACKUP_PASSPHRASE 读取，界面不保存口令。自动同步由桌面客户端在后台按所选间隔推送（关闭客户端即暂停，重新打开后按配置恢复），改完间隔需点「保存设置」生效。下载后的快照会出现在上方恢复向导里。</div>
+            <div class="caliber-note">只上传 AES-256-GCM 加密后的快照，明文库不会进仓库；凭据由 git 自己管理（credential helper / SSH key）。口令可直接在「新口令」里填，保存即写入「口令文件」指向的路径（默认 `~/.lens/pass.txt`，已存在则不覆盖）；界面不保存口令、不回显口令内容。自动同步由桌面客户端在后台按所选间隔推送（关闭客户端即暂停，重新打开后按配置恢复），改完间隔需点「保存设置」生效。下载后的快照会出现在上方恢复向导里。</div>
           </div>
           <div id="col-cards" class="cards"></div>
           <div class="panel">

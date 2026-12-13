@@ -3059,6 +3059,7 @@ async function saveOffsite(event) {
   const note = $('offsite-note');
   const button = event?.currentTarget ?? $('offsite-save');
   if (!window.lens?.saveOffsiteSettings) return;
+  const newPassphrase = $('offsite-pass-new')?.value ?? '';
   button.disabled = true;
   note.textContent = '正在保存…';
   try {
@@ -3068,10 +3069,16 @@ async function saveOffsite(event) {
       keep: Number($('offsite-keep')?.value) || 4,
       passphraseFile: $('offsite-pass')?.value ?? '',
       intervalMinutes: Number($('offsite-interval')?.value) || 0,
+      passphrase: newPassphrase,
     });
     if (!result?.ok) throw new Error(result?.error ?? '保存失败');
+    // The value went to the main process and the file; drop it from the page.
+    if ($('offsite-pass-new')) $('offsite-pass-new').value = '';
+    // Windows paths arrive with backslashes; esc() would double them on screen.
+    const writtenFile = result.settings.passphraseFile ? String(result.settings.passphraseFile).replace(/\\/g, '/') : '';
+    const wrote = newPassphrase.trim() !== '';
     note.textContent = `设置已保存 · ${esc(result.settings.repo)} · 自动同步${esc(offsiteIntervalLabel(result.settings.intervalMinutes))}`;
-    await loadOffsite();
+    await loadOffsite(wrote && writtenFile ? `口令已写入 ${esc(writtenFile)}` : '');
   } catch (error) {
     note.textContent = `保存失败：${error?.message ?? error}`;
   } finally {

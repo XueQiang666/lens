@@ -14,6 +14,7 @@
 // keep them): callers pass a file path or an environment variable name.
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 export const OFFSITE_MAGIC = Buffer.from('LENSBKP1');
@@ -61,6 +62,38 @@ export function resolvePassphrase({ passphraseFile = null, envVar = 'LENS_BACKUP
     'offsite_passphrase_missing',
     `no passphrase: pass --passphrase-file <path> or set ${envVar} (>= ${MIN_PASSPHRASE} chars)`,
   );
+}
+
+// The desktop panel lets the user type the passphrase instead of hand-creating a
+// file. Writing stops at the first existing file: replacing a passphrase would
+// make every envelope already pushed undecryptable, so a change stays a manual,
+// deliberate act outside this helper.
+export function writePassphraseFile({ file, passphrase }) {
+  const target = expandHomePath(String(file ?? '').trim());
+  if (target === '') throw new OffsiteError('offsite_passphrase_path_missing', 'passphrase file path is empty');
+  // Validate before touching the filesystem: a short passphrase must not leave
+  // an unusable file behind.
+  const text = validatePassphrase(String(passphrase ?? '').trim());
+  mkdirSync(dirname(target), { recursive: true });
+  let fd;
+  try {
+    fd = openSync(target, 'wx', 0o600);
+  } catch (error) {
+    if (error?.code === 'EEXIST') {
+      throw new OffsiteError('offsite_passphrase_exists', `passphrase file already exists: ${target}; edit or remove it manually to change the passphrase`);
+    }
+    throw error;
+  }
+  try {
+    writeSync(fd, `${text}\n`);
+  } finally {
+    closeSync(fd);
+  }
+  return target;
+}
+
+function expandHomePath(value) {
+  return value.startsWith('~') ? join(homedir(), value.slice(1)) : value;
 }
 
 function readChunks(fd, start, end, onChunk) {

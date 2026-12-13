@@ -20,7 +20,7 @@ import { readServeAuth } from '../src/realtime/auth-token.mjs';
 import { BACKUP_PATTERN, listBackups } from '../src/store/backup.mjs';
 import { allowedRestoreSnapshot } from '../src/store/restore-policy.mjs';
 import { previewRestore, restoreBackup } from '../src/store/restore.mjs';
-import { resolvePassphrase, unsealFile } from '../src/store/offsite.mjs';
+import { resolvePassphrase, unsealFile, writePassphraseFile } from '../src/store/offsite.mjs';
 import { createGitRunner, ensureStagingRepo, normalizeSyncInterval, pullOffsite, pushOffsite, resolveOffsiteSettings, statusOffsite } from '../src/store/offsite-sync.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -977,6 +977,7 @@ handle('offsite-save', (event, payload) => {
   const keepInput = Number(payload?.keep);
   const keep = Number.isSafeInteger(keepInput) && keepInput >= 1 ? keepInput : 4;
   const passphraseFile = typeof payload?.passphraseFile === 'string' ? payload.passphraseFile.trim() : '';
+  const passphrase = typeof payload?.passphrase === 'string' ? payload.passphrase : '';
   try {
     const current = loadConfig().backup?.offsite ?? {};
     // An older renderer that omits the field keeps the stored cadence instead of
@@ -984,11 +985,34 @@ handle('offsite-save', (event, payload) => {
     const intervalMinutes = payload?.intervalMinutes === undefined
       ? normalizeSyncInterval(current.intervalMinutes)
       : normalizeSyncInterval(payload.intervalMinutes);
-    saveBackupConfig(undefined, { offsite: { ...current, enabled: true, repo, branch, keep, passphraseFile: passphraseFile || null, intervalMinutes } });
+    // Typing a passphrase in the panel writes the file the user pointed at (or
+    // the default ~/.lens/pass.txt), so nobody has to create it by hand. The
+    // value is used here and dropped: it never reaches config, logs or the
+    // renderer's stored state.
+    let resolvedPassphraseFile = passphraseFile || null;
+    if (passphrase.trim() !== '') {
+      const target = passphraseFile || path.join(restoreContext().dataDir, 'pass.txt');
+      try {
+        resolvedPassphraseFile = writePassphraseFile({ file: target, passphrase });
+      } catch (error) {
+        if (error?.code === 'offsite_passphrase_exists') {
+          return {
+            ok: false,
+            code: error.code,
+            error: `口令文件已存在（${target}）；替换会让已推送的快照无法解密，请手动编辑或删除后重试`,
+          };
+        }
+        if (error?.code === 'offsite_passphrase_too_short') {
+          return { ok: false, code: error.code, error: '口令至少 12 个字符' };
+        }
+        throw error;
+      }
+    }
+    saveBackupConfig(undefined, { offsite: { ...current, enabled: true, repo, branch, keep, passphraseFile: resolvedPassphraseFile, intervalMinutes } });
     // Saving is the switch: the timer is re-armed here, so the panel never has to
     // reach for a second "apply" button.
     applyOffsiteAutoSync();
-    return { ok: true, settings: { repo, branch, keep, passphraseFile, intervalMinutes } };
+    return { ok: true, settings: { repo, branch, keep, passphraseFile: resolvedPassphraseFile ?? '', intervalMinutes } };
   } catch (error) {
     return { ok: false, error: String(error?.message ?? error) };
   }

@@ -113,7 +113,8 @@
   - **凭据归 git**：HTTPS 用 credential helper、SSH 用本机密钥；本模块不读 token、不落盘、不打印。非交互默认 `GIT_TERMINAL_PROMPT=0`。
   - **空仓对齐**：全新 staging 先 `fetch`；无本地提交时 `checkout -f -B <branch> origin/<branch>`，有提交时 `rebase`，冲突则 abort 并报错，绝不 force push。
   - **自动同步（2.0 补入）**：面板提供关闭 / 5 分钟 / 15 分钟 / 30 分钟 / 1 小时 / 1 天，存 `backup.offsite.intervalMinutes`。计时器在桌面主进程，链式 `setTimeout`（跑完再排下一次，慢推送不堆叠），与手动同步共用 `performOffsiteSync`；手动进行中到点记为跳过。CLI 仍无常驻进程，`--interval` 只写配置。
-- 验收：`verify:m61` 10 项全绿（发布密文、远端树无明文、干净 staging 拉取、解密还原 SQLite、状态、keep 剪枝、错口令无残留、`--interval` 持久化 / 非法值拒绝 / `off` 关闭）；`test/offsite-sync.test.mjs` 9 项单测通过。
+  - **口令录入（窗口内闭环）**：面板「新口令」填一次 + 保存，主进程把口令写进「口令文件」路径（留空用 `~/.lens/pass.txt`），并回填实际路径；目标文件已存在直接报错（`offsite_passphrase_exists`），避免换口令让旧密文永久失效；短于 12 位在落盘前拒绝。
+- 验收：`verify:m61` 10 项全绿（发布密文、远端树无明文、干净 staging 拉取、解密还原 SQLite、状态、keep 剪枝、错口令无残留、`--interval` 持久化 / 非法值拒绝 / `off` 关闭）；`test/offsite-sync.test.mjs` 9 项、`test/offsite.test.mjs` 6 项单测通过。
 - 门控：G5 发布门控沿用「只提交不推送」；真实 Gitee/GitHub 远端与 G4 恢复演练仍需用户提供私有仓与凭据后走一遍。
 
 ## 五、排期优化
@@ -166,7 +167,7 @@
 | G1 隐私拍板 | M57 开工前 | 默认关、显式开启、加密、可一键清远端，四条逐条书面确认 | 本批不启动，只保留设计文档 | ✅ 2026-12-12 通过 |
 | G2 迁移门控 | M58 收口 | v25 在副本上升级，行数不变、旧行 `local`、回滚路径可用 | 回退 v24 备份，M59 顺延 | ✅ 已通过（`test/migration-v25.test.mjs`） |
 | G3 合并正确性 | M59 收口 | 幂等、双计护栏、跳过表零改动、维度复算一致 | 不合并，只出报告 | ✅ 已通过（`test/shard.test.mjs`） |
-| G4 恢复演练 | 12-17 缓冲 | 下载→解密→`restore --dry-run`→临时 `LENS_HOME` 应用 | 不发布，文档标注「未演练」 | ⏳ 待真实机器走一遍（需远端已配置） |
+| G4 恢复演练 | 12-17 缓冲 | 下载→解密→`restore --dry-run`→临时 `LENS_HOME` 应用 | 不发布，文档标注「未演练」 | ✅ 2026-12-13 通过（`scripts/restore-drill-offsite.mjs`，11 项全绿；真实 Gitee/GitHub 往返仍待补） |
 | G5 发布门控 | 每个里程碑 | patch-only；`git push` 须明确指令 | 只提交不推送 | ✅ 版本 0.1.193，未推送 |
 
 ## 七、风险登记
@@ -207,6 +208,13 @@ npm run verify:m61             # 密文外送 / 远端无明文 / 换机拉取�
 - 交付内容：加密信封 `backup seal|unseal|verify`；事实分片 `backup export|import|devices`；v25 设备归属迁移；三套验证脚本；三类单测（14 项）。
 - 与原设计的差异（均已在此说明，不静默改口径）：唯一键不重建（见 M58）；「冲突保留双方」的可核对形态是本机行保留 + `merge_conflict` 存对端载荷；确定性按 `content_sha256` 判定。
 - M61（2026-12-13）：把「快照 → 加密 → 私有仓」接成 `backup sync|pull|remote`；staging `.gitignore` + 提交前索引检查双保险，确保明文库不出本机；远端按设备保留 `keep`（默认 4）份密文；凭据完全交给 git。`verify:m61` 10 项 + 9 项单测通过。同日补入客户端自动同步（关闭 / 5 / 15 / 30 分钟 / 1 小时 / 1 天，链式定时器在桌面主进程），CLI 仍无常驻进程，`--interval` 只写配置。
-- 遗留：`backup restore` 的 G4 真实机器演练待做（需先在 Gitee/GitHub 侧放通远端与凭据）；`verify:m60` 留到 M60 触发时再建。
+- 遗留：G4 真机演练已完成（`node scripts/restore-drill-offsite.mjs`，2026-12-13，11 项全绿，真实库 mtime 未变、serve 未中断）；**真实 Gitee/GitHub 往返仍未验证**——本机 GitHub 被 hosts 屏蔽、Gitee 凭据未配，传输环节用同机目录拷贝模拟，验的是字节不损坏而非网络与配额；`verify:m60` 留到 M60 触发时再建。
+
+### 10.1 G4 演练补记（2026-12-13）
+
+- 链路：只读 `VACUUM INTO` → `backup seal`（一次性口令文件）→ 目录拷贝模拟外送 → `backup verify --expect` → `backup unseal` → 临时 `LENS_HOME` 内 `restore --dry-run` → `restore --apply` → 独立 SQL 复算。
+- 结果：11/11 通过；快照 7,004,160 B、信封开销 52 B；逐表计数差异 0；`usage_event` 5,885 行 / 906,038,139 tokens；`credit_event` 64 行 / 554.01；`device_id` 仍为 `local`；真实库 mtime 未变，serve 健康 200；临时目录残留 0。
+- 脚本侧修掉两处口径错误（安全策略未放宽、断言未放宽）：暂存快照必须用合规命名；CLI dry-run 返回 `{applied:false, backup, current}` 而非桌面端 `previewOnly/canApply`。
+- 详细记录见 `docs/restore-drill.md`「G4 外送通道恢复演练」。
 
 ▎ 排期不优化就是堆人日。这张卡的可砍项、门控与缓冲位置都写死了，评审只需回答两件事：G1 过不过、M60 砍不砍。**结论：G1 过，M60 砍；备份 + 合并已闭环。**

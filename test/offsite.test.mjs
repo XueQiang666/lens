@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { OffsiteError, resolvePassphrase, sealFile, unsealFile, verifyFile } from '../src/store/offsite.mjs';
+import { OffsiteError, resolvePassphrase, sealFile, unsealFile, verifyFile, writePassphraseFile } from '../src/store/offsite.mjs';
 
 const PASSPHRASE = 'correct-horse-battery-staple';
 
@@ -108,6 +108,33 @@ test('M57 passphrase policy rejects short secrets and reads a file', () => {
       () => resolvePassphrase({ passphraseFile: join(dir, 'missing.txt') }),
       (error) => error.code === 'offsite_passphrase_missing',
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('M61 panel-typed passphrase creates the file and never overwrites one', () => {
+  const dir = tempDir();
+  try {
+    // Nested target stands in for the default ~/.lens/pass.txt on a fresh install.
+    const file = join(dir, 'lens', 'pass.txt');
+    const written = writePassphraseFile({ file, passphrase: 'panel-typed-passphrase-01' });
+    assert.equal(written, file);
+    assert.equal(readFileSync(file, 'utf8'), 'panel-typed-passphrase-01\n');
+    // A second save must not silently replace the secret: that would orphan
+    // every envelope already pushed with the old one.
+    assert.throws(
+      () => writePassphraseFile({ file, passphrase: 'a-completely-different-one' }),
+      (error) => error.code === 'offsite_passphrase_exists',
+    );
+    assert.equal(readFileSync(file, 'utf8'), 'panel-typed-passphrase-01\n');
+    // A short passphrase is rejected before anything lands on disk.
+    const short = join(dir, 'short.txt');
+    assert.throws(
+      () => writePassphraseFile({ file: short, passphrase: 'too-short' }),
+      (error) => error.code === 'offsite_passphrase_too_short',
+    );
+    assert.equal(existsSync(short), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

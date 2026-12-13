@@ -435,6 +435,7 @@ tr.row-new td { animation: row-flash 1.4s var(--ease); }
 .restore-toolbar input[type="text"] { min-width: 140px; }
 #offsite-repo { flex: 1 1 420px; min-width: 320px; }
 #offsite-pass { flex: 1 1 220px; }
+#offsite-pass-new { flex: 1 1 300px; min-width: 240px; }
 #offsite-snapshot { min-width: 260px; }
 #offsite-interval { min-width: 118px; max-width: 168px; }
 .todo-actions { display: flex; flex-wrap: wrap; gap: 5px; }

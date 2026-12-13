@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-当前发布：**0.1.194**
+当前发布：**0.1.195**
 
 [下载安装包](https://github.com/XueQiang666/lens/releases) · [文档导航](docs/README.md) · [领域术语](CONTEXT.md) · [变更日志](CHANGELOG.md)
 
@@ -202,6 +202,14 @@ node src/cli.mjs backup devices                                 # 看各设备�
 - **设备身份**：本机采集行记 `device_id='local'`，导出时映射成 `lens.config.json` 的 `device.id`，因此 `local` 永远不会与某台机器的 id 撞车。
 - 完整口径、里程碑与门控见 [docs/15-backup-sync-share-roadmap.md](docs/15-backup-sync-share-roadmap.md)。
 
+想验证这条链路在本机是否真的可用，跑一次真机演练（只读快照 + 临时目录，不写真实库、不停 serve）：
+
+```bash
+npm run verify:restore-drill-offsite
+```
+
+实测记录见 [docs/restore-drill.md](docs/restore-drill.md)「G4 外送通道恢复演练」。
+
 ### 云端备份（M61）
 
 `backup sync` 把「事务快照 → AES-256-GCM 加密 → git 提交」串起来，推到**私有仓**。Gitee、GitHub 或任意 HTTPS/SSH 远端都行；明文 `.db` 永远进不了仓库。
@@ -232,6 +240,7 @@ node src/cli.mjs backup restore --from restored.db --apply
 要点：
 
 - **客户端入口**：数据页 →「云端备份」面板，可保存私有仓 / 分支 / 保留份数 / 口令文件与「自动同步」节奏（关闭 / 5 分钟 / 15 分钟 / 30 分钟 / 1 小时 / 1 天），一键同步、拉取远端快照，并把快照解密到本地备份目录后走恢复向导。
+- **口令**：面板「新口令」填一次并保存，就会写入「口令文件」指向的路径（留空默认 `~/.lens/pass.txt`，至少 12 位），不用手工建文件；文件已存在时不覆盖，换口令要自己先删或改文件。
 - **自动同步**：节奏存 `backup.offsite.intervalMinutes`，由桌面客户端在后台计时推送（关闭客户端即暂停，重开按配置恢复）；每次跑完再排下一次，手动同步进行中到点则跳过。CLI 侧用 `backup sync --interval 30m` 写入同一配置，`backup remote` 会回报当前节奏。
 - 仓库里只有 `snapshots/<device>/*.db.enc`、`manifest.jsonl`（时间 / 字节 / 明文 SHA-256 / 行数，不含数据）和 `.gitignore`；提交前会检查索引，发现明文库直接拒绝。
 - 远端默认留最近 **4** 份（`--keep` 或 `backup.offsite.keep`），旧密文删除，本地 `~/.lens/backups` 的 7 份不受影响。
