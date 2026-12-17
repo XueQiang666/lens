@@ -83,6 +83,14 @@
     "claude-code": {
       "enabled": true,
       "projectsDir": "~/.claude/projects"
+    },
+    "pi": {
+      "enabled": true,
+      "sessionsDir": "~/.pi/agent/sessions"
+    },
+    "pi-desktop": {
+      "enabled": true,
+      "dbPath": "~/.pi-desktop/pi.sqlite"
     }
   }
 }

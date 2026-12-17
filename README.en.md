@@ -85,7 +85,7 @@ Three groups: Observe (overview / time / recap / project archive), Analyze (dist
 
 ## Supported sources
 
-17 adapters; 15 enabled by default (`fixture` is a synthetic acceptance source, `doubaowork` is opt-in).
+19 adapters; 17 enabled by default (`fixture` is a synthetic acceptance source, `doubaowork` is opt-in).
 
 | Source | Precision | What it reads |
 |---|---|---|
@@ -101,6 +101,8 @@ Three groups: Observe (overview / time / recap / project archive), Analyze (dist
 | **Miaoshou** | Exact + request duration | `model_usage` inside `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` |
 | **Step Code** | Exact | `~/.stepcode/agent/sessions/**/*.jsonl`; workspace from the session header `cwd` |
 | **Claude Code** | Exact tokens | assistant records in `~/.claude/projects/**/*.jsonl`; the per-block records of one `message.id` count once, `isSidechain` lands under the subagent role; no timing anchor, so timing stays unknown |
+| **Pi** | Exact | assistant messages plus `usage` / `compaction` / `branch_summary` / nested tool usage in `~/.pi/agent/sessions/**/*.jsonl`; `input` excludes cache and is folded on ingest; workspace from the session header `cwd`; no timing anchor, so timing stays unknown |
+| **Pi Desktop** | Exact | per-operation rows in `turns.usage_json` of `~/.pi-desktop/pi.sqlite` (falls back to turn summary columns when operations are absent); running turns wait until they finish; workspace joined through `sessions`/`projects` |
 | **Codex** | Exact tokens, approx timing | per-call `token_usage_record` in `~/.codex/sessions/**/rollout-*.jsonl` and `~/.codex/archived_sessions/*.jsonl`; model from `turn_context`, ttft/duration anchored on `task_started`; the cumulative `token_count` form is not ingested |
 | **DoubaoWork** | Activity estimate only | Session-level transcript replay estimate; **excluded** from request counts, tokens, credits and billing; off by default |
 

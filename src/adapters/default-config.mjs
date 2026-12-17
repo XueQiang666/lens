@@ -44,5 +44,9 @@ export function defaultSourcesConfig() {
     codex: { enabled: true, dataDir: expand('~/.codex') },
     // Claude Code keeps one transcript per session under projects/<encoded-cwd>.
     'claude-code': { enabled: true, projectsDir: expand('~/.claude/projects') },
+    // Pi CLI saves one JSONL session tree per conversation under sessions/.
+    pi: { enabled: true, sessionsDir: expand('~/.pi/agent/sessions') },
+    // Pi Desktop records per-request usage in its own SQLite database.
+    'pi-desktop': { enabled: true, dbPath: expand('~/.pi-desktop/pi.sqlite') },
   };
 }

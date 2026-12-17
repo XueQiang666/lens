@@ -24,6 +24,7 @@ import { codebuddyAdapter } from '../src/adapters/codebuddy.mjs';
 import { codexAdapter } from '../src/adapters/codex.mjs';
 import { doubaoWorkAdapter } from '../src/adapters/doubaowork.mjs';
 import { minimaxAdapter } from '../src/adapters/minimax.mjs';
+import { piAdapter } from '../src/adapters/pi.mjs';
 import { qoderAdapter } from '../src/adapters/qoder.mjs';
 import { raccoonAdapter } from '../src/adapters/raccoon.mjs';
 import { stepcodeAdapter } from '../src/adapters/stepcode.mjs';
@@ -91,6 +92,25 @@ const SC = (n) => ({
     stopReason: 'toolUse',
     timestamp: 1796192904011 + n * 1000,
     responseId: `resp-${n}`,
+  },
+});
+const PI_SESSION = '5d2c0a10-5e4e-4f6a-9c3b-2f0b0a7d9e11';
+const PI_HEADER = (cwd = 'C:\\w') => ({ type: 'session', version: 3, id: PI_SESSION, timestamp: '2026-12-14T01:50:19.784Z', cwd });
+const PI = (n) => ({
+  type: 'message',
+  id: `pi${n}`,
+  parentId: 'p',
+  timestamp: `2026-12-14T01:51:2${n}.000Z`,
+  message: {
+    role: 'assistant',
+    content: [{ type: 'text', text: 'x' }],
+    api: 'openai-completions',
+    provider: 'pi-provider',
+    model: 'pi-model',
+    usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: 110, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: 'stop',
+    timestamp: 1796192904011 + n * 1000,
+    responseId: `pi-resp-${n}`,
   },
 });
 const QD = (n) => [
@@ -249,6 +269,26 @@ const SOURCES = [
         half: () => JSON.stringify(SC(4)),
         sameSize: () => jsonl([SC_HEADER('C:\\x'), SC(1), SC(2)]),
         bigger: () => jsonl([SC_HEADER('C:\\workspace-long'), SC(1), SC(2), SC(5)]),
+      };
+    },
+  },
+  {
+    id: 'pi',
+    adapter: piAdapter,
+    rotation: 'purge',
+    parserVersion: { key: 'parserVersion', previous: 0, current: 1 },
+    create(dir) {
+      const rel = `--C--w--/2026-12-14T01-50-19-784Z_${PI_SESSION}.jsonl`;
+      const file = join(dir, 'sessions', rel);
+      return {
+        config: { sessionsDir: join(dir, 'sessions') },
+        rel,
+        file,
+        initial: () => jsonl([PI_HEADER(), PI(1), PI(2)]),
+        next: () => `${JSON.stringify(PI(3))}\n`,
+        half: () => JSON.stringify(PI(4)),
+        sameSize: () => jsonl([PI_HEADER('C:\\x'), PI(1), PI(2)]),
+        bigger: () => jsonl([PI_HEADER('C:\\workspace-long'), PI(1), PI(2), PI(5)]),
       };
     },
   },

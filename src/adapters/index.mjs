@@ -13,6 +13,8 @@ import { doubaoworkAdapter } from './doubaowork.mjs';
 import { stepcodeAdapter } from './stepcode.mjs';
 import { codexAdapter } from './codex.mjs';
 import { claudeCodeAdapter } from './claude-code.mjs';
+import { piAdapter } from './pi.mjs';
+import { piDesktopAdapter } from './pi-desktop.mjs';
 
 const registry = new Map();
 
@@ -65,3 +67,5 @@ registerAdapter(doubaoworkAdapter);
 registerAdapter(stepcodeAdapter);
 registerAdapter(codexAdapter);
 registerAdapter(claudeCodeAdapter);
+registerAdapter(piAdapter);
+registerAdapter(piDesktopAdapter);

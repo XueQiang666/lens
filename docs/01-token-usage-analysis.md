@@ -58,6 +58,8 @@
 | Trae | `%APPDATA%\Trae CN\ModularData\ai-agent\database.db` | 915 MB，非 SQLite 格式 | — | 不可得 | 不可得 | 不可采 |
 | Qoder CLI | `~/.qoder-cli/ai-stats/` | 8 个项目、若干快照 | 2026-09 起 | 无（代码行归因） | 无 | 本阶段不采 |
 | Claude Code | `~/.claude/` | 只有 skills / commands | 无 | 无 | 无 | **2026-12-11 已接入（0.1.192）**：适配器就绪，等有会话即采 |
+| Pi（CLI） | `~/.pi/agent/sessions/**/*.jsonl` | 适配器就绪；本机暂无会话 | — | 精确（input/output/cache 分列） | 不可得（只有完成时间戳） | JSONL tail，独立源 `pi` |
+| Pi Desktop | `~/.pi-desktop/pi.sqlite` 的 `turns` | 本机 2026-12-15 实测：4 个会话、10 轮、249 条请求 | 2026-12-14 起 | 精确（逐 operation，含 cache/reasoning） | 单请求轮精确、多请求轮近似（轮级开始/结束） | SQLite 水位轮询，独立源 `pi-desktop` |
 | QWork CN / Qoder 国际版 | — | 未发现用量文件 | 无 | 无 | 无 | 留适配器位 |
 
 ### 3.2 WorkBuddy：字段最全，主源是日志
@@ -215,6 +217,17 @@
 **活动统计实现（2026-11-26，0.1.121）：** 用户随后明确要求“先做转录粗估”，因此新增独立的 `activity_session` 表与默认关闭的 `doubaowork` 适配器；它只按会话/代理累计可见转录，不写 `usage_event` / `credit_event`，不参与请求、成本、账单、积分或跨源 token 加总。每条 assistant 的输出按 `extractText(content) + JSON.stringify(tool_calls)` 估算，输入回放取其前方可见 user/assistant/tool 上下文；同一会话统一取 main 代理 `assignment.md` 的 `Created` 作为创建日，无 main 时留 unknown，不伪造每日请求。界面不新增单独菜单，粗估并入现有总览、来源、会话、时间与角色报表；活动行 `requests=0`、标“活动粗估·非账单”，总览按刷新快照差量显示新增消息与粗估 token。
 
 `npm run verify:doubaowork` 对 212 个真实轨迹文件建立临时冻结副本并独立复算，当前快照为 212 行活动记录、31,313 条有效消息、14,130 条 assistant；输入回放 3,933,399,028，可见输出 4,777,951，回放合计 3,938,176,979。初始入库、重复采集、半行、轮转、重建、隐私、报表、导出水印、成本排除与源文件只读检查全部通过。该数值仍只说明转录规模，不是 token 下界或账单；源数据继续增长后，以重新验收的快照为准。
+
+### 3.13 Pi（CLI）与 Pi Desktop：会话 JSONL + 桌面 SQLite
+
+- **Pi（CLI）**：会话文件位于 `~/.pi/agent/sessions/--<编码后的 cwd>--/<时间戳>_<会话 id>.jsonl`，首行是 `type=session` 头（`version` / `id` / `cwd`），后续条目用 `id` / `parentId` 组成树。用量来自四类条目：assistant 消息的 `message.usage`（一次响应一条，`message.responseId` 作事件键）、扩展写入的 `type=usage` 记录、带 `usage` 的 `compaction` / `branch_summary` 条目，以及带嵌套 `usage` 的 `toolResult`（归 `agent_role=tool`，不冒充主模型归属）。
+- **Pi 口径**：`input` 不含缓存，按公开格式 `totalTokens = input + output + cacheRead + cacheWrite`；入库折算 `input_tokens = input + cacheRead + cacheWrite`，缓存读写各留一列；`reasoning` 是输出子集，只展示不重复计入 total；`cost` 是客户端估算，不计入积分/金额，`credits` 留空。
+- **Pi 时序与归属**：条目时间戳写于响应完成，没有首字与请求时长，`timing_quality=unknown`；工作区取会话头 `cwd` 归一化项目键，会话 id 取头部（缺头时回退文件名），正文一律不读。
+- **Pi Desktop**：数据在 `~/.pi-desktop/pi.sqlite` 的 `turns` 表；`usage_json.operations[]` 每个元素即一次模型请求（`operationId` 作事件键），字段含 `inputTokens / outputTokens / cacheReadTokens / cacheWriteTokens / reasoningTokens / totalTokens` 与 `providerId / modelId`。没有 `operations` 的终态轮（旧版、损坏 JSON、仅汇总列的错误轮）回退为一条轮级事件；`ended_at IS NULL` 的运行中轮次留到结束后再采；零 token 的中止轮跳过。
+- **Pi Desktop 口径**：本机实测 249 条 operation 全部满足 `totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens`，入库同样把缓存折算进 `input_tokens`；`costStatus` 为 `unknown`，`credits` 留空。带 `error_code` 的轮次 `status=error` 且错误码进 `stop_reason`。
+- **Pi Desktop 时序与归属**：`started_at` / `ended_at` 是轮级毫秒时间戳——只有一条 operation 的轮给实测时长（`timing_quality=exact`），多条 operation 的轮无逐请求时间，统一用轮结束时间作近似时间（`timing_quality=approx`）且不把轮时长摊给单条请求。工作区经 `sessions.project_id -> projects.path` 关联；关联表缺失只降级项目归属并在发现阶段报错，用量行照常入库。
+- **增量与只读**：Pi 走文件尾部增量（按行 atomic，轮转按文件前缀清理）；Pi Desktop 按 `turns.ended_at` 水位增量，并用 SQLite 文件身份 / change counter / schema cookie / 水位回退识别重建，重建时清理该源 `turns:` 前缀旧行。两者都只读源文件，不写源库。
+- **真机对账（2026-12-15）**：Pi Desktop 隔离库实采 249 条事件、坏行 0，输入 23,508,753（含缓存 22,112,320）/ 输出 90,338 / 推理 36,826，与独立直读 `pi.sqlite` 一致；同游标二次采集新增 0。本机尚无 Pi CLI 会话，按公开格式与合成夹具验收。
 
 ## 四、指标可行性
 

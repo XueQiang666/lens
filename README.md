@@ -85,7 +85,7 @@
 
 ## 支持的数据源
 
-17 个适配器，默认开启 15 个（`fixture` 是合成验收源，`doubaowork` 需手动打开）。
+19 个适配器，默认开启 17 个（`fixture` 是合成验收源，`doubaowork` 需手动打开）。
 
 | 来源 | 精度 | 读什么 |
 |---|---|---|
@@ -101,6 +101,8 @@
 | **美团妙手**（Miaoshou） | token 精确 + 请求时长 | `%APPDATA%\catpaw-moon\conversation-appserver-v3\conversation-*.db` 的 `model_usage` |
 | **Step Code** | token 精确 | `~/.stepcode/agent/sessions/**/*.jsonl`；工作区来自会话头 `cwd` |
 | **Claude Code** | token 精确 | `~/.claude/projects/**/*.jsonl` 的 assistant 记录；同一 `message.id` 的分块记录只计一次，`isSidechain` 归到子代理；时序无锚点，标 unknown |
+| **Pi** | token 精确 | `~/.pi/agent/sessions/**/*.jsonl` 的 assistant 消息与 `usage` / `compaction` / `branch_summary` / 嵌套工具用量；`input` 不含缓存，入库时折算；工作区来自会话头 `cwd`；时序无锚点，标 unknown |
+| **Pi Desktop** | token 精确 | `~/.pi-desktop/pi.sqlite` 的 `turns.usage_json` 逐 operation（缺 operations 时回退轮汇总列）；运行中的轮次等结束后再采；工作区经 `sessions`/`projects` 关联 |
 | **Codex** | token 精确、时序近似 | `~/.codex/sessions/**/rollout-*.jsonl` 与 `~/.codex/archived_sessions/*.jsonl` 的逐调用 `token_usage_record`；模型取自 `turn_context`，首字/时长由 `task_started` 锚点推导；不采累计型 `token_count` |
 | **豆包工作**（DoubaoWork） | 仅活动粗估 | 只做转录回放的会话级粗估，**不进**请求数、token、积分与账单；默认关闭 |
 

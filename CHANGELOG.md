@@ -1,5 +1,13 @@
 # Changelog
 
+## [未发布]
+
+### 新增
+
+- **Pi 采集器**：读取 `~/.pi/agent/sessions/**/*.jsonl` 的会话树，采集 assistant 消息、`usage` 条目、`compaction` / `branch_summary` 摘要请求与嵌套工具用量；`input` 不含缓存，按项目口径折算进 `input_tokens`，`reasoning` 只展示不重计；工作区取会话头 `cwd`，时序无锚点标 `unknown`。默认开启，源 id `pi`。
+- **Pi Desktop 采集器**：读取 `~/.pi-desktop/pi.sqlite` 的 `turns` 表，把 `usage_json.operations[]` 每条 operation 记为一条用量事件，缺 operations 时回退轮汇总列；运行中轮次等结束后再采，零 token 中止轮跳过；单 operation 轮给实测时长（`exact`），多 operation 轮以轮结束时间作近似（`approx`）；项目归属经 `sessions`/`projects` 关联，缺表只降级归属不丢用量。按 `ended_at` 水位增量并用 SQLite 身份识别重建。默认开启，源 id `pi-desktop`。
+- README 中英文源表、`docs/01` 源盘点与口径、示例配置与仪表盘来源名同步；新增 `test/pi.test.mjs`、`test/pi-desktop.test.mjs`，Pi 接入 A16 文件适配器契约矩阵（9 个文件场景）。真机隔离库对账 Pi Desktop 249 条请求与独立直读一致、二次采集新增 0。
+
 ## 0.1.195 — 2026-12-13
 
 云端备份的口令可以在面板里直接填，不必先手工建口令文件。
