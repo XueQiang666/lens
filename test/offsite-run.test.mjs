@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { buildOffsiteSyncArgs, runOffsiteSync } from '../desktop/offsite-run.mjs';
+import { buildOffsiteSyncArgs, formatSyncFailure, runOffsiteSync } from '../desktop/offsite-run.mjs';
 
 test('offsite sync child args target the resolved repo/staging and request JSON', () => {
   const args = buildOffsiteSyncArgs({
@@ -47,11 +47,19 @@ test('offsite sync runs in a child node process and keeps the passphrase out of 
   }
 });
 
-test('offsite sync surfaces the last stderr lines on a failed child exit', async () => {
+test('offsite sync surfaces the real error message instead of only stack frames', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lens-offsite-run-fail-'));
   try {
     const script = join(dir, 'fail.mjs');
-    writeFileSync(script, `process.stderr.write('first line\\nError: git push failed: rejected\\n'); process.exit(2);`);
+    writeFileSync(script, `process.stderr.write([
+      'OffsiteError: git push failed: rejected (protected branch)',
+      '    at publishRollingState (file:///C:/Program%20Files/Lens/resources/app.asar.unpacked/src/store/offsite-sync.mjs:10:1)',
+      '    at commandBackup (file:///C:/Program%20Files/Lens/resources/app.asar.unpacked/src/cli.mjs:1350:1)',
+      '    at async main (file:///C:/Program%20Files/Lens/resources/app.asar.unpacked/src/cli.mjs:1510:3)',
+      '    at async file:///C:/Program%20Files/Lens/resources/app.asar.unpacked/src/cli.mjs:1513:1',
+      '    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)',
+      '    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)',
+    ].join('\\n')); process.exit(2);`);
     const result = await runOffsiteSync({
       cliEntry: script,
       nodeBinary: process.execPath,
@@ -60,10 +68,18 @@ test('offsite sync surfaces the last stderr lines on a failed child exit', async
     });
     assert.equal(result.ok, false);
     assert.equal(result.code, 'offsite_sync_failed');
-    assert.match(result.error, /git push failed/);
+    assert.match(result.error, /git push failed: rejected/);
+    assert.doesNotMatch(result.error, /^at /);
+    assert.match(result.detail, /ModuleJob\.run/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('formatSyncFailure keeps plain stderr tails and falls back for empty output', () => {
+  assert.equal(formatSyncFailure('first\nsecond\nthird\nfourth', '', 1), 'second | third | fourth');
+  assert.equal(formatSyncFailure('', '', 7), 'backup sync exited with code 7');
+  assert.match(formatSyncFailure('TypeError: boom\n    at x (a.mjs:1:1)', '', 1), /^TypeError: boom \| at x/);
 });
 
 test('offsite sync reports a spawn error instead of hanging', async () => {

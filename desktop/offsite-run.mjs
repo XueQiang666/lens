@@ -8,6 +8,18 @@ export function buildOffsiteSyncArgs({ repo, branch = 'main', keep = 4, stagingD
   return args;
 }
 
+// The CLI prints the real error on the first line and the call stack below it.
+// Taking only the tail dumped the frames (`at cli.mjs:1513:1 | ModuleJob.run`)
+// and threw away the message, so a failed sync looked like a stack dump.
+export function formatSyncFailure(stderr, stdout, code) {
+  const text = String(stderr || stdout || '').trim();
+  if (!text) return `backup sync exited with code ${code}`;
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const hasStack = lines.length > 1 && lines.slice(1).some((line) => /^at\s/.test(line));
+  const picked = hasStack ? lines.slice(0, 4) : lines.slice(-3);
+  return picked.join(' | ').slice(0, 1200);
+}
+
 // Run `backup sync --json` in a child Node process. The sync does VACUUM INTO,
 // scrypt sealing and `git push` synchronously; running it inside Electron's
 // main process froze the whole window while the network upload was in flight.
@@ -49,8 +61,13 @@ export function runOffsiteSync({
     });
     child.once('close', (code) => {
       if (code !== 0) {
-        const detail = String(stderr || stdout || '').trim().split('\n').slice(-3).join(' | ');
-        finish({ ok: false, error: detail || `backup sync exited with code ${code}`, code: 'offsite_sync_failed' });
+        const raw = String(stderr || stdout || '').trim();
+        finish({
+          ok: false,
+          error: formatSyncFailure(stderr, stdout, code),
+          detail: raw.slice(0, 8000),
+          code: 'offsite_sync_failed',
+        });
         return;
       }
       try {

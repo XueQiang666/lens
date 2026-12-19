@@ -13,6 +13,7 @@
 
 - **首次启动不显示主界面**：未完成首启引导时冷启动显示引导窗口；引导完成后调用 `showMainWindow()` 露出主界面并同时创建悬浮框；正常启动仍遵循 `openMainOnStart` 设置。
 - **卸载后采集服务仍在运行**：新增 NSIS 钩子 `desktop/installer.nsh`（接入 `build.nsis.include`），在 `customUnInstall` 与 `customInstall` 中结束安装目录下的 `Lens.exe` 与 detached `cli.mjs serve` 进程（含 `LENS_NODE` 宿主），并清理 Electron 写入的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 自启项。
+- **云端同步失败提示保留真实错误**：后台子进程非零退出时不再只截取 stderr 最后 3 行（此前只会看到 `at cli.mjs:1513:1 | at ModuleJob.run | ...` 这类堆栈尾部），改为保留首行错误消息与抛出位置，并把完整 stderr 追加到 `~/.lens/offsite-sync.log` 便于排查。
 
 ## 0.1.197 — 2026-12-20
 

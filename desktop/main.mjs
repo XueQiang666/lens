@@ -2,7 +2,7 @@ import { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, net, screen } fro
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1149,7 +1149,15 @@ async function performOffsiteSync() {
       passphrase,
       cwd: process.cwd(),
     });
-    if (!outcome.ok) return outcome;
+    if (!outcome.ok) {
+      try {
+        const dataDir = process.env.LENS_HOME || path.join(homedir(), '.lens');
+        mkdirSync(dataDir, { recursive: true });
+        const detail = outcome.detail && outcome.detail !== outcome.error ? `\n${outcome.detail}` : '';
+        appendFileSync(path.join(dataDir, 'offsite-sync.log'), `${new Date().toISOString()} ${outcome.code ?? 'offsite_sync_failed'}: ${outcome.error}${detail}\n`, 'utf8');
+      } catch { /* diagnostics only: never replace the sync error with a log error */ }
+      return { ok: false, error: outcome.error, code: outcome.code };
+    }
     return { ok: true, result: outcome.result };
   } catch (error) {
     return { ok: false, error: String(error?.message ?? error), code: error?.code ?? null };
