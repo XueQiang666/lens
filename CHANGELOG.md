@@ -1,9 +1,13 @@
 # Changelog
 
-## [未发布]
+## 0.1.196 — 2026-12-19
+
+多主机分片自动同步（M62）：两台机器指向同一私有仓即自动互为增量合并；同时包含 Pi 与 Pi Desktop 采集器。
 
 ### 新增
 
+- **多机分片自动同步（M62）**：`backup sync` 与桌面「云端备份」自动同步现在一次完成「拉取对端分片 → 解密合并 → 导出本机分片 → 加密推送」：仓库新增 `shards/<device>/*.db.enc`（`backup.offsite.shardsKeep` 默认保留 14 份），每设备至少每 24 小时发一份全量分片用于补齐被剪枝的增量缺口；导出水位在 push 成功后才落盘，push 被对端抢先时自动 rebase 重试；同一 staging 目录加文件锁防止桌面定时器与任务计划并发。`backup remote` 列出分片，同步输出含 `merge` 报告（合并份数 / 新增行 / 冲突 / 缺口），桌面面板显示合并摘要。新增 `test/shard-sync.test.mjs`、`scripts/verify-m62.mjs`（`npm run verify:m62`）。
+- **修复**：`importShard` 合并事件表时不再带入源机自增 `id`，避免跨机导入与本机行 `id` 碰撞被静默丢弃；插入计数按实际变更数统计。补回归测试。
 - **Pi 采集器**：读取 `~/.pi/agent/sessions/**/*.jsonl` 的会话树，采集 assistant 消息、`usage` 条目、`compaction` / `branch_summary` 摘要请求与嵌套工具用量；`input` 不含缓存，按项目口径折算进 `input_tokens`，`reasoning` 只展示不重计；工作区取会话头 `cwd`，时序无锚点标 `unknown`。默认开启，源 id `pi`。
 - **Pi Desktop 采集器**：读取 `~/.pi-desktop/pi.sqlite` 的 `turns` 表，把 `usage_json.operations[]` 每条 operation 记为一条用量事件，缺 operations 时回退轮汇总列；运行中轮次等结束后再采，零 token 中止轮跳过；单 operation 轮给实测时长（`exact`），多 operation 轮以轮结束时间作近似（`approx`）；项目归属经 `sessions`/`projects` 关联，缺表只降级归属不丢用量。按 `ended_at` 水位增量并用 SQLite 身份识别重建。默认开启，源 id `pi-desktop`。
 - README 中英文源表、`docs/01` 源盘点与口径、示例配置与仪表盘来源名同步；新增 `test/pi.test.mjs`、`test/pi-desktop.test.mjs`，Pi 接入 A16 文件适配器契约矩阵（9 个文件场景）。真机隔离库对账 Pi Desktop 249 条请求与独立直读一致、二次采集新增 0。

@@ -41,7 +41,7 @@ export function defaultConfig() {
       // M61: encrypted snapshot mirror in a private Git repo. Off by default;
       // `backup sync --repo <url>` turns it on and persists the destination.
       // `intervalMinutes` is the desktop auto-sync cadence (0 = manual only).
-      offsite: { enabled: false, repo: null, branch: 'main', keep: 4, stagingDir: null, passphraseFile: null, intervalMinutes: 0 },
+      offsite: { enabled: false, repo: null, branch: 'main', keep: 4, shardsKeep: 14, stagingDir: null, passphraseFile: null, intervalMinutes: 0 },
     },
     // M58: stable per-machine identity for shard export. `local` is the value
     // stamped on rows this machine ingested, so an unassigned device can never

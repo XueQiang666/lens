@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-当前发布：**0.1.195**
+当前发布：**0.1.196**
 
 [下载安装包](https://github.com/XueQiang666/lens/releases) · [文档导航](docs/README.md) · [领域术语](CONTEXT.md) · [变更日志](CHANGELOG.md)
 
@@ -176,9 +176,9 @@ node src/cli.mjs backup restore --from <file> --apply     # 确认后再换
 
 `--apply` 会拒绝在线 serve 或写锁，自动留 `lens-pre-restore-*` 安全快照，替换后复核 integrity、事件数与关键聚合。真实演练记录见 [docs/restore-drill.md](docs/restore-drill.md)。
 
-### 跨机备份与合并（M57–M59）
+### 跨机备份与合并（M57–M59、M62）
 
-同一份 `~/.lens/` 要跨机器对齐，走**加密信封 + 事实分片**，不做整库合并：
+同一份 `~/.lens/` 要跨机器对齐，走**加密信封 + 事实分片**，不做整库合并。手工分片可单独用 `backup export/import`；日常多机同步直接走 `backup sync`（见下一节「云端备份」），一次完成拉取对端分片 → 合并 → 导出并推送本机分片：
 
 ```bash
 # 1) 加密：明文快照或分片只有加过密才离开本机
@@ -202,6 +202,7 @@ node src/cli.mjs backup devices                                 # 看各设备�
 - **分片只带事实**：`usage_event` / `credit_event` / `activity_session` 与维度、recap 结构；`source_state`（本机游标）、`model_price` / `calibration`（本机口径）、`credit_account*`（凭据相关）**永不随分片迁移**。分片若夹带这些表，导入只报告、不合并。
 - **合并是增量的**：`UNIQUE(source, event_id)` 兜底跨机重复事件；同键内容不同时本机行保留、对端载荷写入 `merge_conflict` 供人工核对。导入前后本机事件数只增不减。
 - **设备身份**：本机采集行记 `device_id='local'`，导出时映射成 `lens.config.json` 的 `device.id`，因此 `local` 永远不会与某台机器的 id 撞车。
+- **自动互并（M62）**：`backup sync` 与桌面自动同步会在推送快照后继续：拉取 `shards/<其他设备>/*.db.enc` 并逐个解密导入（已处理水位记在 `merge_state` 的 `import:<device>`），再导出本机增量分片、加密写到 `shards/<本机设备>/` 并 push。导出水位只在 push 成功后落盘；push 被对端抢先时自动 `fetch + rebase` 重试（最多 3 次）。同一 staging 目录用文件锁互斥，避免桌面定时器与任务计划并发。对端每 24 小时至少发布一份全量分片（`fullEveryMinutes`），用来补齐因保留份数被剪掉（`backup.offsite.shardsKeep`，默认 14）的增量缺口；发现缺口会在报告的 `gaps` 中明示。
 - 完整口径、里程碑与门控见 [docs/15-backup-sync-share-roadmap.md](docs/15-backup-sync-share-roadmap.md)。
 
 想验证这条链路在本机是否真的可用，跑一次真机演练（只读快照 + 临时目录，不写真实库、不停 serve）：
@@ -212,9 +213,9 @@ npm run verify:restore-drill-offsite
 
 实测记录见 [docs/restore-drill.md](docs/restore-drill.md)「G4 外送通道恢复演练」。
 
-### 云端备份（M61）
+### 云端备份（M61 / M62）
 
-`backup sync` 把「事务快照 → AES-256-GCM 加密 → git 提交」串起来，推到**私有仓**。Gitee、GitHub 或任意 HTTPS/SSH 远端都行；明文 `.db` 永远进不了仓库。
+`backup sync` 把「事务快照 → AES-256-GCM 加密 → git 提交 → push」和「拉取对端分片 → 合并 → 导出本机分片 → 加密推送」串成一条命令，推到**私有仓**。Gitee、GitHub 或任意 HTTPS/SSH 远端都行；明文 `.db` 永远进不了仓库，多条机器指向同一私有仓即自动互为增量合并。
 
 ```bash
 # 首次：指定私有仓并同步（repo / branch / keep 会写回 lens.config.json 的 backup.offsite）
@@ -244,8 +245,9 @@ node src/cli.mjs backup restore --from restored.db --apply
 - **客户端入口**：数据页 →「云端备份」面板，可保存私有仓 / 分支 / 保留份数 / 口令文件与「自动同步」节奏（关闭 / 5 分钟 / 15 分钟 / 30 分钟 / 1 小时 / 1 天），一键同步、拉取远端快照，并把快照解密到本地备份目录后走恢复向导。
 - **口令**：面板「新口令」填一次并保存，就会写入「口令文件」指向的路径（留空默认 `~/.lens/pass.txt`，至少 12 位），不用手工建文件；文件已存在时不覆盖，换口令要自己先删或改文件。
 - **自动同步**：节奏存 `backup.offsite.intervalMinutes`，由桌面客户端在后台计时推送（关闭客户端即暂停，重开按配置恢复）；每次跑完再排下一次，手动同步进行中到点则跳过。CLI 侧用 `backup sync --interval 30m` 写入同一配置，`backup remote` 会回报当前节奏。
-- 仓库里只有 `snapshots/<device>/*.db.enc`、`manifest.jsonl`（时间 / 字节 / 明文 SHA-256 / 行数，不含数据）和 `.gitignore`；提交前会检查索引，发现明文库直接拒绝。
-- 远端默认留最近 **4** 份（`--keep` 或 `backup.offsite.keep`），旧密文删除，本地 `~/.lens/backups` 的 7 份不受影响。
+- 仓库里只有 `snapshots/<device>/*.db.enc`、`shards/<device>/*.db.enc`、`manifest.jsonl`（时间 / 字节 / 明文 SHA-256 / 行数，不含数据）和 `.gitignore`；提交前会检查索引，发现明文库直接拒绝。
+- 远端默认留最近 **4** 份快照（`--keep` 或 `backup.offsite.keep`）与 **14** 份分片（`backup.offsite.shardsKeep`），旧密文删除，本地 `~/.lens/backups` 的 7 份不受影响。
+- 同步结果里的 `merge` 字段报告本轮合并：`pulled.imported`（各对端分片的 `inserted` / `duplicates` / `conflicts`）、`pulled.gaps`（缺口，等待对端全量分片补齐）、`pushed.envelope` 与 `pushed.full`；桌面「云端备份」面板会直接显示合并份数、新增行与冲突数。
 - 凭据归 git：HTTPS 用 `git credential`（Windows 可用 Git Credential Manager），SSH 用本机密钥；本工具不读取、不落盘、不打印任何 token。
 - **口令丢失 = 数据永久不可解**，`pass.txt` 请用密码管理器或另一台设备单独保存。
 - 不装客户端、只用命令行的机器没有常驻进程：写一次 `--interval` 后交给系统任务计划（Windows 任务计划程序 / cron）执行 `backup sync` 即可。

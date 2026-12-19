@@ -13,17 +13,21 @@
 // credential helper and SSH uses the user's key. No token is read from argv,
 // written to disk, or logged here. `GIT_TERMINAL_PROMPT=0` keeps an unattended
 // run from hanging on a password prompt; set it to 1 to allow the prompt.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import { runBackup } from './backup.mjs';
-import { OffsiteError, sealFile } from './offsite.mjs';
+import { acquireFileMutex } from './file-mutex.mjs';
+import { OffsiteError, sealFile, unsealFile } from './offsite.mjs';
+import { commitExportWatermark, exportShard, importShard, inspectShard, readMergeStates } from './shard.mjs';
 
 export const SNAPSHOT_ROOT = 'snapshots';
+export const SHARD_ROOT = 'shards';
 export const MANIFEST_NAME = 'manifest.jsonl';
 export const ENVELOPE_PATTERN = /^lens-(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.db\.enc$/;
+export const SHARD_ENVELOPE_PATTERN = /^lens-shard-(\d{8}T\d{9}Z)(?:-(\d+))?\.db\.enc$/;
 
 // Auto-sync cadences offered by the desktop panel and `backup sync --interval`.
 // Minutes, not cron: one number survives in the config file, drives the single
@@ -79,6 +83,7 @@ export function resolveOffsiteSettings(config) {
   const repo = typeof raw.repo === 'string' && raw.repo.trim() !== '' ? raw.repo.trim() : null;
   const branch = typeof raw.branch === 'string' && raw.branch.trim() !== '' ? raw.branch.trim() : 'main';
   const keep = Number.isSafeInteger(raw.keep) && raw.keep > 0 ? raw.keep : 4;
+  const shardsKeep = Number.isSafeInteger(raw.shardsKeep) && raw.shardsKeep > 0 ? raw.shardsKeep : 14;
   const stagingDir = typeof raw.stagingDir === 'string' && raw.stagingDir.trim() !== ''
     ? resolve(raw.stagingDir)
     : join(config.dataDir, 'offsite');
@@ -89,7 +94,7 @@ export function resolveOffsiteSettings(config) {
   // A hand-edited config may hold a typo; an unknown cadence degrades to
   // "manual only" instead of throwing on every status read.
   const intervalMinutes = normalizeSyncInterval(raw.intervalMinutes);
-  return { repo, branch, keep, stagingDir, passphraseFile, intervalMinutes };
+  return { repo, branch, keep, shardsKeep, stagingDir, passphraseFile, intervalMinutes };
 }
 
 function expandHome(value) {
@@ -185,6 +190,47 @@ export function syncWithRemote({ stagingDir, branch, git }) {
   return alignToRemote({ stagingDir, branch, git });
 }
 
+// The lock file sits beside the staging directory, never inside it: anything
+// inside staging is picked up by `git add -A` and could be committed.
+export function offsiteLockPath(stagingDir) {
+  return join(dirname(resolve(stagingDir)), 'lens-offsite.lock');
+}
+
+function withOffsiteLock(stagingDir, fn) {
+  const lockPath = offsiteLockPath(stagingDir);
+  mkdirSync(dirname(lockPath), { recursive: true });
+  const release = acquireFileMutex(lockPath, {
+    code: 'offsite_sync_busy',
+    message: 'another offsite sync is already running',
+  });
+  try {
+    return fn();
+  } finally {
+    release();
+  }
+}
+
+// A peer may push between our align and our push, which rejects the push as
+// non-fast-forward. Re-fetch, replay our local commit on top, and try again.
+function pushBranchWithRetry({ stagingDir, branch, git, attempts = 3 }) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    if (attempt > 1) {
+      try {
+        alignToRemote({ stagingDir, branch, git });
+      } catch (error) {
+        lastError = error;
+        continue;
+      }
+    }
+    const pushed = git(stagingDir, ['push', '-u', 'origin', branch], { allowFailure: true });
+    if (pushed.status === 0) return { pushed: true, attempts: attempt };
+    const detail = String(pushed.stderr || pushed.stdout || '').trim().split('\n').slice(-3).join(' | ');
+    lastError = new OffsiteError('offsite_git_failed', `git push failed: ${detail || 'unknown error'}`);
+  }
+  throw lastError ?? new OffsiteError('offsite_git_failed', 'git push failed');
+}
+
 function envelopeOrder(a, b) {
   const am = ENVELOPE_PATTERN.exec(a);
   const bm = ENVELOPE_PATTERN.exec(b);
@@ -273,7 +319,12 @@ function commitIfDirty({ stagingDir, message, git }) {
 }
 
 // Full pipeline: snapshot, encrypt into the staging repo, commit, push.
-export function pushOffsite({
+export function pushOffsite(options = {}) {
+  if (!options.stagingDir) throw new OffsiteError('offsite_staging_required', 'pushOffsite requires stagingDir');
+  return withOffsiteLock(options.stagingDir, () => pushOffsiteUnlocked(options));
+}
+
+function pushOffsiteUnlocked({
   dbPath,
   backupsDir,
   stagingDir,
@@ -317,7 +368,8 @@ export function pushOffsite({
     message: `snapshot ${deviceSegment} ${now.toISOString()}`,
     git,
   });
-  if (committed) git(stagingDir, ['push', '-u', 'origin', branch]);
+  let pushAttempts = 0;
+  if (committed) pushAttempts = pushBranchWithRetry({ stagingDir, branch, git }).attempts;
 
   return {
     ok: true,
@@ -332,6 +384,7 @@ export function pushOffsite({
     rows: snapshot.rows,
     pruned,
     committed,
+    pushAttempts,
   };
 }
 
@@ -393,5 +446,254 @@ export function statusOffsite({ stagingDir, repo, branch = 'main', git = createG
     lastCommit,
     dirty,
     snapshots: listOffsiteSnapshots({ stagingDir }),
+    shards: listShardEnvelopes({ stagingDir }),
+  };
+}
+
+function shardChronological(a, b) {
+  if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+  return a.file.localeCompare(b.file);
+}
+
+// Published shards are `.db.enc` envelopes under shards/<device>/. The manifest
+// is the metadata source; a hand-copied envelope still shows up with
+// metadataKnown:false and gets inspected after decrypting.
+export function listShardEnvelopes({ stagingDir }) {
+  const root = join(stagingDir, SHARD_ROOT);
+  if (!existsSync(root)) return [];
+  const metaByFile = new Map(
+    readManifest(stagingDir)
+      .filter((entry) => typeof entry.file === 'string' && entry.file.startsWith(`${SHARD_ROOT}/`))
+      .map((entry) => [entry.file, entry]),
+  );
+  const items = [];
+  for (const device of readdirSync(root)) {
+    const dir = join(root, device);
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) continue;
+    for (const name of readdirSync(dir)) {
+      if (!SHARD_ENVELOPE_PATTERN.test(name)) continue;
+      const path = join(dir, name);
+      const stat = statSync(path);
+      const file = `${SHARD_ROOT}/${device}/${name}`;
+      const meta = metaByFile.get(file);
+      items.push({
+        file,
+        device,
+        name,
+        path,
+        bytes: stat.size,
+        mtime: stat.mtime.toISOString(),
+        createdAt: meta?.createdAt ?? meta?.exportedAt ?? stat.mtime.toISOString(),
+        exportedAt: meta?.exportedAt ?? null,
+        sinceAt: meta && Object.hasOwn(meta, 'sinceAt') ? meta.sinceAt : null,
+        metadataKnown: Boolean(meta),
+        deviceId: meta?.deviceId ?? null,
+        plainSha256: meta?.plainSha256 ?? null,
+        full: meta ? meta.sinceAt === null : null,
+        counts: meta?.counts ?? null,
+      });
+    }
+  }
+  items.sort(shardChronological);
+  return items;
+}
+
+export function pruneShardEnvelopes({ stagingDir, deviceId, keep }) {
+  const dir = join(stagingDir, SHARD_ROOT, safeSegment(deviceId, 'local'));
+  if (!existsSync(dir)) return [];
+  const names = readdirSync(dir).filter((name) => SHARD_ENVELOPE_PATTERN.test(name)).sort();
+  const limit = Number.isSafeInteger(keep) && keep >= 0 ? keep : names.length;
+  const removed = names.slice(0, Math.max(0, names.length - limit));
+  for (const name of removed) rmSync(join(dir, name), { force: true });
+  return removed;
+}
+
+function summarizeShardReport(report) {
+  const totals = { inserted: 0, duplicates: 0, conflicts: 0, updated: 0, skipped: 0 };
+  for (const counts of Object.values(report ?? {})) {
+    for (const key of Object.keys(totals)) totals[key] += counts?.[key] ?? 0;
+  }
+  return totals;
+}
+
+function isRecentFullShard(entries, nowMs, fullEveryMinutes) {
+  if (!(fullEveryMinutes > 0)) return false;
+  const windowMs = fullEveryMinutes * 60000;
+  return entries.some((entry) => {
+    if (entry.full !== true) return false;
+    const created = Date.parse(entry.createdAt);
+    return Number.isFinite(created) && nowMs - created < windowMs;
+  });
+}
+
+// One automated tick: fetch peers' shards, merge every unseen one, export our
+// own incremental shard (a full one at least every `fullEveryMinutes` so a
+// peer that missed pruned shards can backfill), seal, commit and push with
+// retry. The export watermark is committed only after the push succeeds.
+export function syncShards(options = {}) {
+  if (!options.stagingDir) throw new OffsiteError('offsite_staging_required', 'syncShards requires stagingDir');
+  return withOffsiteLock(options.stagingDir, () => syncShardsUnlocked(options));
+}
+
+function syncShardsUnlocked({
+  dbPath,
+  stagingDir,
+  repo,
+  branch = 'main',
+  deviceId,
+  deviceName = null,
+  passphrase,
+  keep = 14,
+  fullEveryMinutes = 1440,
+  now = () => new Date(),
+  git = createGitRunner(),
+  maxPushAttempts = 3,
+} = {}) {
+  if (!repo) throw new OffsiteError('offsite_repo_missing', 'no offsite repo configured; pass --repo <url> or set backup.offsite.repo');
+  if (!dbPath || !existsSync(dbPath)) throw new OffsiteError('offsite_db_missing', `database not found: ${dbPath}`);
+  if (!deviceId || deviceId === 'local') throw new OffsiteError('shard_device_required', 'shard sync requires a concrete device id');
+
+  ensureStagingRepo({ stagingDir, repo, branch, git });
+  syncWithRemote({ stagingDir, branch, git });
+
+  const ownSegment = safeSegment(deviceId, 'local');
+  const importStates = new Map(
+    readMergeStates(dbPath)
+      .filter((row) => row.key.startsWith('import:'))
+      .map((row) => [row.key.slice('import:'.length), row.value ?? {}]),
+  );
+
+  // ---- pull + merge ----
+  const imported = [];
+  const gaps = [];
+  let skipped = 0;
+  const peerEntries = listShardEnvelopes({ stagingDir }).filter((entry) => entry.device !== ownSegment);
+  for (const entry of peerEntries) {
+    const knownLast = entry.deviceId ? importStates.get(entry.deviceId) : null;
+    if (entry.exportedAt && knownLast && entry.exportedAt <= knownLast.shard_exported_at) {
+      skipped += 1;
+      continue;
+    }
+    const tempDir = mkdtempSync(join(tmpdir(), 'lens-shard-import-'));
+    try {
+      const tempShard = join(tempDir, 'shard.db');
+      unsealFile({ input: entry.path, output: tempShard, passphrase, expectSha256: entry.plainSha256 ?? null });
+      const inspected = inspectShard(tempShard);
+      const peerManifest = inspected.manifest;
+      const last = importStates.get(peerManifest.device_id) ?? null;
+      if (last && peerManifest.exported_at <= last.shard_exported_at) {
+        skipped += 1;
+        continue;
+      }
+      const gap = Boolean(peerManifest.since_at) && (!last || last.shard_exported_at < peerManifest.since_at);
+      if (gap) {
+        gaps.push({
+          device: peerManifest.device_id,
+          file: entry.file,
+          shardSince: peerManifest.since_at,
+          lastImported: last?.shard_exported_at ?? null,
+        });
+      }
+      const result = importShard({ dbPath, shardPath: tempShard, now });
+      imported.push({
+        device: peerManifest.device_id,
+        file: entry.file,
+        exportedAt: peerManifest.exported_at,
+        sinceAt: peerManifest.since_at ?? null,
+        gap,
+        ...summarizeShardReport(result.report),
+        forbidden: result.forbidden,
+      });
+      importStates.set(peerManifest.device_id, { ...(last ?? {}), shard_exported_at: peerManifest.exported_at });
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+
+  // ---- export + seal + push ----
+  const exportedAtDate = now();
+  const exportedAt = exportedAtDate.toISOString();
+  const ownEntries = listShardEnvelopes({ stagingDir }).filter((entry) => entry.device === ownSegment);
+  const full = fullEveryMinutes > 0
+    ? !isRecentFullShard(ownEntries, exportedAtDate.getTime(), fullEveryMinutes)
+    : false;
+
+  const stamp = exportedAt.replace(/[-:.]/g, '');
+  let envelopeName = `lens-shard-${stamp}.db.enc`;
+  for (let n = 2; existsSync(join(stagingDir, SHARD_ROOT, ownSegment, envelopeName)); n += 1) {
+    envelopeName = `lens-shard-${stamp}-${n}.db.enc`;
+  }
+
+  const tempDir = mkdtempSync(join(tmpdir(), 'lens-shard-export-'));
+  let exported;
+  let sealed;
+  try {
+    const outPath = join(tempDir, 'lens-shard.db');
+    exported = exportShard({
+      dbPath,
+      outPath,
+      deviceId,
+      deviceName,
+      since: full ? 'full' : 'auto',
+      now: () => exportedAtDate,
+      commitWatermark: false,
+    });
+    const envelopeAbs = join(stagingDir, SHARD_ROOT, ownSegment, envelopeName);
+    mkdirSync(dirname(envelopeAbs), { recursive: true });
+    sealed = sealFile({ input: outPath, output: envelopeAbs, passphrase });
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+
+  const envelopeRel = `${SHARD_ROOT}/${ownSegment}/${envelopeName}`;
+  appendManifest(stagingDir, {
+    file: envelopeRel,
+    kind: 'shard',
+    device: ownSegment,
+    deviceId,
+    deviceName,
+    createdAt: exported.exportedAt,
+    exportedAt: exported.exportedAt,
+    sinceAt: exported.sinceAt ?? null,
+    watermarkUsageId: exported.watermarkUsageId,
+    contentSha256: exported.contentSha256,
+    bytes: sealed.bytes,
+    plainSha256: sealed.plainSha256,
+    counts: exported.counts,
+    full,
+  });
+  const pruned = pruneShardEnvelopes({ stagingDir, deviceId: ownSegment, keep });
+  const committed = commitIfDirty({ stagingDir, message: `shards ${ownSegment} ${exported.exportedAt}`, git });
+  let attempts = 0;
+  if (committed) {
+    attempts = pushBranchWithRetry({ stagingDir, branch, git, attempts: maxPushAttempts }).attempts;
+    commitExportWatermark({
+      dbPath,
+      deviceId,
+      exportedAt: exported.exportedAt,
+      watermarkUsageId: exported.watermarkUsageId,
+    });
+  }
+
+  return {
+    ok: true,
+    repo,
+    branch,
+    stagingDir,
+    deviceId,
+    pulled: { imported, gaps, skipped },
+    pushed: {
+      envelope: envelopeRel,
+      full,
+      exportedAt: exported.exportedAt,
+      sinceAt: exported.sinceAt ?? null,
+      bytes: sealed.bytes,
+      plainSha256: sealed.plainSha256,
+      contentSha256: exported.contentSha256,
+      counts: exported.counts,
+      committed,
+      attempts,
+      pruned,
+    },
   };
 }

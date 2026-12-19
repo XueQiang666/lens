@@ -158,6 +158,40 @@ function readExportedState(db, deviceId) {
   }
 }
 
+export function readMergeStates(dbPath) {
+  if (!dbPath || !existsSync(dbPath)) return [];
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    return db.prepare('SELECT key, value_json, updated_at FROM merge_state ORDER BY key').all().map((row) => {
+      let value = null;
+      try { value = row.value_json ? JSON.parse(row.value_json) : null; } catch { value = null; }
+      return { key: row.key, value, updatedAt: row.updated_at };
+    });
+  } finally {
+    db.close();
+  }
+}
+
+// Recording the export watermark only after the encrypted shard reached the
+// remote: a crash or push failure before that leaves the rows eligible for the
+// next export, so peers see duplicates (deduped on import) instead of a hole.
+export function commitExportWatermark({ dbPath, deviceId, exportedAt, watermarkUsageId } = {}) {
+  if (!dbPath || !existsSync(dbPath)) throw new ShardError('shard_db_missing', `database not found: ${dbPath}`);
+  if (!deviceId || deviceId === 'local') throw new ShardError('shard_device_required', 'export watermark requires a concrete device id');
+  const writer = new DatabaseSync(dbPath);
+  try {
+    writer.exec('PRAGMA busy_timeout = 5000');
+    writer.prepare(
+      `INSERT INTO merge_state (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    ).run(`export:${deviceId}`, JSON.stringify({ exported_at: exportedAt, watermark_usage_id: watermarkUsageId }), exportedAt);
+  } finally {
+    writer.close();
+  }
+  return { ok: true, deviceId, exportedAt, watermarkUsageId };
+}
+
 // Export = consistent copy, then prune to the fact tables and apply the
 // watermark. Reusing VACUUM INTO means the shard is produced by SQLite itself:
 // no partial rows, no WAL replay surprises.
@@ -167,6 +201,7 @@ export function exportShard({
   deviceId,
   deviceName = null,
   since = 'auto',
+  commitWatermark = true,
   now = () => new Date(),
 } = {}) {
   if (!dbPath || !existsSync(dbPath)) throw new ShardError('shard_db_missing', `database not found: ${dbPath}`);
@@ -235,15 +270,11 @@ export function exportShard({
   }
 
   // Record the watermark last: a crash between writing the shard and this row
-  // only re-exports rows, which the peer dedupes.
-  const writer = new DatabaseSync(dbPath);
-  try {
-    writer.prepare(
-      `INSERT INTO merge_state (key, value_json, updated_at) VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-    ).run(`export:${deviceId}`, JSON.stringify({ exported_at: exportedAt, watermark_usage_id: watermarkId }), exportedAt);
-  } finally {
-    writer.close();
+  // only re-exports rows, which the peer dedupes. Callers that push the shard
+  // somewhere can pass commitWatermark:false and call commitExportWatermark
+  // only once the shard is safely stored.
+  if (commitWatermark) {
+    commitExportWatermark({ dbPath, deviceId, exportedAt, watermarkUsageId: watermarkId });
   }
 
   return {
@@ -253,6 +284,7 @@ export function exportShard({
     exportedAt,
     sinceAt: previous?.exported_at ?? null,
     watermarkUsageId: watermarkId,
+    watermarkCommitted: commitWatermark,
     counts,
     bytes: statSync(outPath).size,
     sha256: sha256File(outPath),
@@ -291,7 +323,9 @@ function sameConflictFields(shardRow, targetRow, table) {
 function mergeEvents(db, table, report, detectedAt) {
   const shardColumns = tableColumns(db, 'shard', table);
   const targetColumns = tableColumns(db, 'main', table);
-  const columns = chooseColumns(shardColumns, targetColumns);
+  // `id` is the target's own autoincrement key: copying the origin's ids would
+  // collide with local rows and make INSERT OR IGNORE silently drop peer events.
+  const columns = chooseColumns(shardColumns, targetColumns).filter((column) => column !== 'id');
   const keys = EVENT_KEYS[table];
   if (!keys || !keys.every((column) => columns.includes(column))) {
     throw new ShardError('shard_schema_mismatch', `${table} lacks its merge key (${keys?.join(', ') ?? 'unknown'})`);
@@ -310,8 +344,9 @@ function mergeEvents(db, table, report, detectedAt) {
   for (const row of rows) {
     const existing = find.get(...keys.map((column) => row[column]));
     if (!existing) {
-      insert.run(...columns.map((column) => row[column]));
-      report[table].inserted += 1;
+      const result = insert.run(...columns.map((column) => row[column]));
+      if (result.changes > 0) report[table].inserted += 1;
+      else report[table].duplicates += 1;
       continue;
     }
     if (sameConflictFields(row, existing, table)) {

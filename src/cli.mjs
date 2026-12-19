@@ -36,7 +36,7 @@ import { BACKUP_PATTERN, DEFAULT_KEEP, listBackups, parseRetention, runBackup } 
 import { restoreBackup } from './store/restore.mjs';
 import { exportShard, importShard } from './store/shard.mjs';
 import { resolvePassphrase, sealFile, unsealFile } from './store/offsite.mjs';
-import { createGitRunner, ensureStagingRepo, normalizeSyncInterval, parseSyncInterval, pullOffsite, pushOffsite, resolveOffsiteSettings, statusOffsite } from './store/offsite-sync.mjs';
+import { createGitRunner, ensureStagingRepo, normalizeSyncInterval, parseSyncInterval, pullOffsite, pushOffsite, resolveOffsiteSettings, statusOffsite, syncShards } from './store/offsite-sync.mjs';
 import { DEFAULT_CATALOG_PATH, loadCatalog } from './pricing/catalog.mjs';
 import { latestPriceSummary, seedCatalog, upsertPriceRow } from './pricing/store.mjs';
 import { RECAP_DEFAULT_DAYS, extractSessions } from './recap/extract.mjs';
@@ -1257,6 +1257,7 @@ async function commandBackup(flags, positional) {
   // second run is just `backup sync`.
   if (subcommand === 'sync' || subcommand === 'pull' || subcommand === 'remote') {
     const saved = config.backup?.offsite ?? {};
+    const offsiteSettings = resolveOffsiteSettings(config);
     const repoFlag = flagString(flags, 'repo');
     const branchFlag = flagString(flags, 'branch');
     const stagingFlag = flagString(flags, 'staging');
@@ -1264,7 +1265,7 @@ async function commandBackup(flags, positional) {
     const intervalFlag = flagString(flags, 'interval');
     const repo = repoFlag ?? saved.repo ?? null;
     const branch = branchFlag ?? saved.branch ?? 'main';
-    const stagingDir = stagingFlag ? resolve(stagingFlag) : resolveOffsiteSettings(config).stagingDir;
+    const stagingDir = stagingFlag ? resolve(stagingFlag) : offsiteSettings.stagingDir;
     let offsiteKeep = Number.isSafeInteger(saved.keep) && saved.keep > 0 ? saved.keep : 4;
     if (keepFlag !== null) {
       const parsed = parseRetention(keepFlag);
@@ -1296,6 +1297,11 @@ async function commandBackup(flags, positional) {
           : 'not initialized yet (run backup sync or backup pull)');
         console.log(`snapshots: ${status.snapshots.length}`);
         for (const item of status.snapshots.slice(0, 10)) {
+          console.log(`  ${item.file} · ${(item.bytes / 1048576).toFixed(2)} MB · ${item.createdAt}`);
+        }
+        const shards = status.shards ?? [];
+        console.log(`shards: ${shards.length}`);
+        for (const item of shards.slice(-10)) {
           console.log(`  ${item.file} · ${(item.bytes / 1048576).toFixed(2)} MB · ${item.createdAt}`);
         }
       }
@@ -1349,12 +1355,26 @@ async function commandBackup(flags, positional) {
       passphrase,
     });
     saveBackupConfig(flags.config, {
-      offsite: { ...saved, enabled: true, repo, branch, keep: offsiteKeep, stagingDir: stagingFlag ? resolve(stagingFlag) : (saved.stagingDir ?? null), intervalMinutes: offsiteInterval },
+      offsite: { ...saved, enabled: true, repo, branch, keep: offsiteKeep, shardsKeep: offsiteSettings.shardsKeep, stagingDir: stagingFlag ? resolve(stagingFlag) : (saved.stagingDir ?? null), intervalMinutes: offsiteInterval },
     });
-    output(result, flags);
+    const merge = syncShards({
+      dbPath,
+      stagingDir,
+      repo,
+      branch,
+      deviceId: device.id,
+      deviceName: device.name,
+      passphrase,
+      keep: offsiteSettings.shardsKeep,
+    });
+    output({ ...result, merge }, flags);
     if (!flags.json) {
       console.log(`pushed ${result.envelope} · ${(result.bytes / 1048576).toFixed(2)} MB · device ${device.id} → ${repo} (${branch})`);
       if (result.pruned.length > 0) console.log(`pruned ${result.pruned.length} older envelope(s); remote keeps ${offsiteKeep}`);
+      const added = merge.pulled.imported.reduce((sum, item) => sum + item.inserted, 0);
+      const conflicts = merge.pulled.imported.reduce((sum, item) => sum + item.conflicts, 0);
+      console.log(`merged ${merge.pulled.imported.length} peer shard(s) (+${added} rows${conflicts ? `, ${conflicts} conflicts` : ''}) · pushed ${merge.pushed.envelope}${merge.pushed.full ? ' (full)' : ''}`);
+      if (merge.pulled.gaps.length > 0) console.log(`warning: ${merge.pulled.gaps.length} shard gap(s); waiting for a peer full shard to backfill`);
     }
     return;
   }

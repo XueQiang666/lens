@@ -3095,8 +3095,18 @@ async function syncOffsite(event) {
   try {
     const result = await window.lens.syncOffsite();
     if (!result?.ok) throw new Error(result?.error ?? '同步失败');
-    const { envelope, bytes, pruned } = result.result ?? {};
-    note.textContent = `已推送 ${envelope} · ${fmtBytes(bytes)}${pruned?.length ? ` · 清理 ${pruned.length} 份旧密文` : ''}`;
+    const { envelope, bytes, pruned, merge } = result.result ?? {};
+    const merged = merge?.pulled?.imported ?? [];
+    const mergedCount = merged.length;
+    const added = merged.reduce((sum, item) => sum + (item.inserted ?? 0), 0);
+    const conflicts = merged.reduce((sum, item) => sum + (item.conflicts ?? 0), 0);
+    const conflictText = conflicts ? `，${fmtInt(conflicts)} 冲突` : '';
+    const mergeNote = merge?.ok === false
+      ? ` · 分片合并失败：${esc(String(merge.error ?? ''))}`
+      : mergedCount
+        ? ` · 合并 ${mergedCount} 份分片（+${fmtInt(added)} 行${conflictText}）`
+        : ' · 无待合并分片';
+    note.textContent = `已推送 ${envelope} · ${fmtBytes(bytes)}${pruned?.length ? ` · 清理 ${pruned.length} 份旧密文` : ''}${mergeNote}`;
     await loadRestoreSnapshots();
     await loadOffsite();
   } catch (error) {
@@ -3172,8 +3182,16 @@ function onOffsiteAutoSync(payload) {
     void loadOffsite('自动同步跳过：上一次同步还在进行');
     return;
   }
+  let mergeText = '';
+  if (payload.merge) {
+    const pulled = Number(payload.merge.pulled) || 0;
+    const added = Number(payload.merge.added) || 0;
+    const conflicts = Number(payload.merge.conflicts) || 0;
+    const conflictText = conflicts ? `，${fmtInt(conflicts)} 冲突` : '';
+    mergeText = ` · 合并 ${fmtInt(pulled)} 份分片（+${fmtInt(added)} 行${conflictText}）`;
+  }
   void loadOffsite(payload.ok
-    ? `自动同步已推送 ${esc(payload.envelope ?? '')}`
+    ? `自动同步已推送 ${esc(payload.envelope ?? '')}${mergeText}`
     : `自动同步失败：${esc(payload.error ?? '未知错误')}`);
   if (payload.ok) void loadRestoreSnapshots();
 }

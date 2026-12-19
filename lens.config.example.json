@@ -13,6 +13,7 @@
       "repo": "git@gitee.com:you/lens-data-private.git",
       "branch": "main",
       "keep": 4,
+      "shardsKeep": 14,
       "passphraseFile": "~/.lens/pass.txt",
       "intervalMinutes": 0
     }

@@ -1,6 +1,6 @@
 {
   "name": "lens",
-  "version": "0.1.195",
+  "version": "0.1.196",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -80,6 +80,7 @@
     "verify:m58": "node scripts/verify-m58.mjs",
     "verify:m59": "node scripts/verify-m59.mjs",
     "verify:m61": "node scripts/verify-m61.mjs",
+    "verify:m62": "node scripts/verify-m62.mjs",
     "verify:ui": "node scripts/verify-ui.mjs",
     "verify:restore-drill": "node scripts/restore-drill.mjs",
     "verify:restore-drill-offsite": "node scripts/restore-drill-offsite.mjs",

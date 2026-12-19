@@ -21,7 +21,7 @@ import { BACKUP_PATTERN, listBackups } from '../src/store/backup.mjs';
 import { allowedRestoreSnapshot } from '../src/store/restore-policy.mjs';
 import { previewRestore, restoreBackup } from '../src/store/restore.mjs';
 import { resolvePassphrase, unsealFile, writePassphraseFile } from '../src/store/offsite.mjs';
-import { createGitRunner, ensureStagingRepo, normalizeSyncInterval, pullOffsite, pushOffsite, resolveOffsiteSettings, statusOffsite } from '../src/store/offsite-sync.mjs';
+import { createGitRunner, ensureStagingRepo, normalizeSyncInterval, pullOffsite, pushOffsite, resolveOffsiteSettings, statusOffsite, syncShards } from '../src/store/offsite-sync.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let settings = loadSettings();
@@ -1041,7 +1041,27 @@ function performOffsiteSync() {
       keep: offsite.keep,
       passphrase,
     });
-    return { ok: true, result };
+    let merge;
+    try {
+      merge = syncShards({
+        dbPath,
+        stagingDir: offsite.stagingDir,
+        repo: offsite.repo,
+        branch: offsite.branch,
+        deviceId: device.id,
+        deviceName: device.name,
+        passphrase,
+        keep: offsite.shardsKeep,
+      });
+    } catch (error) {
+      return {
+        ok: false,
+        error: `快照已推送，但分片合并失败：${String(error?.message ?? error)}`,
+        code: error?.code ?? null,
+        result: { ...result, merge: { ok: false, error: String(error?.message ?? error) } },
+      };
+    }
+    return { ok: true, result: { ...result, merge } };
   } catch (error) {
     return { ok: false, error: String(error?.message ?? error), code: error?.code ?? null };
   } finally {
@@ -1093,6 +1113,19 @@ function applyOffsiteAutoSync() {
   return scheduleOffsiteAutoSync(minutes);
 }
 
+function summarizeMergeForUi(merge) {
+  if (!merge || merge.ok === false) return null;
+  const imported = merge.pulled?.imported ?? [];
+  return {
+    pulled: imported.length,
+    added: imported.reduce((sum, item) => sum + (item.inserted ?? 0), 0),
+    conflicts: imported.reduce((sum, item) => sum + (item.conflicts ?? 0), 0),
+    gaps: merge.pulled?.gaps?.length ?? 0,
+    envelope: merge.pushed?.envelope ?? null,
+    full: merge.pushed?.full === true,
+  };
+}
+
 function runOffsiteAutoSync(intervalMinutes) {
   const outcome = performOffsiteSync();
   // A manual sync already running is a skip, not a failure: the snapshot it
@@ -1104,6 +1137,7 @@ function runOffsiteAutoSync(intervalMinutes) {
     at: Date.now(),
     intervalMinutes,
     envelope: outcome.result?.envelope ?? null,
+    merge: summarizeMergeForUi(outcome.result?.merge),
     error: outcome.ok === true || skipped ? null : outcome.error ?? null,
   };
   console.log(JSON.stringify({ event: 'offsite-auto-sync', ...payload }));

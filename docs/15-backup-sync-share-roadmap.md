@@ -1,6 +1,6 @@
 # 备份外送、跨机合并与共享：设计与排期优化（M57–M60）
 
-- 状态：已拍板并实施（2026-12-12）。G1 通过；M57–M59 已交付并通过 `verify:m57/m58/m59`；M60 按砍线未实施（理由见 §十）；M61 于 2026-12-13 交付并通过 `verify:m61`。本卡不改 `04` / `11` / `12` 的既有里程碑编号，新编号自 M57 顺延。
+- 状态：已拍板并实施（2026-12-12）。G1 通过；M57–M59 已交付并通过 `verify:m57/m58/m59`；M60 按砍线未实施（理由见 §十）；M61 于 2026-12-13 交付并通过 `verify:m61`；M62 于 2026-12-19 交付并通过 `verify:m62`。本卡不改 `04` / `11` / `12` 的既有里程碑编号，新编号自 M57 顺延。
 - 与既有边界的关系：[ADR-0001](adr/0001-local-sqlite-event-store.md)「不引入云端或网关」、[05](05-decision-brief.md)「多机=观察，重开需隐私评审」、[12](12-credit-ledger-account-roadmap.md) §7.4「云同步前必须加密」。
 - 设计细节本机草案在 `.scratch/offsite-backup/`（不入库）；本卡自带 §3 口径摘要，评审与排期只读本文件即可。
 
@@ -117,6 +117,17 @@
 - 验收：`verify:m61` 10 项全绿（发布密文、远端树无明文、干净 staging 拉取、解密还原 SQLite、状态、keep 剪枝、错口令无残留、`--interval` 持久化 / 非法值拒绝 / `off` 关闭）；`test/offsite-sync.test.mjs` 9 项、`test/offsite.test.mjs` 6 项单测通过。
 - 门控：G5 发布门控沿用「只提交不推送」；真实 Gitee/GitHub 远端与 G4 恢复演练仍需用户提供私有仓与凭据后走一遍。
 
+### M62 分片自动拉取/合并/推送（1.0 人日）— 已交付（2026-12-19）
+
+- 范围：`src/store/offsite-sync.mjs` 新增 `syncShards`（拉取对端分片 → 解密导入 → 导出本机分片 → 加密 → 提交 → push）、`listShardEnvelopes` / `pruneShardEnvelopes` / `offsiteLockPath`、`pushBranchWithRetry`；`src/store/shard.mjs` 新增 `commitExportWatermark` / `readMergeStates` 与 `exportShard({commitWatermark:false})`；CLI `backup sync` 接上分片交换并在 `backup remote` 显示分片；桌面 `performOffsiteSync` / 自动同步同一条链路跑到分片合并，面板与自动同步状态显示合并份数/新增行/冲突；`test/shard-sync.test.mjs`、`scripts/verify-m62.mjs`；配置 `backup.offsite.shardsKeep`（默认 14）。
+- 口径：
+  - **先拉后推**：每个 tick 先合并所有未见过的对端分片，再导出自己的分片，避免本轮推送落后于本轮合并。对端行带对端 `device_id`，本机导出只取 `device_id='local'` 的行，不会回流。
+  - **水位后置**：导出用 `commitWatermark:false`，只有 commit + push 成功后才写 `export:<device>`；push 失败或崩溃只会让下一轮重发重叠行（对端幂等去重），不会漏数据。
+  - **缺口与全量补齐**：分片按导出时间顺序逐个导入；发现 `since_at` 晚于已导入水位记为 `gaps`，不阻断其余导入。本机至少每 24 小时（`fullEveryMinutes`，默认 1440）发一份全量分片，对端下一次同步即补齐被剪掉的增量链。
+  - **并发与重试**：staging 目录同级 `lens-offsite.lock`（`file-mutex`）互斥，桌面定时器与任务计划不会同时操作同一个 git 工作树；`push` 非 fast-forward 时自动 `fetch + rebase` 重试，最多 3 次，绝不 force push。
+- 顺带修复（M59 遗留真 bug）：`importShard` 合并事件表时把源机自增 `id` 一并带入，跨机导入与本机行 `id` 碰撞会被 `INSERT OR IGNORE` 静默丢弃且仍计入 inserted；现合并事件表排除 `id`，并按实际 `changes` 计数。回归见 `test/shard.test.mjs`「import does not collide with local autoincrement ids」与 `M62-3/4`。
+- 验收：`verify:m62` 9 项全绿（首轮全量分片、远端无明文、B 拉 A 合并并推己方、A 收敛、重复同步幂等、同键不同内容冲突留本机行、双水位、remote 列分片、密文魔数）；`test/shard-sync.test.mjs` 5 项、`shard/offsite-sync/offsite` 回归全绿。`verify:m61` 更新 M61-5 断言：远端提交历史里包含 snapshot 提交（同步现在还会产生 `shards <device>` 提交）。
+
 ## 五、排期优化
 
 ### 5.1 参数
@@ -187,7 +198,7 @@
 - 代码：`src/store/offsite.mjs`、`src/store/offsite-sync.mjs`（新）、`src/store/shard.mjs`（新）、`src/db/migrations.mjs` v25、`src/cli.mjs`（`backup export|import|seal|unseal|verify|devices|sync|pull|remote`，`--interval`）、`src/config.mjs`（`resolveDeviceId`、`backup.offsite` 默认值）、`src/cli-args.mjs`（backup 子命令与 `repo|branch|staging|interval` 白名单）、`desktop/main.mjs`（云端备份 IPC + 自动同步计时器）、`desktop/preload.cjs`、`desktop/renderer/dashboard.*`。
 - 配置：`lens.config.json` 增 `device { id, name }`（首次 `backup export` 时自动生成并落盘，主机名兜底）与 `backup.offsite { enabled, repo, branch, keep, stagingDir, passphraseFile, intervalMinutes }`（首次 `backup sync --repo` 或客户端「保存设置」写入；`enabled` 默认 false；`intervalMinutes` 为桌面自动同步节奏，0=关闭；只存口令文件路径，不存口令）。
 - 测试：`test/offsite.test.mjs`、`test/offsite-sync.test.mjs`、`test/shard.test.mjs`、`test/migration-v25.test.mjs`。
-- 验收：`scripts/verify-m57.mjs`、`verify-m58.mjs`、`verify-m59.mjs`、`verify-m61.mjs`（挂 `npm run verify:m57|m58|m59|m61`）。`verify:m60` 不实现（M60 已砍）。
+- 验收：`scripts/verify-m57.mjs`、`verify-m58.mjs`、`verify-m59.mjs`、`verify-m61.mjs`、`verify-m62.mjs`（挂 `npm run verify:m57|m58|m59|m61|m62`）。`verify:m60` 不实现（M60 已砍）。
 - 文档：本卡状态回写、`docs/README.md` 矩阵、`README.md` 备份与云端同步两节、`CHANGELOG.md`、`lens.config.example.json`。
 - 纪律不变：patch-only；`git push` 须明确指令。
 
@@ -200,6 +211,7 @@ npm run verify:m57             # 加密往返 / 错口令 / 篡改 / 无残留�
 npm run verify:m58             # 分片导出内容摘要一致 / v25 设备归属 / 增量窗口
 npm run verify:m59             # 合并幂等 / 冲突留痕 / 跳过表零改动 / dry-run 回滚
 npm run verify:m61             # 密文外送 / 远端无明文 / 换机拉取解密 / keep 剪枝
+npm run verify:m62             # 双机分片自动拉取合并推送 / 幂等 / 冲突 / 远端无明文
 ```
 
 ## 十、实施记录（2026-12-12）
@@ -208,6 +220,7 @@ npm run verify:m61             # 密文外送 / 远端无明文 / 换机拉取�
 - 交付内容：加密信封 `backup seal|unseal|verify`；事实分片 `backup export|import|devices`；v25 设备归属迁移；三套验证脚本；三类单测（14 项）。
 - 与原设计的差异（均已在此说明，不静默改口径）：唯一键不重建（见 M58）；「冲突保留双方」的可核对形态是本机行保留 + `merge_conflict` 存对端载荷；确定性按 `content_sha256` 判定。
 - M61（2026-12-13）：把「快照 → 加密 → 私有仓」接成 `backup sync|pull|remote`；staging `.gitignore` + 提交前索引检查双保险，确保明文库不出本机；远端按设备保留 `keep`（默认 4）份密文；凭据完全交给 git。`verify:m61` 10 项 + 9 项单测通过。同日补入客户端自动同步（关闭 / 5 / 15 / 30 分钟 / 1 小时 / 1 天，链式定时器在桌面主进程），CLI 仍无常驻进程，`--interval` 只写配置。
+- M62（2026-12-19）：把分片合并接进 `backup sync` 与桌面自动同步：`syncShards` 负责拉取-合并-导出-加密-推送，导出水位后置到 push 成功之后，每日至少一份全量分片补齐被剪枝的增量缺口，staging 旁文件锁防止并发，push 非 fast-forward 自动 rebase 重试。修复 `importShard` 事件表带入源机自增 `id` 导致跨机碰撞丢行的问题。`test/shard-sync.test.mjs` 5 项 + `test/shard.test.mjs` 回归 + `verify:m62` 9 项通过；`verify:m61` 的 M61-5 改为校验远端提交历史包含 snapshot 提交。
 - 遗留：G4 真机演练已完成（`node scripts/restore-drill-offsite.mjs`，2026-12-13，11 项全绿，真实库 mtime 未变、serve 未中断）；**真实 Gitee/GitHub 往返仍未验证**——本机 GitHub 被 hosts 屏蔽、Gitee 凭据未配，传输环节用同机目录拷贝模拟，验的是字节不损坏而非网络与配额；`verify:m60` 留到 M60 触发时再建。
 
 ### 10.1 G4 演练补记（2026-12-13）

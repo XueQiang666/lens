@@ -84,6 +84,39 @@ test('M58 export is deterministic for unchanged data', () => {
   }
 });
 
+test('M59 import does not collide with local autoincrement ids', () => {
+  const dir = tempDir();
+  const sourcePath = join(dir, 'source.db');
+  const shardPath = join(dir, 'shard.db');
+  const targetPath = join(dir, 'target.db');
+  try {
+    const source = openDatabase(sourcePath);
+    addUsage(source, { id: 'e1' });
+    addUsage(source, { id: 'e2' });
+    closeDatabase(source);
+    exportShard({ dbPath: sourcePath, outPath: shardPath, deviceId: 'dev-a', since: 'full', now: NOW });
+
+    // Target already has its own row (id=1); the shard's ids 1/2 must not take it down.
+    const target = openDatabase(targetPath);
+    addUsage(target, { id: 'local-1' });
+    closeDatabase(target);
+
+    const result = importShard({ dbPath: targetPath, shardPath, now: NOW });
+    assert.equal(result.report.usage_event.inserted, 2);
+    const check = openDatabase(targetPath);
+    try {
+      assert.deepEqual(
+        check.prepare('SELECT event_id FROM usage_event ORDER BY event_id').all().map((row) => row.event_id),
+        ['e1', 'e2', 'local-1'],
+      );
+    } finally {
+      closeDatabase(check);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('M59 import is additive and idempotent', () => {
   const dir = tempDir();
   const sourcePath = join(dir, 'source.db');
