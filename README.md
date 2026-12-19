@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/installer-Windows%20x64-lightgrey.svg)](https://github.com/XueQiang666/lens/releases)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.16-brightgreen.svg)](.nvmrc)
 
-当前发布：**0.1.196**
+当前发布：**0.1.197**
 
 [下载安装包](https://github.com/XueQiang666/lens/releases) · [文档导航](docs/README.md) · [领域术语](CONTEXT.md) · [变更日志](CHANGELOG.md)
 
@@ -202,7 +202,8 @@ node src/cli.mjs backup devices                                 # 看各设备�
 - **分片只带事实**：`usage_event` / `credit_event` / `activity_session` 与维度、recap 结构；`source_state`（本机游标）、`model_price` / `calibration`（本机口径）、`credit_account*`（凭据相关）**永不随分片迁移**。分片若夹带这些表，导入只报告、不合并。
 - **合并是增量的**：`UNIQUE(source, event_id)` 兜底跨机重复事件；同键内容不同时本机行保留、对端载荷写入 `merge_conflict` 供人工核对。导入前后本机事件数只增不减。
 - **设备身份**：本机采集行记 `device_id='local'`，导出时映射成 `lens.config.json` 的 `device.id`，因此 `local` 永远不会与某台机器的 id 撞车。
-- **自动互并（M62）**：`backup sync` 与桌面自动同步会在推送快照后继续：拉取 `shards/<其他设备>/*.db.enc` 并逐个解密导入（已处理水位记在 `merge_state` 的 `import:<device>`），再导出本机增量分片、加密写到 `shards/<本机设备>/` 并 push。导出水位只在 push 成功后落盘；push 被对端抢先时自动 `fetch + rebase` 重试（最多 3 次）。同一 staging 目录用文件锁互斥，避免桌面定时器与任务计划并发。对端每 24 小时至少发布一份全量分片（`fullEveryMinutes`），用来补齐因保留份数被剪掉（`backup.offsite.shardsKeep`，默认 14）的增量缺口；发现缺口会在报告的 `gaps` 中明示。
+- **自动互并（M62）**：`backup sync` 与桌面自动同步会在推送快照后继续：拉取 `shards/<其他设备>/*.db.enc` 并逐个解密导入（已处理水位记在 `merge_state` 的 `import:<device>`），再导出本机增量分片、加密写到 `shards/<本机设备>/` 并 push。导出水位只在 push 成功后落盘；`--force-with-lease` 遇到对端抢推时重新拉取最新状态并重试（最多 3 次）。同一 staging 目录用文件锁互斥，避免桌面定时器与任务计划并发。对端每 24 小时至少发布一份全量分片（`fullEveryMinutes`），用来补齐因保留份数被剪掉（`backup.offsite.shardsKeep`，默认 14）的增量缺口；发现缺口会在报告的 `gaps` 中明示。
+- **滚动单提交（只同步最新状态）**：远端分支始终只有一个提交，内容是当前最新的快照与分片文件；每次同步只上传新增的密文，旧版本不再随历史堆积或重传。`backup.offsite.keep` 控制每台设备保留几份快照（默认 4；设为 1 就是只留最新一份），`shardsKeep` 控制分片份数；`manifest.jsonl` 仍保留完整发布记录，本地旧对象会在推送成功后自动清理。
 - 完整口径、里程碑与门控见 [docs/15-backup-sync-share-roadmap.md](docs/15-backup-sync-share-roadmap.md)。
 
 想验证这条链路在本机是否真的可用，跑一次真机演练（只读快照 + 临时目录，不写真实库、不停 serve）：

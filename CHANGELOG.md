@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.197 — 2026-12-20
+
+首次启动引导与导入进度；桌面云端同步改为后台子进程执行，同时把快照仓改为只同步最新状态的滚动单提交。
+
+### 新增
+
+- **首启引导与首次导入进度**：首次安装不再只显示静态空状态卡，而是按「启动本机服务 → 首次导入 → 完成 / 等待来源」四态推进。导入中展示来源级进度（已处理/总来源、分段进度条、当前来源、各来源状态与已读字节/已入库条数），支持「后台导入」收起为顶部细条并随时展开；完成后展示导入摘要、需处理来源与「开机自启」「自动备份」两张首次提示卡；无日志时列出启用来源状态与可一键启用的停用来源。「开始使用」后本次会话不再出现。
+- **采集器来源级瞬时进度**：`collector.status.progress` 在每轮采集进行中暴露 `startedAt / sourcesTotal / sourcesDone / currentSource / rowsNew / bytesRead / completed[]`，仅存内存、不写库，轮次结束即清空为 `null`；新增 `test/collector-progress.test.mjs`、`test/onboarding.test.mjs`，并更新 `scripts/verify-ui.mjs` 的引导卡断言。
+
+### 修复
+
+- **桌面端「立即同步到云端」卡死无响应**：快照、加密与 `git push` 原先在 Electron 主进程里同步执行，远端积压提交上传期间整个窗口冻结。现改为由主进程拉起子进程执行 `backup sync --json`（口令经子进程环境变量传递，不进 argv），主进程异步等待结果，界面保持响应；同步进行中按钮与自动同步共用同一把互斥标志。新增 `desktop/offsite-run.mjs` 与 `test/offsite-run.test.mjs` 4 项单测。
+- **同步只传最新状态（滚动单提交）**：远端分支改为始终只有一个滚动提交，同步时先合并远端最新状态（保留本机设备目录与 manifest 记录）再重建根提交，并用 `--force-with-lease` 安全推送、冲突自动重试；保留份数仍由 `backup.offsite.keep` / `shardsKeep` 控制（`keep=1` 即只留最新一份），`manifest.jsonl` 保留完整发布记录，推送成功后自动清理本地旧对象，不再重传积压的历史版本。新增 `test/offsite-sync.test.mjs` 滚动提交回归；`verify:m61` 的 M61-5 改为校验最新提交与快照文件存在。
+
 ## 0.1.196 — 2026-12-19
 
 多主机分片自动同步（M62）：两台机器指向同一私有仓即自动互为增量合并；同时包含 Pi 与 Pi Desktop 采集器。

@@ -961,77 +961,583 @@ function wireModal() {
 }
 
 // ---------- first-run guide ----------
-// An empty library is not a failure: it means serve has not collected yet. The
-// card only appears when the emptiness is real (no filters narrowing it down),
-// and it names the two next actions plus the last collection time.
+// First launch is a state machine derived from existing endpoints, not a static
+// empty card: starting (serve not answering yet) -> importing (a collector tick
+// is in flight, source-level progress) -> done (summary + issues + first-run
+// tips) or none (nothing to collect). It never blocks the dashboard and can
+// collapse into a thin strip while the first import runs.
+
+const GUIDE_POLL_MS = 1000;
+const GUIDE_NO_LOGS_RE = /no log files found/i;
+const guideState = {
+  mode: null,
+  collapsed: false,
+  dismissed: false,
+  observedImport: false,
+  snapshot: null,
+  hasData: false,
+  timer: null,
+  busy: false,
+};
+
+function filtersNarrowed() {
+  return ['source', 'model', 'project', 'status', 'quality'].some((key) => state.filters[key]);
+}
+
+// Pure state selection; extracted by tests. Inputs are the /api/collectors
+// payload and whether the overview already has rows to show.
+function guideModeFrom(snapshot, hasData, { observedImport = false, dismissed = false } = {}) {
+  if (dismissed) return null;
+  const summary = snapshot?.summary ?? {};
+  const collectors = Array.isArray(snapshot?.collectors) ? snapshot.collectors : [];
+  const collector = summary.collector ?? null;
+  const enabledCount = Number(summary.enabled ?? collectors.filter((c) => c.enabled === true).length) || 0;
+  const anyRun = collectors.some((c) => c.enabled === true && (
+    Number(c.requests) > 0 || Number(c.activitySessions) > 0 || c.lastRun || c.lastOkAt
+  ));
+  if (collector?.ticking === true) return 'importing';
+  if (collector && enabledCount > 0 && Number(collector.ticks ?? 0) === 0 && !anyRun) return 'importing';
+  if (hasData) return observedImport ? 'done' : null;
+  if (anyRun && (snapshot?.risks?.firstRun === true || observedImport)) return 'done';
+  const hasLibraryData = Number(summary.requests) > 0
+    || collectors.some((c) => c.enabled === true && (Number(c.requests) > 0 || Number(c.activitySessions) > 0));
+  if (hasLibraryData) return observedImport ? 'done' : null;
+  return 'none';
+}
+
+function gcEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined && text !== null) el.textContent = text;
+  return el;
+}
+
+function gcButton(text, action, { primary = false, source = null, title = '' } = {}) {
+  const btn = gcEl('button', primary ? 'ghost-btn active' : 'ghost-btn', text);
+  btn.type = 'button';
+  btn.dataset.guide = action;
+  if (source) btn.dataset.source = source;
+  if (title) btn.title = title;
+  return btn;
+}
+
+function guideSourceLabel(id, snapshot) {
+  const match = (snapshot?.collectors ?? []).find((c) => c.id === id);
+  return match?.label || srcLabel(id) || id;
+}
+
+function stopGuidePoll() {
+  if (guideState.timer !== null) {
+    clearInterval(guideState.timer);
+    guideState.timer = null;
+  }
+}
+
+function ensureGuidePoll() {
+  if (guideState.timer !== null) return;
+  guideState.timer = setInterval(() => { void pollGuide(); }, GUIDE_POLL_MS);
+}
+
 function hideGuide() {
+  stopGuidePoll();
+  guideState.mode = null;
+  guideState.snapshot = null;
+  guideState.collapsed = false;
   const host = $('ov-guide');
   if (!host) return;
   host.hidden = true;
-  host.dataset.loaded = '';
   host.replaceChildren();
+  host.className = 'guide-card';
+  host.removeAttribute('aria-busy');
+  delete host.dataset.gcMode;
 }
 
-async function renderEmptyGuide() {
-  const host = $('ov-guide');
-  if (!host) return;
+function renderStartingGuide(host) {
+  host.className = 'guide-card gc-start';
+  host.dataset.gcMode = 'starting';
+  host.replaceChildren();
+  const eyebrow = gcEl('div', 'gc-eyebrow', 'STARTING · 本机服务');
+  const title = gcEl('h2', 'gc-title', '正在启动本机服务…');
+  const desc = gcEl('p', 'gc-desc');
+  desc.append('首次启动会在本机建立用量库并拉起常驻采集，');
+  desc.append(gcEl('b', '', '通常不超过 3 秒'));
+  desc.append('。连上后这里会自动切到导入进度，不需要手动刷新。');
+  const track = gcEl('div', 'gc-indeterminate');
+  track.setAttribute('aria-hidden', 'true');
+  track.append(gcEl('span'));
+  const meta = gcEl('div', 'gc-meta');
+  const dot = gcEl('span', 'gc-dot');
+  dot.setAttribute('aria-hidden', 'true');
+  meta.append(dot, gcEl('span', '', `${bridgeLabel} · 正在连接`), gcEl('span', 'gc-sep', '·'), gcEl('span', '', '连上后自动继续'));
+  host.append(eyebrow, title, desc, track, meta);
   host.hidden = false;
-  if (host.dataset.loaded === '1') return;
-  let lastTickAt = null;
-  let port = '';
-  try {
-    const [health, collectors] = await Promise.all([api('/health'), api('/api/collectors')]);
-    lastTickAt = collectors?.summary?.collector?.lastTickAt ?? null;
-    port = String(health?.service?.port ?? '');
-  } catch {
-    // Serve is reachable enough to answer reports but not these; the card still
-    // tells the user what to do, just without a timestamp.
-  }
-  const head = document.createElement('div');
-  head.className = 'guide-head';
-  const title = document.createElement('div');
-  title.className = 'guide-title';
-  title.textContent = '还没有任何用量数据';
-  const desc = document.createElement('div');
-  desc.className = 'guide-desc';
-  desc.textContent = 'lens 通过本机后台服务采集编辑器日志。先确认服务在运行，再看采集器是否已启用。';
-  head.append(title, desc);
-  const meta = document.createElement('div');
-  meta.className = 'guide-meta';
-  meta.textContent = `最近一次采集：${lastTickAt ? fmtAgo(lastTickAt) : '从未'}${port ? ` · 后台服务 127.0.0.1:${port}` : ''}`;
-  const actions = document.createElement('div');
-  actions.className = 'guide-actions';
-  const toCollectors = document.createElement('button');
-  toCollectors.type = 'button';
-  toCollectors.className = 'ghost-btn active';
-  toCollectors.dataset.guide = 'collectors';
-  toCollectors.textContent = '打开采集器';
-  const restart = document.createElement('button');
-  restart.type = 'button';
-  restart.className = 'ghost-btn';
-  restart.dataset.guide = 'restart';
-  restart.textContent = '重启后台服务';
-  const note = document.createElement('span');
-  note.id = 'guide-note';
-  note.className = 'panel-sub';
-  note.setAttribute('role', 'status');
-  actions.append(toCollectors, restart, note);
-  host.replaceChildren(head, meta, actions);
-  host.dataset.loaded = '1';
+  host.setAttribute('aria-label', '服务启动中');
+  host.removeAttribute('aria-busy');
 }
 
-async function guideRestart(button) {
-  const note = $('guide-note');
-  button.disabled = true;
-  if (note) note.textContent = '正在重启…';
-  try {
-    const result = await window.lens.restartServe();
-    if (note) note.textContent = result?.ok ? `已重启（${result.port}）` : `重启失败：${result?.error ?? '未知错误'}`;
-  } catch (error) {
-    if (note) note.textContent = `重启失败：${String(error?.message ?? error)}`;
-  } finally {
-    button.disabled = false;
+function showStartingGuide() {
+  if (guideState.dismissed || filtersNarrowed()) return false;
+  const host = $('ov-guide');
+  if (!host) return false;
+  guideState.mode = 'starting';
+  guideState.snapshot = null;
+  renderStartingGuide(host);
+  ensureGuidePoll();
+  return true;
+}
+
+function buildImportingCard(host) {
+  host.className = 'guide-card gc-import';
+  host.dataset.gcMode = 'importing';
+  host.replaceChildren();
+
+  const top = gcEl('div', 'gc-top');
+  const head = gcEl('div', 'gc-head');
+  head.append(gcEl('div', 'gc-eyebrow', 'FIRST RUN · 首次建立本机用量库'));
+  head.append(gcEl('h2', 'gc-title', '正在读取本机用量日志'));
+  const desc = gcEl('p', 'gc-desc');
+  desc.append('只读取日志里的模型与用量数字，');
+  desc.append(gcEl('b', '', '不上传，也不保存对话正文'));
+  desc.append('。可以先去忙别的，导入会自动完成。');
+  head.append(desc);
+  const actions = gcEl('div', 'gc-actions');
+  actions.append(gcButton('后台导入', 'collapse'));
+  top.append(head, actions);
+  host.append(top);
+
+  const prog = gcEl('div', 'gc-progress');
+  const prow = gcEl('div', 'gc-prow');
+  const count = gcEl('div', 'gc-count');
+  count.dataset.gc = 'count';
+  const total = gcEl('div', 'gc-total');
+  total.dataset.gc = 'total';
+  prow.append(count, total);
+  const segbar = gcEl('div', 'gc-segbar');
+  segbar.dataset.gc = 'segbar';
+  segbar.setAttribute('role', 'progressbar');
+  segbar.setAttribute('aria-label', '首次导入进度（按来源计）');
+  segbar.setAttribute('aria-valuemin', '0');
+  const legend = gcEl('div', 'gc-legend');
+  for (const [cls, text] of [['done', '已导入'], ['empty', '无日志'], ['active', '读取中'], ['partial', '部分失败'], ['pending', '等待']]) {
+    const item = gcEl('span', '');
+    const mark = gcEl('i', `gc-lg ${cls}`);
+    mark.setAttribute('aria-hidden', 'true');
+    item.append(mark, text);
+    legend.append(item);
   }
+  const cur = gcEl('div', 'gc-cur');
+  const curHead = gcEl('div', 'gc-cur-head');
+  const curLabel = gcEl('span', 'gc-cur-label');
+  curLabel.dataset.gc = 'cur';
+  const curSub = gcEl('span', 'gc-cur-sub');
+  curSub.dataset.gc = 'cursub';
+  curHead.append(curLabel, curSub);
+  const curTrack = gcEl('div', 'gc-cur-track');
+  curTrack.dataset.gc = 'curtrack';
+  curTrack.dataset.mode = 'source';
+  cur.append(curHead, curTrack);
+  prog.append(prow, segbar, legend, cur);
+  host.append(prog);
+
+  const srcWrap = gcEl('div', 'gc-src-wrap');
+  const srcTitle = gcEl('div', 'gc-src-title', '来源明细');
+  srcTitle.append(gcEl('span', 'gc-src-hint', '采集器按注册顺序串行读取，每完成一个推进一格'));
+  const grid = gcEl('div', 'gc-src-grid');
+  grid.dataset.gc = 'srcgrid';
+  srcWrap.append(srcTitle, grid);
+  host.append(srcWrap);
+}
+
+function buildImportStrip(host) {
+  host.className = 'guide-card gc-strip';
+  host.dataset.gcMode = 'importing';
+  host.replaceChildren();
+  const spin = gcEl('span', 'gc-spin');
+  spin.setAttribute('aria-hidden', 'true');
+  const text = gcEl('span', 'gc-strip-text');
+  text.dataset.gc = 'striptext';
+  const bar = gcEl('div', 'gc-strip-bar');
+  bar.setAttribute('aria-hidden', 'true');
+  const fill = gcEl('span', '');
+  fill.dataset.gc = 'stripfill';
+  bar.append(fill);
+  host.append(spin, text, bar, gcButton('查看进度', 'expand'));
+}
+
+function updateImportingGuide(host, snapshot) {
+  const collectors = Array.isArray(snapshot?.collectors) ? snapshot.collectors : [];
+  const enabled = collectors.filter((c) => c.enabled === true);
+  const progress = snapshot?.summary?.collector?.progress ?? null;
+  const completed = new Map((progress?.completed ?? []).map((item) => [item.id, item]));
+  const total = Math.max(Number(progress?.sourcesTotal ?? 0) || 0, enabled.length);
+  const done = Number(progress?.sourcesDone ?? 0) || 0;
+  const currentId = progress?.currentSource ?? null;
+  const statusOf = (id) => {
+    const run = completed.get(id);
+    if (run) {
+      if (!run.error) return 'done';
+      return GUIDE_NO_LOGS_RE.test(String(run.error)) ? 'empty' : 'partial';
+    }
+    if (id === currentId) return 'active';
+    return 'pending';
+  };
+
+  if (guideState.collapsed) {
+    if (host.dataset.gcMode !== 'importing' || !host.classList.contains('gc-strip')) buildImportStrip(host);
+    const text = host.querySelector('[data-gc="striptext"]');
+    const curLabel = currentId ? guideSourceLabel(currentId, snapshot) : (done < total ? '等待来源' : '收尾');
+    if (text) text.textContent = `正在导入 ${Math.min(done, total)} / ${total} · ${curLabel} · 已读 ${fmtBytes(progress?.bytesRead ?? 0)} · 入库 ${fmtInt(progress?.rowsNew ?? 0)} 条`;
+    const fill = host.querySelector('[data-gc="stripfill"]');
+    if (fill) fill.style.width = String(total > 0 ? Math.round((Math.min(done, total) / total) * 100) : 0) + '%';
+    host.hidden = false;
+    host.setAttribute('aria-label', '导入进度（已收起）');
+    return;
+  }
+
+  if (host.dataset.gcMode !== 'importing' || host.classList.contains('gc-strip')) buildImportingCard(host);
+  const segbar = host.querySelector('[data-gc="segbar"]');
+  const statuses = enabled.map((c) => statusOf(c.id));
+  if (segbar.children.length !== statuses.length) {
+    segbar.replaceChildren();
+    for (let i = 0; i < statuses.length; i += 1) segbar.append(gcEl('span', 'gc-seg pending'));
+  }
+  for (let i = 0; i < statuses.length; i += 1) {
+    const seg = segbar.children[i];
+    seg.className = `gc-seg ${statuses[i]}`;
+    seg.title = enabled[i].label || enabled[i].id;
+  }
+  segbar.setAttribute('aria-valuemax', String(total || statuses.length));
+  segbar.setAttribute('aria-valuenow', String(Math.min(done, total || statuses.length)));
+  segbar.setAttribute('aria-valuetext', currentId
+    ? `正在读取 ${guideSourceLabel(currentId, snapshot)}，已处理 ${Math.min(done, total)} / ${total} 个来源`
+    : `已处理 ${Math.min(done, total)} / ${total} 个来源`);
+
+  const count = host.querySelector('[data-gc="count"]');
+  if (count) count.textContent = `已处理 ${Math.min(done, total)} / ${total} 个来源`;
+  const totalEl = host.querySelector('[data-gc="total"]');
+  if (totalEl) totalEl.textContent = `已入库 ${fmtInt(progress?.rowsNew ?? 0)} 条 · 已读 ${fmtBytes(progress?.bytesRead ?? 0)}`;
+  const cur = host.querySelector('[data-gc="cur"]');
+  if (cur) {
+    if (currentId) cur.textContent = `正在读取 ${guideSourceLabel(currentId, snapshot)}…`;
+    else if (done >= total) cur.textContent = '全部来源已处理';
+    else cur.textContent = '等待来源开始…';
+  }
+  const curSub = host.querySelector('[data-gc="cursub"]');
+  if (curSub) {
+    if (!progress) curSub.textContent = '等待第一轮采集开始';
+    else if (currentId) curSub.textContent = '当前来源扫描中 · 完成一个来源推进一格';
+    else if (done >= total) curSub.textContent = '正在收尾…';
+    else curSub.textContent = '准备读取下一个来源';
+  }
+
+  const grid = host.querySelector('[data-gc="srcgrid"]');
+  if (grid) {
+    const ids = enabled.map((c) => c.id);
+    const sig = ids.join(',');
+    if (grid.dataset.sig !== sig) {
+      grid.dataset.sig = sig;
+      grid.replaceChildren();
+      for (const c of enabled) {
+        const chip = gcEl('div', 'gc-chip is-pending');
+        chip.dataset.source = c.id;
+        const dot = gcEl('span', 'gc-chip-dot');
+        dot.setAttribute('aria-hidden', 'true');
+        chip.append(
+          dot,
+          gcEl('span', 'gc-chip-name', c.label || srcLabel(c.id) || c.id),
+          gcEl('span', 'gc-chip-val', '等待'),
+        );
+        grid.append(chip);
+      }
+    }
+    enabled.forEach((c, i) => {
+      const chip = grid.children[i];
+      if (!chip) return;
+      const st = statuses[i];
+      const run = completed.get(c.id);
+      let text = '等待';
+      if (st === 'done') text = run?.rowsNew ? `已导入 ${fmtInt(run.rowsNew)} 条` : '已处理';
+      else if (st === 'empty') text = '未检测到日志';
+      else if (st === 'partial') text = '失败';
+      else if (st === 'active') text = '读取中…';
+      chip.className = `gc-chip is-${st}`;
+      const val = chip.querySelector('.gc-chip-val');
+      if (val) val.textContent = text;
+      chip.title = st === 'partial' && run?.error ? String(c.label || c.id) + ': ' + run.error : (c.label || c.id);
+    });
+  }
+  host.hidden = false;
+  host.setAttribute('aria-label', '首次导入中');
+}
+
+function renderDoneGuide(host, snapshot) {
+  host.className = 'guide-card gc-done';
+  host.dataset.gcMode = 'done';
+  host.replaceChildren();
+  const summary = snapshot?.summary ?? {};
+  const collectors = Array.isArray(snapshot?.collectors) ? snapshot.collectors : [];
+  const enabled = collectors.filter((c) => c.enabled === true);
+  const rows = Number(summary.requests) || 0;
+  const tokens = enabled.reduce((acc, c) => acc + (Number(c.totalTokens) || 0), 0);
+  const withData = enabled.filter((c) => Number(c.requests) > 0 || Number(c.activitySessions) > 0 || Number(c.totalTokens) > 0).length;
+  const partial = enabled.filter((c) => c.status === 'partial' || c.status === 'error');
+  const missing = enabled.filter((c) => c.status === 'empty' || c.status === 'unavailable').length;
+  const parts = [`已导入 ${fmtInt(rows)} 条请求`];
+  if (tokens > 0) parts.push(`约 ${fmtTokens(tokens)} tokens`);
+  parts.push(`${fmtInt(withData)} 个来源有数据`);
+  if (partial.length) parts.push(`${fmtInt(partial.length)} 个需要处理`);
+  if (missing) parts.push(`${fmtInt(missing)} 个未检测到日志或不可用`);
+
+  const top = gcEl('div', 'gc-top');
+  const head = gcEl('div', 'gc-head');
+  head.append(
+    gcEl('div', 'gc-eyebrow ok', 'FIRST RUN · 已完成'),
+    gcEl('h2', 'gc-title', '本机用量库已建立'),
+    gcEl('p', 'gc-desc', parts.join(' · ')),
+  );
+  const actions = gcEl('div', 'gc-actions');
+  actions.append(gcButton('开始使用', 'dismiss', { primary: true }), gcButton('打开采集器', 'collectors'));
+  top.append(head, actions);
+  host.append(top);
+
+  const todoRows = [];
+  for (const c of partial.slice(0, 3)) {
+    const row = gcEl('div', 'gc-todo-row warn');
+    const ic = gcEl('span', 'gc-todo-ic', '!');
+    ic.setAttribute('aria-hidden', 'true');
+    const main = gcEl('div', 'gc-todo-main');
+    main.append(gcEl('b', '', c.label || srcLabel(c.id) || c.id));
+    const detail = c.status === 'error'
+      ? (c.lastError || '采集失败')
+      : (c.coverageDetail || c.coverageReason || c.lastError || '覆盖不全');
+    main.append(gcEl('span', '', detail));
+    row.append(ic, main, gcButton('查看', 'collectors'));
+    todoRows.push(row);
+  }
+  if (partial.length > 3) {
+    todoRows.push(gcEl('div', 'gc-todo-more', `另有 ${fmtInt(partial.length - 3)} 个来源需要处理，可在采集器页查看`));
+  }
+  const doubao = collectors.find((c) => c.id === 'doubaowork' && c.enabled !== true);
+  if (doubao) {
+    const row = gcEl('div', 'gc-todo-row');
+    const ic = gcEl('span', 'gc-todo-ic', '+');
+    ic.setAttribute('aria-hidden', 'true');
+    const main = gcEl('div', 'gc-todo-main');
+    main.append(
+      gcEl('b', '', doubao.label || '豆包工作 · 转录粗估'),
+      gcEl('span', '', '默认未启用 · 转录粗估口径，不计入请求 token'),
+    );
+    row.append(ic, main, gcButton('启用', 'enable-source', { source: 'doubaowork' }));
+    todoRows.push(row);
+  }
+  if (todoRows.length) {
+    const list = gcEl('div', 'gc-todo-list');
+    list.append(...todoRows);
+    host.append(list);
+  }
+
+  const tips = gcEl('div', 'gc-tips');
+  const autoTip = gcEl('div', 'gc-tip');
+  autoTip.dataset.gc = 'tip-autostart';
+  const autoHead = gcEl('div', 'gc-tip-head');
+  autoHead.append(gcEl('b', '', '开机自启'));
+  const sw = gcEl('button', 'switch');
+  sw.type = 'button';
+  sw.setAttribute('role', 'switch');
+  sw.setAttribute('aria-label', '开机自启');
+  sw.setAttribute('aria-checked', 'false');
+  sw.dataset.guide = 'autostart';
+  sw.append(gcEl('span', 'knob'));
+  autoHead.append(sw);
+  const autoState = gcEl('div', 'gc-tip-state', '当前：关闭');
+  autoState.dataset.gc = 'autostart-state';
+  autoTip.append(
+    autoHead,
+    gcEl('p', '', '采集器默认关闭开机自启。编辑器日志会轮转清理，错过的历史补不回来，建议现在打开。'),
+    autoState,
+  );
+
+  const backup = snapshot?.risks?.backup ?? {};
+  const backupOn = backup.enabled === true;
+  const backupTip = gcEl('div', `gc-tip${backupOn ? ' on' : ''}`);
+  backupTip.dataset.gc = 'tip-backup';
+  const backupHead = gcEl('div', 'gc-tip-head');
+  backupHead.append(gcEl('b', '', '自动备份'));
+  if (backupOn) {
+    const stuck = gcButton('已开启', 'backup');
+    stuck.disabled = true;
+    backupHead.append(stuck);
+  } else {
+    backupHead.append(gcButton('一键开启', 'backup'));
+  }
+  const backupStateText = backupOn
+    ? (Number(backup.snapshotCount) > 0
+      ? `当前：已开启 · 最近快照 ${fmtTime(backup.latestSnapshotAt)}`
+      : '当前：已开启 · 等待首份快照')
+    : '当前：未开启';
+  backupTip.append(
+    backupHead,
+    gcEl('p', '', '中心库误删或损坏时可用快照恢复；快照只留在本机备份目录。'),
+    gcEl('div', 'gc-tip-state', backupStateText),
+  );
+  tips.append(autoTip, backupTip);
+  host.append(tips);
+  host.append(gcEl('div', 'gc-privacy', '数据只保存在本机 ~/.lens/lens.db，不联网、不上传。'));
+  host.hidden = false;
+  host.setAttribute('aria-label', '首次导入完成');
+
+  // Mirror the real autostart setting without blocking the first paint.
+  if (window.lens?.getSettings) {
+    window.lens.getSettings().then((settings) => {
+      if (!host.isConnected || host.dataset.gcMode !== 'done') return;
+      const on = settings?.autostart === true;
+      const liveSwitch = host.querySelector('[data-guide="autostart"]');
+      const liveState = host.querySelector('[data-gc="autostart-state"]');
+      if (liveSwitch) {
+        liveSwitch.setAttribute('aria-checked', String(on));
+        liveSwitch.classList.toggle('on', on);
+      }
+      if (liveState) liveState.textContent = on ? '当前：已开启 · 登录系统后自动后台采集' : '当前：关闭';
+    }).catch(() => { /* settings unavailable: keep the default-off display */ });
+  }
+}
+
+function renderNoneGuide(host, snapshot) {
+  host.className = 'guide-card gc-none';
+  host.dataset.gcMode = 'none';
+  host.replaceChildren();
+  const collectors = Array.isArray(snapshot?.collectors) ? snapshot.collectors : [];
+  const enabled = collectors.filter((c) => c.enabled === true);
+  const disabledHistory = collectors.filter((c) => c.enabled !== true && c.id !== 'fixture'
+    && (Number(c.requests) > 0 || Number(c.activitySessions) > 0 || c.lastRun || c.lastOkAt));
+  const title = enabled.length === 0 ? '尚未启用任何采集器' : '还没有采集到任何用量数据';
+  const desc = enabled.length === 0
+    ? 'lens 默认会启用本机能找到日志的来源；如果采集器都被停用了，可以在采集器页重新启用，启用后下一轮采集就会开始。'
+    : '启用的采集器暂时没有找到可用日志。安装或登录对应编辑器并产生一次对话后，点「重新检测」即可；也可以到采集器页检查路径或启用其他来源。';
+  const top = gcEl('div', 'gc-top');
+  const head = gcEl('div', 'gc-head');
+  head.append(
+    gcEl('div', 'gc-eyebrow', 'FIRST RUN · 等待来源'),
+    gcEl('h2', 'gc-title', title),
+    gcEl('p', 'gc-desc', desc),
+  );
+  const actions = gcEl('div', 'gc-actions');
+  actions.append(gcButton('重新检测', 'recheck'), gcButton('打开采集器', 'collectors', { primary: true }));
+  top.append(head, actions);
+  host.append(top);
+
+  const rows = [];
+  const enabledSample = enabled.slice(0, 3);
+  for (const c of enabledSample) {
+    const row = gcEl('div', 'gc-todo-row');
+    const ic = gcEl('span', 'gc-todo-ic', '·');
+    ic.setAttribute('aria-hidden', 'true');
+    const main = gcEl('div', 'gc-todo-main');
+    const statusText = c.status === 'error'
+      ? '采集失败：' + (c.lastError || '未知错误')
+      : c.status === 'empty'
+        ? '未检测到日志'
+        : c.status === 'unavailable'
+          ? (c.lastError || '不可用')
+          : '尚未运行';
+    main.append(gcEl('b', '', c.label || srcLabel(c.id) || c.id), gcEl('span', '', statusText));
+    row.append(ic, main);
+    rows.push(row);
+  }
+  if (enabled.length > enabledSample.length) {
+    rows.push(gcEl('div', 'gc-todo-more', `另有 ${fmtInt(enabled.length - enabledSample.length)} 个启用来源，可在采集器页查看`));
+  }
+  const disabledSample = disabledHistory.slice(0, 4);
+  for (const c of disabledSample) {
+    const row = gcEl('div', 'gc-todo-row');
+    const ic = gcEl('span', 'gc-todo-ic', '+');
+    ic.setAttribute('aria-hidden', 'true');
+    const main = gcEl('div', 'gc-todo-main');
+    main.append(
+      gcEl('b', '', c.label || srcLabel(c.id) || c.id),
+      gcEl('span', '', c.path ? String(c.path) + ' · 已停用' : '有采集记录，当前已停用'),
+    );
+    row.append(ic, main, gcButton('启用', 'enable-source', { source: c.id }));
+    rows.push(row);
+  }
+  if (disabledHistory.length > disabledSample.length) {
+    rows.push(gcEl('div', 'gc-todo-more', `另有 ${fmtInt(disabledHistory.length - disabledSample.length)} 个停用来源，可在采集器页查看`));
+  }
+  if (rows.length) {
+    const list = gcEl('div', 'gc-todo-list');
+    list.append(...rows);
+    host.append(list);
+  }
+  host.hidden = false;
+  host.setAttribute('aria-label', '等待来源');
+}
+
+function applyGuideSnapshot(snapshot, hasData) {
+  guideState.snapshot = snapshot ?? null;
+  guideState.hasData = Boolean(hasData);
+  const previous = guideState.mode;
+  const mode = guideModeFrom(snapshot, guideState.hasData, {
+    observedImport: guideState.observedImport,
+    dismissed: guideState.dismissed,
+  });
+  guideState.mode = mode;
+  const host = $('ov-guide');
+  if (!host) return { mode: null };
+  if (!mode) {
+    hideGuide();
+    return { mode: null };
+  }
+  if (mode === 'importing') {
+    if (previous !== 'importing') guideState.collapsed = false;
+    guideState.observedImport = true;
+  }
+  if (mode === 'starting') renderStartingGuide(host);
+  else if (mode === 'importing') updateImportingGuide(host, snapshot);
+  else if (mode === 'done') renderDoneGuide(host, snapshot);
+  else if (mode === 'none') renderNoneGuide(host, snapshot);
+  if (mode === 'importing' || mode === 'starting') ensureGuidePoll();
+  else stopGuidePoll();
+  return { mode };
+}
+
+async function pollGuide() {
+  if (guideState.busy) return;
+  if (state.view !== 'overview') {
+    stopGuidePoll();
+    return;
+  }
+  guideState.busy = true;
+  try {
+    const snapshot = await api('/api/collectors');
+    if (state.view !== 'overview') {
+      stopGuidePoll();
+      return;
+    }
+    const previous = guideState.mode;
+    const result = applyGuideSnapshot(snapshot, guideState.hasData);
+    if (previous === 'starting' || (previous === 'importing' && result.mode !== 'importing')) {
+      stopGuidePoll();
+      void refreshView();
+    }
+  } catch {
+    // the service may still be coming up; keep the current card and retry
+  } finally {
+    guideState.busy = false;
+  }
+}
+
+async function syncGuide(hasData) {
+  if (guideState.dismissed) return null;
+  // A returning user with rows on screen and no import observed yet has no
+  // onboarding to show; skip the extra collectors fetch on every refresh.
+  if (hasData && guideState.mode === null && !guideState.observedImport) return null;
+  let snapshot;
+  try {
+    snapshot = await api('/api/collectors');
+  } catch {
+    return null;
+  }
+  return applyGuideSnapshot(snapshot, hasData);
 }
 
 // ---------- loading progress ----------
@@ -1311,9 +1817,10 @@ async function renderOverview() {
   state.recentFromDb = recent.rows ?? [];
   renderRecentRequests();
   // Empty library vs. empty filter: only the former gets the onboarding card.
-  const narrowed = ['source', 'model', 'project', 'status', 'quality'].some((key) => state.filters[key]);
-  if (!narrowed && totalReq === 0 && totalTokens === 0) await renderEmptyGuide();
-  else hideGuide();
+  const narrowed = filtersNarrowed();
+  const hasData = totalReq > 0 || totalTokens > 0 || source.rows.length > 0;
+  if (narrowed) hideGuide();
+  else await syncGuide(hasData);
   // The footer timestamp is the snapshot's own generatedAt; it may fail without
   // costing the report above it its paint.
   api('/snapshot')
@@ -3091,7 +3598,7 @@ async function syncOffsite(event) {
   const button = event?.currentTarget ?? $('offsite-sync');
   if (!window.lens?.syncOffsite) return;
   button.disabled = true;
-  note.textContent = '正在生成快照、加密并推送…';
+  note.textContent = '正在生成快照、加密并推送（后台同步中，界面可继续使用）…';
   try {
     const result = await window.lens.syncOffsite();
     if (!result?.ok) throw new Error(result?.error ?? '同步失败');
@@ -3522,6 +4029,7 @@ async function toggleCollector(sw) {
 
 async function enableBackup(button) {
   if (!button || button.disabled) return;
+  const label = button.textContent;
   button.disabled = true;
   button.textContent = '处理中…';
   try {
@@ -3531,7 +4039,7 @@ async function enableBackup(button) {
   } catch (err) {
     notify(`备份开启失败：${err.message}`, { level: 'error' });
     button.disabled = false;
-    button.textContent = '一键开启备份';
+    button.textContent = label;
   }
 }
 
@@ -4674,7 +5182,15 @@ async function refreshView() {
     // A failed refresh is a report-load failure, not a dead collector: the
     // SSE stream (and the conn indicator) stays green while serve answers.
     // Mixing the two turned one 10s timeout into a permanent "采集器未连接".
-    loadErrorNoticeId = notify(describeLoadFailure(err), { level: 'error' });
+    const coldStart = view === 'overview' && !state.lastReport && !filtersNarrowed() && (Number(err?.status) || 0) === 0;
+    if (coldStart && showStartingGuide()) {
+      if (loadErrorNoticeId) {
+        dismissNotice(loadErrorNoticeId);
+        loadErrorNoticeId = null;
+      }
+    } else {
+      loadErrorNoticeId = notify(describeLoadFailure(err), { level: 'error' });
+    }
   } finally {
     // A failed request must not leave a key behind for the rest of the session.
     if (generation === refreshGeneration) refreshInFlightKey = null;
@@ -4956,13 +5472,74 @@ async function main() {
   $('ov-guide').addEventListener('click', async (event) => {
     const action = event.target.closest('[data-guide]');
     if (!action) return;
-    if (action.dataset.guide === 'collectors') {
+    const kind = action.dataset.guide;
+    if (kind === 'collectors') {
       state.view = 'collectors';
       syncNav();
       refreshView();
       return;
     }
-    if (action.dataset.guide === 'restart') await guideRestart(action);
+    if (kind === 'collapse') {
+      guideState.collapsed = true;
+      if (guideState.snapshot) applyGuideSnapshot(guideState.snapshot, guideState.hasData);
+      return;
+    }
+    if (kind === 'expand') {
+      guideState.collapsed = false;
+      if (guideState.snapshot) applyGuideSnapshot(guideState.snapshot, guideState.hasData);
+      return;
+    }
+    if (kind === 'dismiss') {
+      guideState.dismissed = true;
+      hideGuide();
+      return;
+    }
+    if (kind === 'recheck') {
+      await refreshView();
+      return;
+    }
+    if (kind === 'backup') {
+      await enableBackup(action);
+      return;
+    }
+    if (kind === 'autostart') {
+      if (!window.lens?.setAutostart) return;
+      action.disabled = true;
+      try {
+        const applied = await window.lens.setAutostart(action.getAttribute('aria-checked') !== 'true');
+        const on = applied === true;
+        action.setAttribute('aria-checked', String(on));
+        action.classList.toggle('on', on);
+        const stateEl = action.closest('.gc-tip')?.querySelector('[data-gc="autostart-state"]');
+        if (stateEl) stateEl.textContent = on ? '当前：已开启 · 登录系统后自动后台采集' : '当前：关闭';
+      } catch (err) {
+        notify(`开机自启设置失败：${String(err?.message ?? err)}`, { level: 'error' });
+      } finally {
+        action.disabled = false;
+      }
+      return;
+    }
+    if (kind === 'enable-source') {
+      const source = action.dataset.source;
+      if (!source || action.disabled) return;
+      action.disabled = true;
+      try {
+        await api('/api/collectors', { method: 'POST', body: { source, enabled: true } });
+        notify(`已启用 ${srcLabel(source)} 采集器`);
+        await refreshView();
+        // A newly enabled source waits for the collector's next tick; refresh a
+        // few times soon so the import card picks it up when it starts.
+        for (const delay of [1200, 3000, 5500]) {
+          setTimeout(() => {
+            if (state.view === 'overview') void refreshView();
+          }, delay);
+        }
+      } catch (err) {
+        notify(`启用 ${srcLabel(source)} 采集器失败：${String(err?.message ?? err)}`, { level: 'error' });
+        action.disabled = false;
+      }
+      return;
+    }
   });
   $('col-risks').addEventListener('click', (e) => {
     const action = e.target.closest('[data-action="backup"]');

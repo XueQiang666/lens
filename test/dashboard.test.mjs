@@ -437,7 +437,7 @@ test('overview keeps activity estimates out of request totals and lays out credi
     'state', 'filterQuery', 'api', 'fmtInt', 'fmtTokens', 'fmtMs', 'pct', 'cardDelta',
     'rangeLabel', 'renderCards', 'renderHero', 'renderBarChart', 'renderHBarChart',
     'renderWeekHeatGrid', 'renderCalendarGrid', 'table', 'esc', 'renderRecentRequests',
-    '$', 'srcLabel', 'openDrill', 'hideGuide', 'renderEmptyGuide', 'setDataThrough',
+    '$', 'srcLabel', 'openDrill', 'filtersNarrowed', 'syncGuide', 'setDataThrough',
     `${creditHelpers}\n${renderOverviewSource}\nreturn renderOverview;`,
   )(
     state, filterQuery, api, String, String, String, (n) => `${n}%`,
@@ -450,7 +450,7 @@ test('overview keeps activity estimates out of request totals and lays out credi
     },
     () => {}, () => {}, () => {},
     (value) => String(value), () => {}, $, (id) => id, () => {},
-    () => {}, async () => {}, () => {},
+    () => false, async () => null, () => {},
   );
   await runOverview();
   assert.equal(hero.totalTokens, 900, 'activity replay estimates must not inflate request tokens');

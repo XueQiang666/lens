@@ -890,24 +890,155 @@ try {
 
   const guideHiddenWithData = await evaluate(`document.getElementById('ov-guide')?.hidden`);
   check('UI-64 a populated library hides the onboarding card', guideHiddenWithData === true, { guideHiddenWithData });
-  // This library is populated, so any refresh tick that lands between the forced
-  // renderEmptyGuide() and the read below calls hideGuide() and wipes the card
-  // again. Park the timer for the length of the check instead of racing it.
+  // The live library is populated; park auto refresh so the synthetic guide
+  // snapshots below are not overwritten by a real refresh tick mid-check.
   await evaluate(`(() => { const box = document.getElementById('f-autorefresh'); if (box.checked) box.click(); })()`);
   await wait(300);
-  await evaluate(`renderEmptyGuide()`);
-  await wait(300);
-  const guideCard = await evaluate(`(() => {
+
+  const importSnapshot = {
+    summary: {
+      enabled: 3, requests: 0,
+      collector: {
+        ticking: true, ticks: 0, progress: {
+          startedAt: '2026-12-19T10:00:00.000Z', sourcesTotal: 3, sourcesDone: 1,
+          currentSource: 'qoder', rowsNew: 120, bytesRead: 8192,
+          completed: [{ id: 'codearts', rowsNew: 120, bytesRead: 8192, error: null }],
+        },
+      },
+    },
+    risks: { firstRun: true, backup: { enabled: false } },
+    collectors: [
+      { id: 'codearts', label: '华为码道', enabled: true, status: 'ok', requests: 0, activitySessions: 0, totalTokens: 0, lastRun: null, lastOkAt: null },
+      { id: 'qoder', label: 'Qoder', enabled: true, status: 'ok', requests: 0, activitySessions: 0, totalTokens: 0, lastRun: null, lastOkAt: null },
+      { id: 'mint', label: 'Mint', enabled: true, status: 'ok', requests: 0, activitySessions: 0, totalTokens: 0, lastRun: null, lastOkAt: null },
+    ],
+  };
+  await evaluate(`(() => {
+    applyGuideSnapshot(${JSON.stringify(importSnapshot)}, false);
+    stopGuidePoll();
+  })()`);
+  await wait(200);
+  const importCard = await evaluate(`(() => {
+    const host = document.getElementById('ov-guide');
+    const segs = [...host.querySelectorAll('.gc-seg')].map((s) => s.className.replace('gc-seg ', ''));
+    const chips = [...host.querySelectorAll('.gc-chip')].map((c) => ({
+      source: c.dataset.source, cls: c.className, text: c.textContent.replace(/\\s+/g, ' ').trim(),
+    }));
+    return {
+      hidden: host.hidden, mode: host.dataset.gcMode, cls: host.className,
+      text: host.innerText.replace(/\\s+/g, ' '), segs, chips,
+      valueNow: host.querySelector('[data-gc="segbar"]')?.getAttribute('aria-valuenow'),
+      valueMax: host.querySelector('[data-gc="segbar"]')?.getAttribute('aria-valuemax'),
+      hasProgressbar: host.querySelector('[role="progressbar"]') !== null,
+    };
+  })()`);
+  check('UI-65 the importing card shows source-level progress, current source and per-source chips',
+    importCard.hidden === false && importCard.mode === 'importing'
+      && importCard.text.includes('正在读取本机用量日志')
+      && importCard.text.includes('已处理 1 / 3 个来源')
+      && importCard.text.includes('正在读取 Qoder')
+      && importCard.text.includes('已入库 120 条')
+      && importCard.hasProgressbar === true
+      && importCard.valueNow === '1' && importCard.valueMax === '3'
+      && JSON.stringify(importCard.segs) === JSON.stringify(['done', 'active', 'pending'])
+      && importCard.chips.length === 3
+      && importCard.chips[0].cls.includes('is-done') && importCard.chips[0].text.includes('已导入 120 条')
+      && importCard.chips[1].cls.includes('is-active') && importCard.chips[1].text.includes('读取中')
+      && importCard.chips[2].cls.includes('is-pending') && importCard.chips[2].text.includes('等待'),
+    { ...importCard, text: String(importCard.text).slice(0, 200) });
+
+  const importCollapsed = await evaluate(`(() => {
+    document.querySelector('#ov-guide [data-guide="collapse"]')?.click();
+    stopGuidePoll();
+    const host = document.getElementById('ov-guide');
+    const fill = host.querySelector('[data-gc="stripfill"]');
+    return {
+      mode: host.dataset.gcMode, isStrip: host.classList.contains('gc-strip'),
+      text: host.innerText.replace(/\\s+/g, ' '), width: fill ? fill.style.width : '',
+      expand: host.querySelector('[data-guide="expand"]') !== null,
+    };
+  })()`);
+  check('UI-65b background import collapses to a slim strip and can expand again',
+    importCollapsed.isStrip === true && importCollapsed.text.includes('正在导入 1 / 3')
+      && importCollapsed.text.includes('已读 8.0KB') && importCollapsed.width === '33%' && importCollapsed.expand === true,
+    importCollapsed);
+  await evaluate(`(() => {
+    document.querySelector('#ov-guide [data-guide="expand"]')?.click();
+    stopGuidePoll();
+  })()`);
+  const importExpanded = await evaluate(`document.getElementById('ov-guide')?.dataset.gcMode`);
+  check('UI-65c expanding the strip restores the full importing card', importExpanded === 'importing', { importExpanded });
+
+  const doneSnapshot = {
+    summary: { enabled: 3, requests: 130, collector: { ticking: false, ticks: 1, progress: null } },
+    risks: { firstRun: true, backup: { enabled: false, snapshotCount: 0 } },
+    collectors: [
+      { id: 'codearts', label: '华为码道', enabled: true, status: 'ok', requests: 120, activitySessions: 0, totalTokens: 9000, lastRun: '2026-12-19T10:00:00.000Z', lastOkAt: '2026-12-19T10:00:00.000Z' },
+      { id: 'qoder', label: 'Qoder', enabled: true, status: 'partial', coverageDetail: '1 个会话缺少用量字段', requests: 10, activitySessions: 0, totalTokens: 500, lastRun: '2026-12-19T10:00:00.000Z', lastOkAt: '2026-12-19T10:00:00.000Z' },
+      { id: 'doubaowork', label: '豆包工作 · 转录粗估', enabled: false, status: 'idle', requests: 0, activitySessions: 0, totalTokens: 0, lastRun: null, lastOkAt: null },
+    ],
+  };
+  await evaluate(`(() => {
+    applyGuideSnapshot(${JSON.stringify(doneSnapshot)}, false);
+    stopGuidePoll();
+  })()`);
+  await wait(250);
+  const doneCard = await evaluate(`(() => {
+    const host = document.getElementById('ov-guide');
+    const buttons = [...host.querySelectorAll('[data-guide]')].map((b) => b.dataset.guide + (b.dataset.source ? ':' + b.dataset.source : ''));
+    return {
+      hidden: host.hidden, mode: host.dataset.gcMode,
+      text: host.innerText.replace(/\\s+/g, ' '),
+      buttons,
+      hasAutostartSwitch: host.querySelector('[data-guide="autostart"][role="switch"]') !== null,
+    };
+  })()`);
+  check('UI-65d the finished import shows summary, issues, tips and next actions',
+    doneCard.hidden === false && doneCard.mode === 'done'
+      && doneCard.text.includes('本机用量库已建立')
+      && doneCard.text.includes('已导入 130 条请求')
+      && doneCard.text.includes('1 个需要处理')
+      && doneCard.text.includes('开机自启')
+      && doneCard.text.includes('自动备份')
+      && doneCard.hasAutostartSwitch === true
+      && doneCard.buttons.includes('collectors')
+      && doneCard.buttons.includes('enable-source:doubaowork')
+      && doneCard.buttons.includes('autostart')
+      && doneCard.buttons.includes('backup')
+      && doneCard.buttons.includes('dismiss'),
+    { ...doneCard, text: String(doneCard.text).slice(0, 220) });
+
+  const noneSnapshot = {
+    summary: { enabled: 1, requests: 0, collector: { ticking: false, ticks: 1, progress: null } },
+    risks: { firstRun: false, backup: { enabled: false } },
+    collectors: [
+      { id: 'codearts', label: '华为码道', enabled: true, status: 'empty', requests: 0, activitySessions: 0, totalTokens: 0, lastRun: null, lastOkAt: null, lastError: 'no log files found' },
+      { id: 'qoder', label: 'Qoder', enabled: false, status: 'idle', requests: 5, activitySessions: 0, totalTokens: 100, lastRun: '2026-12-18T10:00:00.000Z', lastOkAt: '2026-12-18T10:00:00.000Z', path: 'C:/logs/qoder' },
+    ],
+  };
+  await evaluate(`(() => {
+    applyGuideSnapshot(${JSON.stringify(noneSnapshot)}, false);
+    stopGuidePoll();
+  })()`);
+  await wait(200);
+  const noneCard = await evaluate(`(() => {
     const host = document.getElementById('ov-guide');
     const buttons = [...host.querySelectorAll('[data-guide]')].map((b) => b.dataset.guide);
-    return { hidden: host.hidden, text: host.innerText.replace(/\\s+/g, ' '), buttons };
+    return { hidden: host.hidden, mode: host.dataset.gcMode, text: host.innerText.replace(/\\s+/g, ' '), buttons };
   })()`);
-  check('UI-65 the empty-library card offers both next actions and the last collection time',
-    guideCard.hidden === false && guideCard.text.includes('还没有任何用量数据')
-      && guideCard.text.includes('最近一次采集')
-      && guideCard.buttons.includes('collectors') && guideCard.buttons.includes('restart'),
-    { hidden: guideCard.hidden, buttons: guideCard.buttons, text: String(guideCard.text).slice(0, 160) });
-  await evaluate(`hideGuide()`);
+  check('UI-65e the no-data state explains the next steps and offers recheck',
+    noneCard.hidden === false && noneCard.mode === 'none'
+      && noneCard.text.includes('还没有采集到任何用量数据')
+      && noneCard.text.includes('未检测到日志')
+      && noneCard.buttons.includes('recheck') && noneCard.buttons.includes('collectors')
+      && noneCard.buttons.includes('enable-source'),
+    { ...noneCard, text: String(noneCard.text).slice(0, 200) });
+  await evaluate(`(() => {
+    hideGuide();
+    guideState.observedImport = false;
+    guideState.dismissed = false;
+    guideState.collapsed = false;
+  })()`);
 
   const autoOff = await evaluate(`(() => {
     const box = document.getElementById('f-autorefresh');

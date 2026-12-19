@@ -13,7 +13,8 @@
 // credential helper and SSH uses the user's key. No token is read from argv,
 // written to disk, or logged here. `GIT_TERMINAL_PROMPT=0` keeps an unattended
 // run from hanging on a password prompt; set it to 1 to allow the prompt.
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -163,33 +164,6 @@ function ensureCommitIdentity(stagingDir, git) {
   git(stagingDir, ['config', 'user.name', 'lens offsite sync']);
 }
 
-// Align staging with the remote. A remote that does not have the branch yet
-// (first push) returns false; an unborn local branch is checked out from the
-// remote; otherwise the local commits are replayed on top. A rebase conflict is
-// aborted and surfaced so the operator resolves it by hand; nothing is forced.
-function alignToRemote({ stagingDir, branch, git }) {
-  const fetched = git(stagingDir, ['fetch', 'origin', branch], { allowFailure: true });
-  if (fetched.status !== 0) return false;
-  const hasHead = git(stagingDir, ['rev-parse', '--verify', 'HEAD'], { allowFailure: true }).status === 0;
-  if (!hasHead) {
-    // An unborn branch cannot be rebased. Forcing the checkout is safe here:
-    // the only untracked file is the `.gitignore` this module just wrote, and
-    // there are no local commits to lose.
-    git(stagingDir, ['checkout', '-f', '-B', branch, `origin/${branch}`]);
-    return true;
-  }
-  const rebased = git(stagingDir, ['rebase', `origin/${branch}`], { allowFailure: true });
-  if (rebased.status !== 0) {
-    git(stagingDir, ['rebase', '--abort'], { allowFailure: true });
-    throw new OffsiteError('offsite_git_failed', `cannot replay local staging onto origin/${branch}; resolve manually in ${stagingDir}`);
-  }
-  return true;
-}
-
-export function syncWithRemote({ stagingDir, branch, git }) {
-  return alignToRemote({ stagingDir, branch, git });
-}
-
 // The lock file sits beside the staging directory, never inside it: anything
 // inside staging is picked up by `git add -A` and could be committed.
 export function offsiteLockPath(stagingDir) {
@@ -210,21 +184,140 @@ function withOffsiteLock(stagingDir, fn) {
   }
 }
 
-// A peer may push between our align and our push, which rejects the push as
-// non-fast-forward. Re-fetch, replay our local commit on top, and try again.
-function pushBranchWithRetry({ stagingDir, branch, git, attempts = 3 }) {
+function manifestLineSet(text) {
+  const lines = [];
+  const seen = new Set();
+  for (const raw of String(text ?? '').split('\n')) {
+    const line = raw.trim();
+    if (!line || seen.has(line)) continue;
+    seen.add(line);
+    lines.push(line);
+  }
+  return lines;
+}
+
+function mergeManifestText(localText, remoteText) {
+  const lines = manifestLineSet(remoteText);
+  const seen = new Set(lines);
+  for (const line of manifestLineSet(localText)) {
+    if (seen.has(line)) continue;
+    seen.add(line);
+    lines.push(line);
+  }
+  return lines.length ? `${lines.join('\n')}\n` : null;
+}
+
+// Own-device folders are moved beside staging during a remote refresh so the
+// checkout cannot touch them and git never sees the temporary location.
+function preserveOwnDirs({ stagingDir, devices }) {
+  const saved = [];
+  const seen = new Set();
+  for (const device of devices) {
+    if (!device || device === 'local' || seen.has(device)) continue;
+    seen.add(device);
+    for (const root of [SNAPSHOT_ROOT, SHARD_ROOT]) {
+      const dir = join(stagingDir, root, device);
+      if (!existsSync(dir)) continue;
+      const temp = join(dirname(resolve(stagingDir)), `.lens-preserve-${root}-${device}-${process.pid}-${randomBytes(4).toString('hex')}`);
+      renameSync(dir, temp);
+      saved.push({ dir, temp });
+    }
+  }
+  return saved;
+}
+
+function restoreOwnDirs(saved) {
+  for (const item of saved) {
+    if (!existsSync(item.temp)) continue;
+    mkdirSync(dirname(item.dir), { recursive: true });
+    rmSync(item.dir, { recursive: true, force: true });
+    renameSync(item.temp, item.dir);
+  }
+}
+
+// Refresh staging from the remote while keeping this device's own folders and
+// manifest lines. The remote branch carries one rolling commit (latest state
+// only), so a failed push never piles up old snapshots to re-upload later.
+function prepareRollingWorktree({ stagingDir, branch, preserveDevices = [], git }) {
+  const manifestPath = join(stagingDir, MANIFEST_NAME);
+  const localManifest = existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : '';
+  const fetched = git(stagingDir, ['fetch', 'origin', branch], { allowFailure: true });
+  const remoteRef = `origin/${branch}`;
+  const remoteVerified = fetched.status === 0
+    && git(stagingDir, ['rev-parse', '--verify', remoteRef], { allowFailure: true }).status === 0;
+  const expectedRemoteSha = remoteVerified
+    ? String(git(stagingDir, ['rev-parse', remoteRef]).stdout).trim()
+    : null;
+  const saved = preserveOwnDirs({ stagingDir, devices: preserveDevices });
+  try {
+    if (remoteVerified) {
+      git(stagingDir, ['checkout', '-f', '-B', branch, remoteRef]);
+    } else {
+      git(stagingDir, ['symbolic-ref', 'HEAD', `refs/heads/${branch}`], { allowFailure: true });
+    }
+    restoreOwnDirs(saved);
+    saved.length = 0;
+    const remoteManifest = remoteVerified && existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : '';
+    const merged = mergeManifestText(localManifest, remoteManifest);
+    if (merged !== null) writeFileSync(manifestPath, merged, 'utf8');
+    ensureGitignore(stagingDir);
+  } finally {
+    for (const item of saved) rmSync(item.temp, { recursive: true, force: true });
+  }
+  return { hasRemote: remoteVerified, expectedRemoteSha };
+}
+
+// Replaces the branch tip with a single parentless commit holding the current
+// worktree. Old blobs become unreachable and are compacted away.
+function commitRollingRoot({ stagingDir, branch, message, git }) {
+  git(stagingDir, ['add', '-A']);
+  const tracked = git(stagingDir, ['ls-files', '--cached']).stdout.split('\n').filter(Boolean);
+  const offenders = tracked.filter((name) => /\.(db|db-wal|db-shm|db-journal|sqlite|sqlite-wal|sqlite-shm)$/i.test(name));
+  if (offenders.length > 0) {
+    throw new OffsiteError('offsite_plaintext_staged', `refusing to commit plaintext database files: ${offenders.join(', ')}`);
+  }
+  const tree = String(git(stagingDir, ['write-tree']).stdout).trim();
+  const commit = String(git(stagingDir, ['commit-tree', tree, '-m', message]).stdout).trim();
+  git(stagingDir, ['symbolic-ref', 'HEAD', `refs/heads/${branch}`], { allowFailure: true });
+  git(stagingDir, ['reset', '--hard', commit]);
+  return commit;
+}
+
+function rollingPushArgs(branch, expectedRemoteSha) {
+  const args = ['push', '-u'];
+  if (expectedRemoteSha) args.push(`--force-with-lease=${branch}:${expectedRemoteSha}`);
+  args.push('origin', branch);
+  return args;
+}
+
+function compactStagingHistory({ stagingDir, git }) {
+  // FETCH_HEAD pins the pre-rewrite commit and would stop gc from pruning the
+  // old blobs; it is transient metadata, safe to drop before compacting.
+  for (const transient of ['FETCH_HEAD', 'ORIG_HEAD']) {
+    try { rmSync(join(stagingDir, '.git', transient), { force: true }); } catch { /* best effort */ }
+  }
+  git(stagingDir, ['reflog', 'expire', '--expire=now', '--all'], { allowFailure: true });
+  git(stagingDir, ['gc', '--prune=now', '--quiet'], { allowFailure: true });
+}
+
+function publishRollingState({ stagingDir, branch, message, preserveDevices, git, attempts = 3, state }) {
+  let current = state;
   let lastError = null;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     if (attempt > 1) {
       try {
-        alignToRemote({ stagingDir, branch, git });
+        current = prepareRollingWorktree({ stagingDir, branch, preserveDevices, git });
       } catch (error) {
         lastError = error;
         continue;
       }
     }
-    const pushed = git(stagingDir, ['push', '-u', 'origin', branch], { allowFailure: true });
-    if (pushed.status === 0) return { pushed: true, attempts: attempt };
+    const commit = commitRollingRoot({ stagingDir, branch, message, git });
+    const pushed = git(stagingDir, rollingPushArgs(branch, current.expectedRemoteSha), { allowFailure: true });
+    if (pushed.status === 0) {
+      compactStagingHistory({ stagingDir, git });
+      return { committed: true, attempts: attempt, commit };
+    }
     const detail = String(pushed.stderr || pushed.stdout || '').trim().split('\n').slice(-3).join(' | ');
     lastError = new OffsiteError('offsite_git_failed', `git push failed: ${detail || 'unknown error'}`);
   }
@@ -303,21 +396,6 @@ export function pruneEnvelopes({ stagingDir, deviceId, keep, order = envelopeOrd
   return removed;
 }
 
-function commitIfDirty({ stagingDir, message, git }) {
-  const status = git(stagingDir, ['status', '--porcelain']);
-  if (String(status.stdout).trim() === '') return false;
-  git(stagingDir, ['add', '-A']);
-  // Fail closed: a plaintext SQLite file in the index is exactly the leak the
-  // encryption step exists to prevent.
-  const tracked = git(stagingDir, ['ls-files', '--cached']).stdout.split('\n').filter(Boolean);
-  const offenders = tracked.filter((name) => /\.(db|db-wal|db-shm|db-journal|sqlite|sqlite-wal|sqlite-shm)$/i.test(name));
-  if (offenders.length > 0) {
-    throw new OffsiteError('offsite_plaintext_staged', `refusing to commit plaintext database files: ${offenders.join(', ')}`);
-  }
-  git(stagingDir, ['commit', '-m', message]);
-  return true;
-}
-
 // Full pipeline: snapshot, encrypt into the staging repo, commit, push.
 export function pushOffsite(options = {}) {
   if (!options.stagingDir) throw new OffsiteError('offsite_staging_required', 'pushOffsite requires stagingDir');
@@ -337,14 +415,16 @@ function pushOffsiteUnlocked({
   now = new Date(),
   git = createGitRunner(),
   countQuery = 'usage_event',
+  maxPushAttempts = 3,
 }) {
   ensureStagingRepo({ stagingDir, repo, branch, git });
-  syncWithRemote({ stagingDir, branch, git });
+  const deviceSegment = safeSegment(deviceId, 'local');
+  const preserveDevices = [deviceSegment];
+  const prepared = prepareRollingWorktree({ stagingDir, branch, preserveDevices, git });
 
   // Local retention stays independent: the snapshot is kept under backupsDir
   // for the local `backup restore` flow, and the remote keeps its own count.
   const snapshot = runBackup({ dbPath, backupsDir, keep: null, now, countQuery });
-  const deviceSegment = safeSegment(deviceId, 'local');
   const envelopeName = `${basename(snapshot.path)}.enc`;
   const envelopeRel = `${SNAPSHOT_ROOT}/${deviceSegment}/${envelopeName}`;
   const envelopeAbs = join(stagingDir, envelopeRel);
@@ -363,13 +443,15 @@ function pushOffsiteUnlocked({
   });
 
   const pruned = pruneEnvelopes({ stagingDir, deviceId: deviceSegment, keep });
-  const committed = commitIfDirty({
+  const published = publishRollingState({
     stagingDir,
+    branch,
     message: `snapshot ${deviceSegment} ${now.toISOString()}`,
+    preserveDevices,
     git,
+    attempts: maxPushAttempts,
+    state: prepared,
   });
-  let pushAttempts = 0;
-  if (committed) pushAttempts = pushBranchWithRetry({ stagingDir, branch, git }).attempts;
 
   return {
     ok: true,
@@ -383,8 +465,8 @@ function pushOffsiteUnlocked({
     snapshotBytes: snapshot.bytes,
     rows: snapshot.rows,
     pruned,
-    committed,
-    pushAttempts,
+    committed: published.committed,
+    pushAttempts: published.attempts,
   };
 }
 
@@ -398,7 +480,10 @@ export function pullOffsite({ stagingDir, branch = 'main', git = createGitRunner
   if (fetched.status !== 0) {
     throw new OffsiteError('offsite_git_failed', `cannot fetch origin/${branch}: ${String(fetched.stderr || '').trim() || 'unknown error'}`);
   }
-  alignToRemote({ stagingDir, branch, git });
+  const remoteExists = git(stagingDir, ['rev-parse', '--verify', `origin/${branch}`], { allowFailure: true }).status === 0;
+  if (remoteExists) {
+    git(stagingDir, ['checkout', '-f', '-B', branch, `origin/${branch}`]);
+  }
   return listOffsiteSnapshots({ stagingDir });
 }
 
@@ -554,9 +639,10 @@ function syncShardsUnlocked({
   if (!deviceId || deviceId === 'local') throw new OffsiteError('shard_device_required', 'shard sync requires a concrete device id');
 
   ensureStagingRepo({ stagingDir, repo, branch, git });
-  syncWithRemote({ stagingDir, branch, git });
-
   const ownSegment = safeSegment(deviceId, 'local');
+  const preserveDevices = [ownSegment];
+  const prepared = prepareRollingWorktree({ stagingDir, branch, preserveDevices, git });
+
   const importStates = new Map(
     readMergeStates(dbPath)
       .filter((row) => row.key.startsWith('import:'))
@@ -663,17 +749,21 @@ function syncShardsUnlocked({
     full,
   });
   const pruned = pruneShardEnvelopes({ stagingDir, deviceId: ownSegment, keep });
-  const committed = commitIfDirty({ stagingDir, message: `shards ${ownSegment} ${exported.exportedAt}`, git });
-  let attempts = 0;
-  if (committed) {
-    attempts = pushBranchWithRetry({ stagingDir, branch, git, attempts: maxPushAttempts }).attempts;
-    commitExportWatermark({
-      dbPath,
-      deviceId,
-      exportedAt: exported.exportedAt,
-      watermarkUsageId: exported.watermarkUsageId,
-    });
-  }
+  const published = publishRollingState({
+    stagingDir,
+    branch,
+    message: `shards ${ownSegment} ${exported.exportedAt}`,
+    preserveDevices,
+    git,
+    attempts: maxPushAttempts,
+    state: prepared,
+  });
+  commitExportWatermark({
+    dbPath,
+    deviceId,
+    exportedAt: exported.exportedAt,
+    watermarkUsageId: exported.watermarkUsageId,
+  });
 
   return {
     ok: true,
@@ -691,8 +781,8 @@ function syncShardsUnlocked({
       plainSha256: sealed.plainSha256,
       contentSha256: exported.contentSha256,
       counts: exported.counts,
-      committed,
-      attempts,
+      committed: published.committed,
+      attempts: published.attempts,
       pruned,
     },
   };

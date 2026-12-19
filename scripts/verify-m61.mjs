@@ -90,8 +90,10 @@ try {
     && sha256(restored) === snapshot.plainSha256);
 
   const status = json(['backup', 'remote', '--json', '--staging', fresh]);
-  const subjects = git(['--git-dir', remote, 'log', '--format=%s', 'main']);
-  check('M61-5 remote status reports the configured repo and snapshot commit', status.ok === true && status.initialized === true && /snapshot /.test(subjects), { lastCommit: status.lastCommit, subjects });
+  const remoteTree = git(['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'main']).split('\n').filter(Boolean);
+  check('M61-5 remote status reports the configured repo and latest commit', status.ok === true && status.initialized === true
+    && /(snapshot|shards) /.test(status.lastCommit ?? '')
+    && remoteTree.some((file) => file.startsWith('snapshots/') && file.endsWith('.db.enc')), { lastCommit: status.lastCommit });
 
   for (let index = 0; index < 2; index += 1) {
     json(['backup', 'sync', '--json', '--repo', remote, '--branch', 'main', '--keep', '2', '--passphrase-file', passFile]);

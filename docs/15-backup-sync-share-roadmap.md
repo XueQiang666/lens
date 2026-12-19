@@ -1,6 +1,6 @@
 # 备份外送、跨机合并与共享：设计与排期优化（M57–M60）
 
-- 状态：已拍板并实施（2026-12-12）。G1 通过；M57–M59 已交付并通过 `verify:m57/m58/m59`；M60 按砍线未实施（理由见 §十）；M61 于 2026-12-13 交付并通过 `verify:m61`；M62 于 2026-12-19 交付并通过 `verify:m62`。本卡不改 `04` / `11` / `12` 的既有里程碑编号，新编号自 M57 顺延。
+- 状态：已拍板并实施（2026-12-12）。G1 通过；M57–M59 已交付并通过 `verify:m57/m58/m59`；M60 按砍线未实施（理由见 §十）；M61 于 2026-12-13 交付并通过 `verify:m61`；M62 于 2026-12-19 交付并通过 `verify:m62`；M63 滚动单提交于 2026-12-20 交付。本卡不改 `04` / `11` / `12` 的既有里程碑编号，新编号自 M57 顺延。
 - 与既有边界的关系：[ADR-0001](adr/0001-local-sqlite-event-store.md)「不引入云端或网关」、[05](05-decision-brief.md)「多机=观察，重开需隐私评审」、[12](12-credit-ledger-account-roadmap.md) §7.4「云同步前必须加密」。
 - 设计细节本机草案在 `.scratch/offsite-backup/`（不入库）；本卡自带 §3 口径摘要，评审与排期只读本文件即可。
 
@@ -127,6 +127,17 @@
   - **并发与重试**：staging 目录同级 `lens-offsite.lock`（`file-mutex`）互斥，桌面定时器与任务计划不会同时操作同一个 git 工作树；`push` 非 fast-forward 时自动 `fetch + rebase` 重试，最多 3 次，绝不 force push。
 - 顺带修复（M59 遗留真 bug）：`importShard` 合并事件表时把源机自增 `id` 一并带入，跨机导入与本机行 `id` 碰撞会被 `INSERT OR IGNORE` 静默丢弃且仍计入 inserted；现合并事件表排除 `id`，并按实际 `changes` 计数。回归见 `test/shard.test.mjs`「import does not collide with local autoincrement ids」与 `M62-3/4`。
 - 验收：`verify:m62` 9 项全绿（首轮全量分片、远端无明文、B 拉 A 合并并推己方、A 收敛、重复同步幂等、同键不同内容冲突留本机行、双水位、remote 列分片、密文魔数）；`test/shard-sync.test.mjs` 5 项、`shard/offsite-sync/offsite` 回归全绿。`verify:m61` 更新 M61-5 断言：远端提交历史里包含 snapshot 提交（同步现在还会产生 `shards <device>` 提交）。
+
+### M63 滚动单提交同步（2026-12-20）— 已交付
+
+- 背景：旧实现每次同步新增一个提交，失败后本地会积累多个快照提交，恢复时一次性重传全部历史（实测积压 19 个提交 ≈ 493 MB）；远端历史也会无限增长。
+- 口径：
+  - **远端分支始终只有一个滚动提交**：每次同步先把远端最新状态取回并合并（保留本机设备目录与 manifest 记录），再生成新文件，用无父 `commit-tree` 重建单个根提交，并以 `--force-with-lease=<expectedRemoteSha>` 推送；对端抢推导致 lease 失败时重新合并最新状态重试（最多 3 次），绝不盲推。
+  - **只传新增密文**：保留份数仍由 `backup.offsite.keep`（默认 4）与 `shardsKeep`（默认 14）控制；`keep=1` 即远端只留最新一份。`manifest.jsonl` 仍保留完整发布记录（本地与远端按行并集合并）。
+  - **本地清理**：推送成功后 `reflog expire --expire=now --all` + `gc --prune=now`，旧提交与旧 blob 立即回收（首次迁移会清掉历史 1.5 GB 松散对象）。
+  - **兼容**：`pullOffsite` 改为直接 `checkout -f -B <branch> origin/<branch>` 对齐滚动提交；`pushOffsite` / `syncShards` 改用新的 `prepareRollingWorktree` / `publishRollingState`。
+- 验收：`test/offsite-sync.test.mjs` 新增「rolling snapshot repo keeps a single commit on the remote and in staging」（3 次推送后本地与远端均 1 个提交、keep=2 树中仅 2 份密文、manifest 仍 3 条）；`verify:m61`（M61-5 改为校验最新提交与快照文件存在）、`verify:m62` 全绿。
+- 相关修复（同日）：桌面端「立即同步到云端」不再在主进程同步执行，改为子进程跑 `backup sync --json`，避免远端上传期间窗口「未响应」（`desktop/offsite-run.mjs` + 4 项单测）。
 
 ## 五、排期优化
 

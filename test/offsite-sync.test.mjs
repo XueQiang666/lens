@@ -128,6 +128,48 @@ test('M61 keep prunes the remote worktree but keeps manifest history', { skip: !
   }
 });
 
+test('M62 rolling snapshot repo keeps a single commit on the remote and in staging', { skip: !GIT_OK }, () => {
+  const ws = workspace();
+  try {
+    const base = new Date('2026-12-12T10:00:00Z').getTime();
+    let firstCommit = null;
+    for (let index = 0; index < 3; index += 1) {
+      seed(ws.dbPath, 1, 300 + index);
+      pushOffsite({
+        dbPath: ws.dbPath,
+        backupsDir: ws.backups,
+        stagingDir: ws.staging,
+        repo: ws.remote,
+        branch: 'main',
+        deviceId: 'dev-a',
+        keep: 2,
+        passphrase: PASSPHRASE,
+        now: new Date(base + index * 1000),
+      });
+      if (index === 0) firstCommit = createGitRunner()(ws.staging, ['rev-parse', 'HEAD']).stdout.trim();
+    }
+
+    const remoteCommits = createGitRunner()(ws.root, ['--git-dir', ws.remote, 'rev-list', '--count', 'main']).stdout.trim();
+    assert.equal(remoteCommits, '1', 'remote history is a single rolling commit');
+    const localCommits = createGitRunner()(ws.staging, ['rev-list', '--count', 'main']).stdout.trim();
+    assert.equal(localCommits, '1', 'local staging history collapses too');
+    const oldGone = createGitRunner()(ws.staging, ['cat-file', '-e', firstCommit], { allowFailure: true }).status !== 0;
+    assert.equal(oldGone, true, 'old commit objects are compacted away after the push');
+    const remoteFiles = createGitRunner()(ws.root, ['--git-dir', ws.remote, 'ls-tree', '-r', '--name-only', 'main'])
+      .stdout.split('\n').filter(Boolean);
+    assert.equal(remoteFiles.filter((file) => file.endsWith('.db.enc')).length, 2, 'keep=2 leaves only the newest two versions');
+    assert.equal(readManifest(ws.staging).length, 3, 'manifest still records every published version');
+    const status = statusOffsite({ stagingDir: ws.staging, repo: ws.remote, branch: 'main' });
+    assert.equal(status.dirty, false);
+    assert.deepEqual(
+      status.snapshots.map((item) => item.createdAt),
+      ['2026-12-12T10:00:02.000Z', '2026-12-12T10:00:01.000Z'],
+    );
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
 test('M61 pull lists snapshots and an envelope decrypts to the recorded digest', { skip: !GIT_OK }, () => {
   const ws = workspace();
   try {

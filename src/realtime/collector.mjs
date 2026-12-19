@@ -57,6 +57,9 @@ export function createCollector({
   let lastTickAt = null;
   let lastError = null;
   let lastSourceError = null;
+  // Transient per-tick progress for the first-run onboarding panel. In-memory
+  // only (no DB write on the hot path) and null whenever no tick is running.
+  let progress = null;
   // Retention runs on a slow cadence (every N ticks), never per tick: pruning
   // is a windowed scan and the idle-CPU promise forbids per-tick table work.
   let ticksSincePrune = 0;
@@ -72,7 +75,18 @@ export function createCollector({
 
     try {
       const targets = resolveAdapters(config, { only });
+      const tickProgress = {
+        startedAt: lastTickAt,
+        sourcesTotal: targets.length,
+        sourcesDone: 0,
+        currentSource: targets[0]?.adapter.id ?? null,
+        rowsNew: 0,
+        bytesRead: 0,
+        completed: [],
+      };
+      progress = tickProgress;
       for (const { adapter, config: sourceConfig } of targets) {
+        tickProgress.currentSource = adapter.id;
         // One source throwing must not end the tick for the rest: the loop's
         // promise is isolation, and ingestSource normally reports failures on
         // the run instead of throwing (ROB-03).
@@ -84,8 +98,24 @@ export function createCollector({
           });
           freshEvents.push(...insertedEvents);
           totalNew += run.rowsNew;
+          tickProgress.sourcesDone += 1;
+          tickProgress.rowsNew += Number(run.rowsNew) || 0;
+          tickProgress.bytesRead += Number(run.bytesRead) || 0;
+          tickProgress.completed.push({
+            id: adapter.id,
+            rowsNew: Number(run.rowsNew) || 0,
+            bytesRead: Number(run.bytesRead) || 0,
+            error: run.error ?? null,
+          });
           if (run.error) sourceErrors.push(`${adapter.id}: ${run.error}`);
         } catch (error) {
+          tickProgress.sourcesDone += 1;
+          tickProgress.completed.push({
+            id: adapter.id,
+            rowsNew: 0,
+            bytesRead: 0,
+            error: String(error?.message ?? error),
+          });
           sourceErrors.push(`${adapter.id}: ${String(error?.message ?? error)}`);
         }
       }
@@ -109,6 +139,7 @@ export function createCollector({
       lastError = String(error?.message ?? error);
       console.error(`[lens collector] tick failed: ${lastError}`);
     } finally {
+      progress = null;
       ticking = false;
       lastNew = totalNew;
       if (stopped) {
@@ -148,7 +179,10 @@ export function createCollector({
       return { activeIntervalMs: activeMs, idleIntervalMs: idleMs };
     },
     get status() {
-      return { ticking, ticks, lastNew, lastTickAt, lastError, lastSourceError, stopped, activeIntervalMs: activeMs, idleIntervalMs: idleMs };
+      const progressSnapshot = progress
+        ? { ...progress, completed: progress.completed.map((item) => ({ ...item })) }
+        : null;
+      return { ticking, ticks, lastNew, lastTickAt, lastError, lastSourceError, stopped, activeIntervalMs: activeMs, idleIntervalMs: idleMs, progress: progressSnapshot };
     },
     get db() {
       return db;

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSettings, saveSettings } from './settings.mjs';
-import { loadConfig, resolveDeviceId, saveBackupConfig } from '../src/config.mjs';
+import { loadConfig, saveBackupConfig } from '../src/config.mjs';
 import { getAppInfo } from './app-info.mjs';
 import { checkForUpdate, DEFAULT_UPDATE_FEED, downloadUpdate, normalizeFeedUrl, normalizeSha512 } from './update-check.mjs';
 import { applyFloatPatch, FLOAT_MIN, FLOAT_MAX } from './float-rect.mjs';
@@ -21,7 +21,8 @@ import { BACKUP_PATTERN, listBackups } from '../src/store/backup.mjs';
 import { allowedRestoreSnapshot } from '../src/store/restore-policy.mjs';
 import { previewRestore, restoreBackup } from '../src/store/restore.mjs';
 import { resolvePassphrase, unsealFile, writePassphraseFile } from '../src/store/offsite.mjs';
-import { createGitRunner, ensureStagingRepo, normalizeSyncInterval, pullOffsite, pushOffsite, resolveOffsiteSettings, statusOffsite, syncShards } from '../src/store/offsite-sync.mjs';
+import { createGitRunner, ensureStagingRepo, normalizeSyncInterval, pullOffsite, resolveOffsiteSettings, statusOffsite } from '../src/store/offsite-sync.mjs';
+import { buildOffsiteSyncArgs, runOffsiteSync } from './offsite-run.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let settings = loadSettings();
@@ -1022,46 +1023,33 @@ handle('offsite-save', (event, payload) => {
 // timer take exactly the same path, so a scheduled push cannot diverge from a
 // clicked one. `offsiteSyncInFlight` keeps a timer tick from stacking on top of
 // a manual run (the snapshot is expensive and git is not reentrant).
-function performOffsiteSync() {
+async function performOffsiteSync() {
   if (offsiteSyncInFlight) return { ok: false, error: '同步已在进行' };
   offsiteSyncInFlight = true;
   try {
-    const { offsite, dbPath, backupsDir } = offsiteContext();
+    const { offsite } = offsiteContext();
     if (!offsite.repo) return { ok: false, error: '请先配置私有仓地址' };
     const passphrase = offsitePassphrase(offsite);
-    const device = resolveDeviceId(undefined, { create: true });
-    const result = pushOffsite({
-      dbPath,
-      backupsDir,
-      stagingDir: offsite.stagingDir,
-      repo: offsite.repo,
-      branch: offsite.branch,
-      deviceId: device.id,
-      deviceName: device.name,
-      keep: offsite.keep,
-      passphrase,
+    const runtime = process.env.LENS_NODE || process.execPath;
+    const cliEntry = resolveCliEntry({
+      packaged: app.isPackaged,
+      appPath: app.getAppPath(),
+      resourcesPath: process.resourcesPath,
     });
-    let merge;
-    try {
-      merge = syncShards({
-        dbPath,
-        stagingDir: offsite.stagingDir,
+    const outcome = await runOffsiteSync({
+      cliEntry,
+      nodeBinary: runtime,
+      args: buildOffsiteSyncArgs({
         repo: offsite.repo,
         branch: offsite.branch,
-        deviceId: device.id,
-        deviceName: device.name,
-        passphrase,
-        keep: offsite.shardsKeep,
-      });
-    } catch (error) {
-      return {
-        ok: false,
-        error: `快照已推送，但分片合并失败：${String(error?.message ?? error)}`,
-        code: error?.code ?? null,
-        result: { ...result, merge: { ok: false, error: String(error?.message ?? error) } },
-      };
-    }
-    return { ok: true, result: { ...result, merge } };
+        keep: offsite.keep,
+        stagingDir: offsite.stagingDir,
+      }),
+      passphrase,
+      cwd: process.cwd(),
+    });
+    if (!outcome.ok) return outcome;
+    return { ok: true, result: outcome.result };
   } catch (error) {
     return { ok: false, error: String(error?.message ?? error), code: error?.code ?? null };
   } finally {
@@ -1096,7 +1084,10 @@ function scheduleOffsiteAutoSync(minutes) {
   offsiteAutoTimer = setTimeout(() => {
     offsiteAutoTimer = null;
     offsiteAutoNextAt = null;
-    runOffsiteAutoSync(interval);
+    runOffsiteAutoSync(interval).catch((error) => {
+      console.error(JSON.stringify({ event: 'offsite-auto-sync', ok: false, error: String(error?.message ?? error) }));
+      if (offsiteAutoTimer === null) scheduleOffsiteAutoSync(interval);
+    });
   }, interval * 60000);
   // Never hold the event loop open on quit for a backup tick.
   offsiteAutoTimer.unref?.();
@@ -1126,8 +1117,8 @@ function summarizeMergeForUi(merge) {
   };
 }
 
-function runOffsiteAutoSync(intervalMinutes) {
-  const outcome = performOffsiteSync();
+async function runOffsiteAutoSync(intervalMinutes) {
+  const outcome = await performOffsiteSync();
   // A manual sync already running is a skip, not a failure: the snapshot it
   // produces covers this tick too.
   const skipped = outcome.ok === false && outcome.error === '同步已在进行';

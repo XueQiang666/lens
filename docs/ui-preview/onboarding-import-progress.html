@@ -1,0 +1,1294 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lens · 首次安装引导与导入进度（可交互设计稿）</title>
+<style>
+  @font-face { font-family: "Space Grotesk"; src: url("../../desktop/renderer/vendor/fonts/SpaceGrotesk-var.woff2") format("woff2"); font-weight: 300 700; font-display: swap; }
+  @font-face { font-family: "JetBrains Mono"; src: url("../../desktop/renderer/vendor/fonts/JetBrainsMono-var.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
+  html, body { margin: 0; padding: 0; background: #05070c; }
+  .onb { min-height: 100vh; border-radius: 0; }
+</style>
+</head>
+<body>
+<div class="onb" data-theme="void" data-prog="bytes" data-layout="embed" data-view="importing">
+<style>
+  /* ===== 主题令牌（与 desktop/renderer/shell.css 对齐，作用域限定在 .onb 内） ===== */
+  .onb {
+    --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    --font-display: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", sans-serif;
+    --font-data: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --bg: #070a12; --panel: #0d1120; --panel-2: #131a2e; --panel-3: #1a2340;
+    --line: rgba(150, 165, 200, 0.13); --line-strong: rgba(150, 165, 200, 0.26);
+    --text: #e9edf6; --text-dim: #b6bdd0; --muted: #8b93a7; --faint: #757e93;
+    --interactive: #6fd6ff; --interactive-2: #9defff; --interactive-rgb: 111, 214, 255;
+    --interactive-dim: rgba(111, 214, 255, 0.12); --interactive-line: rgba(111, 214, 255, 0.35);
+    --accent: #f2b558; --accent-rgb: 242, 181, 88; --accent-dim: rgba(242, 181, 88, 0.13);
+    --green: #63d3a6; --green-rgb: 99, 211, 166;
+    --warn: #f28b82; --warn-rgb: 242, 139, 130;
+    --ok-text: var(--green); --warn-text: var(--warn);
+    --violet: #b18cff; --violet-rgb: 177, 140, 255;
+    --spec-a: #b18cff; --spec-b: #6fd6ff; --spec-c: #63d3a6; --spec-d: #ffd97a;
+    --spectrum: linear-gradient(100deg, var(--spec-a), var(--spec-b) 38%, var(--spec-c) 68%, var(--spec-d));
+    --grid-line: rgba(150, 165, 200, 0.045);
+    --switch-surface: rgba(7, 10, 18, 0.6); --inset-surface: rgba(0, 0, 0, 0.18);
+  }
+  .onb[data-theme="abyss"] {
+    --bg: #030e12; --panel: #06171b; --panel-2: #0a2025; --panel-3: #0e2a30;
+    --line: rgba(140, 210, 205, 0.13); --line-strong: rgba(140, 210, 205, 0.26);
+    --text: #e8f7f4; --text-dim: #aecbc9; --muted: #7fa4a4; --faint: #6e9092;
+    --interactive: #57e6d3; --interactive-2: #c4fff6; --interactive-rgb: 87, 230, 211;
+    --interactive-dim: rgba(87, 230, 211, 0.10); --interactive-line: rgba(87, 230, 211, 0.34);
+    --accent: #ffca6b; --accent-rgb: 255, 202, 107; --accent-dim: rgba(255, 202, 107, 0.12);
+    --green: #4fe0b0; --green-rgb: 79, 224, 176; --warn: #ff927f; --warn-rgb: 255, 146, 127;
+    --violet: #8da2ff; --violet-rgb: 141, 162, 255;
+    --spec-a: #8da2ff; --spec-b: #57e6d3; --spec-c: #68e6b4; --spec-d: #ffca6b;
+    --spectrum: linear-gradient(100deg, var(--spec-a), var(--spec-b) 38%, var(--spec-c) 68%, var(--spec-d));
+    --grid-line: rgba(140, 210, 205, 0.045);
+    --switch-surface: rgba(4, 14, 17, 0.6); --inset-surface: rgba(0, 20, 22, 0.22);
+  }
+  .onb[data-theme="ember"] {
+    --bg: #120a08; --panel: #1a100c; --panel-2: #241611; --panel-3: #2e1c16;
+    --line: rgba(225, 170, 150, 0.13); --line-strong: rgba(225, 170, 150, 0.26);
+    --text: #f8eee9; --text-dim: #d6bdb3; --muted: #aa9086; --faint: #90786f;
+    --interactive: #ff9a76; --interactive-2: #ffd0bd; --interactive-rgb: 255, 154, 118;
+    --interactive-dim: rgba(255, 154, 118, 0.11); --interactive-line: rgba(255, 154, 118, 0.36);
+    --accent: #ffc857; --accent-rgb: 255, 200, 87; --accent-dim: rgba(255, 200, 87, 0.12);
+    --green: #7fd6a4; --green-rgb: 127, 214, 164; --warn: #ff8a75; --warn-rgb: 255, 138, 117;
+    --violet: #d98cff; --violet-rgb: 217, 140, 255;
+    --spec-a: #d98cff; --spec-b: #ff9a76; --spec-c: #7ee0c0; --spec-d: #ffc857;
+    --spectrum: linear-gradient(100deg, var(--spec-a), var(--spec-b) 40%, var(--spec-c) 70%, var(--spec-d));
+    --grid-line: rgba(225, 170, 150, 0.04);
+    --switch-surface: rgba(16, 8, 6, 0.6); --inset-surface: rgba(20, 0, 0, 0.22);
+  }
+  .onb[data-theme="blueprint"] {
+    --bg: #e9eff8; --panel: #fbfcff; --panel-2: #f1f5fb; --panel-3: #e6eef8;
+    --line: rgba(28, 52, 88, 0.14); --line-strong: rgba(28, 52, 88, 0.28);
+    --text: #142238; --text-dim: #334963; --muted: #4f647f; --faint: #5f7288;
+    --interactive: #1f6feb; --interactive-2: #0b4bc4; --interactive-rgb: 31, 111, 235;
+    --interactive-dim: rgba(31, 111, 235, 0.10); --interactive-line: rgba(31, 111, 235, 0.32);
+    --accent: #c2571a; --accent-rgb: 194, 87, 26; --accent-dim: rgba(194, 87, 26, 0.10);
+    --green: #0f7f68; --green-rgb: 15, 127, 104; --warn: #b94236; --warn-rgb: 185, 66, 54;
+    --violet: #6d4aff; --violet-rgb: 109, 74, 255;
+    --spec-a: #6d4aff; --spec-b: #1f6feb; --spec-c: #0f8f7f; --spec-d: #c2571a;
+    --spectrum: linear-gradient(100deg, var(--spec-a), var(--spec-b) 40%, var(--spec-c) 70%, var(--spec-d));
+    --grid-line: rgba(28, 52, 88, 0.075);
+    --switch-surface: rgba(28, 52, 88, 0.045); --inset-surface: rgba(28, 52, 88, 0.045);
+  }
+  .onb[data-theme="sugar"] {
+    --bg: #fff4ea; --panel: #fffaf4; --panel-2: #fff1f5; --panel-3: #ffe7ee;
+    --line: rgba(120, 91, 116, 0.14); --line-strong: rgba(120, 91, 116, 0.28);
+    --text: #40344f; --text-dim: #6f5d73; --muted: #806a7d; --faint: #7d6a79;
+    --interactive: #e94f86; --interactive-2: #c93268; --interactive-rgb: 233, 79, 134;
+    --interactive-dim: rgba(233, 79, 134, 0.10); --interactive-line: rgba(233, 79, 134, 0.34);
+    --accent: #b26a16; --accent-rgb: 178, 106, 22; --accent-dim: rgba(178, 106, 22, 0.10);
+    --green: #2f8f76; --green-rgb: 47, 143, 118; --warn: #c65a3a; --warn-rgb: 198, 90, 58;
+    --ok-text: #1d755f; --warn-text: #a3452b;
+    --violet: #7658d6; --violet-rgb: 118, 88, 214;
+    --spec-a: #e94f86; --spec-b: #2f8f76; --spec-c: #2f78b7; --spec-d: #b26a16;
+    --spectrum: linear-gradient(100deg, var(--spec-a), var(--spec-b) 38%, var(--spec-c) 68%, var(--spec-d));
+    --grid-line: rgba(120, 91, 116, 0.06);
+    --switch-surface: rgba(255, 255, 255, 0.58); --inset-surface: rgba(255, 255, 255, 0.46);
+  }
+  .onb[data-theme="forest"] {
+    --bg: #06110d; --panel: #0c1d16; --panel-2: #12291f; --panel-3: #183426;
+    --line: rgba(153, 187, 137, 0.15); --line-strong: rgba(153, 187, 137, 0.28);
+    --text: #e6efdf; --text-dim: #aec2a5; --muted: #7f9882; --faint: #748d7c;
+    --interactive: #a8c878; --interactive-2: #c9dda4; --interactive-rgb: 168, 200, 120;
+    --interactive-dim: rgba(168, 200, 120, 0.11); --interactive-line: rgba(168, 200, 120, 0.36);
+    --accent: #f2c66d; --accent-rgb: 242, 198, 109; --accent-dim: rgba(242, 198, 109, 0.12);
+    --green: #56b486; --green-rgb: 86, 180, 134; --warn: #f2c66d; --warn-rgb: 242, 198, 109;
+    --violet: #b6a0d8; --violet-rgb: 182, 160, 216;
+    --spec-a: #a8c878; --spec-b: #56b486; --spec-c: #7fc7b1; --spec-d: #f2c66d;
+    --spectrum: linear-gradient(100deg, var(--spec-a), var(--spec-b) 38%, var(--spec-c) 68%, var(--spec-d));
+    --grid-line: rgba(127, 199, 177, 0.05);
+    --switch-surface: rgba(7, 19, 15, 0.60); --inset-surface: rgba(0, 8, 4, 0.22);
+  }
+
+  .onb, .onb * { box-sizing: border-box; }
+  .onb [hidden] { display: none !important; }
+  .onb {
+    color: var(--text); font-family: var(--font); font-size: 13px; line-height: 1.5;
+    padding: 26px 24px 34px; border-radius: 16px;
+    background:
+      radial-gradient(1100px 680px at 78% -12%, rgba(var(--interactive-rgb), 0.07), transparent 60%),
+      radial-gradient(820px 600px at -8% 108%, rgba(var(--accent-rgb), 0.05), transparent 55%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  .onb :focus-visible { outline: 2px solid var(--interactive); outline-offset: 2px; border-radius: 6px; }
+  .onb code {
+    font-family: var(--font-data); font-size: 11px; color: var(--text-dim);
+    background: var(--inset-surface); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px;
+  }
+
+  /* ===== 稿头 ===== */
+  .onb-head { max-width: 1180px; margin: 0 auto 16px; }
+  .onb-kicker {
+    display: inline-block; font-family: var(--font-data); font-size: 10px; letter-spacing: 0.2em;
+    color: var(--muted); text-transform: uppercase; margin-bottom: 8px;
+  }
+  .onb h1 {
+    margin: 0; font-family: var(--font-display); font-size: 21px; font-weight: 600;
+    letter-spacing: 0.01em; color: var(--text);
+  }
+  .onb-lede { margin: 7px 0 0; max-width: 860px; font-size: 12px; color: var(--muted); line-height: 1.7; }
+  .onb-lede b { color: var(--text-dim); font-weight: 600; }
+
+  /* ===== 实验台 ===== */
+  .lab {
+    max-width: 1180px; margin: 0 auto 16px; padding: 12px 14px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    display: flex; flex-direction: column; gap: 9px;
+  }
+  .lab-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .lab-label {
+    flex: none; width: 34px; font-family: var(--font-data); font-size: 10px;
+    letter-spacing: 0.16em; color: var(--faint); text-transform: uppercase;
+  }
+  .lab-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .lab-sub {
+    font-family: var(--font-data); font-size: 10px; letter-spacing: 0.1em; color: var(--muted);
+    margin-right: 2px;
+  }
+  .lab-sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
+  .lab-btn {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 4px 10px;
+    border: 1px solid var(--line); border-radius: 8px;
+    background: var(--switch-surface); color: var(--text-dim);
+    font: 12px var(--font); cursor: pointer; white-space: nowrap;
+    transition: color 150ms var(--ease), border-color 150ms var(--ease), background 150ms var(--ease);
+  }
+  .lab-btn:hover { color: var(--text); border-color: var(--line-strong); background: var(--panel-2); }
+  .lab-btn[aria-pressed="true"], .lab-btn.on {
+    color: var(--interactive-2); border-color: var(--interactive-line); background: var(--interactive-dim);
+    box-shadow: inset 0 0 0 1px rgba(var(--interactive-rgb), 0.06);
+  }
+  .lab-btn.primary { border-color: var(--interactive-line); color: var(--interactive-2); }
+  .lab-btn.primary.playing { color: var(--warn-text); border-color: rgba(var(--warn-rgb), 0.5); background: rgba(var(--warn-rgb), 0.1); }
+  .swatch { width: 11px; height: 11px; border-radius: 50%; flex: none; border: 1px solid var(--line-strong); background: conic-gradient(from 90deg, var(--sw1) 0 50%, var(--sw2) 50% 100%); }
+
+  /* ===== 应用窗体 ===== */
+  .app-frame {
+    max-width: 1180px; margin: 0 auto; border-radius: 16px; overflow: hidden;
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 26px 70px -30px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    background: var(--bg);
+  }
+  .mock-app { display: flex; min-height: 620px; background:
+      radial-gradient(900px 560px at 80% -10%, rgba(var(--interactive-rgb), 0.06), transparent 60%),
+      var(--bg); }
+
+  .side {
+    width: 178px; min-width: 178px; display: flex; flex-direction: column;
+    padding: 15px 11px 12px; border-right: 1px solid var(--line);
+    background: linear-gradient(180deg, rgba(var(--interactive-rgb), 0.04), transparent 30%), var(--panel);
+  }
+  .brand { display: flex; align-items: center; gap: 9px; padding: 0 6px 14px; }
+  .brand-iris {
+    width: 24px; height: 24px; border-radius: 50%; flex: none;
+    background: conic-gradient(from 210deg, var(--spec-a), var(--spec-b), var(--spec-c), var(--spec-d), var(--spec-a));
+    box-shadow: 0 0 10px rgba(var(--interactive-rgb), 0.35), inset 0 0 0 5px var(--panel);
+  }
+  .brand-name { font-family: var(--font-display); font-size: 19px; font-weight: 700; letter-spacing: 0.04em; line-height: 1; }
+  .brand-sub { display: block; margin-top: 3px; font-size: 10px; color: var(--muted); letter-spacing: 0.18em; }
+  .nav-group { display: flex; flex-direction: column; gap: 2px; }
+  .nav-group + .nav-group { margin-top: 8px; }
+  .nav-title {
+    padding: 2px 9px 4px; font-family: var(--font-data); font-size: 10px; letter-spacing: 0.16em;
+    color: var(--faint); text-transform: uppercase;
+  }
+  .nav-item {
+    position: relative; display: flex; align-items: center; gap: 8px; padding: 6px 9px;
+    border-radius: 8px; color: var(--muted); font-size: 12px; white-space: nowrap;
+  }
+  .nav-item svg { width: 14px; height: 14px; flex: none; opacity: 0.72; }
+  .nav-item.active {
+    color: var(--interactive-2); font-weight: 600;
+    background: linear-gradient(90deg, rgba(var(--interactive-rgb), 0.12), rgba(var(--interactive-rgb), 0.02));
+  }
+  .nav-item.active::before {
+    content: ''; position: absolute; left: -11px; top: 50%; width: 3px; height: 15px; border-radius: 2px;
+    transform: translateY(-50%); background: var(--spectrum);
+    box-shadow: 0 0 8px rgba(var(--interactive-rgb), 0.55);
+  }
+  .side-foot { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+  .side-clock { padding: 0 6px; font-family: var(--font-data); font-size: 14px; letter-spacing: 0.1em; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+  .side-clock::after { content: ' LOCAL'; font-size: 10px; letter-spacing: 0.18em; color: var(--faint); }
+  .side-conn { display: flex; align-items: center; gap: 6px; padding: 0 6px; font-family: var(--font-data); font-size: 10.5px; color: var(--muted); }
+  .side-conn::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
+  .side-conn.ok { color: var(--ok-text); }
+  .side-conn.ok::before { background: var(--green); animation: onb-pulse 2.4s ease-out infinite; }
+  .side-conn.wait::before { background: var(--accent); animation: onb-blink 1s ease-in-out infinite; }
+  @keyframes onb-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(var(--green-rgb), 0.45); }
+    70% { box-shadow: 0 0 0 6px rgba(var(--green-rgb), 0); }
+    100% { box-shadow: 0 0 0 0 rgba(var(--green-rgb), 0); }
+  }
+  @keyframes onb-blink { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+
+  .mock-main-wrap { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .mock-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 20px 0;
+  }
+  .mock-title { font-family: var(--font-display); font-size: 15px; font-weight: 600; color: var(--text); }
+  .mock-title span { font-family: var(--font-data); font-size: 10px; letter-spacing: 0.16em; color: var(--faint); margin-left: 6px; }
+  .mock-scroll { padding: 10px 20px 22px; min-width: 0; }
+
+  /* 筛选条（静态示意） */
+  .mock-filter {
+    display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center;
+    padding: 8px 12px; margin-bottom: 12px;
+    background: linear-gradient(180deg, rgba(var(--interactive-rgb), 0.03), transparent 60%), var(--panel);
+    border: 1px solid var(--line); border-radius: 11px;
+    font-family: var(--font-data); font-size: 10.5px; color: var(--faint);
+  }
+  .mock-filter b { font-weight: 500; color: var(--text-dim); margin-left: 4px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel-2); }
+  .mock-filter .push { margin-left: auto; }
+  .onb[data-view="starting"] .mock-filter { opacity: 0.45; }
+  .onb[data-layout="focus"]:not([data-view="ready"]) .mock-filter { display: none; }
+
+  /* ===== 首启卡片 ===== */
+  .ob-card {
+    position: relative; overflow: hidden;
+    margin-bottom: 14px; padding: 17px 19px 16px;
+    border: 1px solid var(--line-strong); border-radius: 14px;
+    background:
+      radial-gradient(420px 160px at 10% 0%, rgba(var(--interactive-rgb), 0.08), transparent 70%),
+      linear-gradient(180deg, color-mix(in srgb, var(--interactive) 5%, var(--panel)), var(--panel));
+  }
+  .ob-card::before {
+    content: ''; position: absolute; top: 0; left: 18px; right: 18px; height: 2px; border-radius: 2px;
+    background: var(--spectrum); box-shadow: 0 0 10px rgba(var(--interactive-rgb), 0.35);
+  }
+  .onb[data-layout="focus"]:not([data-view="ready"]) .ob-card:not(.strip) {
+    max-width: 820px; margin: 16px auto 18px; padding: 22px 24px 20px;
+  }
+  .ob-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  .ob-eyebrow {
+    display: flex; align-items: center; gap: 7px;
+    font-family: var(--font-data); font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase;
+    color: var(--muted); margin-bottom: 6px;
+  }
+  .ob-eyebrow::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--interactive); box-shadow: 0 0 8px rgba(var(--interactive-rgb), 0.8); flex: none; }
+  .ob-eyebrow.ok { color: var(--ok-text); }
+  .ob-eyebrow.ok::before { background: var(--green); box-shadow: 0 0 8px rgba(var(--green-rgb), 0.8); }
+  .ob-card h2 { margin: 0; font-family: var(--font-display); font-size: 18px; font-weight: 600; letter-spacing: 0.01em; }
+  .ob-desc { margin: 6px 0 0; max-width: 680px; font-size: 12px; color: var(--muted); line-height: 1.65; }
+  .ob-desc b { color: var(--text-dim); font-weight: 600; }
+  .ob-head-actions { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; }
+
+  .onb .ghost {
+    border: 1px solid var(--line); background: transparent; color: var(--muted);
+    border-radius: 8px; padding: 6px 10px; font: 12px var(--font); cursor: pointer; white-space: nowrap;
+    transition: color 150ms var(--ease), border-color 150ms var(--ease), background 150ms var(--ease);
+  }
+  .onb .ghost:hover:not(:disabled) { color: var(--interactive-2); border-color: var(--interactive-line); background: var(--interactive-dim); }
+  .onb .ghost:disabled { opacity: 0.5; cursor: default; }
+  .onb .primary-btn {
+    border: 1px solid var(--interactive-line); color: var(--interactive-2);
+    background: linear-gradient(180deg, rgba(var(--interactive-rgb), 0.2), rgba(var(--interactive-rgb), 0.08));
+    border-radius: 8px; padding: 6px 12px; font: 600 12px var(--font); cursor: pointer; white-space: nowrap;
+    transition: filter 150ms var(--ease), background 150ms var(--ease);
+  }
+  .onb .primary-btn:hover { filter: brightness(1.10); }
+
+  /* 状态 1：启动服务 */
+  .indeterminate { position: relative; height: 3px; margin: 14px 0 10px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .indeterminate span {
+    position: absolute; top: 0; bottom: 0; width: 34%; border-radius: 2px;
+    background: linear-gradient(90deg, transparent, var(--interactive), transparent);
+    animation: onb-slide 1.25s var(--ease) infinite;
+  }
+  @keyframes onb-slide { from { left: -36%; } to { left: 102%; } }
+  .ob-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-family: var(--font-data); font-size: 10.5px; color: var(--text-dim); }
+  .ob-meta .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: onb-blink 1s ease-in-out infinite; flex: none; }
+  .ob-meta .sep { color: var(--faint); }
+
+  /* 状态 2：导入中 */
+  .imp-progress { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--inset-surface); }
+  .imp-line { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 9px; }
+  .imp-count { font-family: var(--font-display); font-size: 14px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+  .imp-total { font-family: var(--font-data); font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .segbar { display: grid; grid-template-columns: repeat(17, minmax(0, 1fr)); gap: 3px; height: 9px; align-items: stretch; }
+  .segbar .seg { border-radius: 3px; background: var(--line); transition: background 220ms var(--ease); }
+  .segbar .seg.done { background: var(--green); }
+  .segbar .seg.empty { background: var(--line-strong); opacity: 0.55; }
+  .segbar .seg.active { background: var(--interactive); animation: onb-seg 1.05s ease-in-out infinite; }
+  .segbar .seg.partial { background: var(--warn); }
+  .segbar .seg.pending { background: var(--line); }
+  @keyframes onb-seg {
+    0%, 100% { opacity: 0.45; box-shadow: 0 0 0 rgba(var(--interactive-rgb), 0); }
+    50% { opacity: 1; box-shadow: 0 0 9px rgba(var(--interactive-rgb), 0.55); }
+  }
+  .seg-legend { display: flex; flex-wrap: wrap; gap: 5px 13px; margin-top: 8px; font-size: 10.5px; color: var(--muted); }
+  .seg-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .lg { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+  .lg.done { background: var(--green); }
+  .lg.empty { background: var(--line-strong); }
+  .lg.active { background: var(--interactive); }
+  .lg.partial { background: var(--warn); }
+  .lg.pending { background: var(--line); border: 1px solid var(--line-strong); }
+
+  .cur { margin-top: 11px; padding-top: 10px; border-top: 1px dashed var(--line); }
+  .cur-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+  .cur-label { font-size: 12px; font-weight: 600; color: var(--text); }
+  .cur-sub { font-family: var(--font-data); font-size: 10.5px; color: var(--muted); }
+  .cur-track { position: relative; height: 4px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .cur-track > span { display: block; height: 100%; width: 0%; border-radius: 3px; background: var(--interactive); transition: width 120ms linear; }
+  .cur-track[data-mode="source"] > span { display: none; }
+  .cur-track[data-mode="source"]::after {
+    content: ''; position: absolute; top: 0; bottom: 0; width: 32%; border-radius: 3px;
+    background: linear-gradient(90deg, transparent, var(--interactive), transparent);
+    animation: onb-slide 1.25s var(--ease) infinite;
+  }
+
+  .src-wrap { margin-top: 13px; }
+  .src-title { display: flex; align-items: baseline; gap: 8px; margin-bottom: 7px; font-family: var(--font-data); font-size: 10.5px; letter-spacing: 0.08em; color: var(--muted); text-transform: uppercase; }
+  .src-hint { letter-spacing: 0; color: var(--faint); font-family: var(--font); }
+  .src-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .src-chip {
+    display: flex; align-items: center; gap: 7px; min-width: 0;
+    padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--switch-surface); font-size: 11px; color: var(--muted);
+    transition: border-color 180ms var(--ease), background 180ms var(--ease);
+  }
+  .src-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); flex: none; }
+  .src-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
+  .src-val { flex: none; font-family: var(--font-data); font-size: 10px; color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .src-chip.is-done .src-dot { background: var(--green); }
+  .src-chip.is-done .src-val { color: var(--muted); }
+  .src-chip.is-empty { opacity: 0.72; }
+  .src-chip.is-empty .src-dot { background: var(--line-strong); }
+  .src-chip.is-partial { border-color: rgba(var(--warn-rgb), 0.4); }
+  .src-chip.is-partial .src-dot { background: var(--warn); }
+  .src-chip.is-partial .src-val { color: var(--warn-text); }
+  .src-chip.is-active { border-color: var(--interactive-line); background: var(--interactive-dim); color: var(--text); }
+  .src-chip.is-active .src-dot { background: var(--interactive); animation: onb-seg 1.05s ease-in-out infinite; }
+  .src-chip.is-active .src-val { color: var(--interactive-2); }
+  .src-chip.is-pending { opacity: 0.78; }
+
+  /* 收起后的状态条 */
+  .ob-card.strip {
+    display: flex; align-items: center; gap: 11px; flex-wrap: wrap;
+    padding: 9px 13px; margin-bottom: 12px; border-radius: 11px;
+    background: var(--panel); border: 1px solid var(--interactive-line);
+  }
+  .ob-card.strip::before { display: none; }
+  .strip-spin {
+    width: 13px; height: 13px; flex: none; border-radius: 50%;
+    border: 2px solid var(--line-strong); border-top-color: var(--interactive);
+    animation: onb-spin 0.85s linear infinite;
+  }
+  @keyframes onb-spin { to { transform: rotate(360deg); } }
+  .strip-text { flex: 1; min-width: 180px; font-family: var(--font-data); font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+  .strip-bar { width: 140px; height: 4px; border-radius: 3px; background: var(--line); overflow: hidden; flex: none; }
+  .strip-bar span { display: block; height: 100%; width: 0%; border-radius: 3px; background: var(--interactive); transition: width 120ms linear; }
+
+  /* 状态 3：完成 */
+  .todo-list { display: flex; flex-direction: column; gap: 6px; margin-top: 13px; }
+  .todo-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--switch-surface);
+  }
+  .todo-row.warn { border-left: 2px solid var(--warn); }
+  .todo-ic {
+    width: 21px; height: 21px; flex: none; display: grid; place-items: center;
+    border-radius: 50%; border: 1px solid var(--line-strong); color: var(--muted);
+    font-family: var(--font-data); font-size: 11px;
+  }
+  .todo-row.warn .todo-ic { border-color: rgba(var(--warn-rgb), 0.5); color: var(--warn-text); }
+  .todo-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: 12px; }
+  .todo-main b { color: var(--text); font-weight: 600; }
+  .todo-main span { color: var(--muted); font-size: 11px; line-height: 1.5; }
+  .todo-row .tag { flex: none; font-family: var(--font-data); font-size: 10px; color: var(--faint); border: 1px solid var(--line); border-radius: 20px; padding: 2px 8px; }
+
+  .tips-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  .tip-card {
+    position: relative; padding: 11px 13px 10px 15px; border: 1px solid var(--line); border-radius: 11px;
+    background: var(--switch-surface);
+    transition: border-color 180ms var(--ease);
+  }
+  .tip-card::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; border-radius: 2px 0 0 2px; background: var(--interactive); transition: background 180ms var(--ease); }
+  .tip-card.on { border-color: rgba(var(--green-rgb), 0.35); }
+  .tip-card.on::before { background: var(--green); }
+  .tip-head { display: flex; align-items: center; gap: 8px; }
+  .tip-head b { flex: 1; font-size: 12.5px; font-weight: 600; color: var(--text); }
+  .tip-card p { margin: 6px 0 8px; font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+  .tip-state { font-family: var(--font-data); font-size: 10.5px; color: var(--faint); }
+  .tip-card.on .tip-state { color: var(--ok-text); }
+
+  .switch {
+    position: relative; width: 34px; height: 19px; flex: none; padding: 0;
+    border-radius: 20px; border: 1px solid var(--line-strong); background: var(--inset-surface);
+    cursor: pointer; transition: background 180ms var(--ease), border-color 180ms var(--ease);
+  }
+  .switch span {
+    position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%;
+    background: var(--muted); transition: transform 180ms var(--ease), background 180ms var(--ease);
+  }
+  .switch[aria-checked="true"] { background: var(--interactive-dim); border-color: var(--interactive-line); }
+  .switch[aria-checked="true"] span { transform: translateX(15px); background: var(--interactive); }
+
+  .privacy-note { margin-top: 12px; font-size: 11px; color: var(--faint); }
+
+  .none-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 13px; }
+
+  /* ===== 概览（卡片下方） ===== */
+  .ov { display: flex; flex-direction: column; gap: 12px; }
+  .onb[data-layout="focus"]:not([data-view="ready"]) .ov { display: none; }
+  .hero {
+    position: relative; overflow: hidden;
+    display: flex; align-items: center; gap: 20px;
+    padding: 16px 20px 15px; border-radius: 13px;
+    background:
+      radial-gradient(420px 150px at 12% 0%, rgba(var(--interactive-rgb), 0.08), transparent 70%),
+      var(--panel);
+    border: 1px solid rgba(var(--interactive-rgb), 0.22);
+  }
+  .hero::before { content: ''; position: absolute; top: 0; left: 18px; right: 18px; height: 2px; border-radius: 2px; background: var(--spectrum); box-shadow: 0 0 10px rgba(var(--interactive-rgb), 0.35); }
+  .hero-main { flex: 1; min-width: 0; }
+  .hero-eyebrow { font-family: var(--font-data); font-size: 10px; letter-spacing: 0.2em; color: var(--muted); text-transform: uppercase; margin-bottom: 6px; }
+  .hero-val {
+    font-family: var(--font-display); font-size: 36px; font-weight: 600; line-height: 1.05; letter-spacing: -0.01em;
+    background: var(--spectrum); -webkit-background-clip: text; background-clip: text; color: transparent;
+    font-variant-numeric: tabular-nums;
+  }
+  .hero-sub { margin-top: 7px; font-family: var(--font-data); font-size: 10.5px; color: var(--muted); }
+  .hero-chip {
+    flex: none; padding: 4px 10px; border-radius: 20px; border: 1px solid var(--line);
+    font-family: var(--font-data); font-size: 10px; letter-spacing: 0.08em; color: var(--muted);
+    background: var(--switch-surface);
+  }
+  .hero-chip.live { color: var(--interactive-2); border-color: var(--interactive-line); background: var(--interactive-dim); }
+  .hero-chip.ok { color: var(--ok-text); border-color: rgba(var(--green-rgb), 0.35); background: rgba(var(--green-rgb), 0.1); }
+  .onb[data-view="starting"] .hero-val, .onb[data-view="none"] .hero-val { opacity: 0.55; }
+
+  .ov-grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 12px; }
+  .panel { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); min-width: 0; }
+  .panel-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 9px; font-size: 12px; font-weight: 600; color: var(--text); }
+  .panel-title span { font-family: var(--font-data); font-size: 10px; font-weight: 400; color: var(--faint); }
+  .bar-row { display: grid; grid-template-columns: 92px 1fr 48px; align-items: center; gap: 8px; margin-bottom: 7px; font-size: 11px; }
+  .bar-name { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-track { position: relative; height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; }
+  .bar-fill { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--spec-b), var(--spec-c)); transition: width 180ms linear; }
+  .bar-val { text-align: right; font-family: var(--font-data); font-size: 10.5px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+  .ov.is-skeleton .bar-fill { width: 0 !important; }
+  .ov.is-skeleton .bar-track::after {
+    content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--line-strong), transparent);
+    animation: onb-slide 1.4s var(--ease) infinite;
+  }
+  .ov.is-skeleton .bar-val { color: transparent; background: var(--line); border-radius: 4px; }
+  .recent { display: flex; flex-direction: column; gap: 6px; }
+  .req-row { display: grid; grid-template-columns: 44px 1fr 1fr 54px 46px; gap: 6px; align-items: center; font-family: var(--font-data); font-size: 10px; color: var(--muted); }
+  .req-row.head { color: var(--faint); padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+  .req-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .req-row span:last-child, .req-row span:nth-last-child(2) { text-align: right; }
+  .ov.is-skeleton .req-row:not(.head) { opacity: 0.35; }
+
+  /* ===== toast ===== */
+  .toast {
+    position: absolute; right: 18px; bottom: 16px; z-index: 5;
+    padding: 8px 12px; border: 1px solid var(--line-strong); border-left: 2px solid var(--interactive);
+    border-radius: 9px; background: var(--panel); color: var(--text-dim); font-size: 11.5px;
+    box-shadow: 0 14px 40px -18px rgba(0, 0, 0, 0.7);
+  }
+
+  /* ===== 状态说明 + 页脚 ===== */
+  .state-note {
+    max-width: 1180px; margin: 14px auto 0; padding: 10px 13px;
+    border: 1px solid var(--line); border-left: 2px solid var(--interactive); border-radius: 10px;
+    background: var(--panel); color: var(--text-dim); font-size: 12px; line-height: 1.7;
+  }
+  .state-note b { color: var(--interactive-2); font-weight: 600; }
+  .onb-foot {
+    max-width: 1180px; margin: 14px auto 0; display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px;
+  }
+  .foot-card { padding: 12px 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+  .foot-card h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--text); }
+  .foot-card ul { margin: 0; padding-left: 16px; color: var(--muted); font-size: 11.5px; line-height: 1.75; }
+  .foot-card li b { color: var(--text-dim); font-weight: 600; }
+  .foot-card table { width: 100%; border-collapse: collapse; font-family: var(--font-data); font-size: 10.5px; color: var(--muted); }
+  .foot-card th, .foot-card td { text-align: left; padding: 3px 6px 3px 0; border-bottom: 1px solid var(--line); }
+  .foot-card th { color: var(--faint); font-weight: 400; }
+  .foot-card td.num { text-align: right; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+  .foot-fine { max-width: 1180px; margin: 10px auto 0; font-size: 11px; color: var(--faint); line-height: 1.6; }
+
+  @media (max-width: 860px) {
+    .onb { padding: 18px 14px 26px; }
+    .side { display: none; }
+    .src-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tips-grid, .onb-foot, .ov-grid { grid-template-columns: 1fr; }
+    .hero-val { font-size: 30px; }
+    .lab-label { width: auto; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .onb *, .onb *::before, .onb *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+
+<div class="onb-head">
+  <span class="onb-kicker">LENS · UI PREVIEW · FIRST RUN</span>
+  <h1>首次安装引导 &amp; 数据导入进度</h1>
+  <p class="onb-lede">
+    用同一套仪表盘演示 <b>5 个首启状态</b>：启动服务 → 首次导入 → 导入完成·待处理 → 有日志但未启用 → 已就绪。
+    上方实验台可切换<b>主题</b>、<b>进度口径</b>与<b>引导形态</b>；「模拟完整首启」会按真实时序重放一遍。
+    稿内来源数量与默认启用数与仓库一致（19 个注册适配器、17 个默认启用），其余用量数字为<b>演示用模拟值</b>。
+  </p>
+</div>
+
+<div class="lab" role="group" aria-label="设计稿实验台">
+  <div class="lab-row">
+    <span class="lab-label">状态</span>
+    <div class="lab-btns" id="state-btns">
+      <button type="button" class="lab-btn" data-state="starting" aria-pressed="false">1 · 启动服务</button>
+      <button type="button" class="lab-btn" data-state="importing" aria-pressed="true">2 · 首次导入</button>
+      <button type="button" class="lab-btn" data-state="done" aria-pressed="false">3 · 完成 · 待处理</button>
+      <button type="button" class="lab-btn" data-state="none" aria-pressed="false">4 · 有日志但未启用</button>
+      <button type="button" class="lab-btn" data-state="ready" aria-pressed="false">5 · 已就绪</button>
+      <span class="lab-sep"></span>
+      <button type="button" class="lab-btn primary" id="sim-btn">▶ 模拟完整首启</button>
+    </div>
+  </div>
+  <div class="lab-row">
+    <span class="lab-label">主题</span>
+    <div class="lab-btns" id="theme-btns">
+      <button type="button" class="lab-btn" data-theme="void" aria-pressed="true"><i class="swatch" style="--sw1:#6fd6ff;--sw2:#f2b558"></i>虚空 void</button>
+      <button type="button" class="lab-btn" data-theme="abyss" aria-pressed="false"><i class="swatch" style="--sw1:#57e6d3;--sw2:#ffca6b"></i>深海 abyss</button>
+      <button type="button" class="lab-btn" data-theme="ember" aria-pressed="false"><i class="swatch" style="--sw1:#ff9a76;--sw2:#ffc857"></i>熔岩 ember</button>
+      <button type="button" class="lab-btn" data-theme="blueprint" aria-pressed="false"><i class="swatch" style="--sw1:#1f6feb;--sw2:#c2571a"></i>蓝图 blueprint</button>
+      <button type="button" class="lab-btn" data-theme="sugar" aria-pressed="false"><i class="swatch" style="--sw1:#e94f86;--sw2:#2f8f76"></i>星糖 sugar</button>
+      <button type="button" class="lab-btn" data-theme="forest" aria-pressed="false"><i class="swatch" style="--sw1:#a8c878;--sw2:#f2c66d"></i>森语 forest</button>
+    </div>
+  </div>
+  <div class="lab-row">
+    <span class="lab-label">旋钮</span>
+    <div class="lab-btns" id="knob-btns">
+      <span class="lab-sub">进度口径</span>
+      <button type="button" class="lab-btn" data-prog="source" aria-pressed="false">来源级分格</button>
+      <button type="button" class="lab-btn" data-prog="bytes" aria-pressed="true">+ 当前源字节估算</button>
+      <span class="lab-sep"></span>
+      <span class="lab-sub">引导形态</span>
+      <button type="button" class="lab-btn" data-layout="embed" aria-pressed="true">总览内嵌</button>
+      <button type="button" class="lab-btn" data-layout="focus" aria-pressed="false">聚焦卡</button>
+    </div>
+  </div>
+</div>
+
+<div class="app-frame">
+  <div class="mock-app">
+    <aside class="side" aria-hidden="true">
+      <div class="brand">
+        <span class="brand-iris"></span>
+        <div><div class="brand-name">lens</div><span class="brand-sub">用量分析</span></div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-title">观测</div>
+        <div class="nav-item active"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="1.8" y="1.8" width="5.2" height="5.2" rx="1.2"/><rect x="9" y="1.8" width="5.2" height="5.2" rx="1.2"/><rect x="1.8" y="9" width="5.2" height="5.2" rx="1.2"/><rect x="9" y="9" width="5.2" height="5.2" rx="1.2"/></svg><span>总览</span></div>
+        <div class="nav-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.6 1.6"/></svg><span>时间</span></div>
+        <div class="nav-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2.4h10v11.2H3z"/><path d="M5.4 5.6h5.2M5.4 8h5.2M5.4 10.4h3.2"/></svg><span>复盘</span></div>
+        <div class="nav-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 5.2l5.8-3 5.8 3-5.8 3z"/><path d="M2.2 5.2v6l5.8 3 5.8-3v-6"/><path d="M8 8.2v6"/></svg><span>项目档案</span></div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-title">分析</div>
+        <div class="nav-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8l6 3.1-6 3.1-6-3.1z"/><path d="M2 8.4l6 3.1 6-3.1"/><path d="M2 11.4l6 3.1 6-3.1"/></svg><span>分布</span></div>
+        <div class="nav-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.4v7.2M10.6 6.1c-.5-.8-1.4-1.2-2.6-1.2-1.5 0-2.4.8-2.4 1.9 0 1.3 1 1.7 2.6 2.1 1.6.4 2.6.8 2.6 2.1 0 1.2-1 2-2.7 2-1.3 0-2.3-.5-2.8-1.4"/></svg><span>成本</span></div>
+        <div class="nav-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 1.8h8v12.4l-2-1.2-2 1.2-2-1.2-2 1.2z"/><path d="M6 5.2h4M6 7.8h4M6 10.4h2.4"/></svg><span>账单</span></div>
+        <div class="nav-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v6.4M10.6 6.2c-.5-.8-1.3-1.2-2.6-1.2-1.5 0-2.5.8-2.5 1.9 0 1.3 1 1.7 2.5 2.1 1.5.4 2.5.8 2.5 2.1 0 1.1-1 1.9-2.5 1.9-1.3 0-2.1-.4-2.6-1.2"/></svg><span>积分</span></div>
+        <div class="nav-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.6l5.4 2v4.2c0 3.4-2.2 5.6-5.4 6.6-3.2-1-5.4-3.2-5.4-6.6V3.6z"/><path d="M5.6 7.8l1.7 1.7 3.1-3.1"/></svg><span>质量</span></div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-title">数据</div>
+        <div class="nav-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="3.8" rx="5.2" ry="2"/><path d="M2.8 3.8v8.4c0 1.1 2.33 2 5.2 2s5.2-.9 5.2-2V3.8"/><path d="M2.8 8c0 1.1 2.33 2 5.2 2s5.2-.9 5.2-2"/></svg><span>采集器</span></div>
+        <div class="nav-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/><path d="M4.9 11.1a4.4 4.4 0 0 1 0-6.2M11.1 4.9a4.4 4.4 0 0 1 0 6.2M2.7 13.3a7.5 7.5 0 0 1 0-10.6M13.3 2.7a7.5 7.5 0 0 1 0 10.6"/></svg><span>实时</span></div>
+      </div>
+      <div class="side-foot">
+        <div class="side-clock">22:41</div>
+        <div class="side-conn ok" id="mock-conn">已连接</div>
+      </div>
+    </aside>
+
+    <div class="mock-main-wrap">
+      <div class="mock-top">
+        <div class="mock-title">总览 <span>/ OVERVIEW</span></div>
+        <div class="hero-chip" id="top-chip">首次导入中</div>
+      </div>
+      <div class="mock-scroll">
+        <div class="mock-filter" aria-hidden="true">
+          <span>时间<b>近 30 天</b></span>
+          <span>编辑器<b>全部</b></span>
+          <span>模型<b>全部</b></span>
+          <span>项目<b>全部</b></span>
+          <span>状态<b>全部</b></span>
+          <span>口径<b>全部</b></span>
+          <span class="push">自动刷新<b>5 秒</b></span>
+        </div>
+
+        <div class="slot">
+          <!-- 状态 1：服务启动中 -->
+          <section class="ob-card start" data-slot="starting" hidden aria-label="服务启动中">
+            <div class="ob-top">
+              <div>
+                <div class="ob-eyebrow">STARTING · 本机服务</div>
+                <h2>正在启动本机服务…</h2>
+                <p class="ob-desc">首次启动会在本机建立用量库并拉起常驻采集，<b>通常不超过 3 秒</b>。连上后这里会自动切到导入进度，不需要手动刷新。</p>
+              </div>
+              <div class="ob-head-actions"><button type="button" class="ghost" disabled>连接中…</button></div>
+            </div>
+            <div class="indeterminate" aria-hidden="true"><span></span></div>
+            <div class="ob-meta"><span class="dot"></span><span>127.0.0.1:8787 · 正在连接</span><span class="sep">·</span><span>数据目录 ~/.lens</span></div>
+          </section>
+
+          <!-- 状态 2：首次导入中 -->
+          <section class="ob-card imp" data-slot="import" aria-label="首次导入中">
+            <div class="ob-top">
+              <div>
+                <div class="ob-eyebrow">FIRST RUN · 首次建立本机用量库</div>
+                <h2>正在读取本机用量日志</h2>
+                <p class="ob-desc">只读取日志里的模型与用量数字，<b>不上传，也不保存对话正文</b>。可以先去忙别的，导入会自动完成。</p>
+              </div>
+              <div class="ob-head-actions">
+                <button type="button" class="ghost" id="collapse-btn">后台导入</button>
+              </div>
+            </div>
+
+            <div class="imp-progress">
+              <div class="imp-line">
+                <div class="imp-count" id="imp-count">已处理 8 / 17 个来源</div>
+                <div class="imp-total" id="imp-total">已入库 4,530 条 · 已读 164.7 MB</div>
+              </div>
+              <div class="segbar" id="segbar" role="progressbar" aria-label="首次导入进度（按来源计）" aria-valuemin="0" aria-valuemax="17" aria-valuenow="8"></div>
+              <div class="seg-legend">
+                <span><i class="lg done"></i>已导入</span>
+                <span><i class="lg empty"></i>无日志</span>
+                <span><i class="lg active"></i>读取中</span>
+                <span><i class="lg partial"></i>部分失败</span>
+                <span><i class="lg pending"></i>等待</span>
+              </div>
+              <div class="cur">
+                <div class="cur-head">
+                  <span class="cur-label" id="imp-current">正在读取 CodeBuddy…</span>
+                  <span class="cur-sub" id="imp-cursub">CodeBuddy · 已读 27.3 / 42.6 MB（按文件大小估算）</span>
+                </div>
+                <div class="cur-track" id="cur-track" data-mode="bytes"><span id="cur-fill"></span></div>
+              </div>
+            </div>
+
+            <div class="src-wrap">
+              <div class="src-title">来源明细 <span class="src-hint">采集器按注册顺序串行读取，每完成一个推进一格</span></div>
+              <div class="src-grid" id="src-grid"></div>
+            </div>
+          </section>
+
+          <!-- 状态 2b：后台导入收起条 -->
+          <section class="ob-card strip" data-slot="strip" hidden aria-label="导入进度（已收起）">
+            <span class="strip-spin" aria-hidden="true"></span>
+            <span class="strip-text" id="strip-text">正在导入 8 / 17 · CodeBuddy · 已读 164.7 MB</span>
+            <div class="strip-bar" aria-hidden="true"><span id="strip-fill"></span></div>
+            <button type="button" class="ghost" id="expand-btn">查看进度</button>
+          </section>
+
+          <!-- 状态 3：导入完成 -->
+          <section class="ob-card done" data-slot="done" hidden aria-label="首次导入完成">
+            <div class="ob-top">
+              <div>
+                <div class="ob-eyebrow ok">FIRST RUN · 已完成</div>
+                <h2>本机用量库已建立</h2>
+                <p class="ob-desc" id="done-sum">已导入 9,344 条请求 · 约 164.8M tokens · 10 个来源有数据 · 1 个部分失败</p>
+              </div>
+              <div class="ob-head-actions">
+                <button type="button" class="primary-btn" id="done-start">开始使用</button>
+                <button type="button" class="ghost" data-goto="collectors">打开采集器</button>
+              </div>
+            </div>
+
+            <div class="todo-list">
+              <div class="todo-row warn">
+                <span class="todo-ic">!</span>
+                <div class="todo-main"><b>WorkBuddy 国际版</b><span>部分失败：1 个文件不可读，其余已入库 · 重试会从游标继续，不会重复计数</span></div>
+                <button type="button" class="ghost" data-goto="collectors">查看</button>
+              </div>
+              <div class="todo-row">
+                <span class="todo-ic">+</span>
+                <div class="todo-main"><b>豆包工作 · 转录粗估</b><span>发现日志，但该采集器默认未启用（粗估口径，不计入请求 token）</span></div>
+                <button type="button" class="ghost" id="enable-doubao">启用</button>
+              </div>
+            </div>
+
+            <div class="tips-grid">
+              <div class="tip-card" id="tip-autostart">
+                <div class="tip-head">
+                  <b>开机自启</b>
+                  <button type="button" class="switch" id="sw-autostart" role="switch" aria-checked="false" aria-label="开机自启"><span></span></button>
+                </div>
+                <p>采集器默认关闭开机自启。编辑器日志会轮转清理，错过的历史补不回来，建议现在打开。</p>
+                <div class="tip-state" id="autostart-state">当前：关闭</div>
+              </div>
+              <div class="tip-card" id="tip-backup">
+                <div class="tip-head">
+                  <b>自动备份</b>
+                  <button type="button" class="ghost" id="backup-btn">一键开启</button>
+                </div>
+                <p>中心库误删或损坏时可用快照恢复；快照只留在本机备份目录。</p>
+                <div class="tip-state" id="backup-state">当前：未开启</div>
+              </div>
+            </div>
+            <div class="privacy-note">数据只保存在本机 <code>~/.lens/lens.db</code>，不联网、不上传。</div>
+          </section>
+
+          <!-- 状态 4：有日志但未启用 -->
+          <section class="ob-card none" data-slot="none" hidden aria-label="有日志但未启用">
+            <div class="ob-top">
+              <div>
+                <div class="ob-eyebrow">FIRST RUN · 等待来源</div>
+                <h2>有 3 个来源检测到日志，但采集器处于停用状态</h2>
+                <p class="ob-desc">lens 默认启用所有能找到日志的来源；如果之前手动停用过，可以在这里一次启用。启用的来源会立刻进入下一轮采集。</p>
+              </div>
+            </div>
+            <div class="todo-list">
+              <div class="todo-row"><span class="todo-ic">+</span><div class="todo-main"><b>Qoder CN</b><span>~/.qoder-cn/projects · 约 18.4 MB</span></div><span class="tag">已停用</span></div>
+              <div class="todo-row"><span class="todo-ic">+</span><div class="todo-main"><b>DSH</b><span>~/.dsh/sessions · 约 22.0 MB</span></div><span class="tag">已停用</span></div>
+              <div class="todo-row"><span class="todo-ic">+</span><div class="todo-main"><b>Claude Code</b><span>~/.claude/projects · 约 86.2 MB</span></div><span class="tag">已停用</span></div>
+            </div>
+            <div class="none-actions">
+              <button type="button" class="primary-btn" id="enable-all">启用 3 个并开始导入</button>
+              <button type="button" class="ghost" data-goto="collectors">打开采集器</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- 概览区（引导下方） -->
+        <div class="ov" id="ov">
+          <div class="hero">
+            <div class="hero-main">
+              <div class="hero-eyebrow">Total Tokens · 总 TOKEN（输入 + 输出）</div>
+              <div class="hero-val" id="hero-val">—</div>
+              <div class="hero-sub" id="hero-sub">已入库 4,530 条请求 · 8 / 17 个来源已处理</div>
+            </div>
+            <span class="hero-chip live" id="hero-chip">首次导入中</span>
+          </div>
+          <div class="ov-grid">
+            <div class="panel">
+              <div class="panel-title">来源分布 <span>按请求数 · Top 5</span></div>
+              <div id="bars"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-title">最近请求 <span>首批入库即可查看</span></div>
+              <div class="recent">
+                <div class="req-row head"><span>时间</span><span>编辑器</span><span>模型</span><span>输入</span><span>输出</span></div>
+                <div class="req-row"><span>22:38</span><span>Claude Code</span><span>claude-sonnet-4-5</span><span>18,204</span><span>412</span></div>
+                <div class="req-row"><span>22:36</span><span>CodeBuddy</span><span>deepseek-v3</span><span>6,412</span><span>1,208</span></div>
+                <div class="req-row"><span>22:33</span><span>WorkBuddy 国内版</span><span>hunyuan-t1</span><span>9,860</span><span>604</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="toast" id="toast" hidden role="status"></div>
+    </div>
+  </div>
+</div>
+
+<div class="state-note" id="state-note"></div>
+
+<div class="onb-foot">
+  <div class="foot-card">
+    <h3>设计说明（可回一行拍板）</h3>
+    <ul>
+      <li><b>首启面板形态</b>：默认「总览内嵌」——不遮罩、不弹窗；切到「聚焦卡」可对比大留白首启页的观感。</li>
+      <li><b>进度口径</b>：总进度永远按「已处理来源数 / 启用来源数」推进（真实单调、不伪造时间百分比）；「+ 当前源字节估算」只是给当前来源加一条按文件大小估算的细进度。</li>
+      <li><b>可后台</b>：导入期间点「后台导入」收成一条顶部细条，已入库数据照常展示；完成后引导自动换成摘要 + 待处理来源 + 自启/备份两张提示卡。</li>
+      <li><b>状态来源</b>：全部由 <code>/api/collectors</code> 的 <code>summary.collector</code>、各源 <code>enabled/status/lastOkAt</code> 与 <code>/health.dataRisk.firstRun</code> 推导，不新增「已引导」落库标记。</li>
+    </ul>
+  </div>
+  <div class="foot-card">
+    <h3>对比度实测（WCAG 2.1 · 脚本计算）</h3>
+    <table id="contrast-table">
+      <thead><tr><th>主题</th><th>正文</th><th>次级</th><th>交互/状态</th><th>最小</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="foot-fine" style="margin:8px 0 0;">由脚本读取本稿令牌实算；状态文字走 <code>--ok-text / --warn-text / --interactive-2</code>（sugar 亮主题改用深色变体，原 #e94f86 做小字仅 3.41:1）。</p>
+  </div>
+</div>
+<div class="foot-fine">
+  演示稿位于 <code>docs/ui-preview/onboarding-import-progress.html</code>（完整文档版）；对比度实测脚本 <code>docs/ui-preview/measure-onboarding-contrast.mjs</code>（2026-12-19 实算：6 主题 × 6 个文字令牌共 36 组，最小 4.54:1，ember --faint）。数字为演示用模拟值，不是本机真实采集量。
+</div>
+
+<script>
+(() => {
+  const root = document.querySelector('.onb');
+  if (!root) return;
+  const $ = (sel) => root.querySelector(sel);
+  const $$ = (sel) => Array.from(root.querySelectorAll(sel));
+
+  const SOURCES = [
+    { id: 'workbuddy', label: 'WorkBuddy 国内版', bytesMB: 64.8, rows: 2216, weight: 4 },
+    { id: 'workbuddy-intl', label: 'WorkBuddy 国际版', bytesMB: 7.3, rows: 264, partial: true, weight: 2 },
+    { id: 'zcode', label: 'ZCode CLI', bytesMB: 15.2, rows: 486, weight: 2 },
+    { id: 'qoder', label: 'Qoder CN', bytesMB: 18.4, rows: 742, weight: 2 },
+    { id: 'qoder-credits', label: 'Qoder CN 轮次实扣积分', bytesMB: 0.6, rows: 0, credits: 186, weight: 1 },
+    { id: 'qoder-desktop', label: 'Qoder Desktop', bytesMB: 9.1, rows: 310, weight: 2 },
+    { id: 'raccoon', label: '小浣熊', noLogs: true, weight: 1 },
+    { id: 'dsh', label: 'DSH', bytesMB: 22.0, rows: 512, weight: 3 },
+    { id: 'codebuddy', label: 'CodeBuddy', bytesMB: 42.6, rows: 1284, weight: 4 },
+    { id: 'minimax', label: 'MiniMax Code', noLogs: true, weight: 1 },
+    { id: 'codearts', label: '华为码道', noLogs: true, weight: 1 },
+    { id: 'miaoshou', label: '美团妙手', noLogs: true, weight: 1 },
+    { id: 'stepcode', label: 'Step Code', bytesMB: 4.0, rows: 118, weight: 1 },
+    { id: 'codex', label: 'Codex', noLogs: true, weight: 1 },
+    { id: 'claude-code', label: 'Claude Code', bytesMB: 86.2, rows: 3412, weight: 6 },
+    { id: 'pi', label: 'Pi', noLogs: true, weight: 1 },
+    { id: 'pi-desktop', label: 'Pi Desktop', noLogs: true, weight: 1 },
+    { id: 'doubaowork', label: '豆包工作 · 转录粗估', noLogs: true, weight: 1 }
+  ].slice(0, 17);
+
+  const TOTAL_ROWS = 9344;
+  const TOTAL_TOKENS_M = 164.8;
+  const BAR_IDS = ['claude-code', 'workbuddy', 'codebuddy', 'qoder', 'dsh'];
+
+  const NOTES = {
+    starting: '<b>① 服务启动中</b>：首次启动先拉起本机 serve；接口还没通时显示等待态并自动重试，连上后自动进入导入进度。不再出现「重启后台服务」这类误导性主按钮。',
+    importing: '<b>② 首次导入中</b>：来源按注册顺序串行推进，分格进度条按「已处理来源数」真实前进；当前来源的字节估算只是辅助细线（可切到「来源级分格」看纯阶段一口径）。点「后台导入」会收成顶部状态条，下方的概览照常刷新，已入库数据可先浏览。',
+    done: '<b>③ 导入完成 · 待处理</b>：先报摘要（请求数 / token / 有数据来源 / 失败来源），再列需要处理的来源（部分失败、未启用），最后是首启建议：开机自启与自动备份。两张卡的数据来自现有的 <code>dataRisk.firstRun</code> 与设置项。',
+    none: '<b>④ 有日志但未启用</b>：把「为什么是空的」与下一步动作放进同一张卡；一键启用后直接进入导入流程（本稿点击会重放整段演示）。',
+    ready: '<b>⑤ 已就绪</b>：首启引导完全退场，不再占位；概览直接展示本次导入的数据。'
+  };
+
+  let view = 'importing';
+  let collapsed = false;
+  let progMode = 'bytes';
+  let playing = false;
+  let phaseTimer = null;
+  let tickTimer = null;
+  let pos = { index: 8, frac: 0.64 };
+
+  const fmtInt = (n) => Math.round(n).toLocaleString('en-US');
+
+  const statusAt = (i) => {
+    if (i < pos.index) return SOURCES[i].noLogs ? 'empty' : (SOURCES[i].partial ? 'partial' : 'done');
+    if (i === pos.index && pos.index < SOURCES.length) return 'active';
+    return 'pending';
+  };
+
+  // rows 只计已提交的来源（采集按来源一个事务提交）；bytes 含当前来源已读估算。
+  const totalsSoFar = () => {
+    let rows = 0;
+    let bytes = 0;
+    for (let i = 0; i < pos.index && i < SOURCES.length; i += 1) {
+      rows += SOURCES[i].rows || 0;
+      bytes += SOURCES[i].bytesMB || 0;
+    }
+    if (pos.index < SOURCES.length) {
+      const s = SOURCES[pos.index];
+      bytes += (s.bytesMB || 0) * pos.frac;
+    }
+    return { rows, bytes };
+  };
+
+  // ---- 一次性构建 DOM ----
+  const segbar = $('#segbar');
+  for (let i = 0; i < SOURCES.length; i += 1) {
+    const seg = document.createElement('span');
+    seg.className = 'seg pending';
+    seg.title = SOURCES[i].label;
+    segbar.appendChild(seg);
+  }
+
+  const srcGrid = $('#src-grid');
+  const srcChips = SOURCES.map((s, i) => {
+    const chip = document.createElement('div');
+    chip.className = 'src-chip is-pending';
+    chip.title = s.label;
+    chip.innerHTML = '<span class="src-dot"></span><span class="src-name"></span><span class="src-val"></span>';
+    chip.querySelector('.src-name').textContent = s.label;
+    srcGrid.appendChild(chip);
+    return chip;
+  });
+
+  const barsHost = $('#bars');
+  const barRows = BAR_IDS.map((id) => {
+    const src = SOURCES.find((s) => s.id === id);
+    const row = document.createElement('div');
+    row.className = 'bar-row';
+    row.innerHTML = '<span class="bar-name"></span><div class="bar-track"><span class="bar-fill"></span></div><span class="bar-val"></span>';
+    row.querySelector('.bar-name').textContent = src.label;
+    barsHost.appendChild(row);
+    return { id, src, row };
+  });
+
+  function sourceRowsAt(id) {
+    const i = SOURCES.findIndex((s) => s.id === id);
+    if (i < pos.index) return SOURCES[i].rows || 0;
+    return 0;
+  }
+
+  function renderImport() {
+    const len = SOURCES.length;
+    const doneCount = Math.min(pos.index, len);
+    const { rows, bytes } = totalsSoFar();
+    const active = pos.index < len ? SOURCES[pos.index] : null;
+    const activeStatus = active ? statusAt(pos.index) : null;
+
+    $('#imp-count').textContent = `已处理 ${doneCount} / ${len} 个来源`;
+    $('#imp-total').textContent = `已入库 ${fmtInt(rows)} 条 · 已读 ${bytes.toFixed(1)} MB`;
+    segbar.setAttribute('aria-valuenow', String(doneCount));
+    segbar.setAttribute('aria-valuetext', active ? `正在读取 ${active.label}，已处理 ${doneCount} / ${len} 个来源` : `已处理 ${doneCount} / ${len} 个来源`);
+
+    const segs = segbar.children;
+    const statuses = SOURCES.map((_, i) => statusAt(i));
+    for (let i = 0; i < len; i += 1) {
+      segs[i].className = `seg ${statuses[i]}`;
+    }
+
+    if (active) {
+      $('#imp-current').textContent = `正在读取 ${active.label}…`;
+      const canBytes = progMode === 'bytes' && !active.noLogs && active.bytesMB > 0;
+      const track = $('#cur-track');
+      if (canBytes) {
+        const read = active.bytesMB * pos.frac;
+        $('#imp-cursub').textContent = `${active.label} · 已读 ${read.toFixed(1)} / ${active.bytesMB.toFixed(1)} MB（按文件大小估算）`;
+        track.dataset.mode = 'bytes';
+        $('#cur-fill').style.width = `${Math.round(pos.frac * 100)}%`;
+      } else {
+        $('#imp-cursub').textContent = active.noLogs ? '正在检查是否有日志…' : '当前来源扫描中 · 完成一个来源推进一格';
+        track.dataset.mode = 'source';
+        $('#cur-fill').style.width = '0%';
+      }
+    } else {
+      $('#imp-current').textContent = '全部来源已处理';
+      $('#imp-cursub').textContent = '正在收尾…';
+      $('#cur-track').dataset.mode = 'source';
+    }
+
+    srcChips.forEach((chip, i) => {
+      const s = SOURCES[i];
+      const st = statusAt(i);
+      let cls = 'is-pending';
+      let text = '等待';
+      if (st === 'done') {
+        cls = 'is-done';
+        text = s.rows ? `已导入 ${fmtInt(s.rows)} 条` : (s.credits ? `${fmtInt(s.credits)} 积分` : '已导入');
+      } else if (st === 'empty') {
+        cls = 'is-empty';
+        text = '未检测到日志';
+      } else if (st === 'partial') {
+        cls = 'is-partial';
+        text = '部分失败 · 1 文件';
+      } else if (st === 'active') {
+        cls = 'is-active';
+        text = progMode === 'bytes' && !s.noLogs && s.bytesMB > 0 ? `读取中 ${Math.round(pos.frac * 100)}%` : '扫描中…';
+      }
+      chip.className = `src-chip ${cls}`;
+      chip.querySelector('.src-val').textContent = text;
+    });
+
+    const stripDone = doneCount;
+    const stripActive = active ? active.label : '收尾';
+    $('#strip-text').textContent = `正在导入 ${stripDone} / ${len} · ${stripActive} · 已读 ${bytes.toFixed(1)} MB`;
+    const fracOverall = progMode === 'bytes' && active && !active.noLogs && active.bytesMB > 0
+      ? (pos.index + pos.frac) / len
+      : pos.index / len;
+    $('#strip-fill').style.width = `${Math.min(100, Math.round(fracOverall * 100))}%`;
+  }
+
+  function renderOverview() {
+    const ov = $('#ov');
+    const valueEl = $('#hero-val');
+    const subEl = $('#hero-sub');
+    const chipEl = $('#hero-chip');
+    const topChip = $('#top-chip');
+
+    let skeleton = false;
+    let tokensText = '—';
+    let subText = '';
+    let chipText = '';
+    let chipClass = 'hero-chip';
+
+    if (view === 'ready' || view === 'done') {
+      tokensText = `${TOTAL_TOKENS_M.toFixed(1)}M`;
+      subText = `${fmtInt(TOTAL_ROWS)} 条请求 · 10 个来源有数据 · 近 30 天`;
+      chipText = '已就绪';
+      chipClass = 'hero-chip ok';
+    } else if (view === 'importing') {
+      const { rows } = totalsSoFar();
+      const tokens = TOTAL_TOKENS_M * (rows / TOTAL_ROWS);
+      tokensText = `${tokens.toFixed(1)}M`;
+      const doneCount = Math.min(pos.index, SOURCES.length);
+      subText = `已入库 ${fmtInt(rows)} 条请求 · ${doneCount} / ${SOURCES.length} 个来源已处理`;
+      chipText = '首次导入中';
+      chipClass = 'hero-chip live';
+    } else if (view === 'starting') {
+      skeleton = true;
+      subText = '正在连接本机服务…';
+      chipText = '启动中';
+    } else {
+      skeleton = true;
+      subText = '启用采集器后，这里会出现用量数据';
+      chipText = '等待来源';
+    }
+
+    ov.classList.toggle('is-skeleton', skeleton);
+    valueEl.textContent = tokensText;
+    subEl.textContent = subText;
+    chipEl.textContent = chipText;
+    chipEl.className = chipClass;
+    topChip.textContent = chipText;
+
+    barRows.forEach(({ id, src, row }) => {
+      const count = view === 'importing' ? sourceRowsAt(id) : ((view === 'ready' || view === 'done') ? src.rows : 0);
+      const max = 3412;
+      row.querySelector('.bar-fill').style.width = `${Math.min(100, Math.round((count / max) * 100))}%`;
+      row.querySelector('.bar-val').textContent = skeleton ? '0000' : fmtInt(count);
+    });
+  }
+
+  function setConn() {
+    const conn = $('#mock-conn');
+    conn.className = 'side-conn ' + (view === 'starting' ? 'wait' : 'ok');
+    conn.textContent = view === 'starting' ? '连接中…' : '已连接';
+  }
+
+  function setView(next) {
+    view = next;
+    root.dataset.view = next;
+    $$('.lab-btn[data-state]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.state === next)));
+    $('[data-slot="starting"]').hidden = next !== 'starting';
+    const impHidden = !(next === 'importing' && !collapsed);
+    const stripHidden = !(next === 'importing' && collapsed);
+    $('[data-slot="import"]').hidden = impHidden;
+    $('[data-slot="strip"]').hidden = stripHidden;
+    $('[data-slot="done"]').hidden = next !== 'done';
+    $('[data-slot="none"]').hidden = next !== 'none';
+    const note = $('#state-note');
+    note.innerHTML = NOTES[next] || '';
+    setConn();
+    renderImport();
+    renderOverview();
+  }
+
+  function render() {
+    renderImport();
+    renderOverview();
+  }
+
+  function updateSimBtn() {
+    const btn = $('#sim-btn');
+    btn.textContent = playing ? '■ 停止模拟' : '▶ 模拟完整首启';
+    btn.classList.toggle('playing', playing);
+  }
+
+  function stopSim() {
+    playing = false;
+    if (phaseTimer) clearTimeout(phaseTimer);
+    if (tickTimer) clearInterval(tickTimer);
+    phaseTimer = null;
+    tickTimer = null;
+    updateSimBtn();
+  }
+
+  function finishSim() {
+    stopSim();
+    setView('done');
+  }
+
+  function simTick() {
+    if (!playing || view !== 'importing') return;
+    const s = SOURCES[pos.index];
+    if (!s) { finishSim(); return; }
+    pos.frac += 1 / (s.weight * 2.2);
+    if (pos.frac >= 1) {
+      if (pos.index + 1 >= SOURCES.length) {
+        pos = { index: SOURCES.length, frac: 1 };
+        finishSim();
+        return;
+      }
+      pos = { index: pos.index + 1, frac: 0 };
+    }
+    render();
+  }
+
+  function startSim() {
+    stopSim();
+    playing = true;
+    collapsed = false;
+    updateSimBtn();
+    pos = { index: 0, frac: 0 };
+    setView('starting');
+    phaseTimer = setTimeout(() => {
+      if (!playing) return;
+      setView('importing');
+      tickTimer = setInterval(simTick, 120);
+    }, 1400);
+  }
+
+  function manual(state) {
+    stopSim();
+    collapsed = false;
+    if (state === 'importing') pos = { index: 8, frac: 0.64 };
+    if (state === 'done' || state === 'ready') pos = { index: SOURCES.length, frac: 1 };
+    if (state === 'starting' || state === 'none') pos = { index: 0, frac: 0 };
+    setView(state);
+  }
+
+  let toastTimer = null;
+  function toast(text) {
+    const el = $('#toast');
+    el.textContent = text;
+    el.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
+  }
+
+  // ---- 事件绑定 ----
+  $$('.lab-btn[data-state]').forEach((b) => b.addEventListener('click', () => manual(b.dataset.state)));
+  $('#sim-btn').addEventListener('click', () => { if (playing) stopSim(); else startSim(); });
+
+  $$('#theme-btns .lab-btn').forEach((b) => b.addEventListener('click', () => {
+    root.dataset.theme = b.dataset.theme;
+    $$('#theme-btns .lab-btn').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  }));
+
+  $$('#knob-btns [data-prog]').forEach((b) => b.addEventListener('click', () => {
+    progMode = b.dataset.prog;
+    root.dataset.prog = progMode;
+    $$('#knob-btns [data-prog]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    render();
+  }));
+
+  $$('#knob-btns [data-layout]').forEach((b) => b.addEventListener('click', () => {
+    root.dataset.layout = b.dataset.layout;
+    $$('#knob-btns [data-layout]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  }));
+
+  $('#collapse-btn').addEventListener('click', () => {
+    collapsed = true;
+    setView('importing');
+  });
+  $('#expand-btn').addEventListener('click', () => {
+    collapsed = false;
+    setView('importing');
+  });
+  $('#done-start').addEventListener('click', () => {
+    stopSim();
+    setView('ready');
+    toast('引导已退场，进入正常总览');
+  });
+
+  $$('[data-goto="collectors"]').forEach((b) => b.addEventListener('click', () => toast('演示稿：切换到「采集器」页')));
+
+  $('#enable-doubao').addEventListener('click', (event) => {
+    event.currentTarget.disabled = true;
+    event.currentTarget.textContent = '已启用';
+    toast('已启用 豆包工作 · 转录粗估，下一轮采集开始导入');
+  });
+
+  $('#sw-autostart').addEventListener('click', (event) => {
+    const btn = event.currentTarget;
+    const on = btn.getAttribute('aria-checked') !== 'true';
+    btn.setAttribute('aria-checked', String(on));
+    $('#tip-autostart').classList.toggle('on', on);
+    $('#autostart-state').textContent = on ? '当前：已开启 · 登录系统后自动后台采集' : '当前：关闭';
+  });
+
+  $('#backup-btn').addEventListener('click', (event) => {
+    const btn = event.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '已开启';
+    $('#tip-backup').classList.add('on');
+    $('#backup-state').textContent = '当前：已开启 · 等待首份快照';
+    toast('已开启自动备份');
+  });
+
+  $('#enable-all').addEventListener('click', () => {
+    toast('演示：启用并开始重放导入流程');
+    startSim();
+  });
+
+  // ---- 对比度实测（读取本稿 CSS 令牌，WCAG 2.1 相对亮度） ----
+  function parseColor(str) {
+    const s = str.trim();
+    if (s.startsWith('#')) {
+      const hex = s.length === 4 ? s.slice(1).split('').map((c) => c + c).join('') : s.slice(1);
+      return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+    }
+    const m = s.match(/rgba?\(([^)]+)\)/);
+    if (m) return m[1].split(',').slice(0, 3).map((x) => parseFloat(x));
+    return null;
+  }
+  function luminance(rgb) {
+    const [r, g, b] = rgb.map((v) => {
+      const c = v / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  function contrast(a, b) {
+    const la = luminance(a); const lb = luminance(b);
+    const hi = Math.max(la, lb); const lo = Math.min(la, lb);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+  function tokensFor(theme) {
+    const probe = document.createElement('div');
+    probe.className = 'onb';
+    probe.dataset.theme = theme;
+    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;';
+    document.body.appendChild(probe);
+    const cs = getComputedStyle(probe);
+    const pick = (name) => cs.getPropertyValue(name).trim();
+    const direct = (name) => {
+      const v = pick(name);
+      const m = v.match(/^var((--[a-z0-9-]+))$/i);
+      return m ? pick(m[1]) : v;
+    };
+    const out = {
+      panel: pick('--panel'),
+      text: pick('--text'),
+      muted: pick('--muted'),
+      status: [direct('--interactive-2'), direct('--ok-text'), direct('--warn-text')]
+    };
+    probe.remove();
+    return out;
+  }
+  function fillContrastTable() {
+    const tbody = $('#contrast-table tbody');
+    if (!tbody) return;
+    const themes = ['void', 'abyss', 'ember', 'blueprint', 'sugar', 'forest'];
+    const rows = [];
+    for (const theme of themes) {
+      const t = tokensFor(theme);
+      const panel = parseColor(t.panel);
+      if (!panel) continue;
+      const text = contrast(parseColor(t.text), panel);
+      const muted = contrast(parseColor(t.muted), panel);
+      const status = Math.min(...t.status.map((c) => contrast(parseColor(c), panel)).filter(Number.isFinite));
+      rows.push({ theme, text, muted, status, min: Math.min(text, muted, status) });
+    }
+    if (!rows.length) return;
+    rows.sort((a, b) => a.min - b.min);
+    for (const r of rows) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td>' + r.theme + '</td><td class="num">' + r.text.toFixed(2) + '</td><td class="num">' + r.muted.toFixed(2) + '</td><td class="num">' + r.status.toFixed(2) + '</td><td class="num">' + r.min.toFixed(2) + '</td>';
+      if (r.min < 4.5) tr.style.color = 'var(--warn-text)';
+      tbody.appendChild(tr);
+    }
+    const min = rows.reduce((acc, r) => Math.min(acc, r.min), Infinity);
+    const note = document.createElement('div');
+    note.className = 'foot-fine';
+    note.style.marginTop = '6px';
+    note.textContent = '6 主题 × 6 个文字令牌共 36 组配对，最小 ' + min.toFixed(2) + ':1（AA 正文门槛 4.5:1）。离线复算：node docs/ui-preview/measure-onboarding-contrast.mjs';
+    tbody.parentElement.parentElement.appendChild(note);
+  }
+
+  // ---- 初始化 ----
+  updateSimBtn();
+  setView('importing');
+  fillContrastTable();
+})();
+</script>
+</div>
+
+</body>
+</html>

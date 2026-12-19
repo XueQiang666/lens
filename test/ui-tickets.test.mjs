@@ -151,14 +151,24 @@ test('09 light-theme faint text and switch tracks reach their contrast floors', 
   assert.match(dashCss, /border: 1px solid color-mix\(in srgb, var\(--text-dim\) 78%, transparent\)/);
 });
 
-test('10 first run gets a guide, real filtering keeps the plain empty state', () => {
+test('10 first run gets a guide covering starting, importing, done and empty states', () => {
   assert.match(dashHtml, /id="ov-guide"/);
-  assert.match(dashJs, /async function renderEmptyGuide/);
-  assert.match(dashJs, /const narrowed = \['source', 'model', 'project', 'status', 'quality'\]\.some/);
-  assert.match(dashJs, /if \(!narrowed && totalReq === 0 && totalTokens === 0\) await renderEmptyGuide\(\)/);
-  assert.match(dashJs, /dataset\.guide = 'collectors'/);
-  assert.match(dashJs, /dataset\.guide = 'restart'/);
-  assert.match(dashJs, /最近一次采集/);
+  assert.match(dashJs, /function guideModeFrom\(snapshot, hasData/);
+  assert.match(dashJs, /function applyGuideSnapshot\(snapshot, hasData\)/);
+  assert.match(dashJs, /function filtersNarrowed\(\)/);
+  assert.match(dashJs, /const hasData = totalReq > 0 \|\| totalTokens > 0 \|\| source\.rows\.length > 0;/);
+  assert.match(dashJs, /if \(narrowed\) hideGuide\(\);\n  else await syncGuide\(hasData\);/);
+  assert.match(dashJs, /return 'importing'/);
+  assert.match(dashJs, /FIRST RUN · 首次建立本机用量库/);
+  assert.match(dashJs, /gcButton\('后台导入', 'collapse'\)/);
+  assert.match(dashJs, /首次导入进度（按来源计）/);
+  assert.match(dashJs, /FIRST RUN · 已完成/);
+  assert.match(dashJs, /gcButton\('开始使用', 'dismiss'/);
+  assert.match(dashJs, /window\.lens\.setAutostart/);
+  assert.match(dashJs, /gcButton\('重新检测', 'recheck'\)/);
+  assert.match(dashJs, /还没有采集到任何用量数据/);
+  assert.match(dashCss, /\.gc-seg\.active/);
+  assert.match(dashCss, /\.guide-card\.gc-strip/);
 });
 
 test('10 switching views shows a progress bar and the data timestamp', () => {
