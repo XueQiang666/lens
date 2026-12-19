@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.198 — 2026-12-20
+
+独立的首次安装引导窗口；首次启动不再隐藏主界面；卸载与升级前自动停止后台采集服务。
+
+### 新增
+
+- **独立首启引导窗口**：首次启动（`desktop-settings.json` 未标记 `onboardingDone: true`）时先打开独立的引导窗口，不再把引导卡藏在默认不显示的主界面里。流程为 5 步：欢迎与隐私说明 → 采集来源开关（复用 `/api/collectors`）→ 首次导入实时进度与来源明细 → 偏好设置（开机自启、启动时显示主界面、更新检查）→ 完成摘要。完成或跳过后自动创建悬浮框并显示主界面；首启默认勾选「启动时显示主界面」，之后启动即打开主界面。引导页使用独立最小权限 preload，采集服务未响应时自动重试。
+- **真机验收脚本**：新增 `scripts/verify-onboarding.mjs`（`npm run verify:onboarding`），用真实 Electron + 临时主目录走完 5 步、采集器开关与来源级导入进度并核对完成落盘，13 项全部通过。
+
+### 修复
+
+- **首次启动不显示主界面**：未完成首启引导时冷启动显示引导窗口；引导完成后调用 `showMainWindow()` 露出主界面并同时创建悬浮框；正常启动仍遵循 `openMainOnStart` 设置。
+- **卸载后采集服务仍在运行**：新增 NSIS 钩子 `desktop/installer.nsh`（接入 `build.nsis.include`），在 `customUnInstall` 与 `customInstall` 中结束安装目录下的 `Lens.exe` 与 detached `cli.mjs serve` 进程（含 `LENS_NODE` 宿主），并清理 Electron 写入的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 自启项。
+
 ## 0.1.197 — 2026-12-20
 
 首次启动引导与导入进度；桌面云端同步改为后台子进程执行，同时把快照仓改为只同步最新状态的滚动单提交。

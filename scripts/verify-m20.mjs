@@ -212,7 +212,7 @@ try {
   const { port } = serve;
   authToken = readServeAuth(home, { port })?.token ?? null;
   if (!authToken) throw new Error('serve auth credential missing');
-  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: false, port, portExplicit: true }), 'utf8');
+  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: false, port, portExplicit: true, onboardingDone: true }), 'utf8');
 
   const httpSnapshot = JSON.parse((await get(port, '/snapshot')).body);
   let electronOut = '';

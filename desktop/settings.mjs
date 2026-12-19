@@ -32,6 +32,9 @@ export const DEFAULT_SETTINGS = {
   // Cold start shows only the float; the dashboard window is created and
   // preheats its realtime link but stays hidden until asked for.
   openMainOnStart: false,
+  // Dedicated first-install window: shown instead of the float until the user
+  // finishes or skips the guided setup, then the main dashboard opens once.
+  onboardingDone: false,
   // Last dashboard geometry, restored only when it still overlaps a monitor.
   mainBounds: null,
   // One-time tray balloon after the first hide, so the float never seems lost.

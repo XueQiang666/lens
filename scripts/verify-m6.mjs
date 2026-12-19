@@ -65,7 +65,7 @@ try {
   const serveReady = await waitFor(() => /port: \d+/.test(serveOut), 15000);
   const port = serveReady ? Number(serveOut.match(/port: (\d+)/)[1]) : 0;
   const token = port > 0 ? readServeAuth(home, { port })?.token ?? null : null;
-  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port }), 'utf8');
+  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port, onboardingDone: true }), 'utf8');
 
   // The WorkBuddy host exports ELECTRON_RUN_AS_NODE=1 for its own utility
   // process, and every child inherits it. Under that flag Electron runs as

@@ -116,7 +116,7 @@ check('M21-2 Windows NSIS installer is produced by electron-builder', Boolean(in
 
 // Prepare a temp home: settings pin the port, one event gives the snapshot a
 // dataThrough, the collector serves /snapshot for the About page.
-writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: false, port: SERVE_PORT, updateCheck: false, updateCheckUrl: '' }, null, 2));
+writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: false, port: SERVE_PORT, updateCheck: false, updateCheckUrl: '', onboardingDone: true }, null, 2));
 const configPath = join(home, 'lens.config.json');
 writeFileSync(configPath, JSON.stringify({ sources: Object.fromEntries(listAdapters().map((id) => [id, { enabled: false }])) }, null, 2));
 const initRun = spawnSync(process.execPath, [CLI, 'init', '--json'], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, LENS_HOME: home } });

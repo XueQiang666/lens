@@ -240,7 +240,7 @@ try {
   });
 
   // M18-8: real windows — alerts view, mute switch and float badge via CDP.
-  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port: serve.port, portExplicit: true }), 'utf8');
+  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port: serve.port, portExplicit: true, onboardingDone: true }), 'utf8');
   let electronOut = '';
   const electronEnv = { ...process.env, LENS_HOME: home };
   // A host shell may carry ELECTRON_RUN_AS_NODE=1, which turns Electron into a

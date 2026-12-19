@@ -53,12 +53,57 @@ test('06 both windows read one unread counter from the main process', () => {
 
 test('07 startup shows only the float unless openMainOnStart is set', () => {
   assert.match(settings, /openMainOnStart: false/);
+  assert.match(settings, /onboardingDone: false/);
   assert.match(settings, /mainBounds: null/);
   assert.match(main, /if \(settings\.openMainOnStart === true\) showMainWindow\(\)/);
   assert.ok(!/mainWin\.once\('ready-to-show', \(\) => mainWin\.show\(\)\)/.test(main), 'the dashboard must not auto-show');
   assert.match(main, /function showMainWindow\(\)/);
   assert.match(dashHtml, /id="open-main-on-start"/);
   assert.match(dashJs, /setOpenMainOnStart/);
+});
+
+test('07 first install opens a dedicated onboarding window, then reveals the main interface', () => {
+  const onboardingHtml = read('desktop', 'renderer', 'onboarding.html');
+  const onboardingJs = read('desktop', 'renderer', 'onboarding.js');
+  const onboardingCss = read('desktop', 'renderer', 'onboarding.css');
+  assert.match(main, /function createOnboardingWindow\(\)/);
+  assert.match(main, /loadFile\(entry\)/);
+  assert.match(main, /onboarding\.html/);
+  assert.match(main, /const showOnboarding = settings\.onboardingDone !== true/);
+  assert.match(main, /if \(showOnboarding\) \{\s*createOnboardingWindow\(\);/);
+  assert.match(main, /function finishOnboarding\(\)[\s\S]*?settings\.onboardingDone = true[\s\S]*?createWindow\(\);\s*showMainWindow\(\);/);
+  assert.match(main, /handle\('onboarding-status'/);
+  assert.match(main, /handle\('onboarding-finish'/);
+  assert.match(main, /onboardingWin\.on\('close'[\s\S]*?finishOnboarding\(\)/);
+  assert.match(preload, /isOnboarding/);
+  assert.match(preload, /onboardingStatus:/);
+  assert.match(preload, /finishOnboarding:/);
+  // Five visible steps with the settings and import surfaces the flow drives.
+  for (const step of ['welcome', 'collectors', 'import', 'settings', 'done']) {
+    assert.ok(onboardingHtml.includes(`data-step="${step}"`), `missing onboarding step ${step}`);
+  }
+  for (const id of ['ob-stepper', 'ob-collectors', 'ob-import-bar', 'ob-import-list', 'ob-autostart', 'ob-open-main', 'ob-update-check', 'ob-done-sources', 'ob-next', 'ob-back', 'ob-skip']) {
+    assert.ok(onboardingHtml.includes(`id="${id}"`), `missing #${id}`);
+  }
+  assert.match(onboardingJs, /window\.lens\.api\('\/api\/collectors'/);
+  assert.match(onboardingJs, /method: 'POST'/);
+  assert.match(onboardingJs, /onboardingStatus\(\)/);
+  assert.match(onboardingJs, /finishOnboarding\(prefsPayload\(\)\)/);
+  assert.match(onboardingJs, /openMainOnStart: \$\('ob-open-main'\)\.checked === true/);
+  assert.match(onboardingCss, /\.ob-source/);
+  assert.match(onboardingCss, /\.ob-switch/);
+});
+
+test('07 the uninstaller stops the detached collector service and cleans autostart', () => {
+  const pkg = JSON.parse(read('package.json'));
+  const nsh = read('desktop', 'installer.nsh');
+  assert.equal(pkg.build?.nsis?.include, 'desktop/installer.nsh');
+  assert.match(nsh, /!macro customUnInstall/);
+  assert.match(nsh, /!macro customInstall/);
+  assert.match(nsh, /cli\\\.mjs\\s\+serve/);
+  assert.match(nsh, /Stop-Process/);
+  assert.match(nsh, /taskkill \/F \/T \/IM/);
+  assert.match(nsh, /CurrentVersion\\Run/);
 });
 
 test('07 a window saved on a removed monitor falls back to a centred default', () => {

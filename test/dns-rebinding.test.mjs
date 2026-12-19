@@ -79,7 +79,7 @@ test('D35 a real browser DNS-rebinding style request is rejected by Host/Origin 
   try {
     const port = await server.listen();
     writeServeAuth(home.dir, { version: 1, port, token: TEST_AUTH_TOKEN, bootId: 'dns-test', pid: process.pid });
-    writeFileSync(join(home.dir, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port }), 'utf8');
+    writeFileSync(join(home.dir, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: true, port, onboardingDone: true }), 'utf8');
     writeFileSync(join(home.dir, 'probe.html'), '<!doctype html><title>dns rebinding probe</title>', 'utf8');
     const cdpPort = await freePort();
     const electronEnv = { ...process.env, LENS_HOME: home.dir };

@@ -73,6 +73,9 @@ const BUILD_INFO = getAppInfo({
 let win = null;
 let floatRect = null;
 let mainWin = null;
+let onboardingWin = null;
+let onboardingFinishing = false;
+let appQuitting = false;
 let pendingNav = null;
 let tray = null;
 let alertMuted = false;
@@ -400,17 +403,77 @@ function createMainWindow() {
 function showMainWindow() {
   const w = createMainWindow();
   if (w.isMinimized()) w.restore();
+  const logShown = () => console.log(JSON.stringify({ event: 'main-window-shown', visible: !w.isDestroyed() && w.isVisible() }));
   if (!w.isVisible()) {
-    if (w.webContents.isLoading()) w.once('ready-to-show', () => w.show());
-    else w.show();
+    if (w.webContents.isLoading()) w.once('ready-to-show', () => { w.show(); logShown(); });
+    else { w.show(); logShown(); }
   }
   w.focus();
   return w;
 }
 
-// Settings is a view of the main window now. Tray and float only carry the
-// intent; the dashboard owns the page, so a single renderer keeps one visual
-// language and later settings rows need no second window.
+// First install gets its own guided window instead of the hidden dashboard.
+// The float is intentionally not created yet: it is always-on-top and would
+// cover the wizard. Finishing or skipping creates the float and reveals the
+// main interface once, so a fresh launch never ends on a tray-only empty screen.
+function createOnboardingWindow() {
+  if (onboardingWin && !onboardingWin.isDestroyed()) return onboardingWin;
+  onboardingWin = new BrowserWindow({
+    width: 960,
+    height: 700,
+    minWidth: 820,
+    minHeight: 600,
+    center: true,
+    frame: true,
+    transparent: false,
+    alwaysOnTop: false,
+    resizable: true,
+    focusable: true,
+    show: false,
+    title: 'lens · 首次启动引导',
+    icon: APP_ICON,
+    backgroundColor: '#070a12',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+    },
+  });
+  onboardingWin.setMenuBarVisibility(false);
+  const entry = path.join(__dirname, 'renderer', 'onboarding.html');
+  guardWindowNavigation(onboardingWin, entry);
+  onboardingWin.loadFile(entry);
+  onboardingWin.once('ready-to-show', () => {
+    if (onboardingWin && !onboardingWin.isDestroyed()) onboardingWin.show();
+  });
+  onboardingWin.on('close', (event) => {
+    if (onboardingFinishing || appQuitting) return;
+    event.preventDefault();
+    finishOnboarding();
+  });
+  onboardingWin.on('closed', () => {
+    onboardingWin = null;
+  });
+  return onboardingWin;
+}
+
+function finishOnboarding() {
+  if (onboardingFinishing) return { ok: true };
+  onboardingFinishing = true;
+  settings.onboardingDone = true;
+  scheduleSettingsSave();
+  flushSettings();
+  const w = onboardingWin;
+  onboardingWin = null;
+  if (w && !w.isDestroyed()) w.destroy();
+  if (!win) createWindow();
+  showMainWindow();
+  console.log(JSON.stringify({ event: 'onboarding-finished', openMainOnStart: settings.openMainOnStart === true, mainVisible: mainWin?.isVisible() === true }));
+  return { ok: true };
+}
+
 function navigateMainWindow(view) {
   const w = showMainWindow();
   pendingNav = view;
@@ -594,6 +657,11 @@ function syncAlertMute() {
 const singleInstanceLock = app.requestSingleInstanceLock();
 if (!singleInstanceLock) app.quit();
 else app.on('second-instance', () => {
+  if (onboardingWin && !onboardingWin.isDestroyed()) {
+    onboardingWin.show();
+    onboardingWin.focus();
+    return;
+  }
   showMainWindow();
   if (win && !win.isDestroyed()) {
     win.show();
@@ -605,11 +673,18 @@ app.whenReady().then(() => {
   if (!singleInstanceLock) return;
   // Autostart defaults to off; only the persisted user choice is applied.
   app.setLoginItemSettings({ openAtLogin: settings.autostart === true });
-  createWindow();
+  // The dashboard still exists and preheats its realtime link from the first
+  // frame, whether it is revealed now, after onboarding, or from the tray.
   createMainWindow();
-  // Cold start shows only the float by default. The dashboard still exists and
-  // opens its realtime link from the first frame, so revealing it is instant.
-  if (settings.openMainOnStart === true) showMainWindow();
+  const showOnboarding = settings.onboardingDone !== true;
+  if (showOnboarding) {
+    createOnboardingWindow();
+  } else {
+    createWindow();
+    // Cold start shows only the float by default. The dashboard still exists
+    // and opens its realtime link from the first frame, so revealing it is instant.
+    if (settings.openMainOnStart === true) showMainWindow();
+  }
   createTray();
   syncAlertMute();
   startAlertStream();
@@ -627,6 +702,7 @@ app.whenReady().then(() => {
     autostart: settings.autostart === true,
     clickThrough: settings.clickThrough,
     openMainOnStart: settings.openMainOnStart === true,
+    onboarding: showOnboarding,
     offsiteAutoSync: { intervalMinutes: offsiteAutoInterval, nextRunAt: offsiteAutoNextAt },
     window: { alwaysOnTop: true, transparent: true, focusable: true, resizable: true, frame: false, skipTaskbar: true },
     mainWindow: { created: true, visible: mainWin?.isVisible() === true, focusable: true, frame: true, resizable: true },
@@ -635,6 +711,31 @@ app.whenReady().then(() => {
 
 handle('get-settings', () => settings);
 handle('get-port', () => settings.port);
+
+handle('onboarding-status', () => ({
+  ok: true,
+  done: settings.onboardingDone === true,
+  version: BUILD_INFO.version,
+  port: settings.port,
+}));
+
+handle('onboarding-finish', (event, payload) => {
+  if (payload && typeof payload === 'object') {
+    if ('autostart' in payload) {
+      settings.autostart = payload.autostart === true;
+      app.setLoginItemSettings({ openAtLogin: settings.autostart });
+    }
+    if ('openMainOnStart' in payload) settings.openMainOnStart = payload.openMainOnStart === true;
+    if ('updateCheck' in payload) {
+      settings.updateCheck = payload.updateCheck === true;
+      if (settings.updateCheck) {
+        scheduleUpdateChecks();
+        runUpdateCheck();
+      }
+    }
+  }
+  return finishOnboarding();
+});
 
 // D17-4: anchor trust to this app's own renderer directory.
 const RENDERER_ROOT = path.join(__dirname, 'renderer');
@@ -1393,6 +1494,7 @@ handle('set-open-main-on-start', (_event, value) => {
 app.on('window-all-closed', () => {});
 
 app.on('before-quit', () => {
+  appQuitting = true;
   if (mainSaveTimer) clearTimeout(mainSaveTimer);
   if (updateTimer) clearTimeout(updateTimer);
   stopOffsiteAutoSync();

@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" />
+    <link rel="stylesheet" href="shell.css" />
+    <link rel="stylesheet" href="onboarding.css" />
+    <title>lens · 首次启动引导</title>
+  </head>
+  <body data-domain="usage" data-theme="void">
+    <div id="onboard">
+      <header class="ob-head">
+        <div class="ob-brand">
+          <span class="ob-spectrum" aria-hidden="true"></span>
+          <span class="ob-wordmark">lens</span>
+          <span class="ob-badge">首次设置</span>
+        </div>
+        <button id="ob-skip" class="ob-link" type="button">跳过引导</button>
+      </header>
+
+      <nav class="ob-steps" aria-label="设置步骤">
+        <ol id="ob-stepper">
+          <li data-step="welcome" class="active" aria-current="step"><span class="ob-step-num">1</span><span class="ob-step-name">欢迎</span></li>
+          <li data-step="collectors"><span class="ob-step-num">2</span><span class="ob-step-name">采集来源</span></li>
+          <li data-step="import"><span class="ob-step-num">3</span><span class="ob-step-name">首次导入</span></li>
+          <li data-step="settings"><span class="ob-step-num">4</span><span class="ob-step-name">偏好设置</span></li>
+          <li data-step="done"><span class="ob-step-num">5</span><span class="ob-step-name">完成</span></li>
+        </ol>
+        <div class="ob-progress" aria-hidden="true"><span id="ob-progress-fill"></span></div>
+      </nav>
+
+      <main class="ob-body" id="ob-body">
+        <section class="ob-panel" data-step="welcome">
+          <div class="ob-hero">
+            <div class="ob-eyebrow">WELCOME · 本机用量观测</div>
+            <h1 class="ob-title">欢迎使用 lens</h1>
+            <p class="ob-lead">自动读取本机各个编辑器与 Agent 的用量日志，汇总成一份跨来源的 token 与成本视图；再通过常驻托盘的小悬浮框随时看今日读数。</p>
+          </div>
+          <div class="ob-feature-grid">
+            <article class="ob-feature">
+              <span class="ob-feature-ic" aria-hidden="true">01</span>
+              <h2>本机读取，零上传</h2>
+              <p>日志只在本机解析与入库，数据库位于 <code>~/.lens/lens.db</code>；不会保存对话正文，也不会向外发送使用数据。</p>
+            </article>
+            <article class="ob-feature">
+              <span class="ob-feature-ic" aria-hidden="true">02</span>
+              <h2>多来源统一口径</h2>
+              <p>把不同编辑器、不同 Agent 的模型、token、耗时与费用归并到同一套分析维度里，支持模型映射与渠道价。</p>
+            </article>
+            <article class="ob-feature">
+              <span class="ob-feature-ic" aria-hidden="true">03</span>
+              <h2>主界面 + 悬浮框</h2>
+              <p>主界面负责趋势、成本、账单与质量分析；悬浮框停留在桌面与托盘，随时查看今日累计和活跃会话。</p>
+            </article>
+          </div>
+          <div class="ob-callout">
+            <span class="ob-callout-dot" aria-hidden="true"></span>
+            <div>
+              <b>接下来的引导会带你完成：</b>选择要采集的来源 → 观察首次导入进度（可放后台）→ 设置开机自启、启动界面与更新检查。所有设置之后都能在主界面「设置」里修改。
+            </div>
+          </div>
+        </section>
+
+        <section class="ob-panel" data-step="collectors" hidden>
+          <div class="ob-panel-head">
+            <div>
+              <div class="ob-eyebrow">SOURCES · 采集来源</div>
+              <h1 class="ob-title">选择要采集的编辑器与 Agent</h1>
+              <p class="ob-lead">lens 只会读取已启用来源的本机日志。默认配置已给出推荐组合，你可以在这里先确认或调整；之后在主界面「采集器」中也能随时开关。</p>
+            </div>
+            <div class="ob-serve-pill" id="ob-serve-pill"><span class="ob-dot" id="ob-serve-dot" aria-hidden="true"></span><span id="ob-serve-status">正在连接本机采集服务…</span></div>
+          </div>
+          <div id="ob-collectors" class="ob-source-list" aria-live="polite">
+            <div class="ob-loading"><span class="ob-spinner" aria-hidden="true"></span>正在读取来源列表…</div>
+          </div>
+          <div class="ob-foot-tip">
+            <span>已启用 <b id="ob-enabled-count">0</b> 个来源</span>
+            <span id="ob-collectors-note">停用来源只影响后续轮询，已入库数据与游标会保留。</span>
+          </div>
+        </section>
+
+        <section class="ob-panel" data-step="import" hidden>
+          <div class="ob-panel-head">
+            <div>
+              <div class="ob-eyebrow">FIRST IMPORT · 首次导入</div>
+              <h1 class="ob-title" id="ob-import-title">正在建立本机用量库</h1>
+              <p class="ob-lead" id="ob-import-desc">首次启动会读取已启用来源的日志并写入本机数据库。初次导入通常只需几秒到几十秒；你可以在这里看进度，也可以先继续后面的设置，导入会在后台完成。</p>
+            </div>
+            <div class="ob-serve-pill" id="ob-import-pill"><span class="ob-dot" id="ob-import-dot" aria-hidden="true"></span><span id="ob-import-state">等待服务响应…</span></div>
+          </div>
+
+          <div class="ob-import-card">
+            <div class="ob-import-top">
+              <div>
+                <div class="ob-import-count" id="ob-import-count">正在连接本机服务…</div>
+                <div class="ob-import-sub" id="ob-import-sub">连接后自动显示来源级进度</div>
+              </div>
+              <div class="ob-import-meta" id="ob-import-meta"></div>
+            </div>
+            <div class="ob-bar" id="ob-import-bar" role="progressbar" aria-label="首次导入进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="ob-import-fill"></span></div>
+            <div class="ob-import-current" id="ob-import-current">尚未开始</div>
+            <div class="ob-source-progress" id="ob-import-list"></div>
+          </div>
+
+          <div class="ob-done-banner" id="ob-import-result" hidden></div>
+        </section>
+
+        <section class="ob-panel" data-step="settings" hidden>
+          <div class="ob-panel-head">
+            <div>
+              <div class="ob-eyebrow">PREFERENCES · 偏好设置</div>
+              <h1 class="ob-title">最后，设置这台机器上的使用习惯</h1>
+              <p class="ob-lead">下面几项会立即写入本机设置。其余选项（云端备份、悬浮框主题与模式、模型定价等）可以稍后在主界面「设置」中继续配置。</p>
+            </div>
+          </div>
+
+          <div class="ob-settings-card">
+            <label class="ob-setting" for="ob-autostart">
+              <span class="ob-setting-info">
+                <span class="ob-setting-name">开机自启</span>
+                <span class="ob-setting-desc">登录 Windows 后自动启动 lens。日志通常只保留约一个月，开启可避免错过采集窗口。</span>
+              </span>
+              <input id="ob-autostart" class="ob-switch" type="checkbox" role="switch" />
+            </label>
+            <label class="ob-setting" for="ob-open-main">
+              <span class="ob-setting-info">
+                <span class="ob-setting-name">启动时显示主界面</span>
+                <span class="ob-setting-desc">开启后每次启动直接打开分析主界面；关闭则启动时只显示悬浮框，主界面可从托盘或悬浮框按钮唤起。</span>
+              </span>
+              <input id="ob-open-main" class="ob-switch" type="checkbox" role="switch" />
+            </label>
+            <label class="ob-setting" for="ob-update-check">
+              <span class="ob-setting-info">
+                <span class="ob-setting-name">检查更新</span>
+                <span class="ob-setting-desc">每 6 小时读取一次发布清单，有新版本时提示；只读取版本信息，不上传任何使用数据。</span>
+              </span>
+              <input id="ob-update-check" class="ob-switch" type="checkbox" role="switch" />
+            </label>
+          </div>
+
+          <div class="ob-callout ob-callout-soft">
+            <span class="ob-callout-dot" aria-hidden="true"></span>
+            <div>
+              <b>本机服务端口：<span id="ob-port">8787</span></b>。采集器作为独立后台进程运行，关闭窗口不会停止入库；退出或卸载时会一并清理。
+            </div>
+          </div>
+        </section>
+
+        <section class="ob-panel" data-step="done" hidden>
+          <div class="ob-done-hero">
+            <div class="ob-done-mark" aria-hidden="true">✓</div>
+            <div class="ob-eyebrow ok">READY · 设置完成</div>
+            <h1 class="ob-title">lens 已准备就绪</h1>
+            <p class="ob-lead">点击「进入主界面」开始查看你的用量分析。悬浮框会同时出现在桌面，并常驻系统托盘。</p>
+          </div>
+          <div class="ob-summary-grid">
+            <div class="ob-summary-card">
+              <div class="ob-summary-label">采集来源</div>
+              <div class="ob-summary-value" id="ob-done-sources">—</div>
+              <div class="ob-summary-sub" id="ob-done-sources-sub">已启用来源</div>
+            </div>
+            <div class="ob-summary-card">
+              <div class="ob-summary-label">首次导入</div>
+              <div class="ob-summary-value" id="ob-done-rows">—</div>
+              <div class="ob-summary-sub" id="ob-done-rows-sub">正在后台导入</div>
+            </div>
+            <div class="ob-summary-card">
+              <div class="ob-summary-label">偏好</div>
+              <div class="ob-summary-value ob-summary-small" id="ob-done-prefs">—</div>
+              <div class="ob-summary-sub">随时可在设置中修改</div>
+            </div>
+          </div>
+          <ul class="ob-ready-list">
+            <li><b>主界面</b><span>趋势、分布、成本、账单、质量与采集器管理。</span></li>
+            <li><b>悬浮框</b><span>桌面常驻读数，支持详细 / 简洁 / 吸附模式与点击穿透。</span></li>
+            <li><b>托盘</b><span>关闭主界面不会退出；从系统托盘可重新打开主界面或选择退出。</span></li>
+          </ul>
+        </section>
+      </main>
+
+      <footer class="ob-foot">
+        <span class="ob-foot-note" id="ob-foot-note" role="status"></span>
+        <div class="ob-actions">
+          <button id="ob-back" class="ob-btn ghost" type="button">返回</button>
+          <button id="ob-next" class="ob-btn primary" type="button">下一步</button>
+        </div>
+      </footer>
+    </div>
+    <script src="onboarding.js"></script>
+  </body>
+</html>

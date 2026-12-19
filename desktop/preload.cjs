@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 // Process control, restore, export and update-check stay dashboard-only so a
 // compromised float cannot restart serve or replace the database (S26).
 const isDashboard = /dashboard\.html$/i.test(String(globalThis.location?.pathname ?? ''));
+const isOnboarding = /onboarding\.html$/i.test(String(globalThis.location?.pathname ?? ''));
 
 const bridge = {
   getSettings: () => ipcRenderer.invoke('get-settings'),
@@ -39,6 +40,13 @@ const bridge = {
   onServerFrame: (cb) => ipcRenderer.on('server-frame', (_e, frame) => cb(frame)),
   onStreamState: (cb) => ipcRenderer.on('stream-state', (_e, state) => cb(state)),
 };
+
+if (isOnboarding) {
+  Object.assign(bridge, {
+    onboardingStatus: () => ipcRenderer.invoke('onboarding-status'),
+    finishOnboarding: (payload) => ipcRenderer.invoke('onboarding-finish', payload),
+  });
+}
 
 if (isDashboard) {
   Object.assign(bridge, {

@@ -189,7 +189,7 @@ try {
   // (renderers hold none), so clients===1 is the positive signal — still the
   // regression guard for the preload ESM bug that M6 automation missed.
   const settingsFile = join(home, 'desktop-settings.json');
-  writeFileSync(settingsFile, JSON.stringify({ autostart: false, clickThrough: true, port }), 'utf8');
+  writeFileSync(settingsFile, JSON.stringify({ autostart: false, clickThrough: true, port, onboardingDone: true }), 'utf8');
   let electronOut = '';
   let electronErr = '';
   // Same host trap as verify-m6: an inherited ELECTRON_RUN_AS_NODE=1 turns the

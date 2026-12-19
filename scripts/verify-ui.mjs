@@ -163,7 +163,7 @@ try {
   serve = await startServe(home, dbPath);
   const { port } = serve;
   check('UI-0b temp serve is listening', Boolean(readServeAuth(home, { port })?.token), { port });
-  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: false, port, floatMode: 'detailed' }), 'utf8');
+  writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ autostart: false, clickThrough: false, port, floatMode: 'detailed', onboardingDone: true }), 'utf8');
 
   let electronOut = '';
   let electronErr = '';

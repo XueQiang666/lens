@@ -44,11 +44,14 @@ test('desktop settings default autostart off and persist across reload', () => {
     assert.equal(defaults.autostart, false);
     assert.equal(defaults.clickThrough, false);
     assert.equal(defaults.port, 8787);
+    assert.equal(defaults.onboardingDone, false, 'a first install starts with onboarding pending');
+    assert.equal(defaults.openMainOnStart, false);
 
-    saveSettings({ ...defaults, autostart: true, clickThrough: true });
+    saveSettings({ ...defaults, autostart: true, clickThrough: true, onboardingDone: true });
     const reloaded = loadSettings();
     assert.equal(reloaded.autostart, true);
     assert.equal(reloaded.clickThrough, true);
+    assert.equal(reloaded.onboardingDone, true);
   } finally {
     if (prev === undefined) delete process.env.LENS_HOME;
     else process.env.LENS_HOME = prev;
@@ -74,11 +77,12 @@ test('S17 S18 desktop lock and navigation guards are installed before windows lo
   assert.match(main, /app\.requestSingleInstanceLock\(\)/);
   assert.match(main, /app\.on\('second-instance'[\s\S]*?showMainWindow\(\)/);
   assert.ok(main.indexOf('app.requestSingleInstanceLock()') < main.indexOf('app.whenReady()'));
-  assert.equal((main.match(/guardWindowNavigation\(/g) ?? []).length, 3);
+  assert.equal((main.match(/guardWindowNavigation\(/g) ?? []).length, 4);
   assert.match(main, /setWindowOpenHandler\(\(\) => \(\{ action: 'deny' \}\)\)/);
   assert.match(main, /will-navigate/);
   assert.ok(main.indexOf("guardWindowNavigation(win") < main.indexOf("win.loadFile"));
   assert.ok(main.indexOf("guardWindowNavigation(mainWin") < main.indexOf("mainWin.loadFile"));
+  assert.ok(main.indexOf("guardWindowNavigation(onboardingWin") < main.indexOf("onboardingWin.loadFile"));
 });
 
 test('S19 desktop settings writes are atomic and keep the old file on rename failure', () => {
